@@ -335,7 +335,14 @@ adapter is a separate distribution on PyPI under its own version and tag.
     keyword out runs the function's default for it (`def w(self, account, *, amount=7,
     memo="m0"): return f(account, amount)` over `def transfer(self, account: str, *,
     amount: int = 7, memo: str = "m0")` ran `self='ACCT'`, `account=55`, `amount=7`), the
-    decorator's own code. Each held by a test that fails on b0384a1.
+    decorator's own code. Each held by a test that fails on b0384a1. The final pass (at
+    1820659) found two false refusals of that look: the function a wrapper decorates sits
+    in its closure, and a cache keeps it in its own dictionary, so an ordinary decorator
+    stacked over a wrapper that restates the method's parameters was refused as holding a
+    second wrapper; and a `functools.wraps` helper a body only names was counted. A held
+    value now counts only where it is not what the walk itself stands on and wraps a
+    callable the walk reads, as the kernel's held rule counts it; held by tests that fail
+    on 1820659.
   - **Stated as open on the package page**, each held by a test named `test_open_`: a
     method decorator that forgets to pass the object on (gated; the ADK's call raises
     `TypeError`, and nothing runs), the same where the place it leaves has a default

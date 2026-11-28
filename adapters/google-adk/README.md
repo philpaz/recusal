@@ -201,7 +201,11 @@ path.
     own wrapper is `outer(self, *args, **kwargs)` or a plain `outer(*args, **kwargs)`:
     the gate looks at what the callables on the way hold (their closures, the globals
     they name, a decorator object's attributes), as the kernel's held rule does, and
-    refuses a held `functools.wraps` wrapper that names parameters after the object; the
+    refuses a held `functools.wraps` wrapper that names parameters after the object and
+    wraps a function the walk reads. Not counted as held: the function a wrapper
+    decorates, which the walk reads as its next level (a decorator stacked above a
+    wrapper that restates the method's parameters is read, as that wrapper is alone), and
+    a `functools.wraps` function a body only names that wraps nothing on the way; the
     walk of the method's function with the object unbound also refuses one under
     `outer(self, *args, **kwargs)` that takes only `*args` and `**kwargs` after it. Give
     the held wrapper `*args` and `**kwargs` alone, the object taken in `*args` with the

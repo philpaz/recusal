@@ -2139,6 +2139,17 @@ def _deep(inner, count):
     return inner
 
 
+def _note(self, note: str) -> str:
+    """A module-level helper of a decorator's own, unrelated to any tool."""
+    return note
+
+
+@functools.wraps(_note)
+def _audit_note(self, note):
+    """A ``functools.wraps`` wrapper of the helper, which takes ``self`` and a parameter."""
+    return _note(self, note)
+
+
 def _unresolved(ran):
     """A function whose annotation names nothing that exists."""
 
@@ -3437,6 +3448,67 @@ class TestStatedLimits:
         judged, done = _runs_as_judged(example, _method(w), dict(self.ARGS), ran)
         assert judged == self.ARGS
         assert done == [("transfer", "ACCT", 55, 7, "m0")]
+
+    # --- the final pass on 1820659 ----------------------------------------------------------
+
+    @staticmethod
+    def validated(ran, above):
+        """``def run(self, sql: str, limit: int)`` under a decorator that restates its
+        parameters and hands the object on, with ``above`` stacked over it."""
+
+        def run(self, sql: str, limit: int) -> str:
+            """Run SQL."""
+            ran.append(("run", _owner(self), sql, limit))
+            return "recorded"
+
+        @functools.wraps(run)
+        def validating(self, sql, limit):
+            return run(self, sql, limit)
+
+        if above == "plain":
+            top = _pass_through(validating)
+        elif above == "self":
+
+            @functools.wraps(validating)
+            def top(self, *args, **kwargs):
+                return validating(self, *args, **kwargs)
+
+        elif above == "lru_cache":
+            top = functools.lru_cache(maxsize=None)(validating)
+        else:
+            top = validating
+        return _method(top)
+
+    @pytest.mark.parametrize("above", ["none", "plain", "self", "lru_cache"])
+    def test_a_decorator_above_a_restating_wrapper_is_read(self, example, above):
+        """Found by the final pass on 1820659: the function a wrapper decorates sits in its
+        closure (a cache keeps it in its own dictionary), and ``_HELD_NAMING`` took it for
+        a held wrapper, so an ordinary decorator stacked over a wrapper that restates the
+        method's parameters was refused as holding a second wrapper, which is untrue. The
+        walk reads that function as its next level, and it is passed over now: each runs
+        as judged, as the wrapper alone does (0.2.1 beside 0.15.1 gated all four)."""
+        ran: list = []
+        judged, done = _runs_as_judged(
+            example, self.validated(ran, above), {"sql": "S", "limit": 5}, ran
+        )
+        assert judged == {"sql": "S", "limit": 5} and done == [("run", "obj", "S", 5)]
+
+    def test_a_helper_a_body_only_names_is_not_a_held_wrapper(self, example):
+        """Found by the final pass on 1820659: a method decorator whose body names a
+        module-level ``functools.wraps`` function that takes ``self`` (and never calls it)
+        was refused as holding a second wrapper. A held value counts now only where it
+        wraps a callable the walk reads, as the kernel's held rule counts it."""
+        ran: list = []
+        run = _run(ran)
+
+        @functools.wraps(run)
+        def logged(self, *args, **kwargs):
+            if False:  # pragma: no cover - named, never called
+                _audit_note(self, "never")
+            return run(self, *args, **kwargs)
+
+        judged, done = _runs_as_judged(example, _method(logged), {"sql": "S", "force": True}, ran)
+        assert judged == {"sql": "S", "force": True} and done == [("run", "obj", "S", True)]
 
     def test_the_advice_for_a_decorator_that_names_the_parameters(self, example):
         """Followed literally: a wrapper with ``*args`` and ``**kwargs`` after the object,
