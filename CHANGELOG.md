@@ -88,6 +88,96 @@ adapter is a separate distribution on PyPI under its own version and tag.
     probes of 0.2.3, the verdicts of 0.2.3 and 0.2.4 are the same; what 0.2.4 changes
     beside it is the floor and the words of the reasons. 0.2.3 installed beside 0.17.1
     gives these verdicts too, with the note above that is no longer true.
+- **`recusal-google-adk` 0.2.2: the package requires `recusal` 0.17.1, every refusal the
+  kernel's walk makes has a reason of its own that says how to remove the cause, and the
+  package page states what that walk refuses, what it refuses that runs correctly, and
+  what it still reads.** 0.2.2 changes no rule of the gate's own. Reproduced on
+  `google-adk` 2.14.0 and Python 3.12.5, each with a real tool of that shape run through
+  a real agent with this gate beside `recusal` 0.17.1, and with 0.2.1 beside `recusal`
+  0.15.1.
+  - **The floor is `recusal>=0.17.1`** (0.2.1: `>=0.15.0`). Beside 0.15.1, 0.2.1 gated
+    decorated tools that then ran a value no policy judged, each refused by the walk of
+    0.16.0 or later before any policy is asked: a decorator that holds a second wrapper
+    with a parameter of its own (`dry_run` ran at its default), and such a wrapper under a
+    `functools.wraps(f)(functools.partial(helper, f))` decorator or under a
+    `functools.lru_cache` named again for the function. Held by
+    `test_closed_a_wrapper_with_a_parameter_of_its_own_that_0_2_1_ran`. The package
+    imports the kernel's refusal classes, so beside an older kernel it fails at import
+    rather than run; the stand-in for a kernel without them (`_NotInThisKernel`) and the
+    question whether the walk takes `skip` (`_takes_skip`, for 0.15.0) are gone.
+  - **How the ADK calls a tool.** By keyword: `FunctionTool.run_async` hands the prepared
+    arguments to `_invoke_callable` in `google/adk/utils/_sync_runner.py`, which calls
+    `target(**kwargs)`. So where the kernel's walk refuses a bound argument a wrapper may
+    keep because a call by keyword would fail and one by position would run each value
+    one place off (`BoundArgumentKept` and a `HiddenWrapper` new in 0.17.1), the ADK's call
+    fails with a `TypeError` and nothing runs: beside 0.17.0, 0.2.1 gated both such shapes
+    and the call raised. The package page says so.
+  - **A reason of its own for each refusal.** 0.2.1 passed the kernel's text on, and the
+    gate on main since then added, for two classes, advice to call the decorated function
+    from a plain function and register that one (`HiddenWrapper`) or to call it from a
+    plain function (`DispatchedAtCallTime`), which was not released: the gate reads a
+    plain function's parameters and never its body, so the held wrapper's parameter or a
+    registered implementation could run inside it unjudged. A declared signature was "it
+    declares a signature that is not its own", and a stack the walk stops reading, a
+    `functools.partial` tool and a tool whose annotations cannot be resolved were "its
+    signature cannot be inspected". Now
+    `HiddenWrapper`, `UnreadCache`, `DispatchedAtCallTime`, `OpenDispatch`,
+    `PartialMethodSignature`, `BoundArgumentKept`, `DeclaredSignature` (naming
+    `.declared`), `ProxiedCallable` and `WeakProxy`, the walk's `ValueError` for a
+    class-based decorator that is a descriptor, a stack it stops reading, a partial and
+    an unresolved annotation each have a reason that says what was found, why it is
+    refused and what to write instead, ending "The gate reads a plain function's
+    parameters and never its body, so a plain function that calls the refused one is
+    gated with the cause still inside it." The gate's own reason is given only where the
+    walk, made once more, raises word for word what the kernel reported; a reason about a
+    parameter of the signature is the kernel's, as before. `TestKernelRefusals` holds
+    each with a real tool of that shape, on the callback route and the plugin's, and
+    holds the classes to every exception class `recusal.invocation` defines.
+  - **The kernel's advice, where a reason quotes it.** The reasons for a `HiddenWrapper`
+    and a `BoundArgumentKept` end with the kernel's text, which can advise taking the
+    argument under the name the function has for it and handing it on by position. Found
+    while this release was prepared: followed literally where another wrapper on the way
+    keeps the object, it gives a tool that is gated and does not run as judged (under a
+    method decorator that keeps the object, the held `def second(mode, sql="x",
+    force=False)` renamed as the kernel advises raised `TypeError` from the ADK's call, and
+    called by position ran `self="S"`, `sql=True`, `force=False`). Both reasons say so
+    before the kernel's text: "Where it is to take the argument under the name the
+    function has for that place and hand it on by position, it removes the cause only
+    where no other wrapper on the way keeps the object (a method decorator that does not
+    pass `self` on): where one does, the tool so written is gated and does not run as
+    judged (called by keyword, as the ADK calls a tool, it raises a TypeError; called by
+    position, it runs every judged value one place off), so follow the advice above."
+    `TestReasonAdvice` follows every reason's advice on a real tool, and the kernel's in
+    both cases: each is gated and runs as judged, but for the two the note names.
+  - **Refused although it runs correctly**, newly beside 0.16.0 to 0.17.1, each gated by
+    0.2.1 beside 0.15.1 and run through this gate: a matching `__text_signature__`, a
+    class-based decorator with `__getattr__` over a plain function or over one that names
+    a `__wrapped__`, a facade that passes a value of its own in its object's place, a
+    `weakref.proxy` of a plain function under a decorator, a single-dispatch method
+    nothing is registered on, a decorator that holds a weak proxy of a helper or a wrapper
+    in another order, a method decorator or held wrapper that takes the object under
+    another name and hands it on, a held helper whose `__wrapped__` comes back on itself,
+    and a class method's cache named again under a partial helper. The package page lists
+    each under the release that refuses it, with what to write instead, and
+    `test_refused_although_correct_beside_the_kernels_of_0_16_0_to_0_17_1` holds each
+    item of that list.
+  - **Stated as open on the package page**, each held by a test named `test_open_`: a
+    method decorator that forgets to pass the object on (gated; the ADK's call raises
+    `TypeError`, and nothing runs), the same where the place it leaves has a default
+    (that parameter runs at its default, which no policy judged), a method decorator that
+    names the parameters and passes them on by position without the object (`def
+    wrapper(self, table, limit=10): return fn(table, limit)`: judged `{table: 't', limit:
+    5}`, it ran `self='t'`, `table=5`, `limit=10`, by keyword too), a held wrapper without
+    `functools.wraps` that takes the object under another name and drops it (gated; the
+    call raises), and a held wrapper the kernel's walk does not find (one that names
+    nothing as `__wrapped__`, and one a `functools.partial` binds as an argument: its
+    parameter runs at its default). The kernel's entries for 0.17.0 and 0.17.1 state each
+    as read. The page no longer says that a kernel later than 0.15.1 is not released.
+  - **Released here, from main since 0.2.1:** the reasons for a held wrapper and a
+    dispatcher that the 0.16.0 entry below lists as not released (rewritten here, as
+    above), and the walk that decides which `None` defaults to write is given the names
+    the ADK injects (`tool_context`, `input_stream`), so that it does not refuse what the
+    signature check accepted and write every `None` default for no reason.
 
 ## [0.17.1] - 2026-11-27
 

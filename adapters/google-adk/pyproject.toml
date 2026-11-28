@@ -33,9 +33,16 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # 0.15.0 is the first release whose `recusal.invocation` walks every callable a call
-    # reaches (`reached_parameters`); with an older kernel the wrapper check is absent.
-    "recusal>=0.15.0,<1",
+    # 0.17.1 is the first release whose walk refuses a bound argument a wrapper may keep
+    # where only a call by keyword would fail (`BoundArgumentKept`), a held wrapper that
+    # takes a bound argument under another name than the function it hands the call to
+    # (`HiddenWrapper`), and a held chain of `__wrapped__` that comes back on itself; and
+    # whose refusal messages, which some reasons quote, advise no plain function that
+    # calls the refused one. 0.17.0 added the classes `OpenDispatch`, `ProxiedCallable` and
+    # `WeakProxy`, and 0.16.0 `HiddenWrapper`, `UnreadCache`, `DispatchedAtCallTime`,
+    # `PartialMethodSignature` and `BoundArgumentKept`: the gate imports each and gives it a
+    # reason of its own, so beside an older kernel it fails at import rather than run.
+    "recusal>=0.17.1,<1",
     # The lower bound is the version the pinned CI lane tests; the weekly latest lane
     # (.github/workflows/compat.yml) tests the newest release.
     "google-adk>=2.14.0,<3",

@@ -2,7 +2,7 @@
 
 This is the record of the in-depth review of each Recusal package, round by round: what
 each round found, what changed, what is still open, and where you can help. It covers
-2026-11-19 to 2026-11-27, the date of the newest change it describes.
+2026-11-19 to 2026-11-28, the date of the newest change it describes.
 
 The threat model is in two parts. The model is untrusted: everything it produces is input
 to the gate. The application's own code is trusted but ordinary: a decorator around a
@@ -612,8 +612,12 @@ before the fifth are in one commit. All are in the changelog entry for 0.2.1.
 
 **Where it stands.** `recusal-google-adk` 0.2.1 is released (tag
 `recusal-google-adk-v0.2.1`, 2026-11-22). Its gate is the one 0.2.0 shipped (tag
-`recusal-google-adk-v0.2.0`, 2026-11-21): 0.2.1 adds annotations only. It is tested with
-the versions in
+`recusal-google-adk-v0.2.0`, 2026-11-21): 0.2.1 adds annotations only. 0.2.2 is prepared
+and requires `recusal` 0.17.1; it is not released until its tag says so. It is not a
+review round: it changes no rule of the gate's own, gives every refusal of the kernel's
+walk a reason of its own, and its package page states what that walk refuses, what it
+refuses that runs correctly and what it still reads (the changelog entry for 0.2.2, under
+Unreleased). It is tested with the versions in
 [`adapters/google-adk/tested-with.txt`](../adapters/google-adk/tested-with.txt).
 [Package](../adapters/google-adk/README.md).
 
@@ -652,14 +656,49 @@ in the changelog entry for 0.2.0.
 - **Second confirming round** (commit `dc5a365`). The provider web plugin was found as a
   list and not as a tuple. Fixed, with wording in the README.
 
+- **0.2.2, beside `recusal` 0.17.1** (no new review round). Run by the project while
+  0.2.2 was prepared, each shape with a real tool through a real agent, beside 0.17.1 and,
+  for 0.2.1, beside 0.15.1:
+  - Closed by the walks of 0.16.0 to 0.17.1, each gated by 0.2.1 beside 0.15.1 with a
+    value no policy judged: a decorator that holds a second wrapper with a parameter of
+    its own, and such a wrapper under a `functools.wraps(f)(functools.partial(helper,
+    f))` decorator or a `functools.lru_cache` named again. Held by
+    `test_closed_a_wrapper_with_a_parameter_of_its_own_that_0_2_1_ran`.
+  - The ADK calls a tool by keyword (`target(**kwargs)`, in
+    `google/adk/utils/_sync_runner.py`). So the shapes the kernel refuses in 0.17.1
+    because a call by position would run shifted fail under the ADK when they keep the
+    object, and run correctly when they hand it on: refused although they run correctly,
+    or changing nothing that runs.
+  - The reasons. Advice on main after 0.2.1, unreleased, to call the decorated function
+    from a plain function and register that one is gone: the gate reads a plain
+    function's parameters and never its body. Every refusal of the walk has a reason of
+    its own, and the advice of each, followed on a real tool, is gated and runs as
+    judged. Found while 0.2.2 was prepared: the kernel's advice to take a bound argument
+    under the name the function has for it and hand it on by position, followed where
+    another wrapper on the way keeps the object, gives a tool that is gated and raises
+    `TypeError` under the ADK (and runs one place off by position). The two reasons that
+    quote that advice say so before it; `TestReasonAdvice` holds both cases.
+  - Refused although they run correctly, newly beside 0.16.0 to 0.17.1: the package page
+    lists each under the release that refuses it, each held by
+    `test_refused_although_correct_beside_the_kernels_of_0_16_0_to_0_17_1`.
+
 **Open items.**
 
 - No open finding of a review is recorded in the repository for this package, and no
   round after the second confirming round is.
+- Stated on the package page from 0.2.2, each held by a test named `test_open_`: a method
+  decorator that forgets to pass the object on (gated; the ADK's call raises `TypeError`),
+  the same where the place it leaves has a default (that parameter runs at its default,
+  unjudged), a method decorator that names the parameters and passes them on by position
+  without the object (it runs shifted by keyword too), a held wrapper without
+  `functools.wraps` that takes the object under another name and drops it, and a held
+  wrapper the kernel's walk does not find. The kernel's entries for 0.17.0 and 0.17.1
+  state each as read. `recusal-pydantic-ai` refuses the third by a rule of its own; this
+  gate has none.
 
 **Where you can help.**
 
-- Review `_prepared`, `_unseen_reason` and `_provider_tool_option` in
+- Review `_prepared`, `_signature_reason`, `_unseen_reason` and `_provider_tool_option` in
   [`_gate.py`](../adapters/google-adk/src/recusal_google_adk/_gate.py).
 - The default-deny on tool kinds means a tool kind added in a later ADK release is
   refused. Run the tests against a newer ADK and tell us which kinds should be judged.

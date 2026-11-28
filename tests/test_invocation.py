@@ -5126,6 +5126,15 @@ SHARED = {
 USERS = {
     "adapters/crewai/src/recusal_crewai/_gate.py": {"json_data", "supported_annotation"},
     "adapters/google-adk/src/recusal_google_adk/_gate.py": {
+        "BoundArgumentKept",
+        "DeclaredSignature",
+        "DispatchedAtCallTime",
+        "HiddenWrapper",
+        "OpenDispatch",
+        "PartialMethodSignature",
+        "ProxiedCallable",
+        "UnreadCache",
+        "WeakProxy",
         "detached",
         "json_data",
         "reached_parameters",
