@@ -6,6 +6,98 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+The adapter entries under this heading are not part of the `recusal` wheel: each
+adapter is a separate distribution on PyPI under its own version and tag.
+
+### Security
+
+- **`recusal-pydantic-ai` 0.2.2: the package requires `recusal` 0.17.1, and the reasons
+  it gives after the kernel's words no longer assume the kernel's advice.** Prepared
+  beside `recusal` 0.17.1 (tag `v0.17.1`) and checked on `pydantic-ai-slim` 2.67.0 and
+  Python 3.12.5, each shape with a real `Agent` run of this gate, beside 0.17.0 and
+  beside 0.17.1.
+  - **The floor is `recusal>=0.17.1`** (0.2.1: `>=0.17.0`). Beside 0.17.0, 0.2.1 gated a
+    tool whose decorator holds a callable whose chain of `__wrapped__` comes back on
+    itself, and ran what that callable fills in itself: a held wrapper with a
+    `dry_run=False` of its own (a helper with `helper.__wrapped__ = helper`, two helpers
+    that name each other, a `functools.partial` that names itself) ran `dry_run=False`
+    with the policy handed `{'table': 't', 'limit': 3}`. The walk of 0.17.0 read such a
+    chain as reaching nothing; the walk of 0.17.1 refuses it. Held by
+    `test_pai022_a_held_wrapper_whose_wrapped_comes_back_on_itself_is_refused` in
+    `tests/test_pydantic_ai_gate.py`, which fails beside 0.17.0, and by the floor test,
+    which asks the kernel for that refusal.
+  - **The reasons after the kernel's words.** A reason for a bound argument
+    (`BoundArgumentKept`), a held wrapper (`HiddenWrapper`) or a cache whose function
+    cannot be told (`UnreadCache`) passes the kernel's text on, which ends with the
+    kernel's advice where it has any. 0.2.1 followed the first and the last with words
+    written for the advice of 0.17.0, which was to call the refused function from a plain
+    function ("a plain function registered in its place is judged by its own parameters
+    and its body is not read: ..."); 0.17.1 gives no such advice, so the words commented
+    on advice that is not there. It followed a held wrapper's with "; register in its
+    place a plain function ...", which read as a second instruction after the kernel's
+    own. Each now ends "Otherwise, or where no remedy is named above, register in its
+    place a plain function that takes the parameters of the function that does the work
+    (the innermost one, under every decorator), with the same defaults, and calls that
+    function directly, not the decorated one; ...": offered beside the kernel's advice,
+    or alone where the kernel names none (a held wrapper's parameter of its own, a chain
+    that comes back on itself). A test follows each piece of advice as written, the
+    kernel's and the gate's, through a real agent
+    (`test_pai022_the_advice_after_the_kernels_words_followed_literally_is_judged_or_refused`
+    and the tests named in the items before and after this one): each runs as judged or
+    is refused, and nothing runs that was not judged. No verdict changes.
+  - **Refused although it runs correctly**, new with 0.2.2 because 0.17.1 refuses it, and
+    run as judged by 0.2.1 beside 0.17.0 (each checked through this gate, and without a
+    gate): a method decorator whose wrapper takes the object under another name than the
+    method has for it and hands it on (`this` over `self`, `self` over a classmethod's
+    `cls`); a method decorator, or a method under `functools.wraps(f)`, that hands its
+    object on to a function with another name for that place, by position or by keyword
+    (`naming(self, *args, **kwargs)` over `def naming(owner, user)`, `fn(*args,
+    owner=self, **kwargs)` over `def act(owner, table, **extra)`), or passes a value of
+    its own there (`search(self.tenant, *args, **kwargs)` over `def search(tenant,
+    query)`), where that parameter has no default and the tool takes a parameter that is
+    not keyword-only; and a decorator that holds a callable
+    whose chain of `__wrapped__` comes back on itself, whatever it runs. Pydantic AI calls
+    such a tool by keyword, so beside 0.17.0 the same shapes that do not hand the object
+    on failed for want of the value and did not run shifted; they are refused now too.
+    The page lists each with what to write instead, and
+    `test_pai022_what_recusal_0_17_1_refuses_although_it_runs_correctly` follows each
+    remedy.
+  - **The page, checked against the code by running it.** "A method whose decorators were
+    written for free functions" gave as its example a decorator that takes the object as
+    `tenant` over one with `table="archive"`, which the kernel's walk refused beside
+    0.17.0 too (`BoundArgumentKept`), and a wrapper that hands the object on by keyword,
+    which 0.2.1 refused beside 0.17.0 where the model sends the name and 0.17.1 refuses
+    in any case. The page now gives the shape that is read and runs a default no policy
+    judged: a decorator that takes the object under the very name the function has for
+    that place and drops it (`def wrapper(table, *args, **kwargs)`), judged `{'limit':
+    5}`, ran `table='archive'`. Stated, not changed. Under "Four decorator shapes", the
+    fourth (a method that delegates to a free function and keeps its object) is refused
+    by the kernel's walk, not by a rule of this gate's as the page said, and since 0.17.1
+    also where that function's first parameter has no default (and the tool takes a
+    parameter that is not keyword-only); and the second on a
+    method, `functools.wraps(fn)` above `functools.lru_cache` above a wrapper that only
+    passes its arguments on, is refused where a positional parameter of the method has a
+    default (in 0.2.1 too: the cache counts as a wrapper that restates the method's
+    parameters). The page said it is accepted "on a method as on a plain function"; it
+    now lists it under "Refused although it runs correctly", with a remedy (leave out the
+    `functools.wraps(fn)` above the cache) that runs as judged. Not changed. The places
+    where an object names what it wraps now include a plain attribute of its class, which
+    `_holds_wrapped` counts (an item of the review of 0.2.1 before its release). And a
+    chain of `__wrapped__` whose link back is kept on a class, in a property or a slot, or
+    answered by `__getattr__`, is not seen as one that comes back (the kernel's stated
+    limit), which the page now says.
+  - **Beside `recusal` 0.17.1, the verdicts of 0.2.1.** The review's generator of
+    decorator stacks (not in the repository) and the probes of the reviews of 0.2.1 were
+    run again with 0.2.1 beside 0.17.0 and beside 0.17.1. What moved: the method
+    decorators above that take the object under another name and hand it on, which ran as
+    judged and are refused; the ones that drop it, which Pydantic AI failed for want of
+    the value and which are refused; and, refused either way, the reason, which for a
+    bound object past a naming wrapper is now the kernel's (`BoundArgumentKept`) where it
+    was this gate's. Beside 0.17.1, no stack of the generator or of the probes is read
+    and run with a value no policy judged outside the limits the page states; beside
+    0.17.0, none of the generator's either, and the held chain above, which the
+    generator does not build, was.
+
 ## [0.17.1] - 2026-11-27
 
 A PATCH release of the kernel under `STABILITY.md`, from the pull request

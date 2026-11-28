@@ -703,12 +703,15 @@ repository, so its rounds, its numbers and the commands that reproduce them are 
 
 ## `recusal-pydantic-ai`
 
-**Where it stands.** `recusal-pydantic-ai` 0.2.0 is released (tag
-`recusal-pydantic-ai-v0.2.0`, 2026-11-22), with the fixes of rounds one to eleven,
-merged in [#292](https://github.com/philpaz/recusal/pull/292). 0.2.1 is prepared, with
-the answer to round thirteen and the changes on main since 0.2.0, and requires `recusal`
-0.17.0; it is not released until its tag says so. The review continues: its package page
-states the open items below. [Package](../adapters/pydantic-ai/README.md).
+**Where it stands.** `recusal-pydantic-ai` 0.2.1 is released (tag
+`recusal-pydantic-ai-v0.2.1`, 2026-11-27), with the answer to round thirteen and to the
+reviews of 0.2.1 before its release, merged in
+[#334](https://github.com/philpaz/recusal/pull/334); it requires `recusal` 0.17.0. 0.2.0
+(tag `recusal-pydantic-ai-v0.2.0`, 2026-11-22) has the fixes of rounds one to eleven,
+merged in [#292](https://github.com/philpaz/recusal/pull/292). 0.2.2 is prepared beside
+`recusal` 0.17.1 and requires it; it is not released until its tag says so. The review
+continues: its package page states the open items below.
+[Package](../adapters/pydantic-ai/README.md).
 
 **The rounds.** Eleven rounds have a commit each on `review-history/pydantic-ai`, after
 the first commit. A twelfth found the open items below, and a thirteenth, read-only,
@@ -875,6 +878,39 @@ descriptor's reason, and no stack refused at `098aeb7` and read now. It would no
   now only where it holds a `__wrapped__` value that is not None, read without
   `__getattr__`; the empty slot names nothing and is refused. Held by the same test,
   which fails on `3f4c1dd`.
+- **Its one text item, at the release.** The page listed where an object names what it
+  wraps ("in its own dictionary, in a slot that is set, or from a property") without a
+  plain attribute of its class, which `_holds_wrapped` counts. Corrected in 0.2.2.
+
+**0.2.2, beside `recusal` 0.17.1** (prepared, not yet reviewed; real `Agent` runs on
+`pydantic-ai-slim` 2.67.0 and Python 3.12.5, of 0.2.1 beside 0.17.0 and beside 0.17.1,
+with the generator and the probes of the reviews of 0.2.1):
+
+- **Ran a value no policy judged, beside 0.17.0.** A decorator that holds a callable whose
+  chain of `__wrapped__` comes back on itself (a helper that names itself, two that name
+  each other, a `functools.partial` that names itself) was read as reaching nothing, and
+  a held wrapper with a `dry_run=False` of its own ran it, judged without it. The
+  generator does not build such a chain; a probe written for 0.17.1 did. Closed by the
+  walk of `recusal` 0.17.1, and in this package by its floor: 0.2.2 requires 0.17.1.
+- **Reasons that commented on advice no longer given.** After the kernel's words for a
+  bound argument and a cache, 0.2.1 said what the gate does with the plain function the
+  kernel of 0.17.0 advised; 0.17.1 advises none. Each reason that passes the kernel's
+  words on now ends with the gate's remedy, offered beside the kernel's or alone where
+  the kernel names none, and a test follows each piece of advice as written.
+- **What 0.17.1 refuses although it runs correctly**, for this package: method decorators
+  and facades that take the object under another name and hand it on, or pass a value of
+  their own in its place, where that place has no default, and held chains of
+  `__wrapped__` that come back on themselves. The page lists each with what to write
+  instead.
+- **Sentences of the page that were not true, beside 0.17.0 too.** The example of "a
+  method whose decorators were written for free functions" was refused by the kernel's
+  walk (the shape that is read, and runs a default no policy judged, takes the object
+  under the very name the function has for that place; stated); the fourth of the "four
+  decorator shapes" is refused by the kernel and not by a rule of this gate's; and a
+  forwarding wrapper under a cache named again is refused on a method with a defaulted
+  positional parameter, where the page said it is accepted on a method as on a plain
+  function (stated as refused although it runs correctly, not changed).
+- **Not covered:** what round thirteen did not cover, and an independent review of 0.2.2.
 
 **Where you can help.**
 
