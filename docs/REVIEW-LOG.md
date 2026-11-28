@@ -882,7 +882,7 @@ descriptor's reason, and no stack refused at `098aeb7` and read now. It would no
   wraps ("in its own dictionary, in a slot that is set, or from a property") without a
   plain attribute of its class, which `_holds_wrapped` counts. Corrected in 0.2.2.
 
-**0.2.2, beside `recusal` 0.17.1** (prepared, not yet reviewed; real `Agent` runs on
+**0.2.2, beside `recusal` 0.17.1** (prepared, then reviewed below; real `Agent` runs on
 `pydantic-ai-slim` 2.67.0 and Python 3.12.5, of 0.2.1 beside 0.17.0 and beside 0.17.1,
 with the generator and the probes of the reviews of 0.2.1):
 
@@ -910,7 +910,38 @@ with the generator and the probes of the reviews of 0.2.1):
   forwarding wrapper under a cache named again is refused on a method with a defaulted
   positional parameter, where the page said it is accepted on a method as on a plain
   function (stated as refused although it runs correctly, not changed).
-- **Not covered:** what round thirteen did not cover, and an independent review of 0.2.2.
+- **Not covered** by the preparation: what round thirteen did not cover.
+
+**The review of the change to 0.2.2** (read-only, by the project, of PR #339 at `30b2212`,
+with real `Agent` runs on `pydantic-ai-slim` 2.67.0 and Python 3.12). It confirmed that the
+three held loops ran `dry_run=False` beside 0.17.0 and are refused beside 0.17.1, the
+list of what 0.17.1 refuses although it runs correctly, and the new example of a method
+decorator that keeps the object under the function's own name; and, over shards 3 and 6
+of the generator (seed 7), that 0.2.2 gives the verdicts of 0.2.1 beside 0.17.1, with no
+judged value different and nothing read and run with a value no policy judged. Nothing
+it found runs an unjudged value. It would not release 0.2.2 as written:
+
+- **A crash the reasons did not admit.** The kernel's advice for a wrapper that takes the
+  object under another name, followed where another wrapper on the way keeps the object
+  under the function's own name, gave a tool that is read and whose call raised
+  `TypeError` out of `run_sync` (missing `self`, or `ctx` for a tool that takes the run
+  context); the changelog said each remedy followed runs as judged or is refused. No
+  signature tells that keeper from a method decorator that hands the object on, so it is
+  stated: on the package page, and in the reason after the kernel's advice, which says the
+  advice removes the cause only where no other wrapper keeps the argument and to
+  register the function itself there.
+- **A refusal stated too broadly, and a remedy that fails.** The page said a method under
+  `functools.wraps(fn)` above `functools.lru_cache` above any pass-through wrapper is
+  refused; only a pass-through that is itself a `functools.wraps(fn)` forwarder is
+  (without it the stack is read and runs as judged). The remedy it gave, to leave out the
+  `functools.wraps(fn)` above the cache, fails for the ordinary form: Pydantic AI then
+  shows `(*args, **kwargs)` and every call fails validation. The page now gives two
+  remedies that each run as judged, checked by a test.
+- **This log.** It called 0.2.2 not yet reviewed and listed a review of it as not
+  covered; it records this one now.
+- **Not covered by this review:** shards other than 3 and 6, any Python but 3.12, a chain
+  of `__wrapped__` whose link back is a slot or an answer of `__getattr__`, and changes to
+  the kernel beyond what the adapter exercises.
 
 **Where you can help.**
 

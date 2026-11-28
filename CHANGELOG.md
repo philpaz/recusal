@@ -44,7 +44,20 @@ adapter is a separate distribution on PyPI under its own version and tag.
     kernel's and the gate's, through a real agent
     (`test_pai022_the_advice_after_the_kernels_words_followed_literally_is_judged_or_refused`
     and the tests named in the items before and after this one): each runs as judged or
-    is refused, and nothing runs that was not judged. No verdict changes.
+    is refused, but for one. The review of this change (at `30b2212`) followed the
+    kernel's advice to take an argument under the name the function has for it and hand
+    it on by position where another wrapper on the way keeps the object under that same
+    name (`def wrapper(self, *args, **kwargs): return fn(*args, **kwargs)` over a method):
+    the tool so written is read, judged `{'query': 'q', 'limit': 7}`, and its call raises
+    `TypeError` out of `run_sync` (missing `self`, or `ctx` for a tool that takes the run
+    context). Pydantic AI hands the values in by keyword, so they do not run one place
+    off. No signature tells that wrapper from one that hands the object on, so this is
+    stated, not refused: where the kernel's words give that advice, the reason now adds
+    that it removes the cause only where no other wrapper on the way keeps the argument,
+    and that there the call can fail with a `TypeError` or run a default a wrapper under
+    the keeper fills, and to register the function itself, which runs as judged
+    (`test_pai022_the_rename_advice_where_another_wrapper_keeps_the_object_is_stated`).
+    No verdict changes.
   - **Refused although it runs correctly**, new with 0.2.2 because 0.17.1 refuses it, and
     run as judged by 0.2.1 beside 0.17.0 (each checked through this gate, and without a
     gate): a method decorator whose wrapper takes the object under another name than the
@@ -76,11 +89,16 @@ adapter is a separate distribution on PyPI under its own version and tag.
     also where that function's first parameter has no default (and the tool takes a
     parameter that is not keyword-only); and the second on a
     method, `functools.wraps(fn)` above `functools.lru_cache` above a wrapper that only
-    passes its arguments on, is refused where a positional parameter of the method has a
-    default (in 0.2.1 too: the cache counts as a wrapper that restates the method's
-    parameters). The page said it is accepted "on a method as on a plain function"; it
-    now lists it under "Refused although it runs correctly", with a remedy (leave out the
-    `functools.wraps(fn)` above the cache) that runs as judged. Not changed. The places
+    passes its arguments on, is refused where that wrapper is itself a
+    `functools.wraps(fn)` forwarder and a positional parameter of the method has a
+    default (in 0.2.1 too: the gate counts that forwarder as a wrapper that names the
+    method's parameters). The same forwarder without `functools.wraps`
+    (`@functools.wraps(fn) @functools.lru_cache def wrapper(*args, **kwargs)`) is read
+    and runs as judged. The page said such a stack is accepted "on a method as on a plain
+    function"; it now lists the refused shape under "Refused although it runs
+    correctly", with two remedies that each run as judged: the forwarder written without
+    `functools.wraps` under the named cache, or `functools.lru_cache` applied to the
+    method itself. Not changed. The places
     where an object names what it wraps now include a plain attribute of its class, which
     `_holds_wrapped` counts (an item of the review of 0.2.1 before its release). And a
     chain of `__wrapped__` whose link back is kept on a class, in a property or a slot, or

@@ -4015,21 +4015,25 @@ class TestPydanticAiGate:
         assert seen == [{"table": "t", "limit": 5}] and ran == [("Service", "t", 5)]
         readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
         flat = " ".join(readme.split())
-        assert "counts as a wrapper that restates the parameters it shows" in flat
-        assert "counts as the wrapper it calls" not in flat
+        assert "counts as the wrapper it calls" in flat
+        assert "as one that names the parameters of `f`" in flat
 
-    def test_pai022_a_cache_named_again_over_a_forwarding_method_wrapper_is_refused(
+    def test_pai022_a_cache_named_again_over_a_wraps_forwarder_on_a_method_is_refused(
         self, example, adapter
     ):
         """Found while 0.2.2 was prepared, in 0.2.1 too: the page said a wrapper that only
         passes its arguments on under ``functools.wraps(fn)`` above ``functools.lru_cache``
         is accepted "on a method as on a plain function". On a method with a positional
-        parameter that has a default it is refused: the cache shows the method's
-        parameters, and the gate counts it as a wrapper that restates them, so a bound
-        object past it may be kept. It runs correctly, and the page now lists it under
-        "Refused although it runs correctly". Without a default, and with the
-        ``functools.wraps(fn)`` above the cache left out (the remedy the page gives), it is
-        read and runs as judged."""
+        parameter that has a default it is refused where that wrapper is itself a
+        ``functools.wraps(fn)`` forwarder: the gate counts it as a wrapper that names the
+        method's parameters, so a bound object past it may be kept. It runs correctly, and
+        the page lists it under "Refused although it runs correctly". The same forwarder
+        written without ``functools.wraps`` under the named cache, a method without a
+        default, and ``functools.lru_cache`` applied to the method itself are each read
+        and run as judged (the review of the change found that the page's first remedy,
+        to leave out the ``functools.wraps(fn)`` above the cache, fails for that ordinary
+        form: Pydantic AI then shows ``(*args, **kwargs)`` and every call fails
+        validation)."""
         import functools
 
         ran = []
@@ -4043,6 +4047,14 @@ class TestPydanticAiGate:
 
         def named_again(fn):
             return functools.wraps(fn)(functools.lru_cache(maxsize=None)(forwards(fn)))
+
+        def named_again_bare(fn):
+            @functools.wraps(fn)
+            @functools.lru_cache
+            def wrapper(*args, **kwargs):
+                return fn(*args, **kwargs)
+
+            return wrapper
 
         class Service:
             def __hash__(self):
@@ -4060,11 +4072,16 @@ class TestPydanticAiGate:
                 ran.append(("required", table, limit))
                 return "ok"
 
-            @functools.lru_cache(maxsize=None)
-            @forwards
-            def not_named_again(self, table: str, limit: int = 10) -> str:
+            @named_again_bare
+            def bare(self, table: str, limit: int = 10) -> str:
                 """Query."""
-                ran.append(("not_named_again", table, limit))
+                ran.append(("bare", table, limit))
+                return "ok"
+
+            @functools.lru_cache(maxsize=None)
+            def cached(self, table: str, limit: int = 10) -> str:
+                """Query."""
+                ran.append(("cached", table, limit))
                 return "ok"
 
         service = Service()
@@ -4072,18 +4089,24 @@ class TestPydanticAiGate:
         assert seen == [] and ran == [] and answer[0] == "failed", (seen, ran, answer)
         assert "a bound method hands its object in by position" in answer[1]
         assert "the function's `limit` has a default" in answer[1]
+        assert self._ungated(example, service.defaulted, {"table": "t"}) == ("success", "ok")
+        assert ran == [("defaulted", "t", 10)]
+        ran.clear()
         seen, answer = self._run_tool(
             example, service.required, {"table": "t", "limit": 3}, name="q"
         )
         assert seen == [{"table": "t", "limit": 3}] and ran == [("required", "t", 3)]
-        ran.clear()
-        seen, answer = self._run_tool(example, service.not_named_again, {"table": "t"}, name="q")
-        assert seen == [{"table": "t", "limit": 10}] and ran == [("not_named_again", "t", 10)]
+        for method, name in ((service.bare, "bare"), (service.cached, "cached")):
+            ran.clear()
+            seen, answer = self._run_tool(example, method, {"table": "t"}, name="q")
+            assert seen == [{"table": "t", "limit": 10}] and ran == [(name, "t", 10)], answer
         readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
         flat = " ".join(readme.split())
         assert "on a method as on a plain function" not in flat
-        assert "so one that only passes its arguments on is refused as well" in flat
-        assert "leave out the `functools.wraps(fn)` above the cache" in flat
+        assert "whatever the wrapper under the cache takes" not in flat
+        assert "leave out the `functools.wraps(fn)` above the cache" not in flat
+        assert "is itself a `functools.wraps(fn)` forwarder" in flat
+        assert "apply `functools.lru_cache` to the method itself" in flat
 
     def test_r13b_a_forwarding_object_at_the_end_of_the_walk_is_refused(self, example, adapter):
         """F2, in 0.2.0 too. A class-based decorator that keeps the function in an attribute
@@ -6476,7 +6499,7 @@ class TestPydanticAiGate:
             assert seen == [] and ran == [] and answer[0] == "failed", (tool, seen, ran)
             assert answer[1] == (
                 "Recusal refused `q`: the function this tool runs cannot be read: "
-                f"{kept.value}. {adapter._KERNEL_REMEDY}"
+                f"{kept.value}. {adapter._RENAME_NOTE} {adapter._KERNEL_REMEDY}"
             )
             assert f"is taken by a wrapper as `{taken}`" in answer[1]
             assert f"`{filled}`, the last they would fill, has no default" in answer[1]
@@ -6565,6 +6588,112 @@ class TestPydanticAiGate:
             "`search(*args, tenant=self.tenant, **kwargs)`, over `def search(tenant, query)`",
         ):
             assert shape in flat, shape
+
+    def test_pai022_the_rename_advice_where_another_wrapper_keeps_the_object_is_stated(
+        self, example, adapter
+    ):
+        """The review of the change to 0.2.2 (at ``30b2212``) followed the kernel's advice
+        for a wrapper that takes the object under another name (take it under the name the
+        function has for it and hand it on by position) where another wrapper on the way
+        keeps the object: a method decorator ``keeper`` that takes it as ``self`` and does
+        not hand it on. The tool so written is read, judged ``{'query': 'q', 'limit': 7}``,
+        and its call raises ``TypeError`` out of ``run_sync`` (missing ``self``, or
+        ``ctx`` for a tool that takes the run context): Pydantic AI hands the values in by
+        keyword, so they do not run one place off. No signature tells ``keeper`` from a
+        method decorator that hands the object on, so this is stated and not refused: the
+        page says it, and the reason, after the kernel's advice, says that the advice
+        removes the cause only where no other wrapper keeps the object, and to register
+        the function itself there, which runs as judged."""
+        import functools
+        import types
+
+        from pydantic_ai import RunContext, Tool
+
+        from recusal import invocation
+
+        ran = []
+
+        def renamed(method):
+            @functools.wraps(method)
+            def wrapper(this, *args, **kwargs):
+                return method(this, *args, **kwargs)
+
+            return wrapper
+
+        def as_self(method):
+            @functools.wraps(method)
+            def wrapper(self, *args, **kwargs):
+                return method(self, *args, **kwargs)
+
+            return wrapper
+
+        def keeper(fn):
+            @functools.wraps(fn)
+            def wrapper(self, *args, **kwargs):
+                return fn(*args, **kwargs)
+
+            return wrapper
+
+        def find(self, query: str, limit: int = 5) -> str:
+            """Find."""
+            ran.append(("find", type(self).__name__, query, limit))
+            return "ok"
+
+        def find_with_context(self, ctx: RunContext[None], query: str, limit: int = 5) -> str:
+            """Find."""
+            ran.append(("find", type(self).__name__, query, limit))
+            return "ok"
+
+        class Service:
+            before = renamed(keeper(find))
+            after = as_self(keeper(find))
+            after_with_context = as_self(keeper(find_with_context))
+
+        service = Service()
+        sent = {"query": "q", "limit": 7}
+        with pytest.raises(invocation.BoundArgumentKept) as kept:
+            invocation.reached_parameters(service.before)
+        assert invocation._RENAMED_REMEDY in str(kept.value)
+        seen, answer = self._run_tool(example, service.before, dict(sent), name="q")
+        assert seen == [] and ran == [] and answer[0] == "failed"
+        assert adapter._RENAME_NOTE in answer[1]
+        assert answer[1].endswith(f"{adapter._RENAME_NOTE} {adapter._KERNEL_REMEDY}")
+
+        # the advice followed as written: read, and the call raises out of the run
+        seen = []
+
+        def judged(tool_name, tool_input):
+            seen.append(dict(tool_input))
+            return []
+
+        for tool, args, takes_ctx in (
+            (service.after, dict(sent), False),
+            (service.after_with_context, {"query": "q"}, True),
+        ):
+            seen.clear()
+            agent = example.Agent(
+                self._model_calling(example, "q", args),
+                tools=[Tool(tool, name="q", takes_ctx=takes_ctx)],
+                capabilities=[example.RecusalGate(judged)],
+            )
+            with pytest.raises(TypeError, match="missing 1 required positional argument"):
+                agent.run_sync("go")
+            assert seen == [{"query": "q", "limit": args.get("limit", 5)}] and ran == []
+
+        # what the note says to do there: register the function itself
+        seen, answer = self._run_tool(
+            example, types.MethodType(find, service), {"query": "q"}, name="q"
+        )
+        assert seen == [{"query": "q", "limit": 5}] and ran == [("find", "Service", "q", 5)]
+
+        # a held wrapper's rename advice gets the same note
+        assert any(advice in invocation._HELD_RENAMED for advice in adapter._RENAME_ADVICE)
+        assert any(advice in invocation._RENAMED_REMEDY for advice in adapter._RENAME_ADVICE)
+
+        readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
+        flat = " ".join(readme.split())
+        assert "`@as_self @keeper def find(self, query, limit=5)`" in flat
+        assert "so they do not run one place off" in flat
 
     def test_pai022_the_advice_after_the_kernels_words_followed_literally_is_judged_or_refused(
         self, example, adapter, monkeypatch

@@ -252,9 +252,12 @@ by keyword), prefer it. Also refused:
   decorator written with a nested function, so a wrapper with a parameter of its own is
   refused, naming the parameter, and one that only passes its arguments on is accepted,
   whatever the cache calls. On a method with a positional parameter that has a default,
-  the second is refused, also where the wrapper only passes its arguments on: the cache
-  shows the method's parameters, and this gate counts it as a wrapper that names them
-  (see "The object of a bound method" below). This gate has a rule of its own for the
+  the second is refused where the wrapper under the cache is itself a
+  `functools.wraps(fn)` forwarder (`@functools.wraps(fn) def wrapper(*args, **kwargs)`):
+  this gate counts it as a wrapper that names the method's parameters (see "The object of
+  a bound method" below). The same forwarder written without `functools.wraps`
+  (`@functools.wraps(fn) @functools.lru_cache def wrapper(*args, **kwargs)`) is read and
+  runs as judged. This gate has a rule of its own for the
   first (a partial that binds by position and carries a name, see below), and refuses
   it. The kernel's walk refuses the fourth (`BoundArgumentKept`), and since `recusal`
   0.17.1 also where that first parameter has no default and the tool takes a parameter
@@ -342,9 +345,9 @@ by keyword), prefer it. Also refused:
   call is refused when the last parameter of the function they reach has a default. A
   `functools.lru_cache` or `functools.cache` wrapper applied to the function it names
   keeps nothing and does not count as such a wrapper; one named again for another
-  function (`functools.wraps(f)` above the cache) counts as a wrapper that restates the
-  parameters it shows, which are those of the function it is named for, whatever the
-  wrapper it calls takes. Before
+  function (`functools.wraps(f)` above the cache) counts as the wrapper it calls, and
+  where that wrapper is itself a `functools.wraps(f)` forwarder (`def wrapper(*args,
+  **kwargs)`), as one that names the parameters of `f`. Before
   0.2.1, in 0.2.0 too, it did not: a method decorated with `functools.wraps(fn)` above
   `functools.lru_cache` above `def wrapper(self, table, limit=10): return fn(table,
   limit)` was judged `{"table": "t", "limit": 5}` and ran `self="t"`, `table=5`,
@@ -354,7 +357,8 @@ by keyword), prefer it. Also refused:
   the object on can misuse such a stack, and it is the price of not reading bodies. An
   ordinary method decorator (`def wrapper(self, *args, **kwargs)`) over a method whose
   other parameters are named and not positional-only is not refused; under a cache named
-  again it is, where a positional parameter of the method has a default.
+  again it is, where it is a `functools.wraps` forwarder and a positional parameter of
+  the method has a default.
 - **A keyword a `functools.partial` binds that does not reach the parameter it names**:
   `functools.partial(fetch, limit=77)` over `def fetch(table, limit=10, /, **extra)`.
   Python does not bind a keyword to a positional-only parameter, so `**extra` takes
@@ -376,7 +380,9 @@ checked through this gate: 0.2.1 beside 0.17.0 ran it as judged):
   has for it and hands it on (`def wrapper(this, *args, **kwargs): return method(this,
   *args, **kwargs)` over `def find(self, query)`), or takes it as `self` over the `cls`
   of a classmethod, where the tool takes a parameter that is not keyword-only: take the
-  object under the name the method has for it and hand it on by position;
+  object under the name the method has for it and hand it on by position, where no other
+  wrapper on the way keeps it (see "A method whose decorators were written for free
+  functions"), and otherwise register the function itself;
 - a method decorator, or a method under `functools.wraps(f)`, that hands its object on
   to a function that has another name for that place, by position or by keyword
   (`return naming(self, *args, **kwargs)` over `def naming(owner, user)`, `return
@@ -434,12 +440,14 @@ release:
   the object a `__wrapped__` (`functools.update_wrapper(self, fn)`, and over a partial
   of an annotated function the function's annotations on the partial);
 - a method decorator named again above a cache (`functools.wraps(fn)` above
-  `functools.lru_cache`), over a method with a positional parameter that has a default,
-  whatever the wrapper under the cache takes: the cache counts as a wrapper that restates
-  the method's parameters, so one that only passes its arguments on is refused as well
-  as one that restates them and hands the object on (the page said so of the second
-  alone until 0.2.2). Where the wrapper only passes its arguments on, leave out the
-  `functools.wraps(fn)` above the cache.
+  `functools.lru_cache`) whose wrapper under the cache is itself a `functools.wraps(fn)`
+  forwarder (`def wrapper(*args, **kwargs)`), over a method with a positional parameter
+  that has a default: the gate counts that forwarder as a wrapper that names the
+  method's parameters, as it counts one that restates them and hands the object on (the
+  page said so of the second alone until 0.2.2). Write the forwarder under the cache
+  without `functools.wraps` (`@functools.wraps(fn) @functools.lru_cache def
+  wrapper(*args, **kwargs)`), or apply `functools.lru_cache` to the method itself: each
+  is read and runs as judged.
 
 Refused before 0.2.1 too, and still: a declared signature that matches the real
 parameters; a facade method that does hand its bound object on, where the parameter its
@@ -677,7 +685,17 @@ path.
   `recusal` 0.17.1 also where it has none and the tool takes a parameter that is not
   keyword-only, which 0.17.0 read (Pydantic AI then ran the call, or failed it for want
   of the value). The same stacks behind a
-  `functools.partial` that binds by position are refused.
+  `functools.partial` that binds by position are refused. With `self` the same holds: a
+  method decorator that takes the object as `self` and does not hand it on (`keeper`,
+  `def wrapper(self, *args, **kwargs): return fn(*args, **kwargs)`) is read. The kernel's
+  advice for a wrapper that takes the object under another name, to take it under the
+  function's name and hand it on by position, leads here where such a keeper is also on
+  the way: `@as_self @keeper def find(self, query, limit=5)`, `as_self` being the renamed
+  wrapper written as advised, is read, judged `{"query": "q", "limit": 7}`, and its call
+  raises `TypeError` (missing `self`, or `ctx` for a tool that takes the run context) out
+  of `run_sync`. Pydantic AI hands the values in by keyword, so they do not run one place
+  off. The reason for such a refusal says this after the kernel's advice, and to
+  register the function itself there.
 - **An output validator.** A function registered with `@agent.output_validator` runs on
   the model's output, plain text and plain structured output included, and is not
   judged: the gate judges output functions. Behind an output function it is handed

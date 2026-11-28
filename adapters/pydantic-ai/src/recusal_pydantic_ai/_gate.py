@@ -1508,6 +1508,39 @@ _PROXIED_REMEDY = (
 #: kernel's advice, or alone where there is none, and assumes neither.
 _KERNEL_REMEDY = f"Otherwise, or where no remedy is named above, {_PLAIN}"
 
+#: The kernel's advice for a bound argument a wrapper takes under another name than the
+#: function it reaches has for it (``BoundArgumentKept``, and the same for a held wrapper,
+#: ``HiddenWrapper``): take it under that name and hand it on by position.
+_RENAME_ADVICE = ("and hand it on by position", "and hand the argument on by position")
+
+#: Said after that advice. Followed where another wrapper on the way keeps the object under
+#: the function's own name (``def wrapper(self, *args, **kwargs): return fn(*args,
+#: **kwargs)`` over a method), it gives a tool the walk reads, which no signature tells
+#: from one that hands the object on: Pydantic AI hands the values in by keyword, so its
+#: call raised ``TypeError`` out of the run (missing ``self``, or ``ctx`` for a tool that
+#: takes the run context), and a wrapper under the keeper that fills the place with a
+#: default of its own runs that default.
+_RENAME_NOTE = (
+    "Taking the argument under the name the function has for it and handing it on by "
+    "position removes the cause only where no other wrapper on the way keeps it: where one "
+    "does (a wrapper that takes it under that same name and does not hand it on), the tool "
+    "so written is read, and its call can fail with a `TypeError` that leaves the run "
+    "(Pydantic AI hands the values in by keyword, so they do not run one place off) or, "
+    "where a wrapper under that one fills the place with a default of its own, run that "
+    "default, which no policy judged; there, register the function itself, with every "
+    "parameter it takes."
+)
+
+
+def _after_the_kernel(refused: BaseException) -> str:
+    """What a reason says after the kernel's own words: the note on the kernel's rename
+    advice where the words give it, and the remedy the gate reads."""
+    text = str(refused)
+    if any(advice in text for advice in _RENAME_ADVICE):
+        return f"{_RENAME_NOTE} {_KERNEL_REMEDY}"
+    return _KERNEL_REMEDY
+
+
 #: The remedy for a declared signature, by the attribute the kernel found.
 _UNDECLARE = {
     "__signature__": "delete the `__signature__` so the parameters Python binds are read",
@@ -1561,8 +1594,9 @@ def _walk_reason(refused: BaseException) -> str:
     (``ProxiedCallable``, three shapes) gets the kernel's own words, which say which shape
     and name no value, and the remedy for the ordinary one. A hidden wrapper, a bound
     argument and a cache get the kernel's own words, which name a parameter and never a
-    value and end with the kernel's advice where it has any, and then the remedy this gate
-    reads whatever the walk found (``_KERNEL_REMEDY``)."""
+    value and end with the kernel's advice where it has any, and then, after a note on the
+    kernel's advice to rename a parameter where it gives that (``_RENAME_NOTE``), the
+    remedy this gate reads whatever the walk found (``_KERNEL_REMEDY``)."""
     if isinstance(refused, _DispatchedAtCallTime):
         return _DISPATCHED
     if isinstance(refused, _OpenDispatch):
@@ -1574,14 +1608,16 @@ def _walk_reason(refused: BaseException) -> str:
     if isinstance(refused, _ProxiedCallable):
         return f"{_PROXIED} (the kernel's walk reports: {refused}). {_PROXIED_REMEDY}"
     if isinstance(refused, _BoundArgumentKept):
-        return f"the function this tool runs cannot be read: {refused}. {_KERNEL_REMEDY}"
+        return (
+            f"the function this tool runs cannot be read: {refused}. {_after_the_kernel(refused)}"
+        )
     if isinstance(refused, _UnreadCache):
         return f"a cache on the function this tool runs cannot be read: {refused}. {_KERNEL_REMEDY}"
     return (
         "a decorator on the function this tool runs holds a second wrapper of that "
         "function (in its closure or on the decorator object), which is not reached "
         f"through `__wrapped__` and so is not read like one applied directly: {refused}. "
-        f"{_KERNEL_REMEDY}"
+        f"{_after_the_kernel(refused)}"
     )
 
 
