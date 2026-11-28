@@ -288,6 +288,33 @@ adapter is a separate distribution on PyPI under its own version and tag.
     `test_closed_a_decorator_that_names_the_parameters_and_drops_the_object` (it fails on
     48cd651) and the tests beside it. An ordinary method decorator (`def wrapper(self,
     *args, **kwargs)`) is read as before.
+  - **What the review of the rule (at 0029945) found, closed.** The rule counted only the
+    positional names a wrapper takes after the object, and a body can pass any name it
+    takes on by position: `def w(self, *, account, amount=7, memo="m0"): return
+    f(account, amount, memo)` over `def transfer(self, account: str, amount: int = 7,
+    memo: str = "m0")` was gated, judged `{account: 'ACCT', amount: 55, memo: 'MEMO'}`, and
+    ran `self='ACCT'`, `account=55`, `amount='MEMO'`, `memo='m0'`; so did the mixed forms,
+    a class method, and each under an ordinary decorator, a cache, a `functools.partial`
+    helper of the bound method or a free facade over it. Every name counts now. A held
+    wrapper of the shape, called with the object by a decorator that names the function
+    (`outer(self, *a, **k)` calling a held `inner(self, account, ...)`), ran the same:
+    the gate now also walks the method's function with the object unbound, as
+    `recusal-pydantic-ai` does, and refuses where that walk refuses a held wrapper for the
+    object's place (`_HELD_OBJECT`). The reasons for a `functools.partial` tool and for a
+    bound argument advised a plain function that hands the values on, and followed onto a
+    decorated function the gate refuses alone, the decorator's `dry_run` ran unjudged:
+    each now says that the function handed on to must be one the gate accepts as the tool
+    itself, and how to check. The HiddenWrapper reason says the held wrapper must hand the
+    object of a method on. The reason for a declared signature over annotations that
+    `typing.get_type_hints` cannot resolve says both. **Refused although it runs
+    correctly**, by these: the keyword-only wrapper that hands the object on (its
+    signature is the dropping one's), and a held wrapper that takes the object as `self`
+    and hands it on, by name or with `*args` and `**kwargs`; the kernel's advice for a
+    held wrapper that takes the object under another name (take it under the function's
+    name, by position) gives the second, and the note before the kernel's text says so.
+    Read, and stated as open: such a wrapper whose names are keyword-only where the
+    method's are, or where the place left has no default; the ADK's call raises
+    `TypeError` and nothing runs. Each held by a test that fails on 0029945.
   - **Stated as open on the package page**, each held by a test named `test_open_`: a
     method decorator that forgets to pass the object on (gated; the ADK's call raises
     `TypeError`, and nothing runs), the same where the place it leaves has a default

@@ -183,11 +183,25 @@ path.
     judged values: with `return fn(table, limit)` in its body, 0.2.2 as first prepared
     gated it, judged `{table: "t", limit: 5}`, and ran `self="t"`, `table=5`,
     `limit=10`. Refused also under `functools.wraps(fn)` written above a
-    `functools.lru_cache` of that wrapper. Where that parameter has no default, a wrapper
-    that kept the object fails the call and nothing runs, and the stack is read. Write the
+    `functools.lru_cache` of that wrapper. Every name the wrapper takes after the object
+    counts, a keyword-only one too (`def wrapper(self, *, account, amount=7, memo="m0")`
+    over `def transfer(self, account: str, amount: int = 7, memo: str = "m0")`, whose body
+    `return f(account, amount, memo)` ran `self="ACCT"`, `account=55`, `amount="MEMO"`
+    as the review of 0029945 found), under an ordinary decorator, a cache, a
+    `functools.partial` helper of the bound method or a free facade over it as well.
+    Where that parameter has no default, or the wrapper's names are keyword-only where the
+    method's are, no value can move into another's place: a wrapper that kept the object
+    fails the call with a `TypeError`, nothing runs, and the stack is read. Write the
     wrapper with `*args` and `**kwargs` after the object and hand them on with it
     (`def wrapper(self, *args, **kwargs): return fn(self, *args, **kwargs)`), which is
     read.
+  - by the same rule, a method decorator that holds a second wrapper of the method and
+    calls it with the object, where the held wrapper takes the object under the method's
+    own name (`def inner(self, account, amount=7, memo="m0")`, held, called as
+    `inner(self, *args, **kwargs)`): the walk of the method's function with the object
+    unbound refuses it, and the gate asks that walk. Give the held wrapper `*args` and
+    `**kwargs` alone, the object taken in `*args` with the rest (`def inner(*args,
+    **kwargs)`), which is read.
 
   Read to the end, so that a wrapper with a parameter of its own is refused, naming the
   parameter, and one that only passes its arguments on is accepted: `functools.wraps`
@@ -245,6 +259,11 @@ before anything runs. Each was run through this gate, and so was each remedy bel
 
 - New with `recusal` 0.16.0:
   - A `__text_signature__` that matches the parameters. Delete it.
+  - A decorator written as `functools.wraps(g)(functools.partial(helper, g))` over
+    `g = Binding(f)`, where `Binding` is a class-based decorator whose class defines
+    `__get__`: the walk follows the `__wrapped__` the partial carries and refuses the
+    descriptor. Give `Binding` no `__get__`
+    and call `functools.update_wrapper(self, fn)` in its `__init__`.
   - A class-based decorator that keeps the function in an attribute and answers every
     other attribute from it with `__getattr__`, over a plain function, which then shows
     its `__code__`. Call `functools.update_wrapper(self, fn)` in its `__init__`.
@@ -300,6 +319,14 @@ before anything runs. Each was run through this gate, and so was each remedy bel
     return fn(self, table, limit)`), over a method with a positional parameter that has a
     default. Write the wrapper with `*args` and `**kwargs` after the object and hand them
     on with it.
+  - The same wrapper with the method's parameters as keyword-only ones (`def
+    wrapper(self, *, account, amount=7, memo="m0"): return f(self, account, amount,
+    memo)`): its signature is that of the one that drops the object. The same remedy.
+  - A method decorator that holds a second wrapper of the method and calls it with the
+    object, where the held wrapper takes the object as `self` and hands it on, whether it
+    names the method's parameters or takes only `*args` and `**kwargs` after it. Give the
+    held wrapper `*args` and `**kwargs` alone (`def inner(*args, **kwargs): return
+    fn(*args, **kwargs)`).
 
 **Open**, stated so you can judge them. A test named `test_open_` holds each.
 
@@ -318,6 +345,11 @@ before anything runs. Each was run through this gate, and so was each remedy bel
   note: str = "")` is gated, and called by keyword `database` runs at its default, which
   no policy judged; the judged values run in their places. Hand the object on, or give
   the agent the function itself.
+- **A method wrapper that names the method's parameters and drops the object, where no
+  value can move into another's place**: the wrapper's names are keyword-only where the
+  method's are (`def w(self, *, account, amount=7)` over `def transfer(self, *, account:
+  str, amount: int = 7)`), or the last place they could leave has no default. Read; the
+  ADK's call raises a `TypeError`, and nothing runs.
 - **A held wrapper without `functools.wraps` that takes the object under another name and
   drops it** (`def forward(receiver, *args, **kwargs): return run(*args, **kwargs)`,
   called by a `functools.wraps` pass-through): the kernel reads it by design, since every

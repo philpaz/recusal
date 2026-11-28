@@ -43,6 +43,7 @@ import copy
 import functools
 import inspect
 import re
+import typing
 from typing import TYPE_CHECKING, Any, Callable, List, Optional
 
 from google.adk.agents import BaseAgent, LlmAgent
@@ -240,6 +241,15 @@ _BODY_NOT_READ = (
     "that calls the refused one is gated with the cause still inside it."
 )
 
+#: Where a reason advises a plain function that calls another: that one must be a function
+#: the gate accepts by itself, or the plain function calls it with its cause still inside.
+_ACCEPTED_ALONE = (
+    "where that function is one this gate accepts when it is the tool itself (give it to "
+    "the agent alone and call it once: it must not be refused), and not a decorated "
+    "function or object the gate refuses, whose cause would run inside the plain function "
+    "unjudged."
+)
+
 #: For a reason that quotes the kernel's text for a bound argument (``HiddenWrapper``,
 #: ``BoundArgumentKept``): that text can end with the advice to take the argument under
 #: the name the function has for that place and hand it on by position. Where another
@@ -254,8 +264,10 @@ _KERNEL_ADVICE = (
     "it removes the cause only where no other wrapper on the way keeps the object (a "
     "method decorator that does not pass `self` on): where one does, the tool so written "
     "is gated and does not run as judged (called by keyword, as the ADK calls a tool, it "
-    "raises a TypeError; called by position, it runs every judged value one place off), "
-    "so follow the advice above. " + _BODY_NOT_READ
+    "raises a TypeError; called by position, it runs every judged value one place off). "
+    "And where the wrapper so written is one a decorator holds and calls with a method's "
+    "object, this gate refuses it in turn, as a held wrapper that names the object's "
+    "place. So follow the advice above. " + _BODY_NOT_READ
 )
 
 #: For the kernel walk's ``HiddenWrapper`` that is not an ``UnreadCache``. The kernel's own
@@ -272,7 +284,8 @@ _HIDDEN_WRAPPER = (
     "Remove the cause from the wrapper the decorator holds: give it no parameter of its "
     "own (pass such a value explicitly in its body, and take the object of a method in "
     "`*args` with the rest), give it the tool's parameters in the tool's order or as "
-    "keyword-only ones, and hold no single-dispatch function, weak proxy or cache named "
+    "keyword-only ones and have it hand each on to the function, the object of a method "
+    "with them, and hold no single-dispatch function, weak proxy or cache named "
     "again on its way to the function; or give the agent the function itself as the tool, "
     "without the decorator. " + _KERNEL_ADVICE + " The kernel's walk reports: {}."
 )
@@ -369,7 +382,11 @@ _BOUND_ARGUMENT_KEPT = (
     "the function each judged value fills. A tool refused for this may run correctly. "
     "Give the agent the function itself as the tool; or write the method without "
     "`functools.wraps`, naming the parameters the tool takes in its own signature, and "
-    "pass them on to the function by keyword. " + _KERNEL_ADVICE + " The kernel's walk reports: {}."
+    "pass them on to the function by keyword, "
+    + _ACCEPTED_ALONE
+    + " "
+    + _KERNEL_ADVICE
+    + " The kernel's walk reports: {}."
 )
 
 #: What each declared signature is, by the attribute the kernel's walk found
@@ -441,7 +458,7 @@ _PARTIAL_TOOL = (
     "from one, so its arguments cannot be validated and judged. Give the agent a plain "
     "function as the tool, with the parameters the partial leaves, annotated, and the "
     "values the partial binds handed on by that function itself to the function the "
-    "partial is of. " + _BODY_NOT_READ
+    "partial is of, " + _ACCEPTED_ALONE + " " + _BODY_NOT_READ
 )
 
 #: For anything else the kernel's ``unsupported_signature`` reports as "its signature
@@ -507,6 +524,11 @@ def _positional(parameter: Any) -> bool:
     return parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
 
 
+def _named(parameter: Any) -> bool:
+    """A parameter a wrapper takes by name: any kind but ``*args`` and ``**kwargs``."""
+    return parameter.kind not in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD)
+
+
 def _keeps_nothing(callable_: Any) -> bool:
     """A ``functools.lru_cache`` wrapper that calls the function it names: its level is a
     copy of the one under it, and it hands every argument on. A cache named again for
@@ -548,6 +570,36 @@ _OBJECT_UNPLACED = (
 )
 
 
+#: For a method whose decorator holds a second wrapper that takes the object under the
+#: method's own name and names parameters of its own. The kernel's text, from the walk of
+#: the method's function with the object unbound, goes in the braces.
+_HELD_OBJECT = (
+    "a decorator on this method holds a second wrapper of it (in its closure, a global it "
+    "names or an attribute of the decorator object) and calls it with the method's "
+    "object, and that held wrapper takes the object under the method's own name and "
+    "names parameters itself. Whether it hands the object on, or passes the values it "
+    "names on without it, so that each runs one parameter off, cannot be read from its "
+    "signature, so the tool is refused, whichever it does; one that hands the object on "
+    "is refused too, although it runs correctly, also one that takes only `*args` and "
+    "`**kwargs` after the object. Give the held wrapper `*args` and `**kwargs` alone, the "
+    "object taken in `*args` with the rest and handed on (`def inner(*args, **kwargs): "
+    "return fn(*args, **kwargs)`), or give the agent the method without that decorator. "
+    + _BODY_NOT_READ
+    + " The kernel's walk of the "
+    "method's function, with the object unbound, reports: {}."
+)
+
+
+def _object_place(method: Any) -> Optional[str]:
+    """The name of the place a bound method's object fills, as ``inspect.signature`` reads
+    the method's function (through ``__wrapped__``), or None."""
+    try:
+        first = next(iter(inspect.signature(method.__func__).parameters.values()), None)
+    except Exception:  # noqa: BLE001, no place to name
+        return None
+    return first.name if first is not None else None
+
+
 def _object_past_a_wrapper(func: Any, skip: tuple = ()) -> Optional[str]:
     """Why a method's object may not reach the place the walk reads it in, or None.
 
@@ -584,6 +636,19 @@ def _object_past_a_wrapper(func: Any, skip: tuple = ()) -> Optional[str]:
         try:
             levels = _reached_parameters(step.__func__, skip)
             under = _reached_callables(step.__func__, skip)
+        except _UnreadCache:
+            continue  # the walk of the method itself refuses it, or reads it, already
+        except _HiddenWrapper as refused:
+            # walked as the function, with the object unbound, a wrapper the method's
+            # decorator holds takes the object's place under its own name
+            # (``outer(self, *a, **k)`` calling a held ``inner(self, account, ...)``): the
+            # walk of the bound method reads that place as the object's, handed on, which
+            # the held wrapper's signature cannot show. Only where the walk names that
+            # place: a held wrapper with the tool's parameters and no object's place,
+            # under a decorator that keeps the object, is read as the bound walk reads it
+            if str(refused).startswith(f"`{_object_place(step)}` "):
+                return _HELD_OBJECT.format(refused)
+            continue
         except Exception:  # noqa: BLE001, read as the kernel reads the tool
             continue
         if len(levels) < 2 or len(levels) != len(under):
@@ -608,7 +673,10 @@ def _object_past_a_wrapper(func: Any, skip: tuple = ()) -> Optional[str]:
             if parameter.kind in (parameter.VAR_POSITIONAL, parameter.POSITIONAL_ONLY):
                 how = f"takes `{parameter.name}` by position after it as well"
                 return _OBJECT_UNPLACED.format(held=held.name, how=how)
-        reach = max(sum(map(_positional, level[1:])) for level in naming)
+        # every name a wrapper takes after the object can be passed on by position in its
+        # body, a keyword-only one too: ``def w(self, *, account, amount=7): return
+        # f(account, amount)`` drops the object as ``def w(self, account, amount=7)`` does
+        reach = max(sum(map(_named, level[1:])) for level in naming)
         reach = min(reach, len(later))
         if reach and later[reach - 1].default is not inspect.Parameter.empty:
             names = ", ".join(f"`{parameter.name}`" for parameter in later[:reach])
@@ -616,6 +684,25 @@ def _object_past_a_wrapper(func: Any, skip: tuple = ()) -> Optional[str]:
                 held=held.name, names=names, last=later[reach - 1].name
             )
     return None
+
+
+#: Said after the reason for a declared signature where the tool's annotations cannot be
+#: resolved either.
+_HINTS_TOO = (
+    "The types of its parameters cannot be read either: `typing.get_type_hints` raises "
+    "for it (an annotation that names nothing that exists, say). Give it annotations "
+    "`typing.get_type_hints` resolves as well."
+)
+
+
+def _hints_read(func: Any) -> bool:
+    """Whether ``typing.get_type_hints`` reads the tool's annotations, as the kernel's
+    ``unsupported_signature`` asks it to."""
+    try:
+        typing.get_type_hints(func, include_extras=True)
+    except Exception:  # noqa: BLE001, any failure is the answer
+        return False
+    return True
 
 
 def _signature_reason(func: Any, why: str, skip: tuple = ()) -> str:
@@ -637,8 +724,13 @@ def _signature_reason(func: Any, why: str, skip: tuple = ()) -> str:
     except Exception as refusal:  # noqa: BLE001, refused already; only its words are asked
         raised = refusal
     if isinstance(raised, _DeclaredSignature) and why in (_KERNEL_DECLARED, _KERNEL_UNINSPECTABLE):
-        # the second where ``inspect.signature`` itself raised for the declaration
-        return _walk_reason(raised)
+        # the second where ``inspect.signature`` or ``typing.get_type_hints`` raised for
+        # the tool: where the second did, the declaration is not the only cause, and the
+        # reason says both, so that removing the declaration is not the last step
+        reason = _walk_reason(raised)
+        if why == _KERNEL_UNINSPECTABLE and not _hints_read(func):
+            reason += " " + _HINTS_TOO
+        return reason
     if isinstance(raised, _WALK_REFUSALS) and str(raised) == why:
         return _walk_reason(raised)
     if raised is not None and type(raised) is ValueError and str(raised) == why:

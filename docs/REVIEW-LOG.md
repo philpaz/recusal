@@ -699,6 +699,16 @@ in the changelog entry for 0.2.0.
   fn(table, limit)`) ran shifted under the ADK's call by keyword too, and is refused
   where a parameter with a default could fill the gap. Held by
   `test_closed_a_decorator_that_names_the_parameters_and_drops_the_object`.
+- The project's review of that rule (at commit `0029945`) found two variants it missed,
+  each gated and run one place off: a wrapper whose names after the object are
+  keyword-only, or some of them (the rule counted positional names only), and a held
+  wrapper of the shape called with the object by a decorator that names the function.
+  Both are refused now, the second through the kernel's walk of the method's function
+  with the object unbound; held by
+  `test_closed_a_keyword_only_or_mixed_wrapper_that_drops_the_object` and
+  `test_closed_a_held_wrapper_that_names_the_object_and_drops_it`. It also found advice
+  that, followed onto a decorated function, ran a decorator's `dry_run` unjudged, now
+  rewritten, and a reason that named one of two causes, now both.
 
 **Where you can help.**
 
