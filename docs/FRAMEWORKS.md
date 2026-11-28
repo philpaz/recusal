@@ -329,11 +329,13 @@ what it cannot follow to the end: any reason the kernel gives, and any error it 
 refuses the call before the policy runs, and each refusal the walk makes by a class of
 its own has a reason of the gate's. The gate calls a tool by keyword, and refuses by a
 rule of its own a method decorator that names the method's parameters and passes them on
-without the object. Not seen: a wrapper that restates the function's parameters and does
-not pass one on in its body, or passes them on in other places, which no signature
-shows; a held wrapper the kernel's walk does not find; and a method decorator that drops
-its object where the place the object leaves has a default, which then runs at that
-default. A method decorator that forgets to pass its object on is gated, and the call
+without the object, where a body that kept the object could run without failing. Not
+seen: a wrapper that restates the function's parameters and does not pass one on in its
+body, or passes them on in other places, which no signature shows; a held wrapper the
+kernel's walk does not find; a held method wrapper that names the method's parameters
+and drops the object, under a pass-through, which runs each value one place off; and a
+method decorator that drops its object where the place the object leaves has a default,
+which then runs at that default. A method decorator that forgets to pass its object on is gated, and the call
 raises `TypeError`.
 The gate calls tools synchronously: an `async def` tool and a generator function are
 refused before the policy runs, read through a `functools.partial`, a `staticmethod`, a

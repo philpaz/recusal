@@ -304,7 +304,11 @@ _BOUND_ARGUMENT_KEPT = (
     "the function each judged value fills. A tool refused for this may run correctly. "
     "Register the function itself as the tool; or write the method without "
     "`functools.wraps`, naming the parameters the tool takes in its own signature, and "
-    "pass them on to the function by keyword. " + _KERNEL_ADVICE + " The kernel's walk reports: {}."
+    "pass them on by keyword to a function this gate accepts when it is registered on its "
+    "own: register that function alone as a tool first, and if the gate refuses it, call "
+    "the undecorated function that does the work instead, never a decorated one, whose "
+    "decorators' own values would run unjudged. " + _KERNEL_ADVICE + " The kernel's walk "
+    "reports: {}."
 )
 
 #: What each declared signature is, by the attribute the kernel's walk found
@@ -586,25 +590,51 @@ def _bound_past_a_wrapper(step: Any, reach: int) -> Optional[str]:
     - the innermost parameter bound that way has no default;
     - the innermost function takes nothing else by position (no ``*args``, no further
       positional-only parameter);
+    - every parameter such a wrapper names is of the kind the function has for it: a
+      wrapper that takes as keyword-only a parameter the function takes by position (or
+      the other way round) can be handed it by name and pass it on by position, into
+      another place than the one it was judged for (``recusal-pydantic-ai`` refuses the
+      same by its rule of kinds, ``_kind_differs``);
     - no value a wrapper passes on by position can move into its place and leave a
       default to fill the gap. ``reach`` is how many values can travel by position: the
-      most positional parameters any wrapper of the stack names, and the values other
-      callables bind. The values after the kept one each move up a place, so the last of
-      them leaves its own parameter empty, and the call fails unless that parameter has a
+      most parameters any wrapper of the stack names (a keyword-only one too, which its
+      body can pass on by position), and the values other callables bind. The values
+      after the kept one each move up a place, so the last of them leaves its own
+      parameter empty, and the call fails unless that parameter has a default; where they
+      fill every positional place, a keyword-only parameter of the function is left to its
       default.
 
     This is a rule about what a wrapper's body could do, and it is conservative: it also
     refuses a method decorator that restates the method's parameters and hands the object
-    on, which runs correctly."""
+    on, which runs correctly.
+
+    Raises ``_UnreadUnbound`` where the kernel's walk refuses the method's function read
+    on its own, which the walk of the bound method read."""
     if not inspect.ismethod(step):
         return None
-    under, callables = _view(step.__func__)
+    try:
+        under, callables = _view(step.__func__)
+    except _WALK_REFUSALS as refused:
+        raise _UnreadUnbound(refused) from None
     # only a wrapper with parameters of its own that names a positional one can keep the
     # value; a cache that calls the function it names keeps nothing
     keepers = _written(under, callables)[:-1]
     if not any(_positional(p) for level in keepers for p in level.values()):
         return None
     inner = list(under[-1].values())
+    theirs = {parameter.name: parameter for parameter in inner}
+    for level in keepers:
+        for parameter in level.values():
+            other = theirs.get(parameter.name)
+            if other is None or _variadic(parameter) or parameter.kind is other.kind:
+                continue
+            return (
+                f"a wrapper takes `{parameter.name}` as a {parameter.kind.description} "
+                f"parameter where the function takes it as a {other.kind.description} one, "
+                "so the wrapper can be handed it by name and pass it on by position, into "
+                "another place than the one it was judged for; whether it does depends on "
+                "the wrapper's body, which cannot be read"
+            )
     for position, parameter in enumerate(inner):
         if position < 1:
             if not _positional(parameter) or parameter.default is not parameter.empty:
@@ -620,15 +650,41 @@ def _bound_past_a_wrapper(step: Any, reach: int) -> Optional[str]:
                 "does depends on the wrapper's body, which cannot be read"
             )
     later = [parameter for parameter in inner[1:] if _positional(parameter)]
-    reach = min(reach, len(later))
-    if reach and later[reach - 1].default is not inspect.Parameter.empty:
+    shifted = min(reach, len(later))
+    if shifted and later[shifted - 1].default is not inspect.Parameter.empty:
         return (
-            f"the function's `{later[reach - 1].name}` has a default, so if the wrapper "
+            f"the function's `{later[shifted - 1].name}` has a default, so if the wrapper "
             "keeps that value and the ones after it are passed on by position, each moves "
             "up a place and the call does not fail; whether that happens depends on the "
             "wrappers' bodies, which cannot be read"
         )
+    if reach > len(later):
+        for parameter in inner[1:]:
+            if (
+                parameter.kind is parameter.KEYWORD_ONLY
+                and parameter.default is not parameter.empty
+            ):
+                return (
+                    f"the function's keyword-only `{parameter.name}` has a default, so if "
+                    "the wrapper keeps that value and passes the ones after it on by "
+                    "position, each moves up a place, the function's keyword-only "
+                    "parameters run at their defaults and the call does not fail; whether "
+                    "that happens depends on the wrappers' bodies, which cannot be read"
+                )
     return None
+
+
+def _variadic(parameter: Any) -> bool:
+    return parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD)
+
+
+class _UnreadUnbound(Exception):
+    """The kernel's walk refused the function of a bound method on the way, read on its own
+    as ``_bound_past_a_wrapper`` reads it, where the walk of the bound method read it."""
+
+    def __init__(self, refused: BaseException) -> None:
+        super().__init__(str(refused))
+        self.refused = refused
 
 
 #: The reason for a bound object past a wrapper that names a positional parameter; the
@@ -645,6 +701,25 @@ _KEPT_OBJECT = (
     "decorator. " + _BODY_NOT_READ
 )
 
+#: The reason for a method whose function the kernel's walk refuses read on its own, where
+#: it reads the bound method: the usual case is a decorator that holds a second wrapper
+#: taking the object's place under the method's own name. The kernel's text, about the
+#: function read on its own, goes in the braces.
+_UNREAD_UNBOUND = (
+    "a method on the way to the function this tool runs is read by this gate's rule for a "
+    "bound object, which reads the method's function on its own to see where the object "
+    "goes, and read that way the kernel's walk refuses it, although it reads the bound "
+    "method: the usual case is a decorator that holds a second wrapper of the method that "
+    "takes the object in a place of its own (`def inner(self, *args, **kwargs)`), and "
+    "whether that held wrapper hands the object on cannot be read from its signature. "
+    "This refusal is this gate's, not the kernel's. A tool refused for this may run "
+    "correctly: a held wrapper that hands the object on does. Take the object in `*args` "
+    "with the rest in the held wrapper and hand every argument on (`def inner(*args, "
+    "**kwargs): return fn(*args, **kwargs)`), or register the method without the "
+    "decorator. " + _BODY_NOT_READ + " What the kernel's walk says of the function read on "
+    "its own: {}."
+)
+
 
 def _kept_object_reason(func: Any) -> Optional[str]:
     """This gate's own reason for a tool the kernel's walk reads to the end in which a
@@ -656,7 +731,10 @@ def _kept_object_reason(func: Any) -> Optional[str]:
         steps = _steps(func)
         levels, callables = _view(func)
         named = max(
-            (sum(map(_positional, level.values())) for level in _written(levels, callables)[:-1]),
+            (
+                sum(not _variadic(parameter) for parameter in level.values())
+                for level in _written(levels, callables)[:-1]
+            ),
             default=0,
         )
         bound = sum(map(_binds, steps))
@@ -664,6 +742,8 @@ def _kept_object_reason(func: Any) -> Optional[str]:
             cause = _bound_past_a_wrapper(step, named + bound - _binds(step))
             if cause is not None:
                 return _KEPT_OBJECT.format(cause)
+    except _UnreadUnbound as unread:
+        return _UNREAD_UNBOUND.format(unread.refused)
     except _WALK_REFUSALS as refused:
         return _walk_reason(refused)
     except Exception:  # noqa: BLE001, a step that cannot be read is not let through

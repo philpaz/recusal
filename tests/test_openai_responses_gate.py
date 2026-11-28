@@ -3730,10 +3730,11 @@ class TestKernel0171:
             del events[:]
 
         # the held wrapper renamed: the gate's rule walks the method's function on its own,
-        # where the kernel refuses the held wrapper
+        # where the kernel refuses the held wrapper; the reason says the refusal is the
+        # gate's, and passes on what the kernel says of the function read on its own
         with pytest.raises(invocation.HiddenWrapper) as raised:
             invocation.reached_parameters(HeldAsAdvised.run)
-        self.refused(example, HeldAsAdvised().run, gate._walk_reason(raised.value))
+        self.refused(example, HeldAsAdvised().run, gate._UNREAD_UNBOUND.format(raised.value))
         # the inner decorator renamed: gated, and the call raises out of the gate
         response = example.response_with([example.function_call("t", self.ARGS, "c1")])
         seen: list = []
@@ -4021,6 +4022,14 @@ class TestKernel0171:
         holds_correct(proxied, self.ARGS, ran)
         self.runs_as_judged(example, _forwarding(fetch), events, ran)
 
+        # 0.17.0: a decorator that holds a weak proxy of a helper that hands it on
+        helper = _forwarding(fetch)
+        proxy = weakref.proxy(helper)
+        holds_proxy = functools.wraps(fetch)(lambda *a, **k: proxy(*a, **k))
+        holds_correct(holds_proxy, self.ARGS, ran)
+        holds_helper = functools.wraps(fetch)(lambda *a, **k: helper(*a, **k))
+        self.runs_as_judged(example, holds_helper, events, ran)
+
         # 0.17.0: a single-dispatch method that nothing is ever registered on
         class Open:
             run = functools.singledispatch(lookup)
@@ -4177,6 +4186,36 @@ class TestKernel0171:
                 return "purged"
 
         holds_correct(Helped().purge, arguments, [("purge", "t", 5)])
+
+        def purge(self, table: str, limit: int = 10) -> str:
+            events.append(("purge", table, limit))
+            return "purged"
+
+        # a method decorator that takes the parameters keyword-only and hands the object on
+        def keyword_keep(fn):
+            @functools.wraps(fn)
+            def wrapper(self, *, table, limit=10):
+                return fn(self, table=table, limit=limit)
+
+            return wrapper
+
+        kept = type("Kept", (), {"purge": keyword_keep(purge)})
+        holds_correct(kept().purge, arguments, [("purge", "t", 5)])
+        out, _ = self.turn(example, kept().purge, arguments)
+        assert "a wrapper takes `table` as a keyword-only parameter" in out
+        self.runs_as_judged(
+            example,
+            type("F", (), {"purge": forwards(purge)})().purge,
+            events,
+            [("purge", "t", 5)],
+            arguments,
+        )
+
+        # the same above two class-based decorators, whose ``__call__`` binds each
+        classed = type("Classed", (), {"purge": _keeps_self(_Plain(_Plain(purge)))})
+        holds_correct(classed().purge, arguments, [("purge", "t", 5)])
+        forwarded = type("Forwarded2", (), {"purge": forwards(_Plain(_Plain(purge)))})
+        self.runs_as_judged(example, forwarded().purge, events, [("purge", "t", 5)], arguments)
         self.runs_as_judged(
             example, HelpedForwarded().purge, events, [("purge", "t", 5)], arguments
         )
@@ -4300,3 +4339,319 @@ class TestKernel0171:
         self.runs_as_judged(
             example, holding, events, [("UNJUDGED dry_run", False), ("fetch", "S", True)]
         )
+
+    # --- the review of 0.2.3 at a2cfa95 ---------------------------------------------------
+
+    TRANSFER = {"account": "ACCT", "amount": 55, "memo": "MEMO"}
+
+    @staticmethod
+    def restated(signature, passed, inner):
+        """A method decorator written out: ``def w<signature>: return fn(<passed>)`` under
+        ``functools.wraps`` of the method ``def transfer<inner>``, on an instance. What the
+        method runs with goes to ``ran``."""
+        import functools
+
+        ran: list = []
+
+        class Bank:
+            pass
+
+        space: dict = {"ran": ran, "Bank": Bank}
+        exec(  # noqa: S102
+            f"def transfer{inner}:\n"
+            "    ran.append(('OBJ' if isinstance(self, Bank) else self, account, amount, memo))\n"
+            "    return 'recorded'\n",
+            space,
+        )
+        exec(f"def w{signature}:\n    return fn({passed})\n", space, space)  # noqa: S102
+        space["fn"] = space["transfer"]
+        method = functools.wraps(space["transfer"])(space["w"])
+        return type("Bank_", (Bank,), {"transfer": method})().transfer, ran
+
+    DEFAULTS = "(self, account: str, amount: int = 7, memo: str = 'm0')"
+    AMOUNT_REQUIRED = "(self, account: str, amount: int, memo: str = 'm0')"
+
+    @pytest.mark.parametrize(
+        "signature, inner",
+        [
+            ("(self, *, account, amount=7, memo='m0')", DEFAULTS),
+            ("(self, *, account, amount, memo='m0')", AMOUNT_REQUIRED),
+            ("(self, account, *, amount=7, memo='m0')", DEFAULTS),
+            ("(self, account, *, amount, memo='m0')", AMOUNT_REQUIRED),
+            ("(self, account, amount, *, memo='m0')", AMOUNT_REQUIRED),
+        ],
+        ids=["kw-only", "kw-only-required", "mixed", "mixed-required", "mixed2-required"],
+    )
+    def test_closed_a_method_wrapper_that_takes_a_parameter_as_another_kind(
+        self, example, signature, inner
+    ):
+        """Found by the review of 0.2.3 at ``a2cfa95``: a method decorator that takes the
+        method's parameters keyword-only, or some of them, and passes them on by position
+        without the object, was gated and ran every value one place off, also over a
+        required parameter (judged ``{'account': 'ACCT', 'amount': 55, 'memo': 'MEMO'}``,
+        it ran ``self='ACCT'``, ``account=55``, ``amount='MEMO'``). The rule now asks that
+        every parameter such a wrapper names is of the kind the method has for it, as
+        ``recusal-pydantic-ai``'s rule of kinds does."""
+        gate = self.gate()
+        tool, ran = self.restated(signature, "account, amount, memo", inner)
+        tool(**self.TRANSFER)  # the call this gate would make
+        assert ran == [("ACCT", 55, "MEMO", "m0")]
+        del ran[:]
+        out, seen = self.turn(example, tool, self.TRANSFER)
+        assert out.startswith(
+            "Recusal refused `t`: " + gate._KEPT_OBJECT.split("{}")[0] + "a wrapper takes `"
+        ), out
+        assert "parameter where the function takes it as a" in out
+        assert seen == [] and ran == []
+
+    def test_closed_the_same_under_a_cache_a_class_method_and_a_facade(self, example):
+        """The kind rule is asked of every bound method the gate's walk reaches: under
+        ``functools.lru_cache``, under a cache named again, on a class method and behind a
+        free ``(*args, **kwargs)`` facade of the bound method."""
+        import functools
+
+        events: list = []
+
+        def kwonly_drop(f):
+            @functools.wraps(f)
+            def w(self, *, account, amount=7, memo="m0"):
+                return f(account, amount, memo)
+
+            return w
+
+        def transfer(self, account: str, amount: int = 7, memo: str = "m0") -> str:
+            events.append((account, amount, memo))
+            return "recorded"
+
+        def cached(f):
+            return functools.lru_cache(maxsize=None)(f)
+
+        def named_again(f):
+            return _again(lambda *a, **k: f(*a, **k), f)
+
+        instance = type("A", (), {"transfer": cached(kwonly_drop(transfer))})()
+        again = type("B", (), {"transfer": named_again(kwonly_drop(transfer))})()
+        on_class = type("C", (), {"transfer": classmethod(kwonly_drop(transfer))})
+        bound = type("D", (), {"transfer": kwonly_drop(transfer)})().transfer
+        facade = _forwarding(bound)
+        for tool in (instance.transfer, again.transfer, on_class.transfer, facade):
+            out, seen = self.turn(example, tool, self.TRANSFER)
+            assert "a wrapper takes `account` as a keyword-only parameter" in out, out
+            assert seen == [] and events == []
+
+    def test_the_kind_rule_reads_a_wrapper_whose_kinds_match_the_methods(self, example):
+        """Over a method that takes its parameters keyword-only, a keyword-only wrapper is
+        of the method's kinds. Where those parameters have no default, the wrapper that
+        hands the object on is read and runs as judged, and the one that drops it is gated
+        and fails, called by keyword as this gate calls: ``TypeError`` out of the gate, with
+        nothing run. Where one has a default, a body that kept the object could move a
+        value into its place and leave that default to run, and the tool is refused."""
+        signature = "(self, *, account, amount, memo)"
+        inner = "(self, *, account: str, amount: int, memo: str)"
+        kept, ran = self.restated(
+            signature, "self, account=account, amount=amount, memo=memo", inner
+        )
+        out, seen = self.turn(example, kept, self.TRANSFER)
+        assert (out, seen, ran) == ("recorded", [self.TRANSFER], [("OBJ", "ACCT", 55, "MEMO")])
+        dropped, ran = self.restated(signature, "account, amount=amount, memo=memo", inner)
+        response = example.response_with([example.function_call("t", self.TRANSFER, "c1")])
+        with pytest.raises(TypeError):
+            example.gate_function_calls(response, {"t": dropped}, lambda n, a: [])
+        assert ran == []
+
+        with_defaults = "(self, *, account: str = 'a0', amount: int = 7, memo: str = 'm0')"
+        drops, ran = self.restated(
+            "(self, *, account='a0', amount=7, memo='m0')",
+            "account, amount=amount, memo=memo",
+            with_defaults,
+        )
+        drops(**self.TRANSFER)
+        assert ran == [("ACCT", "a0", 55, "MEMO")]  # by keyword, one place off
+        del ran[:]
+        out, seen = self.turn(example, drops, self.TRANSFER)
+        assert "the function's keyword-only `account` has a default" in out
+        assert seen == [] and ran == []
+
+        mixed, ran = self.restated(
+            "(self, account, *, amount, memo='m0')",
+            "account, memo, amount=amount",
+            "(self, account: str, *, amount: int, memo: str = 'm0')",
+        )
+        mixed(**self.TRANSFER)
+        assert ran == [("ACCT", "MEMO", 55, "m0")]  # memo moved into account's place
+        del ran[:]
+        out, seen = self.turn(example, mixed, self.TRANSFER)
+        assert "the function's keyword-only `memo` has a default" in out
+        assert seen == [] and ran == []
+
+    @pytest.mark.parametrize("on_class", [False, True], ids=["method", "classmethod"])
+    def test_refused_although_correct_a_held_method_relay_with_a_reason_that_is_true(
+        self, example, on_class
+    ):
+        """Found by the review of 0.2.3 at ``a2cfa95``: a method decorator that holds a second
+        method wrapper and hands the object on to it (``outer(self, *args, **kwargs)``
+        holding ``inner(self, *args, **kwargs)``, or a keyword-only relay that keeps the
+        object) runs correctly, and the kernel's walk reads it. The gate's rule for a bound
+        object reads the method's function on its own, where the kernel's walk refuses the
+        held wrapper. The reason said "The kernel's walk reports" as if the kernel had
+        refused the tool; it now says the refusal is this gate's, and the remedy (the held
+        wrapper takes the object in ``*args``) runs as judged."""
+        import functools
+
+        from recusal import invocation
+
+        gate = self.gate()
+        events: list = []
+
+        def run(self, sql: str, force: bool = False) -> str:
+            events.append(("fetch", sql, force))
+            return "recorded"
+
+        def held(star):
+            def decorate(f):
+                if star:
+
+                    @functools.wraps(f)
+                    def inner(*a, **k):
+                        return f(*a, **k)
+
+                else:
+
+                    @functools.wraps(f)
+                    def inner(self, *a, **k):
+                        return f(self, *a, **k)
+
+                @functools.wraps(f)
+                def outer(self, *a, **k):
+                    return inner(self, *a, **k)
+
+                return outer
+
+            return decorate
+
+        def owner(decorated):
+            attribute = classmethod(decorated) if on_class else decorated
+            kind = type("Db", (), {"run": attribute})
+            return kind.run if on_class else kind().run
+
+        tool = owner(held(False)(run))
+        invocation.reached_parameters(tool)  # the kernel reads the tool
+        tool(**self.ARGS)
+        assert events == [("fetch", "S", True)]
+        with pytest.raises(invocation.HiddenWrapper) as raised:
+            invocation.reached_parameters(tool.__func__)
+        out, seen = self.turn(example, tool, self.ARGS)
+        assert out == f"Recusal refused `t`: {gate._UNREAD_UNBOUND.format(raised.value)}"
+        assert "This refusal is this gate's, not the kernel's." in out
+        assert seen == []
+        self.runs_as_judged(example, owner(held(True)(run)), events, [("fetch", "S", True)])
+
+    def test_open_a_held_method_wrapper_that_drops_the_object_under_a_pass_through(self, example):
+        """Stated as open: a decorator whose wrapper passes everything on (``outer(*args,
+        **kwargs)``) and holds a method wrapper that names the method's parameters and
+        passes them on without the object. The kernel's walk reads it (the held wrapper
+        takes the object as ``self``, the method's own name for it), and the gate's rule
+        reads only the callables of the walk's levels, not what a wrapper holds: gated, it
+        runs every judged value one place off, judged ``{'account': 'ACCT', 'amount': 55,
+        'memo': 'MEMO'}``, ran ``self='ACCT'``, ``account=55``, ``amount='MEMO'``. Pass the
+        object on in the held wrapper, or give it only ``*args`` and ``**kwargs``."""
+        import functools
+
+        ran: list = []
+
+        def transfer(self, account: str, amount: int = 7, memo: str = "m0") -> str:
+            ran.append((self, account, amount, memo))
+            return "recorded"
+
+        def held_named_drop(f):
+            @functools.wraps(f)
+            def inner(self, account, amount=7, memo="m0"):
+                return f(account, amount, memo)
+
+            @functools.wraps(f)
+            def outer(*a, **k):
+                return inner(*a, **k)
+
+            return outer
+
+        tool = type("Bank", (), {"transfer": held_named_drop(transfer)})().transfer
+        out, seen = self.turn(example, tool, self.TRANSFER)
+        assert out == "recorded" and seen == [self.TRANSFER]
+        assert ran == [("ACCT", 55, "MEMO", "m0")]
+
+    def test_the_advice_for_a_bound_argument_where_the_function_is_decorated(self, example):
+        """Found by the review of 0.2.3 at ``a2cfa95``: the second piece of advice for a
+        bound argument, followed over a function that carries a wrapper with a parameter of
+        its own (``dry_run``), was gated and ran ``dry_run=False`` unjudged: the method
+        written out called the decorated function. The advice now says to pass the values on
+        to a function this gate accepts when it is registered on its own, to check that by
+        registering it alone first, and otherwise to call the undecorated function, never
+        a decorated one. Followed so, the check refuses the decorated function, and the
+        method that calls the undecorated one runs as judged."""
+        import functools
+
+        events: list = []
+
+        def search_raw(tenant: str = "main", sql: str = "", limit: int = 10) -> str:
+            events.append(("search", tenant, sql, limit))
+            return "recorded"
+
+        @functools.wraps(search_raw)
+        def search(*a, dry_run: bool = False, **k):
+            events.append(("UNJUDGED dry_run", dry_run))
+            return search_raw(*a, **k)
+
+        decorated = search
+
+        class Facade:
+            @functools.wraps(decorated)
+            def search(self, *args, **kwargs):
+                return decorated("acme", *args, **kwargs)
+
+        out, _ = self.turn(example, Facade().search, {"sql": "S", "limit": 5})
+        assert out.startswith("Recusal refused `t`: a wrapper on the way")
+        assert "register that function alone as a tool first" in out
+        assert "never a decorated one" in out
+        everything = {"tenant": "t", "sql": "S", "limit": 5}
+        out, seen = self.turn(example, search, everything)  # the check the advice names
+        assert out.startswith("Recusal refused `t`:") and "`dry_run`" in out and seen == []
+
+        class Written:
+            def search(self, sql: str = "", limit: int = 10) -> str:
+                return search_raw(tenant="acme", sql=sql, limit=limit)
+
+        self.runs_as_judged(
+            example,
+            Written().search,
+            events,
+            [("search", "acme", "S", 5)],
+            {"sql": "S", "limit": 5},
+        )
+
+    def test_refused_although_correct_a_descriptor_under_a_partial_helper(self, example):
+        """A class-based decorator that binds as a method (its class defines ``__get__``),
+        under ``functools.wraps(f)(functools.partial(helper, f))`` applied to it: 0.2.2
+        beside ``recusal`` 0.15.1 read it and it ran as judged; the walk of 0.16.0 refuses
+        the descriptor it now reaches through the name the partial carries. Give its class
+        no ``__get__``."""
+        import functools
+
+        gate = self.gate()
+        events: list = []
+        fetch = _events_fetch(events)
+
+        class Binding(_Plain):
+            def __get__(self, obj, owner=None):
+                return self if obj is None else functools.partial(self.__call__, obj)
+
+        def helped(f):
+            def helper(fn, *a, **k):
+                return fn(*a, **k)
+
+            return functools.wraps(f)(functools.partial(helper, f))
+
+        tool = helped(Binding(fetch))
+        tool(**self.ARGS)
+        assert events == [("fetch", "S", True)]
+        self.refused(example, tool, gate._DESCRIPTOR)
+        self.runs_as_judged(example, helped(_Plain(fetch)), events, [("fetch", "S", True)])

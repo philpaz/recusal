@@ -290,8 +290,9 @@ call id, and the gate always fails closed.
   A call with `dry_run=true` is judged with `dry_run` true and `delete_tree` runs with
   `dry_run` false. No check of a signature can see this. Give the gate the function
   itself, or a wrapper that passes on every parameter it names. On a method, where the
-  object goes in by position, the gate refuses such a wrapper by a rule of its own (two
-  points below).
+  object goes in by position, a wrapper that names parameters is held to a rule of the
+  gate's own (two points below), which refuses it where a body that kept the object
+  could run without failing; the body itself is read there no more than here.
 - **A decorated tool whose wrappers cannot all be read.** Whether a tool's signature can
   be judged is the kernel's answer: its walk (`recusal.invocation`) reads every callable
   a call reaches, and refuses what it cannot follow to the end. The gate gives each of
@@ -364,16 +365,31 @@ call id, and the gate always fails closed.
   design"): nothing in the wrapper's signature tells it from one that hands the object
   on. This gate calls the method by keyword, the object goes in by position, and the body
   passes the values on by position: judged `{table: "t", limit: 5}`, it ran `self="t"`,
-  `table=5`, `limit=10` under 0.2.2. The gate refuses it by a rule of its own, the one
-  `recusal-pydantic-ai` has: a bound object handed in by position past a wrapper that
-  names a positional parameter, where a wrapper that kept the object would not make the
-  call fail (the function's leading parameter has a default, or the parameter the last
-  value moved up a place would leave empty has one), also under a `functools.lru_cache`
-  named again. The rule reads the method's function with the kernel's walk, and what that
-  walk refuses there refuses the tool too, with the reason for that refusal. Where a
-  wrapper that kept the object would make the call fail, the tool is gated, and that
-  call raises a `TypeError`. Give the wrapper only `*args` and `**kwargs` and hand every
-  argument on, the object with them, or register the method without the decorator.
+  `table=5`, `limit=10` under 0.2.2. The gate refuses it by a rule of its own, after the
+  one `recusal-pydantic-ai` has: a bound object handed in by position past a wrapper that
+  names a positional parameter is refused where
+  - that wrapper takes a parameter as another kind than the method does (`def
+    wrapper(self, *, account, amount=7, memo="m0")` over `def transfer(self, account:
+    str, amount: int = 7, memo: str = "m0")`, which, passing the values on by position,
+    ran `self="ACCT"`, `account=55`, `amount="MEMO"` for judged `account="ACCT"`,
+    `amount=55`, `memo="MEMO"`, also over a required `amount`); or
+  - a wrapper that kept the object would not make the call fail: the method's leading
+    parameter has a default, the parameter the last value moved up a place would leave
+    empty has one, or the values fill every positional place and a keyword-only
+    parameter of the method has one.
+
+  The rule is asked of every bound method on the way: under a `functools.lru_cache`, a
+  cache named again, on a class method and behind a facade that passes everything on. It
+  reads the method's function on its own with the kernel's walk; where that walk refuses
+  it there although it reads the bound method (a decorator that holds a second method
+  wrapper taking `self`), the tool is refused with a reason that says the refusal is this
+  gate's. Where a wrapper that kept the object would make the call fail, the tool is
+  gated, and a body that drops the object makes that call raise a `TypeError`, with
+  nothing run: a keyword-only wrapper over a method whose parameters are keyword-only and
+  have no default is read, runs as judged where it hands the object on, and fails where
+  it drops it. Give the wrapper only `*args` and `**kwargs` and hand every argument on,
+  the object with them, or register the method without the decorator. Not read by the
+  rule: a wrapper a decorator holds (see Open).
 - **No state between turns.** Within one turn a duplicate or empty call id raises. The
   gate remembers nothing from one turn to the next, so a call id used again in a later
   turn is not detected: each turn is judged, answered and recorded on its own.
@@ -434,6 +450,8 @@ below.
 - New with `recusal` 0.17.0:
   - A `weakref.proxy` of a plain function under a decorator that hands its arguments on.
     Put the function in the proxy's place.
+  - A decorator that holds a `weakref.proxy` of a helper that hands its arguments on.
+    Hold the helper itself.
   - The same single-dispatch function with nothing ever registered on it. Register the
     method, or the function, without the single-dispatch function.
   - A class-based decorator that answers every other attribute with `__getattr__`, over
@@ -463,12 +481,25 @@ below.
 - New with this package's 0.2.3, by the gate's own rule above: a method decorator that
   restates the method's parameters, the object's place with them, and hands each on
   (`def wrapper(self, table, limit=10): return fn(self, table, limit)`), on a method, a
-  class method or a facade; and a method decorator that takes the object as `self` and
-  hands it on, above two or more decorators written as
+  class method or a facade; a method decorator that takes the method's parameters as
+  another kind and hands the object on (`def wrapper(self, *, account, amount=7,
+  memo="m0"): return fn(self, account=account, amount=amount, memo=memo)` over a method
+  that takes them by position); and a method decorator that takes the object as `self`
+  and hands it on, above two or more class-based decorators or decorators written as
   `functools.wraps(f)(functools.partial(helper, f))`, since the rule counts each value
-  such a partial binds as one that could move into the object's place. Give the wrapper
+  such a callable binds as one that could move into the object's place. Give the wrapper
   only `*args` and `**kwargs` and hand every argument on, or register the method without
   the decorator.
+- New with this package's 0.2.3, by the same rule's reading of the method's function on
+  its own: a decorator that holds a second method wrapper and hands the object on to it
+  (`def outer(self, *args, **kwargs): return inner(self, *args, **kwargs)` holding `def
+  inner(self, *args, **kwargs)`, or holding a keyword-only wrapper that hands the object
+  on), on a method or a class method. The kernel's walk reads the bound method; read on
+  its own, the held wrapper's `self` is refused. Take the object in `*args` in the held
+  wrapper (`def inner(*args, **kwargs): return fn(*args, **kwargs)`).
+- New with `recusal` 0.16.0, missed above: a class-based decorator that binds as a method
+  (its class defines `__get__`) under `functools.wraps(f)(functools.partial(helper, f))`
+  applied to it, whose name the partial now carries to it. Give its class no `__get__`.
 
 Refused too, and changing nothing that runs, since this gate's call fails there either
 way: such a wrapper that drops the object where the place it leaves has no default (`def
@@ -490,7 +521,19 @@ in the changelog have the whole lists for its walk.
   of it runs. Called by position, as a loop of your own might call it, it would run every
   judged value one place off. From the signature nothing tells it from the ordinary
   decorated method, which the kernel's entry for 0.17.1 states under "Still read, by
-  design". Pass `self` on in the decorator.
+  design". So is a wrapper of the method's kinds that drops the object over parameters
+  with no default (above, under the gate's rule): gated, and the call raises a
+  `TypeError`. Pass `self` on in the decorator.
+- **A held method wrapper that drops the object, under a pass-through.** `def
+  outer(*args, **kwargs): return inner(*args, **kwargs)`, holding `def inner(self,
+  account, amount=7, memo="m0"): return fn(account, amount, memo)` over `def
+  transfer(self, account: str, amount: int = 7, memo: str = "m0")`: the kernel's walk
+  reads it, since the held wrapper takes the object as `self`, the method's own name, and
+  the gate's rule reads the levels of the walk, not what a wrapper holds. It is gated,
+  and it runs every judged value one place off: judged `account="ACCT"`, `amount=55`,
+  `memo="MEMO"`, it ran `self="ACCT"`, `account=55`, `amount="MEMO"`. The same held
+  under `def outer(self, *args, **kwargs)` is refused (above). Pass the object on in the
+  held wrapper, or give it only `*args` and `**kwargs`.
 - **The same, where the place the object leaves has a default.** A facade that drops its
   object in `*args` over `def execute(database: str = "main", sql: str = "SELECT 1",
   note: str = "")` is gated, and called by keyword `database` runs at its default, which
@@ -533,8 +576,10 @@ parameter of its own whose `__wrapped__` names itself, and a held wrapper that t
 object under another name and drops it where the place it leaves has a default; the walk
 of 0.17.1 refuses each. Every refusal of that walk has a reason of its own, and
 no reason advises calling the refused function from a plain function. And a method
-decorator that names the method's parameters and passes them on without the object is
-refused by a rule of the gate's own. It is not a new review round.
+decorator that names the method's parameters, of the method's kinds or not, and passes
+them on without the object is refused by a rule of the gate's own wherever a body that
+kept the object could run without failing; held by another wrapper under a pass-through,
+it is not (Open). It is not a new review round.
 
 **Help make it better.** Read the code, test this adapter against your own stack and tell
 us what you find. Reviews, bug reports and pull requests are all welcome:

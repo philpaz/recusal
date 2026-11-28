@@ -195,8 +195,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
 - **`recusal-openai` 0.2.3: the package requires `recusal` 0.17.1, every refusal the
   kernel's walk makes has a reason of its own that says how to remove the cause, a method
   decorator that names the method's parameters and passes them on without the object is
-  refused, and the package page states what is refused although it runs correctly and
-  what is open.** Reproduced on `openai==3.49.0` and Python 3.12.5, each with a real tool
+  refused where a body that kept the object could run, and the package page states what
+  is refused although it runs correctly and what is open.** Reproduced on `openai==3.49.0` and Python 3.12.5, each with a real tool
   of that shape run through the Responses loop (`gate_function_calls`), with this gate
   beside `recusal` 0.17.1 and with 0.2.2 beside `recusal` 0.15.1.
   - **The floor is `recusal>=0.17.1`** (0.2.2: `>=0.15.0`). Beside 0.15.1, 0.2.2 gated
@@ -245,7 +245,14 @@ adapter is a separate distribution on PyPI under its own version and tag.
     parameter of the signature is the kernel's, as before. `TestKernel0171` holds each with
     a real tool of that shape, and holds the classes to every exception class
     `recusal.invocation` defines.
-  - **Every reason's advice, followed literally, runs as judged or is refused.**
+  - **Every reason's advice, followed literally, runs as judged or is refused.** The
+    review at `a2cfa95` found one exception: the second advice for a bound argument
+    (write the method out and pass the values on to the function by keyword), followed
+    over a function with a wrapper of its own (`dry_run`), was gated and ran
+    `dry_run=False` unjudged. It now says to pass them on to a function this gate accepts
+    when it is registered on its own, to check that by registering it alone first, and
+    otherwise to call the undecorated function, never a decorated one
+    (`test_the_advice_for_a_bound_argument_where_the_function_is_decorated`).
     `test_the_advice_of_every_reason_followed_literally_runs_as_judged`,
     `test_the_advice_for_a_bound_argument_followed_literally` and
     `test_the_advice_for_the_gates_own_rule_followed_literally` write the tool each
@@ -271,7 +278,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
     Held by `test_the_kernels_rename_advice_where_another_wrapper_keeps_the_object`, which
     also runs the gate's advice in both cases: gated, and as judged.
   - **A method decorator that names the method's parameters and passes them on without
-    the object is refused** (in 0.2.2 too, beside every kernel). `def wrapper(self, table,
+    the object is refused** where a body that kept the object could run without failing
+    (0.2.2 gated it, beside every kernel). `def wrapper(self, table,
     limit=10): return fn(table, limit)` under `functools.wraps(fn)` over `def purge(self,
     table: str, limit: int = 10)`: judged `{'table': 't', 'limit': 5}`, it ran
     `self='t'`, `table=5`, `limit=10`, also under a `functools.lru_cache` named again. The
@@ -284,6 +292,30 @@ adapter is a separate distribution on PyPI under its own version and tag.
     end; what it cannot read refuses the tool. Held by
     `test_closed_a_method_decorator_that_passes_the_parameters_on_without_the_object`,
     and its limits by `test_the_gates_own_rule_reads_what_keeping_the_object_would_fail`.
+    The review of this change (at `a2cfa95`) found the rule read a wrapper that takes the
+    method's parameters as keyword-only, or some of them, and passes them on by position
+    (`def wrapper(self, *, account, amount=7, memo="m0"): return fn(account, amount,
+    memo)`): gated, judged `account='ACCT'`, `amount=55`, `memo='MEMO'`, it ran
+    `self='ACCT'`, `account=55`, `amount='MEMO'`, also over a required `amount`, on a
+    class method, under a cache, a cache named again and a facade of the bound method.
+    The rule now also refuses a wrapper that takes a parameter as another kind than the
+    method (as `recusal-pydantic-ai`'s rule of kinds does), counts a wrapper's keyword-only
+    parameters among the values that can move a place, and, where they fill every
+    positional place, refuses a keyword-only parameter of the method with a default.
+    A keyword-only wrapper over a method whose keyword-only parameters have no default is
+    read: it runs as judged where it hands the object on and raises `TypeError` where it
+    drops it. Held by `test_closed_a_method_wrapper_that_takes_a_parameter_as_another_kind`,
+    `test_closed_the_same_under_a_cache_a_class_method_and_a_facade` and
+    `test_the_kind_rule_reads_a_wrapper_whose_kinds_match_the_methods`, each of which
+    fails at `a2cfa95`. The same review found that where the rule's reading of the
+    method's function on its own is refused by the kernel's walk (a decorator that holds
+    a second method wrapper taking `self`), the reason passed on the kernel's words as if
+    the kernel refused the tool, which it reads; the reason now says the refusal is this
+    gate's (`test_refused_although_correct_a_held_method_relay_with_a_reason_that_is_true`).
+    Stated as open, not changed: such a held wrapper that drops the object, under a
+    pass-through `outer(*args, **kwargs)`, is gated and runs one place off; the rule reads
+    the walk's levels, not what a wrapper holds
+    (`test_open_a_held_method_wrapper_that_drops_the_object_under_a_pass_through`).
   - **Refused although it runs correctly**, newly beside 0.16.0 to 0.17.1, each gated by
     0.2.2 beside 0.15.1 and run through this gate (the release that first refuses each
     was found by running 0.2.2 beside 0.16.0, 0.17.0 and 0.17.1): a class-based decorator
@@ -291,17 +323,20 @@ adapter is a separate distribution on PyPI under its own version and tag.
     single-dispatch function called with its first argument by position (a method's
     object, or through a wrapper that restates the parameters) with implementations only
     for other types or with none, a matching `__text_signature__` under a
-    `functools.wraps(f)(functools.partial(helper, f))` decorator, a facade
-    that hands its object on to a function with another name for that place or passes a
-    value of its own there, a `weakref.proxy` of a plain function under a decorator, an
+    `functools.wraps(f)(functools.partial(helper, f))` decorator, a facade that hands its
+    object on to a function with another name for that place or passes a value of its own
+    there, a `weakref.proxy` of a plain function under a decorator or held by one, an
     object that shows another class and whose `__call__` names the parameters, a decorator
     that holds a wrapper in another order, a method decorator or held wrapper that takes
-    the object under another name and hands it on, and a held helper whose `__wrapped__`
-    comes back on itself; and, by this gate's own rule, a method decorator that restates
-    the method's parameters and hands the object on, and one that takes the object as
-    `self` and hands it on above two such partial helper decorators (the rule counts each
-    value a partial binds as one that could move into the object's place, as
-    `recusal-pydantic-ai`'s does). The package page lists each under
+    the object under another name and hands it on, a held helper whose `__wrapped__`
+    comes back on itself, and a class-based decorator that binds as a method under a
+    partial helper decorator applied to it; and, by this gate's own rule, a method
+    decorator that restates the method's parameters and hands the object on, one that
+    takes them as another kind and hands it on, one that takes the object as `self` and
+    hands it on above two class-based or partial helper decorators (the rule counts each
+    value such a callable binds as one that could move into the object's place, as
+    `recusal-pydantic-ai`'s does), and a decorator that holds a second method wrapper and
+    hands the object on to it. The package page lists each under
     the release that refuses it, with what to write instead, and
     `test_refused_although_correct_beside_the_kernels_of_0_16_0_to_0_17_1` holds each item
     of that list and its remedy.
@@ -310,8 +345,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
     `TypeError`, and nothing runs), the same where the place it leaves has a default
     (that parameter runs at its default, which no policy judged), a held wrapper without
     `functools.wraps` that takes the object under another name and drops it (gated; the
-    call raises), and a held wrapper the kernel's walk does not find (its parameter runs
-    at its default). The kernel's entries for 0.17.0 and 0.17.1 state each as read.
+    call raises), a held wrapper the kernel's walk does not find (its parameter runs
+    at its default), and a held method wrapper that names the method's parameters and
+    drops the object, under a pass-through (it runs one place off). The kernel's entries
+    for 0.17.0 and 0.17.1 state each but the last as read.
   - **The page.** The three points that stated what is not seen beside `recusal` 0.15.0
     or 0.15.1, with their sentences that a later kernel is not released and their advice
     to call the function from a plain function, are replaced by what the walk of 0.17.1

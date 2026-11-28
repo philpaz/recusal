@@ -700,11 +700,18 @@ repository, so its rounds, its numbers and the commands that reproduce them are 
     and a held wrapper that takes the object under another name and drops it over a
     parameter with a default. Held by the tests of `TestKernel0171` in
     `tests/test_openai_responses_gate.py`.
-  - Closed by a rule of the gate's own, in 0.2.2 too: a method decorator that names the
-    method's parameters and passes them on by position without the object (judged
-    `{table: 't', limit: 5}`, it ran `self='t'`, `table=5`, `limit=10`). The kernel's
-    entry for 0.17.1 states it as read; the rule is `recusal-pydantic-ai`'s. Held by
+  - Closed by a rule of the gate's own: a method decorator that names the method's
+    parameters and passes them on by position without the object, which 0.2.2 gated
+    beside every kernel (judged `{table: 't', limit: 5}`, it ran `self='t'`, `table=5`,
+    `limit=10`). The kernel's entry for 0.17.1 states it as read; the rule is after
+    `recusal-pydantic-ai`'s. Held by
     `test_closed_a_method_decorator_that_passes_the_parameters_on_without_the_object`.
+    The review of the change at `a2cfa95` found the rule read such a wrapper where it
+    takes the parameters keyword-only, or some of them (it ran one place off, also over a
+    required parameter); the rule now holds a wrapper's kinds to the method's, as
+    `recusal-pydantic-ai`'s does, and counts its keyword-only parameters
+    (`test_closed_a_method_wrapper_that_takes_a_parameter_as_another_kind`). Open, and
+    stated on the package page: such a wrapper held by another under a pass-through.
   - This gate calls a tool by keyword (`func(**invocation)` in `_judge`). So the shapes
     the kernel refuses in 0.17.1 because a call by position would run shifted fail here
     when they keep the object, and run correctly when they hand it on: refused although
@@ -712,8 +719,12 @@ repository, so its rounds, its numbers and the commands that reproduce them are 
   - The reasons. Advice on main after 0.2.2, unreleased, to call the decorated function
     from a plain function and register that one is gone: the gate reads a plain
     function's parameters and never its body. Every refusal of the walk has a reason of
-    its own, and the advice of each, followed on a real tool, is gated and runs as
-    judged. Found while 0.2.3 was prepared: the kernel's advice to take a bound argument
+    its own, and the advice of each, followed on a real tool, is gated and runs as judged
+    or is refused. The review at `a2cfa95` found the second advice for a bound argument,
+    followed over a function with a wrapper of its own, gated with that wrapper's value
+    unjudged; it now says to hand the values on only to a function this gate accepts on
+    its own, and how to check that. The same review found a reason that blamed the
+    kernel's walk for a refusal of this gate's rule; it now says whose it is. Found while 0.2.3 was prepared: the kernel's advice to take a bound argument
     under the name the function has for it and hand it on by position, followed where a
     method decorator on the way drops the object, gives a tool this gate refuses or one
     that is gated and raises `TypeError` (and runs one place off by position). The two
@@ -731,8 +742,10 @@ repository, so its rounds, its numbers and the commands that reproduce them are 
   decorator that forgets to pass the object on (gated; this gate's call raises
   `TypeError`), the same where the place it leaves has a default (that parameter runs at
   its default, unjudged), a held wrapper without `functools.wraps` that takes the object
-  under another name and drops it, and a held wrapper the kernel's walk does not find.
-  The kernel's entries for 0.17.0 and 0.17.1 state each as read.
+  under another name and drops it, a held wrapper the kernel's walk does not find, and a
+  held method wrapper that names the method's parameters and drops the object, under a
+  pass-through (it runs each value one place off; found by the review at `a2cfa95`).
+  The kernel's entries for 0.17.0 and 0.17.1 state each but the last as read.
 
 **Where you can help.**
 
