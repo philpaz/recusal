@@ -51,9 +51,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
     `functools.partial` that binds an argument a wrapper takes as `first`), is now
     refused by the kernel's walk before the gate's own rule is asked, with the reason
     for a bound argument a wrapper may keep and the kernel's text, in place of the
-    gate's own; the verdict is the same. On the review probes of 0.2.3 that changes the
-    reason of 666 of 28,439 stacks of one differential and 701 of 27,930 of the other.
-    The facade that takes the object in `*args` or under the function's own name, which
+    gate's own; the verdict is the same. The facade that takes the object in `*args` or under the function's own name, which
     the kernel's walk reads, keeps the gate's own reason. The note of 0.2.3, "The
     kernel's report below ends with advice of its own, which can be to call the refused
     function from a plain function and register that: do not follow that part.", is no
