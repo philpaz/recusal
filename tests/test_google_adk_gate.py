@@ -3303,6 +3303,45 @@ class TestStatedLimits:
         response, _, _ = _gated_run(example, plain, {"sql": "S"})
         assert not response["error"].endswith(adapter._HINTS_TOO)
 
+    def test_closed_a_decorator_that_names_more_callables_than_the_bound(self, example):
+        """Found by the review of a603b4e: the look at what a decorator holds stopped at
+        ``_HELD_LIMIT`` values and then accepted the tool, so a held named drop the look
+        had not reached yet ran ``self='ACCT'``, ``account=55``. Past the bound the tool
+        is now refused (``_HELD_TOO_MANY``); under it the held drop is refused as before."""
+        adapter = _adapter()
+
+        def build(count):
+            ran: list = []
+            f = TestStatedLimits.transfer(ran, True)
+            space: dict = {"functools": functools, "transfer": f}
+            names = [f"filler_{i}" for i in range(count)]
+            lines = [
+                "@functools.wraps(transfer)",
+                "def inner(self, account, amount=7, memo='m0'):",
+                "    return transfer(account, amount, memo)",
+            ]
+            for name in names:
+                lines += [f"def {name}():", "    pass"]
+            lines += [
+                "@functools.wraps(transfer)",
+                "def outer(*a, **k):",
+                "    run = inner",
+                "    if False:",
+                f"        {'; '.join(names) or 'pass'}",
+                "    return run(*a, **k)",
+            ]
+            exec("\n".join(lines), space)
+            return _method(space["outer"]), ran
+
+        tool, ran = build(100)
+        response, seen, raised = _gated_run(example, tool, dict(self.ARGS))
+        assert raised is None and seen == [] and ran == [], (response, seen, ran)
+        assert "holds a second wrapper" in response["error"]
+        tool, ran = build(adapter._HELD_LIMIT + 88)
+        response, seen, raised = _gated_run(example, tool, dict(self.ARGS))
+        assert raised is None and seen == [] and ran == [], (response, seen, ran)
+        assert response["error"].endswith(adapter._HELD_TOO_MANY)
+
     # --- the confirmation review of b0384a1 -------------------------------------------------
 
     @staticmethod

@@ -350,6 +350,9 @@ adapter is a separate distribution on PyPI under its own version and tag.
     The look also follows what a held wrapper holds and names in turn, which closes a
     held drop two deep (`outer` holding `middle = wraps(inner)(lambda *a, **k: inner(*a,
     **k))`, which holds the named drop `inner`). Held by tests that fail on 0352078.
+    The check of that (at a603b4e) found that the look stopped at its bound of 512 held
+    values and then accepted the tool, so a held drop it had not reached ran one place
+    off; past the bound the tool is now refused, and the page lists that too.
   - **Stated as open on the package page**, each held by a test named `test_open_`: a
     method decorator that forgets to pass the object on (gated; the ADK's call raises
     `TypeError`, and nothing runs), the same where the place it leaves has a default

@@ -695,12 +695,30 @@ def _held_naming_the_object(callables: list, place: Optional[str]) -> Optional[s
         after = [parameter for parameter in parameters[1:] if _named(parameter)]
         if after:
             return ", ".join(f"`{parameter.name}`" for parameter in after)
+    if pending:
+        # the bound was reached with values still to look at: what they hold was not
+        # read, so the tool is refused rather than accepted
+        return _HELD_UNREAD
     return None
 
 
 #: How many held values ``_held_naming_the_object`` looks at, as the kernel's walk bounds
 #: what it reads.
 _HELD_LIMIT = 512
+
+#: Returned by ``_held_naming_the_object`` where it stopped at ``_HELD_LIMIT`` with values
+#: still to look at.
+_HELD_UNREAD = "\0held values not read\0"
+
+#: For a method whose decorators hold more callables than ``_HELD_LIMIT``.
+_HELD_TOO_MANY = (
+    "a decorator on this method holds, or its code names, more than "
+    f"{_HELD_LIMIT} callables, so not all of what it holds could be read for a second "
+    "wrapper that takes the method's object and passes the values on without it. The "
+    "tool is refused, although it may run correctly. Keep the decorator's own code to "
+    "the wrappers it calls, or give the agent the method without that decorator. "
+    + _BODY_NOT_READ
+)
 
 
 #: For a wrapper that takes a parameter of the function under another kind than the
@@ -809,6 +827,8 @@ def _object_past_a_wrapper(func: Any, skip: tuple = ()) -> Optional[str]:
             continue
         place = _object_place(step)
         named = _held_naming_the_object(under, place)
+        if named is _HELD_UNREAD:
+            return _HELD_TOO_MANY
         if named is not None:
             return _HELD_NAMING.format(held=place, names=named)
         if len(levels) < 2 or len(levels) != len(under):

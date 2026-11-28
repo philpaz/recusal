@@ -355,6 +355,9 @@ before anything runs. Each was run through this gate, and so was each remedy bel
     counts every held `functools.wraps` wrapper that takes the object's name, whatever it
     wraps. Name the helper's first parameter otherwise (`def audit_note(obj, note)`), or
     keep it out of the decorator's body.
+  - A method decorator that holds, or whose code names, more than 512 callables: the
+    look at what it holds stops there, and a tool it could not read to the end is
+    refused, whatever it holds. Keep the decorator's own code to the wrappers it calls.
 
 **Open**, stated so you can judge them. A test named `test_open_` holds each.
 
