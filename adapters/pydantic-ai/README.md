@@ -678,7 +678,10 @@ path.
   limit=100)`, where `scoped` has `def wrapper(table, *args, **kwargs): return
   fn(*args, **kwargs)` and `default_table` has `def wrapper(table="archive", *,
   limit=100)`, runs `table="archive"`, the wrapper's own default, with the policy handed
-  `{"limit": 5}`. Where the decorator takes the object under another name (`def
+  `{"limit": 5}`. A wrapper above `scoped` that takes the object under another name and
+  hands it on (`def wrapper(this, *args, **kwargs): return fn(this, *args, **kwargs)`)
+  does not change that: the stack is still read, and runs the same. Where the decorator
+  that does not hand the object on takes it under another name (`def
   wrapper(tenant, *args, **kwargs)`, or `self` and then `fn(*args, owner=self,
   **kwargs)` over `def act(owner, table, **extra)`), the kernel's walk refuses the stack
   (`BoundArgumentKept`) where the place the object would fill has a default, and since
