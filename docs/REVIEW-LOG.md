@@ -965,7 +965,10 @@ of round seven, and gives each refusal of that walk a reason of its own (the cha
 entry for 0.2.2). 0.2.3 is not a review round either: it requires `recusal` 0.17.0,
 whose walk and whose `cache_target` close the first three of the four items the review
 of 0.2.2 left open, and gives the three refusals that walk adds reasons of their own
-(the changelog entry for 0.2.3, under Unreleased).
+(the changelog entry for 0.2.3, under 0.17.1). 0.2.4 is not a review round either: it
+requires `recusal` 0.17.1, whose walk refuses four shapes 0.2.3 gated and ran one place
+off, and its reasons say what holds of the kernel's advice beside that kernel (the
+changelog entry for 0.2.4, under Unreleased).
 [Package](../adapters/openai-agents/README.md).
 
 **The rounds.** `review-history/openai-agents` holds a first commit and the commits of
@@ -1141,12 +1144,16 @@ a seventh found the open items.
   `recusal` 0.17.0, 0.2.2 refused the three classes that kernel adds that way too
   (`WeakProxy`, `OpenDispatch`, `ProxiedCallable`); in 0.2.3 each has a reason, held by
   `TestKernelRefusals`.
-- Found while 0.2.3 was prepared, in 0.2.2 too, and open: the kernel's stated limit of
-  its name rule for a bound place reaches this gate. A held wrapper with a required
-  parameter of its own in the leading place, under a method decorator that keeps the
-  object, is gated, and the function runs with the judged values one place off (judged
-  `sql="S"`, `force=True`; ran `sql=True`, `force=False`). The kernel's entry for 0.17.0
-  states it; the package page states it under what the gate does not see, from 0.2.3.
+- Found while 0.2.3 was prepared, in 0.2.2 too, and open in 0.2.3: the kernel's stated
+  limit of its name rule for a bound place reaches this gate. A held wrapper with a
+  required parameter of its own in the leading place, under a method decorator that
+  keeps the object, is gated, and the function runs with the judged values one place
+  off (judged `sql="S"`, `force=True`; ran `sql=True`, `force=False`). The kernel's
+  entry for 0.17.0 states it; the package page stated it under what the gate does not
+  see, from 0.2.3. Closed in 0.2.4, which requires `recusal` 0.17.1: its walk refuses
+  a held wrapper that takes the object's place under another name than the function it
+  hands the call to; held by
+  `test_closed_a_held_wrapper_whose_leading_place_is_taken_for_the_objects`.
 - Refused although they run correctly beside `recusal` 0.17.0, and gated by 0.2.2 beside
   `recusal` 0.16.0, each run through the gate while 0.2.3 was prepared: a weak proxy of
   a plain function and a single-dispatch function nothing is registered on, each behind
@@ -1177,6 +1184,33 @@ a seventh found the open items.
     never reads, and now only of what the object itself holds.
   - Stated, not changed: a bounded cache named again over a callable that cannot be
     weakly referenced is listed on every check, once more by the gate than by 0.2.2.
+- 0.2.4, beside `recusal` 0.17.1, with the review probes of 0.2.3 run again beside that
+  kernel (no new review round):
+  - Closed by the walk of 0.17.1, each gated by 0.2.3 beside 0.17.0 and run one place
+    off: the held wrapper above; a held `functools.wraps` wrapper that takes the object
+    under another name and drops it; a method decorator that takes the object as `self`
+    over a class method's `cls` and forgets to pass it on; and, found by the probes, a
+    facade that drops its object over a module function whose first parameter is named
+    `cls`, which the gate's own rule does not refuse. Each is held by a test named
+    `test_closed_` in `TestStatedLimits`.
+  - Refused although they run correctly, by the same walk: a method decorator that
+    takes the object under another name than the method has for it and hands it on, a
+    held wrapper that does the same, and a held helper whose chain of `__wrapped__`
+    comes back on itself. The package page lists them with what to write instead.
+  - The note of 0.2.3 that said not to follow the kernel's advice to call the refused
+    function from a plain function is gone: no text of 0.17.1 advises it. Found while
+    0.2.4 was prepared: the kernel's advice to take a bound argument under the name the
+    function has for it and hand it on by position, followed literally where another
+    wrapper on the way keeps the object, gives a tool that is gated and runs one place
+    off (the open method decorator that forgets the object). The two reasons that quote
+    that advice now say so before it, and `TestReasonAdvice` follows both the kernel's
+    advice and the gate's on a real tool of each kind.
+  - Open, and stated on the package page: a method decorator that forgets the object
+    where it takes it under the name the method has for it, in `*args`, or names the
+    method's parameters, or calls a held wrapper whose leading place has the method's
+    name; and a held wrapper that names nothing as `__wrapped__`, takes the object under
+    another name and drops it. The kernel's entry for 0.17.1 states each under "Still
+    read, by design".
 
 **Where you can help.**
 
