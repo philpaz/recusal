@@ -2,7 +2,7 @@
 
 This is the record of the in-depth review of each Recusal package, round by round: what
 each round found, what changed, what is still open, and where you can help. It covers
-2026-11-19 to 2026-11-27, the date of the newest change it describes.
+2026-11-19 to 2026-11-28, the date of the newest change it describes.
 
 The threat model is in two parts. The model is untrusted: everything it produces is input
 to the gate. The application's own code is trusted but ordinary: a decorator around a
@@ -669,7 +669,12 @@ in the changelog entry for 0.2.0.
 ## `recusal-openai`
 
 **Where it stands.** `recusal-openai` 0.2.2 is released (tag `recusal-openai-v0.2.2`,
-2026-11-22). [Package](../adapters/openai/README.md).
+2026-11-22). 0.2.3 is prepared and requires `recusal` 0.17.1; it is not released until
+its tag says so. It is not a review round: it gives every refusal of the kernel's walk a
+reason of its own, refuses a method decorator that passes the method's parameters on
+without the object by a rule of the gate's own, and its package page states what that
+walk refuses, what it refuses that runs correctly and what it still reads (the changelog
+entry for 0.2.3, under Unreleased). [Package](../adapters/openai/README.md).
 
 **The rounds.** Four rounds. This is the one package whose review scripts are in the
 repository, so its rounds, its numbers and the commands that reproduce them are in
@@ -686,11 +691,48 @@ repository, so its rounds, its numbers and the commands that reproduce them are 
 - **Round four** (commit `b6ef47c`). The commit message says no bypass was found. Its
   tests pin two behaviours that do not change which calls run.
 
+- **0.2.3, beside `recusal` 0.17.1** (no new review round). Run by the project while
+  0.2.3 was prepared, each shape with a real tool through the Responses loop, beside
+  0.17.1 and, for 0.2.2, beside 0.15.1, 0.16.0, 0.17.0 and 0.17.1:
+  - Closed by the walks of 0.16.0 to 0.17.1, each gated by 0.2.2 beside 0.15.1 with a
+    value no policy judged: a decorator that holds a second wrapper with a parameter of
+    its own, a held helper with a parameter of its own whose `__wrapped__` names itself,
+    and a held wrapper that takes the object under another name and drops it over a
+    parameter with a default. Held by the tests of `TestKernel0171` in
+    `tests/test_openai_responses_gate.py`.
+  - Closed by a rule of the gate's own, in 0.2.2 too: a method decorator that names the
+    method's parameters and passes them on by position without the object (judged
+    `{table: 't', limit: 5}`, it ran `self='t'`, `table=5`, `limit=10`). The kernel's
+    entry for 0.17.1 states it as read; the rule is `recusal-pydantic-ai`'s. Held by
+    `test_closed_a_method_decorator_that_passes_the_parameters_on_without_the_object`.
+  - This gate calls a tool by keyword (`func(**invocation)` in `_judge`). So the shapes
+    the kernel refuses in 0.17.1 because a call by position would run shifted fail here
+    when they keep the object, and run correctly when they hand it on: refused although
+    they run correctly, or changing nothing that runs.
+  - The reasons. Advice on main after 0.2.2, unreleased, to call the decorated function
+    from a plain function and register that one is gone: the gate reads a plain
+    function's parameters and never its body. Every refusal of the walk has a reason of
+    its own, and the advice of each, followed on a real tool, is gated and runs as
+    judged. Found while 0.2.3 was prepared: the kernel's advice to take a bound argument
+    under the name the function has for it and hand it on by position, followed where a
+    method decorator on the way drops the object, gives a tool this gate refuses or one
+    that is gated and raises `TypeError` (and runs one place off by position). The two
+    reasons that quote that advice say so before it.
+  - Refused although they run correctly, newly beside 0.16.0 to 0.17.1 and by the gate's
+    own rule: the package page lists each under the release that refuses it, each held by
+    `test_refused_although_correct_beside_the_kernels_of_0_16_0_to_0_17_1`.
+
 **Open items.**
 
 - No open finding of a review is recorded in the repository for this package.
 - The gate has no helper for streaming, and the corpus holds no streamed response.
   [REVIEW.md](REVIEW.md#what-it-does-not-show) says what else the numbers do not show.
+- Stated on the package page from 0.2.3, each held by a test named `test_open_`: a method
+  decorator that forgets to pass the object on (gated; this gate's call raises
+  `TypeError`), the same where the place it leaves has a default (that parameter runs at
+  its default, unjudged), a held wrapper without `functools.wraps` that takes the object
+  under another name and drops it, and a held wrapper the kernel's walk does not find.
+  The kernel's entries for 0.17.0 and 0.17.1 state each as read.
 
 **Where you can help.**
 
@@ -700,6 +742,9 @@ repository, so its rounds, its numbers and the commands that reproduce them are 
 - Write a mutation of `_gate.py` that no test catches. `mutate.py --list` prints the ones
   that exist.
 - Add a form of model output the corpus does not generate.
+- Review `_signature_reason`, `_kept_object_reason` and `_bound_past_a_wrapper` in
+  [`_gate.py`](../adapters/openai/src/recusal_openai/_gate.py), and decorate a tool
+  the ways your application does.
 
 ## `recusal-pydantic-ai`
 
