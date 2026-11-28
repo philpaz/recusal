@@ -721,7 +721,11 @@ in the changelog entry for 0.2.0.
   `test_closed_a_held_wrapper_that_names_the_object_under_a_plain_outer` and
   `test_closed_a_wrapper_that_takes_a_parameter_under_another_kind`. A body with the
   method's own kinds that drops the object and leaves a keyword out is stated as open,
-  the decorator's own code, held by a `test_open_`.
+  the decorator's own code, held by a `test_open_`. The final passes on that look found
+  two false refusals (the function a wrapper decorates taken for a held one, now passed
+  over) and a fix that let two held drops through again (now failing closed, so a helper
+  a body only names is refused although it runs correctly); it also follows what a held
+  wrapper holds in turn, which closes a held drop two deep.
 
 **Where you can help.**
 

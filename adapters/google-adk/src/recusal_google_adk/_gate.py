@@ -647,21 +647,6 @@ def _walked_ids(callables: list) -> set:
     return walked
 
 
-def _wraps_one_of(value: Any, walked: set) -> bool:
-    """Whether the chain of ``__wrapped__`` a held value names, read from each link's own
-    dictionary, reaches a callable the walk reads (32 links at most, as the kernel's walk
-    reads)."""
-    link = value
-    for _ in range(32):
-        own = getattr(link, "__dict__", None)
-        link = own.get("__wrapped__") if type(own) is dict else None
-        if link is None:
-            return False
-        if id(link) in walked:
-            return True
-    return False
-
-
 def _held_naming_the_object(callables: list, place: Optional[str]) -> Optional[str]:
     """The names after the object of a held wrapper that takes a method's object under the
     method's own name for it, among what the callables the walk stands on hold; or None.
@@ -676,34 +661,46 @@ def _held_naming_the_object(callables: list, place: Optional[str]) -> Optional[s
     kernel's held rule counts it. What it holds in other ways is the kernel's stated
     limit.
 
-    Two things are not held wrappers, and are passed over. What the walk itself stands on:
-    a ``functools.wraps`` wrapper's closure, and a cache's own dictionary, hold the
-    function they wrap, which is the next level of the walk and is judged there. And a
-    value that does not wrap a callable the walk reads: a ``functools.wraps`` function a
-    wrapper's body merely names (a module-level helper of its own) is held only in the
-    sense that the code names it, as the kernel's held rule does not count it either."""
+    What the walk itself stands on or steps through is not a held wrapper and is passed
+    over: a ``functools.wraps`` wrapper's closure, and a cache's own dictionary, hold the
+    function they wrap, which is the next level of the walk and is judged there. Every
+    other held ``functools.wraps`` wrapper counts, whatever it wraps, and so does what it
+    holds and names in turn: this fails closed, and refuses a decorator whose body merely
+    names an unrelated module-level ``functools.wraps`` function that takes the object's
+    name (refused although it runs correctly; the package page says so)."""
     if place is None:
         return None
     walked = _walked_ids(callables)
-    for callable_ in callables:
-        for value in _held_values(callable_):
-            own = getattr(value, "__dict__", None)
-            if not callable(value) or type(own) is not dict or "__wrapped__" not in own:
-                continue
-            if id(value) in walked or not _wraps_one_of(value, walked):
-                continue
-            try:
-                parameters = list(
-                    inspect.signature(value, follow_wrapped=False).parameters.values()
-                )
-            except (TypeError, ValueError):
-                continue
-            if not parameters or parameters[0].name != place or not _positional(parameters[0]):
-                continue
-            after = [parameter for parameter in parameters[1:] if _named(parameter)]
-            if after:
-                return ", ".join(f"`{parameter.name}`" for parameter in after)
+    pending = [value for callable_ in callables for value in _held_values(callable_)]
+    seen: set = set()
+    while pending and len(seen) < _HELD_LIMIT:
+        value = pending.pop()
+        own = getattr(value, "__dict__", None)
+        if id(value) in seen or not callable(value) or type(own) is not dict:
+            continue
+        seen.add(id(value))
+        if "__wrapped__" not in own or id(value) in walked:
+            continue
+        # what a held wrapper holds in turn, and what it names, is looked at too: a
+        # decorator that holds ``middle = wraps(inner)(lambda *a, **k: inner(*a, **k))``,
+        # which holds the named drop ``inner``, ran one place off
+        pending.extend(_held_values(value))
+        pending.append(own["__wrapped__"])
+        try:
+            parameters = list(inspect.signature(value, follow_wrapped=False).parameters.values())
+        except (TypeError, ValueError):
+            continue
+        if not parameters or parameters[0].name != place or not _positional(parameters[0]):
+            continue
+        after = [parameter for parameter in parameters[1:] if _named(parameter)]
+        if after:
+            return ", ".join(f"`{parameter.name}`" for parameter in after)
     return None
+
+
+#: How many held values ``_held_naming_the_object`` looks at, as the kernel's walk bounds
+#: what it reads.
+_HELD_LIMIT = 512
 
 
 #: For a wrapper that takes a parameter of the function under another kind than the

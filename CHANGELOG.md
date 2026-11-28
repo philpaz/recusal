@@ -339,10 +339,17 @@ adapter is a separate distribution on PyPI under its own version and tag.
     1820659) found two false refusals of that look: the function a wrapper decorates sits
     in its closure, and a cache keeps it in its own dictionary, so an ordinary decorator
     stacked over a wrapper that restates the method's parameters was refused as holding a
-    second wrapper; and a `functools.wraps` helper a body only names was counted. A held
-    value now counts only where it is not what the walk itself stands on and wraps a
-    callable the walk reads, as the kernel's held rule counts it; held by tests that fail
-    on 1820659.
+    second wrapper. A held value now counts only where it is not what the walk itself
+    stands on or steps through; held by tests that fail on 1820659. The check of that
+    fix (at 0352078) found that a second condition, that the held value wrap a callable
+    the walk reads, let two held drops through that 1820659 refused (a held wrapper of a
+    `functools.partial(f)`, and one of another object's bound method; each ran one place
+    off): it is gone, and the look fails closed. So a decorator whose body merely names
+    an unrelated module-level `functools.wraps` function that takes the object's name is
+    refused although it runs correctly, and the page lists it with what to write instead.
+    The look also follows what a held wrapper holds and names in turn, which closes a
+    held drop two deep (`outer` holding `middle = wraps(inner)(lambda *a, **k: inner(*a,
+    **k))`, which holds the named drop `inner`). Held by tests that fail on 0352078.
   - **Stated as open on the package page**, each held by a test named `test_open_`: a
     method decorator that forgets to pass the object on (gated; the ADK's call raises
     `TypeError`, and nothing runs), the same where the place it leaves has a default

@@ -2150,6 +2150,12 @@ def _audit_note(self, note):
     return _note(self, note)
 
 
+@functools.wraps(_note)
+def _audit_note_renamed(obj, note):
+    """The same wrapper with its first parameter named otherwise than a method's object."""
+    return _note(obj, note)
+
+
 def _unresolved(ran):
     """A function whose annotation names nothing that exists."""
 
@@ -3493,11 +3499,14 @@ class TestStatedLimits:
         )
         assert judged == {"sql": "S", "limit": 5} and done == [("run", "obj", "S", 5)]
 
-    def test_a_helper_a_body_only_names_is_not_a_held_wrapper(self, example):
+    def test_a_helper_a_body_only_names_is_refused_and_the_remedy_is_read(self, example):
         """Found by the final pass on 1820659: a method decorator whose body names a
         module-level ``functools.wraps`` function that takes ``self`` (and never calls it)
-        was refused as holding a second wrapper. A held value counts now only where it
-        wraps a callable the walk reads, as the kernel's held rule counts it."""
+        is refused as holding a second wrapper. A condition that let it through (the held
+        value must wrap a callable the walk reads) let two held drops through as well, so
+        the look fails closed and this is refused although it runs correctly; the page
+        lists it. Its remedy, the helper's first parameter named otherwise, is read."""
+        adapter = _adapter()
         ran: list = []
         run = _run(ran)
 
@@ -3507,8 +3516,63 @@ class TestStatedLimits:
                 _audit_note(self, "never")
             return run(self, *args, **kwargs)
 
-        judged, done = _runs_as_judged(example, _method(logged), {"sql": "S", "force": True}, ran)
+        response, seen, raised = _gated_run(example, _method(logged), {"sql": "S", "force": True})
+        assert raised is None and seen == [] and ran == []
+        prefix = adapter._HELD_NAMING[: adapter._HELD_NAMING.index("{")]
+        assert response["error"].startswith("Recusal refused `run`: " + prefix)
+
+        @functools.wraps(run)
+        def remedied(self, *args, **kwargs):
+            if False:  # pragma: no cover - named, never called
+                _audit_note_renamed(self, "never")
+            return run(self, *args, **kwargs)
+
+        judged, done = _runs_as_judged(example, _method(remedied), {"sql": "S", "force": True}, ran)
         assert judged == {"sql": "S", "force": True} and done == [("run", "obj", "S", True)]
+
+    @staticmethod
+    def slipped(ran, how):
+        """The held drops the check of 0352078 found gated: a held wrapper of a
+        ``functools.partial`` of the method's function (S3), one of another object's bound
+        method (S4), and one held two deep (S6), each under a plain ``outer(*a, **k)``."""
+        f = TestStatedLimits.transfer(ran)
+        if how == "a partial":
+            p = functools.partial(f)
+
+            @functools.wraps(p)
+            def inner(self, account, amount=7, memo="m0"):
+                return p(account, amount, memo)
+
+        elif how == "another object's bound method":
+            bound = getattr(type("Other", (), {"transfer": f})(), "transfer")
+
+            @functools.wraps(bound)
+            def inner(self, account, amount=7, memo="m0"):  # type: ignore[misc]
+                return f(account, amount, memo)
+
+        else:
+
+            @functools.wraps(f)
+            def dropping(self, account, amount=7, memo="m0"):
+                return f(account, amount, memo)
+
+            inner = functools.wraps(dropping)(lambda *a, **k: dropping(*a, **k))
+
+        @functools.wraps(f)
+        def outer(*args, **kwargs):
+            return inner(*args, **kwargs)
+
+        return _method(outer)
+
+    @pytest.mark.parametrize("how", ["a partial", "another object's bound method", "two deep"])
+    def test_closed_a_held_drop_the_check_of_0352078_found(self, example, how):
+        """Gated at 0352078, and run ``self='ACCT'``, ``account=55``, ``amount='MEMO'`` on
+        both routes. Refused now: every held ``functools.wraps`` wrapper counts, whatever it
+        wraps, and what a held wrapper holds and names is looked at too."""
+        ran: list = []
+        response, seen, raised = _gated_run(example, self.slipped(ran, how), dict(self.ARGS))
+        assert raised is None and seen == [] and ran == [], (response, seen, ran)
+        assert "holds a second wrapper of it" in response["error"]
 
     def test_the_advice_for_a_decorator_that_names_the_parameters(self, example):
         """Followed literally: a wrapper with ``*args`` and ``**kwargs`` after the object,
@@ -3788,6 +3852,18 @@ class TestStatedLimits:
 
             return TestStatedLimits.under_a_plain_outer(ran, keeps), ran
 
+        def naming_a_helper():
+            ran: list = []
+            run = _run(ran)
+
+            @functools.wraps(run)
+            def logged(self, *args, **kwargs):
+                if False:  # pragma: no cover - named, never called
+                    _audit_note(self, "never")
+                return run(self, *args, **kwargs)
+
+            return _method(logged), ran
+
         def naming_and_handing_on():
             ran: list = []
 
@@ -3944,6 +4020,14 @@ class TestStatedLimits:
                 "0.2.2",
                 "A method decorator that holds a second wrapper of the method",
             ),
+            "a method decorator whose body names a functools.wraps helper": (
+                naming_a_helper,
+                sql_force,
+                run_sql,
+                "0.2.2",
+                "A method decorator whose body merely names a module-level `functools.wraps` "
+                "function",
+            ),
             "a method decorator that names the parameters and hands the object on": (
                 naming_and_handing_on,
                 {"table": "t", "limit": 5},
@@ -3979,6 +4063,7 @@ class TestStatedLimits:
             "a held method wrapper with only *args and **kwargs after the object",
             "a wrapper that takes a parameter under another kind and hands it on",
             "a held named wrapper that hands the object on, under a plain outer",
+            "a method decorator whose body names a functools.wraps helper",
         ],
     )
     def test_refused_although_correct_beside_the_kernels_of_0_16_0_to_0_17_1(self, example, shape):

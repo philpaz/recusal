@@ -200,12 +200,13 @@ path.
     own name (`def inner(self, account, amount=7, memo="m0")`), whether the decorator's
     own wrapper is `outer(self, *args, **kwargs)` or a plain `outer(*args, **kwargs)`:
     the gate looks at what the callables on the way hold (their closures, the globals
-    they name, a decorator object's attributes), as the kernel's held rule does, and
-    refuses a held `functools.wraps` wrapper that names parameters after the object and
-    wraps a function the walk reads. Not counted as held: the function a wrapper
-    decorates, which the walk reads as its next level (a decorator stacked above a
-    wrapper that restates the method's parameters is read, as that wrapper is alone), and
-    a `functools.wraps` function a body only names that wraps nothing on the way; the
+    they name, a decorator object's attributes), and what each held `functools.wraps`
+    wrapper holds and names in turn, and refuses a held `functools.wraps` wrapper that
+    takes the object under the method's own name and names parameters after it, whatever
+    it wraps. Not counted as held: what the walk itself stands on or steps through, such
+    as the function a wrapper decorates, which the walk reads as its next level (a
+    decorator stacked above a wrapper that restates the method's parameters is read, as
+    that wrapper is alone); the
     walk of the method's function with the object unbound also refuses one under
     `outer(self, *args, **kwargs)` that takes only `*args` and `**kwargs` after it. Give
     the held wrapper `*args` and `**kwargs` alone, the object taken in `*args` with the
@@ -347,6 +348,13 @@ before anything runs. Each was run through this gate, and so was each remedy bel
     function's and hands it on correctly (`def w(sql="", *, limit=10): return fetch(sql,
     limit)` over `def fetch(sql: str = "", limit: int = 10)`). Give it the function's own
     kinds.
+  - A method decorator whose body merely names a module-level `functools.wraps` function
+    that takes the object's name and a parameter (`if False: audit_note(self, "x")` in
+    `def logged(self, *args, **kwargs)`, where `audit_note = functools.wraps(note)(...)`
+    takes `(self, note)`), though it never calls it: the look at what a wrapper holds
+    counts every held `functools.wraps` wrapper that takes the object's name, whatever it
+    wraps. Name the helper's first parameter otherwise (`def audit_note(obj, note)`), or
+    keep it out of the decorator's body.
 
 **Open**, stated so you can judge them. A test named `test_open_` holds each.
 
