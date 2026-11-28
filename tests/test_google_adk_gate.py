@@ -3174,7 +3174,11 @@ class TestStatedLimits:
         tool, ran = make()
         response, seen, raised = _gated_run(example, tool, dict(self.ARGS))
         assert raised is None and seen == [] and ran == [], (response, seen, ran)
-        assert "names the method's other parameters itself" in response["error"]
+        # since the confirmation review of b0384a1 the rule for another kind than the
+        # function's (``_kind_mismatch``) is asked first, and refuses every one of these;
+        # the count of names refuses them too (``_object_past_a_wrapper``, asked alone)
+        assert "where the function takes it as a" in response["error"]
+        assert _adapter()._object_past_a_wrapper(tool, ("tool_context", "input_stream"))
 
     def test_open_a_wrapper_whose_kinds_match_the_methods_is_read_and_fails(self, example):
         """A keyword-only drop over a method whose parameters are keyword-only: no value can
@@ -3281,6 +3285,158 @@ class TestStatedLimits:
         plain.__signature__ = inspect.signature(plain)
         response, _, _ = _gated_run(example, plain, {"sql": "S"})
         assert not response["error"].endswith(adapter._HINTS_TOO)
+
+    # --- the confirmation review of b0384a1 -------------------------------------------------
+
+    @staticmethod
+    def under_a_plain_outer(ran, inner_of, required=False, on_class=False):
+        """A method decorator ``@functools.wraps(f) def outer(*a, **k): return inner(*a,
+        **k)`` that holds ``inner = inner_of(f)``."""
+        f = TestStatedLimits.transfer(ran, not required)
+        inner = inner_of(f)
+
+        @functools.wraps(f)
+        def outer(*args, **kwargs):
+            return inner(*args, **kwargs)
+
+        if on_class:
+            return type("Tools", (), {"run": classmethod(outer)}).run
+        return _method(outer)
+
+    @pytest.mark.parametrize(
+        "how", ["named", "over a required amount", "a class method", "kw-only"]
+    )
+    def test_closed_a_held_wrapper_that_names_the_object_under_a_plain_outer(self, example, how):
+        """Found by the confirmation review of b0384a1: the held named drop under a plain
+        ``outer(*a, **k)``, which the walk of the method's function with the object unbound
+        reads too, was gated and ran ``self='ACCT'``, ``account=55``, ``amount='MEMO'``.
+        Released ``recusal-pydantic-ai`` 0.2.2 gates it too. The gate now looks at what the
+        callables on the way hold, as the kernel's held rule does, and refuses a held
+        wrapper that takes the object under the method's own name and names parameters
+        after it (``_held_naming_the_object``). The advice is gated and runs as judged."""
+
+        def named(f):
+            @functools.wraps(f)
+            def inner(self, account, amount=7, memo="m0"):
+                return f(account, amount, memo)
+
+            return inner
+
+        def make():
+            ran: list = []
+            inner_of = named if how != "kw-only" else (lambda f: self.dropping(f, "kw-only"))
+            tool = self.under_a_plain_outer(
+                ran,
+                inner_of,
+                required=how == "over a required amount",
+                on_class=how == "a class method",
+            )
+            return tool, ran
+
+        adapter = _adapter()
+        tool, ran = make()
+        response, seen, raised = _gated_run(example, tool, dict(self.ARGS))
+        assert raised is None and seen == [] and ran == [], (response, seen, ran)
+        names = "`account`, `amount`, `memo`"
+        assert response["error"].endswith(adapter._HELD_NAMING.format(held="self", names=names))
+
+        def advised(f):
+            @functools.wraps(f)
+            def inner(*args, **kwargs):
+                return f(*args, **kwargs)
+
+            return inner
+
+        ran = []
+        judged, done = _runs_as_judged(
+            example, self.under_a_plain_outer(ran, advised), dict(self.ARGS), ran
+        )
+        assert judged == self.ARGS and done == [("transfer", "obj", "ACCT", 55, "MEMO")]
+
+    @staticmethod
+    def kinds_method(ran, layout):
+        """A method's function whose parameters after the object are laid out as
+        ``layout`` says: ``"memo kw-only"`` or ``"amount and memo kw-only"``."""
+        if layout == "memo kw-only":
+
+            def transfer(self, account: str, amount: int, *, memo: str = "m0") -> str:
+                """Record a transfer."""
+                ran.append(("transfer", _owner(self), account, amount, memo))
+                return "recorded"
+
+        else:
+
+            def transfer(self, account: str, *, amount: int = 7, memo: str = "m0") -> str:  # type: ignore[misc]
+                """Record a transfer."""
+                ran.append(("transfer", _owner(self), account, amount, memo))
+                return "recorded"
+
+        return transfer
+
+    @pytest.mark.parametrize(
+        "how", ["memo kw-only", "memo kw-only, a class method", "amount and memo kw-only"]
+    )
+    def test_closed_a_wrapper_that_takes_a_parameter_under_another_kind(self, example, how):
+        """Found by the confirmation review of b0384a1: over ``def transfer(self, account,
+        amount, *, memo="m0")``, ``def w(self, account, amount, memo="m0"): return
+        f(account, amount, memo)`` left nothing empty that the count of names reads, and
+        ran ``self='ACCT'``, ``account=55``, ``amount='MEMO'``, ``memo='m0'``. The rule
+        ``recusal-pydantic-ai`` has for a wrapper that takes a parameter under another
+        kind than the function's is this gate's now (``_kind_mismatch``). Followed, its
+        advice (the function's own kinds, the object handed on; or ``*args`` and
+        ``**kwargs``) is gated and runs as judged."""
+        layout = "memo kw-only" if how.startswith("memo") else "amount and memo kw-only"
+
+        def make():
+            ran: list = []
+            f = self.kinds_method(ran, layout)
+
+            @functools.wraps(f)
+            def w(self, account, amount=7, memo="m0"):
+                return f(account, amount, memo) if layout == "memo kw-only" else f(account, amount)
+
+            if how.endswith("a class method"):
+                return type("Tools", (), {"run": classmethod(w)}).run, ran
+            return _method(w), ran
+
+        tool, ran = make()
+        response, seen, raised = _gated_run(example, tool, dict(self.ARGS))
+        assert raised is None and seen == [] and ran == [], (response, seen, ran)
+        assert "where the function takes it as a keyword-only one" in response["error"]
+
+        ran = []
+        f = self.kinds_method(ran, "memo kw-only")
+
+        @functools.wraps(f)
+        def own_kinds(self, account, amount, *, memo="m0"):
+            return f(self, account, amount, memo=memo)
+
+        @functools.wraps(f)
+        def forwards(*args, **kwargs):
+            return f(*args, **kwargs)
+
+        for advised in (own_kinds, forwards):
+            del ran[:]
+            judged, done = _runs_as_judged(example, _method(advised), dict(self.ARGS), ran)
+            assert judged == self.ARGS and done == [("transfer", "obj", "ACCT", 55, "MEMO")]
+
+    def test_open_a_wrapper_with_the_methods_kinds_whose_body_leaves_a_keyword_out(self, example):
+        """Stated as open (the body limit): over ``def transfer(self, account: str, *,
+        amount: int = 7, memo: str = "m0")``, ``def w(self, account, *, amount=7,
+        memo="m0"): return f(account, amount)`` takes every parameter with the method's own
+        kind, so neither rule refuses it; its body drops the object and leaves ``memo``
+        out. Gated, judged ``{account: 'ACCT', amount: 55, memo: 'MEMO'}``, it ran
+        ``self='ACCT'``, ``account=55``, ``amount=7``, ``memo='m0'``."""
+        ran: list = []
+        f = self.kinds_method(ran, "amount and memo kw-only")
+
+        @functools.wraps(f)
+        def w(self, account, *, amount=7, memo="m0"):
+            return f(account, amount)
+
+        judged, done = _runs_as_judged(example, _method(w), dict(self.ARGS), ran)
+        assert judged == self.ARGS
+        assert done == [("transfer", "ACCT", 55, 7, "m0")]
 
     def test_the_advice_for_a_decorator_that_names_the_parameters(self, example):
         """Followed literally: a wrapper with ``*args`` and ``**kwargs`` after the object,
@@ -3538,6 +3694,28 @@ class TestStatedLimits:
             binding = _Binding(fetch)
             return functools.wraps(binding)(functools.partial(helper, binding)), ran
 
+        def another_kind_handing_on():
+            ran: list = []
+            fetch = _fetch(ran)
+
+            @functools.wraps(fetch)
+            def w(sql="", *, limit=10):
+                return fetch(sql, limit)
+
+            return w, ran
+
+        def held_named_keeping_under_a_plain_outer():
+            ran: list = []
+
+            def keeps(f):
+                @functools.wraps(f)
+                def inner(self, account, amount=7, memo="m0"):
+                    return f(self, account, amount, memo)
+
+                return inner
+
+            return TestStatedLimits.under_a_plain_outer(ran, keeps), ran
+
         def naming_and_handing_on():
             ran: list = []
 
@@ -3679,6 +3857,21 @@ class TestStatedLimits:
                 "0.2.2",
                 "A method decorator that holds a second wrapper of the method",
             ),
+            "a wrapper that takes a parameter under another kind and hands it on": (
+                another_kind_handing_on,
+                sql_limit,
+                fetched,
+                "0.2.2",
+                "A wrapper that takes a parameter of the function under another kind than the "
+                "function's",
+            ),
+            "a held named wrapper that hands the object on, under a plain outer": (
+                held_named_keeping_under_a_plain_outer,
+                {"account": "ACCT", "amount": 55, "memo": "MEMO"},
+                [("transfer", "obj", "ACCT", 55, "MEMO")],
+                "0.2.2",
+                "A method decorator that holds a second wrapper of the method",
+            ),
             "a method decorator that names the parameters and hands the object on": (
                 naming_and_handing_on,
                 {"table": "t", "limit": 5},
@@ -3712,6 +3905,8 @@ class TestStatedLimits:
             "a keyword-only method wrapper that hands the object on",
             "a held method wrapper that names the parameters and hands the object on",
             "a held method wrapper with only *args and **kwargs after the object",
+            "a wrapper that takes a parameter under another kind and hands it on",
+            "a held named wrapper that hands the object on, under a plain outer",
         ],
     )
     def test_refused_although_correct_beside_the_kernels_of_0_16_0_to_0_17_1(self, example, shape):

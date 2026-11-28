@@ -614,8 +614,10 @@ before the fifth are in one commit. All are in the changelog entry for 0.2.1.
 `recusal-google-adk-v0.2.1`, 2026-11-22). Its gate is the one 0.2.0 shipped (tag
 `recusal-google-adk-v0.2.0`, 2026-11-21): 0.2.1 adds annotations only. 0.2.2 is prepared
 and requires `recusal` 0.17.1; it is not released until its tag says so. It is not a
-review round: it adds one rule of the gate's own (the one `recusal-pydantic-ai` has for
-a method's object past a wrapper that names its parameters), gives every refusal of the
+review round: it adds rules of the gate's own (the two `recusal-pydantic-ai` has, for a
+method's object past a wrapper that names its parameters and for a wrapper that takes a
+parameter under another kind than the function's, and one for a held wrapper that names
+a method's object), gives every refusal of the
 kernel's walk a reason of its own, and its package page states what that walk refuses, what it
 refuses that runs correctly and what it still reads (the changelog entry for 0.2.2, under
 Unreleased). It is tested with the versions in
@@ -703,12 +705,23 @@ in the changelog entry for 0.2.0.
   each gated and run one place off: a wrapper whose names after the object are
   keyword-only, or some of them (the rule counted positional names only), and a held
   wrapper of the shape called with the object by a decorator that names the function.
-  Both are refused now, the second through the kernel's walk of the method's function
-  with the object unbound; held by
+  The first is refused since b0384a1, and the second there only under
+  `outer(self, *a, **k)`, through the kernel's walk of the method's function with the
+  object unbound; held by
   `test_closed_a_keyword_only_or_mixed_wrapper_that_drops_the_object` and
   `test_closed_a_held_wrapper_that_names_the_object_and_drops_it`. It also found advice
   that, followed onto a decorated function, ran a decorator's `dry_run` unjudged, now
   rewritten, and a reason that named one of two causes, now both.
+- The confirmation review of b0384a1 found two more, each gated and run one place off on
+  both routes: the held drop under a plain `outer(*a, **k)` (released
+  `recusal-pydantic-ai` 0.2.2 gates it too), now refused by a look at what the callables
+  on the way hold; and a wrapper that takes a parameter under another kind than the
+  method's, which left the count nothing empty, now refused by the rule
+  `recusal-pydantic-ai` has for it. Held by
+  `test_closed_a_held_wrapper_that_names_the_object_under_a_plain_outer` and
+  `test_closed_a_wrapper_that_takes_a_parameter_under_another_kind`. A body with the
+  method's own kinds that drops the object and leaves a keyword out is stated as open,
+  the decorator's own code, held by a `test_open_`.
 
 **Where you can help.**
 

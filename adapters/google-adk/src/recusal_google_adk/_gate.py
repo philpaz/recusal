@@ -150,7 +150,7 @@ def _prepared(tool: Any, args: dict[str, Any]) -> tuple[Optional[dict[str, Any]]
     why = _unsupported_signature(func, skip)
     if why is not None:
         return None, _signature_reason(func, why, skip)
-    why = _object_past_a_wrapper(func, skip)
+    why = _kind_mismatch(func, skip) or _object_past_a_wrapper(func, skip)
     if why is not None:
         return None, why
     parameters = inspect.signature(func).parameters
@@ -590,6 +590,121 @@ _HELD_OBJECT = (
 )
 
 
+#: For a method whose decorator holds a wrapper of it that takes the object under the
+#: method's own name and names parameters after it, whatever the decorator's own wrapper
+#: takes (``_held_naming_the_object``).
+_HELD_NAMING = (
+    "a decorator on this method holds a second wrapper of it (in its closure, a global it "
+    "names or an attribute of the decorator object) that takes the method's object as "
+    "`{held}`, the method's own name for it, and names parameters after it itself "
+    "({names}). Whether that wrapper hands the object on, or passes those values on "
+    "without it, so that each runs one parameter off, cannot be read from its signature, "
+    "so the tool is refused, whichever it does; one that hands the object on is refused "
+    "too, although it runs correctly. Give the held wrapper `*args` and `**kwargs` alone, "
+    "the object taken in `*args` with the rest and handed on (`def inner(*args, "
+    "**kwargs): return fn(*args, **kwargs)`), or give the agent the method without that "
+    "decorator. " + _BODY_NOT_READ
+)
+
+
+def _held_values(callable_: Any) -> list:
+    """What a wrapper holds where the kernel's walk looks for a held wrapper: its closure,
+    the module globals its code names, and, for a callable object, its own attributes.
+    Read without calling anything."""
+    function = getattr(callable_, "__func__", callable_)
+    found: list = []
+    if inspect.isfunction(function):
+        for cell in function.__closure__ or ():
+            try:
+                found.append(cell.cell_contents)
+            except ValueError:  # an empty cell
+                continue
+        namespace = function.__globals__
+        found.extend(namespace[name] for name in function.__code__.co_names if name in namespace)
+    else:
+        own = getattr(function, "__dict__", None)
+        if type(own) is dict:
+            found.extend(own.values())
+    return found
+
+
+def _held_naming_the_object(callables: list, place: Optional[str]) -> Optional[str]:
+    """The names after the object of a held wrapper that takes a method's object under the
+    method's own name for it, among what the callables the walk stands on hold; or None.
+
+    The kernel's walk reads such a held wrapper by design, as handing the object on, both
+    under ``outer(self, *a, **k)`` (where the walk of the method's function with the
+    object unbound refuses it, ``_HELD_OBJECT``) and under a plain ``outer(*a, **k)``,
+    which that walk reads too: ``inner = named_drop(f)`` held by ``@functools.wraps(f) def
+    outer(*a, **k): return inner(*a, **k)`` was gated and ran ``self='ACCT'``,
+    ``account=55``, ``amount='MEMO'``. A held value counts where it names what it wraps
+    (``__wrapped__`` in its own dictionary, as ``functools.wraps`` leaves it), as the
+    kernel's held rule counts it. What it holds in other ways is the kernel's stated
+    limit."""
+    if place is None:
+        return None
+    for callable_ in callables:
+        for value in _held_values(callable_):
+            own = getattr(value, "__dict__", None)
+            if not callable(value) or type(own) is not dict or "__wrapped__" not in own:
+                continue
+            try:
+                parameters = list(
+                    inspect.signature(value, follow_wrapped=False).parameters.values()
+                )
+            except (TypeError, ValueError):
+                continue
+            if not parameters or parameters[0].name != place or not _positional(parameters[0]):
+                continue
+            after = [parameter for parameter in parameters[1:] if _named(parameter)]
+            if after:
+                return ", ".join(f"`{parameter.name}`" for parameter in after)
+    return None
+
+
+#: For a wrapper that takes a parameter of the function under another kind than the
+#: function's (``_kind_mismatch``), the rule ``recusal-pydantic-ai`` has.
+_KIND_MISMATCH = (
+    "a wrapper on the way to the function this tool runs takes `{name}` as a {theirs} "
+    "parameter where the function takes it as a {kind} one. The ADK hands the wrapper "
+    "every value by keyword, and whether its body passes them on in the places the "
+    "function has for them cannot be read from a signature whose kinds differ from the "
+    "function's: on a method, such a wrapper that drops the object ran each value one "
+    "parameter off. So the tool is refused, whatever the body does; a wrapper that hands "
+    "each value on correctly is refused too, although it runs correctly. Give the wrapper "
+    "the function's parameters with the function's own kinds, or only `*args` and "
+    "`**kwargs`. " + _BODY_NOT_READ
+)
+
+
+def _kind_mismatch(func: Any, skip: tuple = ()) -> Optional[str]:
+    """Why a wrapper among the callables the kernel's walk stands on names a parameter of
+    the innermost function under another kind than the function's, or None. A cache that
+    calls the function it names keeps nothing and is not asked."""
+    try:
+        levels = _reached_parameters(func, skip)
+        callables = _reached_callables(func, skip)
+    except Exception:  # noqa: BLE001, the kernel's own refusal is given before this
+        return None
+    if len(levels) < 2 or len(levels) != len(callables):
+        return None
+    function = levels[-1]
+    for level, callable_ in zip(levels[:-1], callables[:-1]):
+        if _keeps_nothing(callable_):
+            continue
+        for parameter in level.values():
+            if not _named(parameter) or parameter.name in skip:
+                continue
+            other = function.get(parameter.name)
+            if other is not None and other.kind is not parameter.kind:
+                return _KIND_MISMATCH.format(
+                    name=parameter.name,
+                    theirs=parameter.kind.description,
+                    kind=other.kind.description,
+                )
+    return None
+
+
 def _object_place(method: Any) -> Optional[str]:
     """The name of the place a bound method's object fills, as ``inspect.signature`` reads
     the method's function (through ``__wrapped__``), or None."""
@@ -651,6 +766,10 @@ def _object_past_a_wrapper(func: Any, skip: tuple = ()) -> Optional[str]:
             continue
         except Exception:  # noqa: BLE001, read as the kernel reads the tool
             continue
+        place = _object_place(step)
+        named = _held_naming_the_object(under, place)
+        if named is not None:
+            return _HELD_NAMING.format(held=place, names=named)
         if len(levels) < 2 or len(levels) != len(under):
             continue
         wrappers = [

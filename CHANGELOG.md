@@ -196,7 +196,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   kernel's walk makes has a reason of its own that says how to remove the cause, and the
   package page states what that walk refuses, what it refuses that runs correctly, and
   what it still reads; and a method decorator that names the method's parameters and may
-  drop the object is refused by a rule of the gate's own.** Reproduced on
+  drop the object, held or not, and a wrapper that takes a parameter under another kind
+  than the function's, are refused by rules of the gate's own.** Reproduced on
   `google-adk` 2.14.0 and Python 3.12.5, each with a real tool of that shape run through
   a real agent with this gate beside `recusal` 0.17.1, and with 0.2.1 beside `recusal`
   0.15.1.
@@ -312,9 +313,29 @@ adapter is a separate distribution on PyPI under its own version and tag.
     and hands it on, by name or with `*args` and `**kwargs`; the kernel's advice for a
     held wrapper that takes the object under another name (take it under the function's
     name, by position) gives the second, and the note before the kernel's text says so.
-    Read, and stated as open: such a wrapper whose names are keyword-only where the
-    method's are, or where the place left has no default; the ADK's call raises
-    `TypeError` and nothing runs. Each held by a test that fails on 0029945.
+    Each held by a test that fails on 0029945.
+  - **What the confirmation review (at b0384a1) found, closed or stated.** The held drop
+    under a plain `outer(*a, **k)`, which the walk with the object unbound reads too, was
+    gated and ran one place off (released `recusal-pydantic-ai` 0.2.2 gates it as well):
+    the gate now looks at what the callables on the way hold (closures, named globals, a
+    decorator object's attributes), as the kernel's held rule does, and refuses a held
+    `functools.wraps` wrapper that takes the object under the method's own name and names
+    parameters after it (`_HELD_NAMING`), whatever the outer wrapper takes. And over
+    `def transfer(self, account, amount, *, memo="m0")`, `def w(self, account, amount,
+    memo="m0"): return f(account, amount, memo)` left the count nothing empty and ran
+    `self='ACCT'`, `account=55`, `amount='MEMO'`: the rule `recusal-pydantic-ai` has for
+    a wrapper that takes a parameter under another kind than the function's
+    (`_kind_mismatch`) is this gate's now, asked first, with the widened count kept.
+    **Refused although it runs correctly** by these: a held named wrapper that hands the
+    object on under a plain outer, and a wrapper with another kind than the function's
+    that hands its values on (`def w(sql="", *, limit=10): return fetch(sql, limit)`).
+    **Stated as open:** a method wrapper with the method's own kinds that drops the
+    object where no value can move into a place with a default is read; a body that
+    hands every value on fails with `TypeError` and nothing runs, and one that leaves a
+    keyword out runs the function's default for it (`def w(self, account, *, amount=7,
+    memo="m0"): return f(account, amount)` over `def transfer(self, account: str, *,
+    amount: int = 7, memo: str = "m0")` ran `self='ACCT'`, `account=55`, `amount=7`), the
+    decorator's own code. Each held by a test that fails on b0384a1.
   - **Stated as open on the package page**, each held by a test named `test_open_`: a
     method decorator that forgets to pass the object on (gated; the ADK's call raises
     `TypeError`, and nothing runs), the same where the place it leaves has a default
