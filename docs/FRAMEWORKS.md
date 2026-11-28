@@ -324,11 +324,17 @@ surface, a control that is not a dict) raises `ValueError` naming the keyword be
 call is looked at. The gate keeps no state between turns and has no helper for streaming:
 it takes a complete response.
 Whether a tool's signature can be judged is the kernel's answer, which is why the package
-requires `recusal>=0.15.0`, the first kernel that walks the wrappers of a decorated tool:
-any reason the kernel gives, and any error it raises, refuses the call before the policy
-runs. Two shapes are not seen: a wrapper that restates the function's parameters and
-does not pass one on in its body, which no signature shows, and, with a kernel that does
-not detect it, a decorator applied inside another decorator's closure.
+requires `recusal>=0.17.1`, whose walk reads the wrappers of a decorated tool and refuses
+what it cannot follow to the end: any reason the kernel gives, and any error it raises,
+refuses the call before the policy runs, and each refusal the walk makes by a class of
+its own has a reason of the gate's. The gate calls a tool by keyword, and refuses by a
+rule of its own a method decorator that names the method's parameters and passes them on
+without the object. Not seen: a wrapper that restates the function's parameters and does
+not pass one on in its body, or passes them on in other places, which no signature
+shows; a held wrapper the kernel's walk does not find; and a method decorator that drops
+its object where the place the object leaves has a default, which then runs at that
+default. A method decorator that forgets to pass its object on is gated, and the call
+raises `TypeError`.
 The gate calls tools synchronously: an `async def` tool and a generator function are
 refused before the policy runs, read through a `functools.partial`, a `staticmethod`, a
 bound method and `functools.lru_cache` but not through a wrapper the application wrote.

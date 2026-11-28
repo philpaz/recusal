@@ -1121,13 +1121,11 @@ class TestOpenAIResponsesAudit:
             chat=chat,
         )
         detail = (
-            "its signature cannot be inspected"
+            module._UNINSPECTABLE
             if says == "raises"
-            else "a wrapper it cannot see through"
+            else "its signature cannot be judged (a wrapper it cannot see through)"
         )
-        assert answers["c1"] == (
-            f"Recusal refused `echo` [FAIL]: its signature cannot be judged ({detail})"
-        )
+        assert answers["c1"] == f"Recusal refused `echo` [FAIL]: {detail}"
         assert executed == [] and judged == [] and len(log.entries) == 1
         entry = self.by_id(log)["c1"]
         assert entry["action"]["decision"] == "deny"

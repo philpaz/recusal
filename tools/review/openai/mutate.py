@@ -602,12 +602,12 @@ MUTATIONS = [
     ),
     # round three
     Mutation(
-        PYPROJECT, "R3 F1 the floor is 0.14.0 again", '"recusal>=0.15.0,<1"', '"recusal>=0.14.0,<1"'
+        PYPROJECT, "R3 F1 the floor is 0.15.0 again", '"recusal>=0.17.1,<1"', '"recusal>=0.15.0,<1"'
     ),
     Mutation(
         GATE,
         "R3 F1 the package imports beside an older kernel",
-        'if not hasattr(_invocation, "reached_parameters"):',
+        'if _release(getattr(recusal, "__version__", "")) < _FLOOR:',
         "if False:",
     ),
     Mutation(
@@ -625,8 +625,8 @@ MUTATIONS = [
     Mutation(
         GATE,
         "R3 F2 a new reason from the signature check is ignored",
-        '    if why is not None:\n        detail = f"its signature cannot be judged ({why})"',
-        '    if why is not None and why.startswith("`"):\n        detail = f"its signature cannot be judged ({why})"',
+        "    unread = _signature_reason(func, why) if why is not None else _kept_object_reason(func)",
+        '    unread = _signature_reason(func, why) if why is not None and why.startswith("`") else _kept_object_reason(func)',
     ),
     Mutation(
         GATE,
