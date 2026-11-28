@@ -115,6 +115,83 @@ adapter is a separate distribution on PyPI under its own version and tag.
     and run with a value no policy judged outside the limits the page states; beside
     0.17.0, none of the generator's either, and the held chain above, which the
     generator does not build, was.
+- **`recusal-openai-agents` 0.2.4: the package requires `recusal` 0.17.1, whose walk
+  refuses four shapes 0.2.3 gated and ran one place off, and the reasons that quote the
+  kernel's text say what holds of its advice.** 0.2.4 changes no rule of the gate's own.
+  Reproduced on `openai-agents` 0.24.0 and Python 3.12.5, each with a real tool of that
+  shape run through this gate beside `recusal` 0.17.0 and beside 0.17.1.
+  - **The floor is `recusal>=0.17.1`** (it was `>=0.17.0`). Beside 0.17.0 these were
+    gated, and each ran with the judged values one place off; the walk of 0.17.1 refuses
+    each before any policy is asked and before anything runs. Each is held by a test
+    named `test_closed_` in `TestStatedLimits` that fails beside 0.17.0:
+    - a held wrapper with a parameter of its own in the object's place, under a method
+      decorator that keeps the object (`def second(mode, sql="x", force=False)`), which
+      the package page stated as open: judged `sql="S"` and `force=True`, it ran
+      `sql=True` and `force=False`;
+    - a held `functools.wraps` wrapper that takes the object under another name and
+      drops it (`def forward(receiver, *args, **kwargs): return run(*args, **kwargs)`
+      over `def run(self, sql="x", force=False)`, called by a pass-through): it ran
+      `self="S"`, `sql=True`, `force=False`;
+    - a method decorator that takes the object as `self` over a class method, whose
+      function has `cls`, and forgets to pass it on, which the page stated as open with
+      the decorator that forgets the object: it ran `cls="S"`, `sql=True`,
+      `force=False`;
+    - found by running the review probes of 0.2.3 beside 0.17.1: a facade that drops
+      its object, over a module function whose first parameter is named `cls`
+      (`def execute(cls, sql="SELECT 1", note="")`), as a method of an instance. The
+      gate's own rule takes `cls` for an object's place and does not refuse it: judged
+      `sql="SELECT 1"` and `note="DELETE FROM audit_log"`, it ran `cls="SELECT 1"` and
+      `sql="DELETE FROM audit_log"`.
+  - **Refused although it runs correctly**, and gated by 0.2.3 beside 0.17.0: a method
+    decorator that takes the object under another name than the method has for it and
+    hands it on (`this` over `self`, `this` or `self` over a class method's `cls`); a
+    held `functools.wraps` wrapper that does the same (`receiver` over `self`); and a
+    held helper whose chain of `__wrapped__` comes back on itself. Each remedy the page
+    gives (take the object under the method's name and hand it on by position; name the
+    function the helper wraps, once) was run through this gate and runs as judged. Held
+    by `test_refused_although_correct_beside_the_kernel_0_17_1`.
+  - **The reasons.** A method facade over a function whose first parameter is not named
+    `self` or `cls`, where the facade takes the object as `self` (and a
+    `functools.partial` that binds an argument a wrapper takes as `first`), is now
+    refused by the kernel's walk before the gate's own rule is asked, with the reason
+    for a bound argument a wrapper may keep and the kernel's text, in place of the
+    gate's own; the verdict is the same. The facade that takes the object in `*args` or under the function's own name, which
+    the kernel's walk reads, keeps the gate's own reason. The note of 0.2.3, "The
+    kernel's report below ends with advice of its own, which can be to call the refused
+    function from a plain function and register that: do not follow that part.", is no
+    longer true: the texts of 0.17.1 advise no plain function that calls the refused one,
+    which a test of the adapter's lane now holds. It is gone from the reason for a
+    callable that answers for another object, whose kernel advice (a `__wrapped__` of
+    its own, every argument handed on, or what it calls registered) was run through
+    this gate and removes the cause. The two reasons that quote the kernel's text for a
+    bound argument (a held wrapper, and a bound argument a wrapper may keep) have a note
+    of another kind in its place: "The kernel's report below ends with advice of its
+    own. Where it is to take the argument under the name the function has for that
+    place and hand it on by position, it removes the cause only where no other wrapper
+    on the way keeps the object (a method decorator that does not pass `self` on): where
+    one does, the tool so written can be gated and run every judged value one place off,
+    so follow the advice above." Found while this release was prepared: for the held
+    `def second(mode, ...)` above, the kernel's advice followed literally gives
+    `def second(self, sql="x", force=False): return run(self, sql, force)` under the
+    same decorator, which the walk reads, and which ran `self="S"`, `sql=True`,
+    `force=False`; and for a decorator that takes the object as `this` under one that
+    drops it from `*args`, renaming it `self` gives the same. The gate's advice (give
+    the held wrapper no parameter of its own; write the method out, its parameters
+    passed on by keyword) is gated and runs as judged in both. `TestReasonAdvice`
+    follows both pieces of advice on a real tool of each kind. The kernel's advice is
+    the kernel's; this entry changes nothing under `recusal/`.
+  - **Stated as open on the package page**, beside 0.17.1, which states each under
+    "Still read, by design": a method decorator that forgets the object where it takes
+    it under the name the method has for it (`self`, or `cls` for a class method), in
+    `*args`, or names the method's parameters and passes them on without it, and one that
+    keeps the object and calls a held wrapper whose leading place has the method's name;
+    and a held wrapper that names nothing as `__wrapped__`, takes the object under
+    another name and drops it. Each is gated and runs every judged value one place off,
+    and a test named `test_open_` holds each.
+  - *Beside `recusal` 0.17.1*, on the tools of the adapter's tests and of the review
+    probes of 0.2.3, the verdicts of 0.2.3 and 0.2.4 are the same; what 0.2.4 changes
+    beside it is the floor and the words of the reasons. 0.2.3 installed beside 0.17.1
+    gives these verdicts too, with the note above that is no longer true.
 
 ## [0.17.1] - 2026-11-27
 

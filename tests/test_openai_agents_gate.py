@@ -17,15 +17,19 @@ SELECT = "SELECT * FROM audit_log"
 DELETE = "DELETE FROM audit_log"
 
 #: How every reason that says what to write ends, and the note on the kernel's own advice
-#: in a reason that quotes the kernel's text. The reasons are held word for word here, apart
-#: from the adapter's constants, so that a change of one is a change of a test too.
+#: in a reason that quotes the kernel's text for a bound argument. The reasons are held
+#: word for word here, apart from the adapter's constants, so that a change of one is a
+#: change of a test too.
 BODY_NOT_READ = (
     "The gate reads a plain function's parameters and never its body, so a plain function "
     "that calls the refused one is gated with the cause still inside it."
 )
 KERNEL_ADVICE = (
-    "The kernel's report below ends with advice of its own, which can be to call the "
-    "refused function from a plain function and register that: do not follow that part. "
+    "The kernel's report below ends with advice of its own. Where it is to take the "
+    "argument under the name the function has for that place and hand it on by position, "
+    "it removes the cause only where no other wrapper on the way keeps the object (a "
+    "method decorator that does not pass `self` on): where one does, the tool so written "
+    "can be gated and run every judged value one place off, so follow the advice above. "
     + BODY_NOT_READ
 )
 SINGLEDISPATCH_REASON = (
@@ -79,7 +83,7 @@ PROXIED_REASON = (
     "the other attributes on with `__getattr__` is read once it holds `__wrapped__` "
     "itself: call `functools.update_wrapper(self, fn)` in its `__init__`. For any other "
     "such object, register the function it calls itself. "
-    + KERNEL_ADVICE
+    + BODY_NOT_READ
     + " The kernel's walk reports: {}."
 )
 HIDDEN_REASON = (
@@ -4439,14 +4443,9 @@ class TestKernelRefusals:
         found = str(raised.value)
         assert "is taken by a wrapper as `self`" in found
         assert "`tenant`, the last they would fill, runs at a default no policy judged" in found
-        # the kernel's own advice, which 0.17.1 rewrote
-        assert found.endswith(
-            getattr(
-                invocation,
-                "_RENAMED_REMEDY",
-                "names every parameter the tool takes, and register that one",
-            )
-        )
+        # the kernel's own advice, which 0.17.1, the floor, rewrote
+        assert found.endswith(invocation._RENAMED_REMEDY)
+        assert "names every parameter the tool takes" not in found
         self.refused_when_gated(example, self.facade(ran), self.BOUND.format(found), ran)
         self.refused_when_called(
             example, self.wrapping(self.facade(ran)), self.BOUND.format(found), ran
@@ -4716,7 +4715,7 @@ class TestKernelRefusals:
     # --- known by class, not by name ------------------------------------------------------------
 
     def test_the_refusals_are_the_kernels_own_classes(self, example, monkeypatch):
-        """The gate imports the kernel's classes (``recusal`` 0.17.0 is the floor) and asks
+        """The gate imports the kernel's classes (``recusal`` 0.17.1 is the floor) and asks
         ``isinstance``. An exception that only has the NAME of one, raised by other code
         on the way, is not taken for it: its text is not the kernel's, so it is not passed
         on, and the refusal names its class alone."""
@@ -4777,11 +4776,14 @@ class TestKernelRefusals:
         )
 
     def test_the_package_requires_the_kernel_that_has_the_classes(self):
+        """0.17.0 has the classes and ``cache_target``; 0.17.1, the floor from 0.2.4, refuses
+        the bound arguments and held wrappers 0.17.0 read and advises no plain function
+        that calls the refused one, which the reasons that quote its text rely on."""
         adapter_root = ROOT / "adapters" / "openai-agents"
         pyproject = (adapter_root / "pyproject.toml").read_text(encoding="utf-8")
         readme = (adapter_root / "README.md").read_text(encoding="utf-8")
-        assert '"recusal>=0.17.0,<1"' in pyproject and "`recusal>=0.17.0`" in readme
-        for older in ("recusal>=0.15", "recusal>=0.16"):
+        assert '"recusal>=0.17.1,<1"' in pyproject and "`recusal>=0.17.1`" in readme
+        for older in ("recusal>=0.15", "recusal>=0.16", "recusal>=0.17.0"):
             assert older not in pyproject and older not in readme, older
 
     # --- what each reason says holds for every tool it is given for -----------------------------
@@ -4875,9 +4877,14 @@ class TestKernelRefusals:
         function from a plain function and registering that, which the gate gates and
         whose body it never reads, so the cause ran as before. Every reason now advises
         removing the cause, and ends by saying why the other way does not. None of the
-        gate's own sentences advises calling the refused function from a plain function;
-        a reason that quotes the kernel's text, whose advice can, says which plain
-        function is meant. ``TestReasonAdvice`` follows each piece of advice."""
+        gate's own sentences advises calling the refused function from a plain function.
+
+        0.2.4: beside ``recusal`` 0.17.1, the floor, no text of the kernel's advises such a
+        function either, so the note that said not to follow that part is gone. The two
+        reasons that quote the kernel's text for a bound argument say, before it, where
+        its advice to rename a bound place is not enough, which ``TestReasonAdvice``
+        follows on a real tool; the reason for a callable that answers for another object
+        quotes advice that removes the cause, and has no note."""
         adapter = _adapter()
         reasons = {
             name: value
@@ -4904,12 +4911,15 @@ class TestKernelRefusals:
         ]
         assert adapter._BODY_NOT_READ == BODY_NOT_READ
         assert adapter._KERNEL_ADVICE == KERNEL_ADVICE
-        quoting = {"_BOUND_ARGUMENT_KEPT", "_HIDDEN_WRAPPER", "_PROXIED_CALLABLE"}
+        noted = {"_BOUND_ARGUMENT_KEPT", "_HIDDEN_WRAPPER"}
+        quoting = noted | {"_PROXIED_CALLABLE"}
         for name, value in reasons.items():
-            assert (KERNEL_ADVICE in value) == (name in quoting), name
-            if name in quoting:
+            assert (KERNEL_ADVICE in value) == (name in noted), name
+            if name in noted:
                 # the gate's note comes before the kernel's text, whose advice is last
                 assert value.endswith(KERNEL_ADVICE + " The kernel's walk reports: {}."), name
+            elif name in quoting:
+                assert value.endswith(BODY_NOT_READ + " The kernel's walk reports: {}."), name
             else:
                 assert value.endswith(BODY_NOT_READ), name
             for old in (
@@ -4917,9 +4927,31 @@ class TestKernelRefusals:
                 "a plain function that calls it",
                 "Register a plain function that names",
                 "what its body calls is not read",
+                "do not follow that part",
             ):
-                # the note names that advice in order to say not to follow it
-                assert old not in value.replace(KERNEL_ADVICE, ""), (name, old)
+                assert old not in value, (name, old)
+
+    def test_no_text_of_the_kernel_a_reason_quotes_advises_a_plain_function_that_calls_it(
+        self,
+    ):
+        """0.2.4: the note of 0.2.3 said that the kernel's advice can be to call the refused
+        function from a plain function. Beside ``recusal`` 0.17.1, the floor, none of the
+        kernel's texts that a reason quotes says so; where one names a plain function it
+        says that the gate reads its parameters and never its body."""
+        from recusal import invocation
+
+        texts = [
+            value
+            for name, value in vars(invocation).items()
+            if name.startswith("_") and name.isupper() and type(value) is str
+        ]
+        texts += list(invocation._LEFT.values()) + list(invocation._HELD_LEFT.values())
+        assert len(texts) > 30
+        for text in texts:
+            assert "that calls it" not in text and "register that one" not in text, text
+            assert "names every parameter the tool takes" not in text, text
+            if "plain function" in text:
+                assert invocation._PLAIN_BODY in text, text
 
 
 @pytest.mark.skipif(
@@ -5566,19 +5598,21 @@ class TestStatedLimits:
 
         return execute, Warehouse
 
+    #: Since ``recusal`` 0.17.1, the floor, the kernel's walk refuses a facade first where
+    #: it takes the object under another name than ``execute`` has for that place
+    #: (``self``, under a cache too, and over a partial; ``first`` for the partial below):
+    #: a ``BoundArgumentKept``, and the reason carries its text. It reads one that takes
+    #: the object in ``*args`` or as ``database``, and the gate's own rule refuses that.
+    KERNEL_REFUSES_FIRST = {"drops", "cached", "over-a-partial"}
+
     @staticmethod
-    def kept_or_bound(tool):
-        """The reason for a facade that may drop what is bound, over ``execute``. The
-        gate's own rule gives it beside ``recusal`` 0.17.0, whose walk reads the facade; a
-        kernel whose walk refuses the facade itself as a ``BoundArgumentKept`` is asked
-        first, and its reason is that one."""
+    def bound_reason(tool):
+        """The reason for a facade the kernel's walk refuses as a ``BoundArgumentKept``."""
         from recusal import invocation
 
-        try:
+        with pytest.raises(invocation.BoundArgumentKept) as raised:
             invocation.reached_parameters(tool)
-        except invocation.BoundArgumentKept as raised:
-            return TestKernelRefusals.BOUND.format(raised)
-        return TestKernelRefusals.KEPT_RECEIVER.format(name="database")
+        return TestKernelRefusals.BOUND.format(raised.value)
 
     @pytest.mark.parametrize("how", ["drops", "in-args", "same-name", "cached", "over-a-partial"])
     def test_closed_a_method_facade_that_drops_its_object(self, example, how):
@@ -5587,20 +5621,31 @@ class TestStatedLimits:
         written to take the object ran with every value one place off. The policy judged
         ``sql="SELECT 1"`` and ``note="DELETE FROM audit_log"``; the function ran
         ``database="SELECT 1"``, ``sql="DELETE FROM audit_log"``. The kernel's walk of
-        ``recusal`` 0.17.0 reads it, because the parameter the object would fill has no
-        default; the gate refuses it itself, naming that parameter."""
+        ``recusal`` 0.17.0 read every form, because the parameter the object would fill
+        has no default, and the gate refused each itself, naming that parameter. The walk
+        of 0.17.1 refuses the forms that take the object as ``self`` first; the gate's rule
+        still refuses the other two, which that walk reads."""
+        from recusal import invocation
+
         events: list = []
         _, Warehouse = self.warehouse(events, how)
         tool = Warehouse().run_sql
         assert "database" not in __import__("inspect").signature(tool).parameters
         tool("SELECT 1", "DELETE FROM audit_log")  # as the SDK calls it
         assert events.pop() == ("execute", "SELECT 1", "DELETE FROM audit_log", "")
-        self.refused(example, tool, self.kept_or_bound(tool), events)
+        if how in self.KERNEL_REFUSES_FIRST:
+            reason = self.bound_reason(tool)
+        else:
+            invocation.reached_parameters(tool)  # read by the kernel's walk
+            reason = TestKernelRefusals.KEPT_RECEIVER.format(name="database")
+        self.refused(example, tool, reason, events)
 
     def test_closed_a_partial_that_binds_an_argument_a_wrapper_drops(self, example):
         """The same shape with a ``functools.partial`` in place of the method: it binds a
         positional argument to a wrapper of ``execute``, which drops it. Gated by 0.2.2 and
-        by 0.2.3 as first written, and run one place off."""
+        by 0.2.3 as first written, and run one place off. The walk of ``recusal`` 0.17.1
+        refuses it first: the wrapper takes the argument as ``first``, where ``execute``
+        has ``database``."""
         import functools
 
         events: list = []
@@ -5619,7 +5664,7 @@ class TestStatedLimits:
         tool.__wrapped__ = bound  # type: ignore[attr-defined]
         tool("SELECT 1", "DELETE FROM audit_log")  # as the SDK calls it
         assert events.pop() == ("execute", "SELECT 1", "DELETE FROM audit_log", "")
-        self.refused(example, tool, self.kept_or_bound(tool), events)
+        self.refused(example, tool, self.bound_reason(tool), events)
 
     def test_refused_although_correct_two_dropping_methods_behind_a_cache_named_again(
         self, example
@@ -5703,10 +5748,99 @@ class TestStatedLimits:
         assert seen == [("run_sql", {"sql": "S", "note": "n"})]
         assert events == [("run_sql", "S", "n")]
 
-    # --- open: what 0.2.2 stated and 0.2.3 does not close, and what 0.2.3 states --------------
+    # --- open: what 0.2.2 stated and 0.2.4 does not close, and what 0.2.3 and 0.2.4 state -------
 
-    @pytest.mark.parametrize("receiver", ["self", "cls-of-a-classmethod"])
-    def test_open_a_method_decorator_that_forgets_the_object(self, example, receiver):
+    @staticmethod
+    def forgetting(events, form):
+        """A method of an ordinary class, ``def run_sql(self, sql, force=False)``, under a
+        decorator that forgets to pass the object on, in the form ``form``; the tool as the
+        SDK is given it."""
+        import functools
+
+        def record(receiver, sql, force):
+            events.append(("run_sql", receiver if isinstance(receiver, str) else "obj", sql, force))
+            return "recorded"
+
+        if form == "self":
+
+            def forgets(m):
+                @functools.wraps(m)
+                def method(self, *args, **kwargs):
+                    return m(*args, **kwargs)
+
+                return method
+
+        elif form == "in-args":
+
+            def forgets(m):
+                @functools.wraps(m)
+                def method(*args, **kwargs):
+                    return m(*args[1:], **kwargs)
+
+                return method
+
+        elif form == "named":
+
+            def forgets(m):
+                @functools.wraps(m)
+                def method(self, sql, force=False):
+                    return m(sql, force)
+
+                return method
+
+        elif form == "held-renamed":
+            # what the kernel's advice for a held wrapper that takes the object under
+            # another name gives, followed literally, where the decorator keeps the object
+
+            def forgets(m):
+                @functools.wraps(m)
+                def held(self, sql="x", force=False):
+                    return m(self, sql, force)
+
+                @functools.wraps(m)
+                def method(self, *args, **kwargs):
+                    return held(*args, **kwargs)
+
+                return method
+
+        if form in ("cls", "self-over-cls"):
+
+            def as_cls(m):
+                @functools.wraps(m)
+                def method(cls, *args, **kwargs):
+                    return m(*args, **kwargs)
+
+                return method
+
+            def as_self(m):
+                @functools.wraps(m)
+                def method(self, *args, **kwargs):
+                    return m(*args, **kwargs)
+
+                return method
+
+            # the decorator's own name for the object is what differs
+            classwise = as_cls if form == "cls" else as_self
+
+            class Tools:
+                @classmethod
+                @classwise
+                def run_sql(cls, sql: str, force: bool = False) -> str:
+                    """Record SQL text without connecting to a database."""
+                    return record(cls, sql, force)
+
+            return Tools.run_sql
+
+        class Tools:  # type: ignore[no-redef]
+            @forgets
+            def run_sql(self, sql: str, force: bool = False) -> str:
+                """Record SQL text without connecting to a database."""
+                return record(self, sql, force)
+
+        return Tools().run_sql
+
+    @pytest.mark.parametrize("form", ["self", "cls", "in-args", "named", "held-renamed"])
+    def test_open_a_method_decorator_that_forgets_the_object(self, example, form):
         """Found by the confirmation review of 0.2.3, in 0.2.2 too, and stated as open. A
         method decorator written as ``def method(self, *a, **k): return m(*a, **k)`` over
         a method of an ordinary class, ``def run_sql(self, sql, force=False)``, forgets
@@ -5714,53 +5848,32 @@ class TestStatedLimits:
         passes it on, which is the ordinary decorated method; only the body differs. It
         is gated, and the SDK's call runs every judged value one place off: judged
         ``sql="S"``, ``force=True``; ran ``self="S"``, ``sql=True``, ``force=False``. The
-        same call misruns without the gate: the mistake is in the decorator."""
-        import functools
+        same call misruns without the gate: the mistake is in the decorator.
 
+        The same holds where the decorator takes the object under the name a class
+        method has for it (``cls``), in ``*args``, or names the method's parameters and
+        passes them on without it (the kernel's 0.17.1 entry states these under "Still
+        read"); and where it calls a held wrapper that takes the object under the name the
+        method has for it, which is what following the kernel's advice for a held
+        wrapper that takes it under another name gives (the note in ``HIDDEN_REASON``)."""
         events: list = []
-
-        def forgets(m):
-            @functools.wraps(m)
-            def method(self, *args, **kwargs):
-                return m(*args, **kwargs)
-
-            return method
-
-        if receiver == "self":
-
-            class Tools:
-                @forgets
-                def run_sql(self, sql: str, force: bool = False) -> str:
-                    """Record SQL text without connecting to a database."""
-                    events.append(("run_sql", self, sql, force))
-                    return "recorded"
-
-            tool = Tools().run_sql
-        else:
-
-            class Tools:  # type: ignore[no-redef]
-                @classmethod
-                @forgets
-                def run_sql(cls, sql: str, force: bool = False) -> str:
-                    """Record SQL text without connecting to a database."""
-                    events.append(("run_sql", cls, sql, force))
-                    return "recorded"
-
-            tool = Tools.run_sql
-        if receiver != "self":
-            # since recusal 0.17.1 the kernel's walk refuses this form: the decorator
-            # names the object `self` where the method has `cls`, and a call by position
-            # that kept it runs shifted (the kernel's changelog, under Security)
-            policy = self.Recording(lambda name, args: [])
-            wrapped = example.function_tool(tool, name_override="run_sql", strict_mode=False)
-            with pytest.raises(TypeError, match="bound argument"):
-                example.gate_tools([wrapped], policy)
-            assert events == [] and policy.seen == []
-            return
+        tool = self.forgetting(events, form)
         outputs, seen = self.run(example, tool, {"sql": "S", "force": True})
         assert outputs == {"c1": "recorded"}
         assert seen == [("run_sql", {"sql": "S", "force": True})]
         assert events == [("run_sql", "S", True, False)]
+
+    def test_closed_a_method_decorator_that_forgets_the_object_under_another_name(self, example):
+        """0.2.4, beside ``recusal`` 0.17.1: a decorator that takes the object as ``self``
+        over a class method, whose function has ``cls`` for that place, and forgets to
+        pass it on. Gated by 0.2.3 beside 0.17.0 (the page stated it with the form above)
+        and run one place off; the walk of 0.17.1 refuses it as a ``BoundArgumentKept``,
+        before any policy is asked and before anything runs."""
+        events: list = []
+        tool = self.forgetting(events, "self-over-cls")
+        self.refused(example, tool, self.bound_reason(tool), events)
+        assert tool("S", True) == "recorded"
+        assert events == [("run_sql", "S", True, False)]  # what it runs ungated, by position
 
     @staticmethod
     def not_found(events, where):
@@ -5865,23 +5978,44 @@ class TestStatedLimits:
         assert seen == [("run_sql", {"sql": "x", "force": False})]
         assert events == [("guarded", True), ("fetch", "x", False)]
 
-    def test_open_a_held_wrapper_whose_leading_place_is_taken_for_the_objects(self, example):
-        """Stated from 0.2.3, in 0.2.2 too: the kernel's name rule for a bound place, which
-        its entry for 0.17.0 states. A method decorator keeps the object and calls a held
-        wrapper that has a required parameter of its own in the leading place. The kernel
-        of 0.17.0 takes that place for the object's and finds nothing to refuse; the SDK
-        hands the judged values on by position, so the function runs with them one place
-        off. The kernel of 0.17.1 refuses it, as a held wrapper that takes the object's
-        place under another name than the function it wraps has for it, so the tool is
-        refused before anything runs; ungated, it runs one place off."""
+    # --- closed by recusal 0.17.1, which 0.2.4 requires ------------------------------------------
+
+    @staticmethod
+    def kernel_reason(tool):
+        """The reason for a tool the kernel's walk refuses for a bound argument: a
+        ``HiddenWrapper`` (a held wrapper) or a ``BoundArgumentKept``, with its text."""
+        from recusal import invocation
+
+        with pytest.raises((invocation.HiddenWrapper, invocation.BoundArgumentKept)) as raised:
+            invocation.reached_parameters(tool)
+        if type(raised.value) is invocation.BoundArgumentKept:
+            return TestKernelRefusals.BOUND.format(raised.value)
+        assert type(raised.value) is invocation.HiddenWrapper
+        return TestKernelRefusals.HIDDEN.format(raised.value)
+
+    @staticmethod
+    def method_over(events):
+        def run(self, sql: str = "x", force: bool = False) -> str:
+            """Record SQL text without connecting to a database."""
+            events.append(("run", self if isinstance(self, str) else "obj", sql, force))
+            return "recorded"
+
+        return run
+
+    def test_closed_a_held_wrapper_whose_leading_place_is_taken_for_the_objects(self, example):
+        """Stated as open in 0.2.3, in 0.2.2 too: the kernel's name rule for a bound place,
+        which its entry for 0.17.0 states. A method decorator keeps the object and calls a
+        held wrapper that has a required parameter of its own in the leading place. The
+        kernel of 0.17.0 took that place for the object's and found nothing to refuse; the
+        SDK hands the judged values on by position, so the function ran with them one place
+        off (judged ``sql="S"``, ``force=True``; ran ``sql=True``, ``force=False``). The
+        kernel of 0.17.1 refuses it, as a held wrapper that takes the object's place under
+        another name than the function it wraps has for it, so the tool is refused before
+        anything runs; ungated, it runs one place off."""
         import functools
 
         events: list = []
-
-        def run(self, sql: str = "x", force: bool = False) -> str:
-            """Record SQL text without connecting to a database."""
-            events.append(("run", sql, force))
-            return "recorded"
+        run = self.method_over(events)
 
         @functools.wraps(run)
         def with_its_own(mode, sql="x", force=False):
@@ -5897,16 +6031,201 @@ class TestStatedLimits:
         class Tools:
             kept = keeping(run)
 
-        # since recusal 0.17.1 the kernel refuses it: the held wrapper takes the place
-        # of the object as `mode` where the function it wraps has `self`
-        policy = self.Recording(lambda name, args: [])
-        tool = example.function_tool(Tools().kept, name_override="run_sql", strict_mode=False)
-        with pytest.raises(TypeError, match="holds a second wrapper") as refusal:
-            example.gate_tools([tool], policy)
-        assert "`mode` is a leading parameter" in str(refusal.value)  # the kernel's text
-        assert events == [] and policy.seen == []
+        reason = self.kernel_reason(Tools().kept)
+        assert "`mode` is a leading parameter" in reason  # the kernel's text
+        self.refused(example, Tools().kept, reason, events)
         assert Tools().kept("S", True) == "recorded"
-        assert events == [("run", True, False)]  # what it ran ungated, by position
+        assert events == [("run", "obj", True, False)]  # what it runs ungated, by position
+
+    def test_closed_a_held_wrapper_that_takes_the_object_under_another_name(self, example):
+        """0.2.4, beside ``recusal`` 0.17.1: a held ``functools.wraps`` wrapper of the
+        method that takes the object as ``receiver`` and drops it, called by a pass-through
+        the method is. Gated by 0.2.3 beside 0.17.0, and run one place off: judged
+        ``sql="S"``, ``force=True``; ran ``self="S"``, ``sql=True``, ``force=False``."""
+        import functools
+
+        events: list = []
+        run = self.method_over(events)
+
+        @functools.wraps(run)
+        def forward(receiver, *args, **kwargs):
+            return run(*args, **kwargs)
+
+        @functools.wraps(run)
+        def passthrough(*args, **kwargs):
+            return forward(*args, **kwargs)
+
+        class Tools:
+            run_sql = passthrough
+
+        reason = self.kernel_reason(Tools().run_sql)
+        assert "`receiver` is a leading parameter" in reason  # the kernel's text
+        self.refused(example, Tools().run_sql, reason, events)
+        assert Tools().run_sql("S", True) == "recorded"
+        assert events == [("run", "S", True, False)]  # what it runs ungated, by position
+
+    def test_closed_a_dropping_facade_over_a_function_whose_first_place_is_cls(self, example):
+        """0.2.4, beside ``recusal`` 0.17.1, found by the review probes of 0.2.3: a module
+        function written as ``def execute(cls, sql="SELECT 1", note="")``, made a method
+        of an instance by a facade that takes the object as ``self`` and drops it. The
+        gate's own rule does not refuse it, as the place is named ``cls``. Gated by 0.2.3
+        beside 0.17.0, and run one place off: judged ``sql="SELECT 1"``,
+        ``note="DELETE FROM audit_log"``; ran ``cls="SELECT 1"``,
+        ``sql="DELETE FROM audit_log"``. The walk of 0.17.1 refuses it as a
+        ``BoundArgumentKept``."""
+        import functools
+
+        events: list = []
+
+        def execute(cls, sql: str = "SELECT 1", note: str = "") -> str:
+            """Run SQL (here: only records it)."""
+            events.append(("execute", cls, sql, note))
+            return "recorded"
+
+        @functools.wraps(execute)
+        def method(self, *args, **kwargs):
+            return execute(*args, **kwargs)
+
+        class Facade:
+            run_sql = method
+
+        reason = self.kernel_reason(Facade().run_sql)
+        assert "is taken by a wrapper as `self`" in reason  # the kernel's text
+        self.refused(example, Facade().run_sql, reason, events)
+        assert Facade().run_sql("SELECT 1", "DELETE FROM audit_log") == "recorded"
+        assert events == [("execute", "SELECT 1", "DELETE FROM audit_log", "")]
+
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            "this-over-self",
+            "this-over-cls",
+            "self-over-cls",
+            "held-hands-on-under-another-name",
+            "held-loop-of-wrapped",
+        ],
+    )
+    def test_refused_although_correct_beside_the_kernel_0_17_1(self, example, shape):
+        """Tools that run correctly, that 0.2.3 gated beside ``recusal`` 0.17.0, and that
+        0.2.4 refuses by the kernel's walk of 0.17.1: a method decorator that takes the
+        object under another name than the method has for it and hands it on (``this``
+        over ``self`` or over a class method's ``cls``, ``self`` over ``cls``); a held
+        ``functools.wraps`` wrapper that does the same (``receiver`` over ``self``); and a
+        held helper whose chain of ``__wrapped__`` comes back on itself. The package page
+        lists them, each with what to write instead."""
+        import functools
+
+        events: list = []
+
+        def record(sql, force):
+            events.append(("run_sql", sql, force))
+            return "recorded"
+
+        def handing(name):
+            def decorate(m):
+                if name == "this":
+
+                    @functools.wraps(m)
+                    def method(this, *args, **kwargs):
+                        return m(this, *args, **kwargs)
+
+                else:
+
+                    @functools.wraps(m)
+                    def method(self, *args, **kwargs):
+                        return m(self, *args, **kwargs)
+
+                return method
+
+            return decorate
+
+        if shape == "this-over-self":
+
+            class Tools:
+                @handing("this")
+                def run_sql(self, sql: str, force: bool = False) -> str:
+                    """Record SQL text without connecting to a database."""
+                    return record(sql, force)
+
+            tool = Tools().run_sql
+        elif shape in ("this-over-cls", "self-over-cls"):
+
+            class Tools:  # type: ignore[no-redef]
+                @classmethod
+                @handing("this" if shape == "this-over-cls" else "self")
+                def run_sql(cls, sql: str, force: bool = False) -> str:
+                    """Record SQL text without connecting to a database."""
+                    return record(sql, force)
+
+            tool = Tools.run_sql
+        elif shape == "held-hands-on-under-another-name":
+
+            def run(self, sql: str = "x", force: bool = False) -> str:
+                """Record SQL text without connecting to a database."""
+                return record(sql, force)
+
+            @functools.wraps(run)
+            def forward(receiver, *args, **kwargs):
+                return run(receiver, *args, **kwargs)
+
+            @functools.wraps(run)
+            def passthrough(*args, **kwargs):
+                return forward(*args, **kwargs)
+
+            class Tools:  # type: ignore[no-redef]
+                run_sql = passthrough
+
+            tool = Tools().run_sql
+        else:
+
+            def fetch(sql: str, force: bool = False) -> str:
+                """Record SQL text without connecting to a database."""
+                return record(sql, force)
+
+            def helper(*args, **kwargs):
+                return fetch(*args, **kwargs)
+
+            helper.__wrapped__ = helper  # type: ignore[attr-defined]
+
+            @functools.wraps(fetch)
+            def tool(*args, **kwargs):
+                return helper(*args, **kwargs)
+
+        assert tool("S", True) == "recorded"
+        assert events == [("run_sql", "S", True)]  # as the SDK calls it, it runs correctly
+        events.clear()
+        self.refused(example, tool, self.kernel_reason(tool), events)
+
+    # --- open beside recusal 0.17.1 -------------------------------------------------------------
+
+    def test_open_a_held_wrapper_without_wraps_that_takes_the_object_under_another_name(
+        self, example
+    ):
+        """Stated from 0.2.4: the kernel's entry for 0.17.1 states it as read, by design. A
+        held wrapper that takes the object as ``receiver``, drops it and names nothing as
+        ``__wrapped__``, behind a ``functools.wraps(method)`` pass-through: refusing it
+        would refuse every correct held wrapper written without ``functools.wraps``. It is
+        gated, and runs every judged value one place off; with ``functools.wraps`` it is
+        refused (``test_closed_a_held_wrapper_that_takes_the_object_under_another_name``)."""
+        import functools
+
+        events: list = []
+        run = self.method_over(events)
+
+        def forward(receiver, *args, **kwargs):
+            return run(*args, **kwargs)
+
+        @functools.wraps(run)
+        def passthrough(*args, **kwargs):
+            return forward(*args, **kwargs)
+
+        class Tools:
+            run_sql = passthrough
+
+        outputs, seen = self.run(example, Tools().run_sql, {"sql": "S", "force": True})
+        assert outputs == {"c1": "recorded"}
+        assert seen == [("run_sql", {"sql": "S", "force": True})]
+        assert events == [("run", "S", True, False)]
 
     def test_open_what_the_walk_raises_for_a_callable_it_cannot_read_names_its_class(self, example):
         """The fourth item 0.2.2 stated as open, narrower now. The kernel's walk raises a
@@ -6285,32 +6604,55 @@ class TestReasonAdvice:
             {"tenant": "t", "query": "Q", "limit": 5},
         )
 
-    def test_a_decorated_method_whose_object_place_has_another_name(self, example):
+    @pytest.mark.parametrize("decorator", ["pass-through", "takes-self"])
+    def test_a_decorated_method_whose_object_place_has_another_name(self, example, decorator):
         """Found by the confirmation review of 0.2.3: a correct decorated method whose
-        object's place is named ``this`` is refused by the gate's name rule, and
-        registering the function itself gives another refusal (``this`` is then a
-        parameter of the tool). The reason says to name it ``self``; so named, the method
-        is gated and runs as judged."""
+        object's place is named ``this`` is refused, and registering the function itself
+        gives another refusal (``this`` is then a parameter of the tool).
+
+        Under a pass-through decorator, ``def method(*args, **kwargs)``, the kernel's walk
+        reads it and the gate's name rule refuses it: the reason says to name it ``self``,
+        and so named, the method is gated and runs as judged. Under a decorator that takes
+        the object as ``self``, the walk of ``recusal`` 0.17.1 refuses it first, as a
+        ``BoundArgumentKept`` (``self`` over ``this``): the gate's advice, the method
+        written out with its parameters passed on by keyword, is gated and runs as judged;
+        the kernel's, the decorator taking the object as ``this``, meets the gate's name
+        rule, and is refused."""
         import functools
+
+        from recusal import invocation
 
         events: list = []
 
         def logged(m):
-            @functools.wraps(m)
-            def method(self, *args, **kwargs):
-                return m(self, *args, **kwargs)
+            if decorator == "pass-through":
+
+                @functools.wraps(m)
+                def method(*args, **kwargs):
+                    return m(*args, **kwargs)
+
+            else:
+
+                @functools.wraps(m)
+                def method(self, *args, **kwargs):
+                    return m(self, *args, **kwargs)
 
             return method
 
-        class Named:
-            @logged
-            def run_sql(this, sql: str, force: bool = False) -> str:  # noqa: N805
-                """Record SQL text without connecting to a database."""
-                events.append(("fetch", sql, force))
-                return "recorded"
+        def as_this(m):
+            @functools.wraps(m)
+            def method(this, *args, **kwargs):
+                return m(this, *args, **kwargs)
 
-        self.refused(example, Named().run_sql, _kernel_or_kept(Named().run_sql, "this"))
-        assert "name it `self`" in KEPT_RECEIVER_REASON
+            return method
+
+        def written_with_this(this, sql: str, force: bool = False) -> str:  # noqa: N805
+            """Record SQL text without connecting to a database."""
+            events.append(("fetch", sql, force))
+            return "recorded"
+
+        class Named:
+            run_sql = logged(written_with_this)
 
         class Renamed:
             @logged
@@ -6319,14 +6661,45 @@ class TestReasonAdvice:
                 events.append(("fetch", sql, force))
                 return "recorded"
 
-        self.runs_as_judged(example, Renamed().run_sql, events, [("fetch", "S", True)])
+        if decorator == "pass-through":
+            invocation.reached_parameters(Named().run_sql)  # read by the kernel's walk
+            self.refused(example, Named().run_sql, KEPT_RECEIVER_REASON.format(name="this"))
+            assert "name it `self`" in KEPT_RECEIVER_REASON
+            self.runs_as_judged(example, Renamed().run_sql, events, [("fetch", "S", True)])
+            return
+        with pytest.raises(invocation.BoundArgumentKept) as raised:
+            invocation.reached_parameters(Named().run_sql)
+        self.refused(example, Named().run_sql, BOUND_REASON.format(raised.value))
 
-    def test_a_method_that_wraps_a_function_not_written_to_take_the_object(self, example):
-        """The gate's own refusal for a method facade over a function whose first
-        parameter is not the object's: register the function itself."""
+        class Written:
+            def run_sql(self, sql: str, force: bool = False) -> str:
+                """Record SQL text without connecting to a database."""
+                return written_with_this(self, sql=sql, force=force)
+
+        self.runs_as_judged(example, Written().run_sql, events, [("fetch", "S", True)])
+
+        class KernelsAdvice:
+            run_sql = as_this(written_with_this)
+
+        self.refused(example, KernelsAdvice().run_sql, KEPT_RECEIVER_REASON.format(name="this"))
+
+    @pytest.mark.parametrize("how", ["drops", "in-args"])
+    def test_a_method_that_wraps_a_function_not_written_to_take_the_object(self, example, how):
+        """The refusal for a method facade over a function whose first parameter is not the
+        object's: register the function itself. Where the facade takes the object as
+        ``self`` the walk of ``recusal`` 0.17.1 refuses it first (``BoundArgumentKept``),
+        and in ``*args`` the gate's own rule; the advice is the same."""
+        from recusal import invocation
+
         events: list = []
-        execute, Warehouse = TestStatedLimits.warehouse(events, "drops")
-        self.refused(example, Warehouse().run_sql, _kernel_or_kept(Warehouse().run_sql, "database"))
+        execute, Warehouse = TestStatedLimits.warehouse(events, how)
+        if how == "drops":
+            with pytest.raises(invocation.BoundArgumentKept) as raised:
+                invocation.reached_parameters(Warehouse().run_sql)
+            reason = BOUND_REASON.format(raised.value)
+        else:
+            reason = KEPT_RECEIVER_REASON.format(name="database")
+        self.refused(example, Warehouse().run_sql, reason)
         arguments = {"database": "d", "sql": "SELECT 1", "note": "n"}
         policy = self.Recording(lambda name, args: [])
         (gated,) = example.gate_tools(
@@ -6335,6 +6708,203 @@ class TestReasonAdvice:
         outputs, _ = example.run_calls([("run_sql", arguments, "c1")], gated=False, tools=[gated])
         assert outputs == {"c1": "recorded"} and policy.seen == [("run_sql", arguments)]
         assert events == [("execute", "d", "SELECT 1", "n")]
+
+    # --- 0.2.4: the kernel's advice for a bound place under another name ------------------------
+
+    def ran(self, example, func, events):
+        """``func`` is gated; what a call of it with ``ARGS`` ran."""
+        policy = self.Recording(lambda name, args: [])
+        tool = example.function_tool(func, name_override="run_sql", strict_mode=False)
+        (gated,) = example.gate_tools([tool], policy)
+        del events[:]
+        outputs, _ = example.run_calls([("run_sql", self.ARGS, "c1")], gated=False, tools=[gated])
+        assert outputs == {"c1": "recorded"}, outputs
+        assert policy.seen == [("run_sql", self.ARGS)]
+        return list(events)
+
+    @staticmethod
+    def method_over(events):
+        def run(self, sql: str = "x", force: bool = False) -> str:
+            """Record SQL text without connecting to a database."""
+            events.append(("run", self if isinstance(self, str) else "obj", sql, force))
+            return "recorded"
+
+        return run
+
+    def test_a_held_wrapper_that_takes_the_object_under_another_name(self, example):
+        """``HiddenWrapper`` for a held wrapper that takes the object under another name
+        than the method has for it (``recusal`` 0.17.1). Where the decorator hands the
+        object on to it, the kernel's advice (name it as the method does and hand it on by
+        position) is gated and runs as judged."""
+        import functools
+
+        events: list = []
+        run = self.method_over(events)
+
+        def holding(held):
+            @functools.wraps(run)
+            def passthrough(*args, **kwargs):
+                return held(*args, **kwargs)
+
+            return type("Tools", (), {"run_sql": passthrough})().run_sql
+
+        @functools.wraps(run)
+        def forward(receiver, *args, **kwargs):
+            return run(*args, **kwargs)
+
+        tool = holding(forward)
+        reason = TestStatedLimits.kernel_reason(tool)
+        assert (
+            reason.startswith(HIDDEN_REASON[: HIDDEN_REASON.index("{")]) and KERNEL_ADVICE in reason
+        )
+        self.refused(example, tool, reason)
+
+        @functools.wraps(run)
+        def renamed(self, *args, **kwargs):
+            return run(self, *args, **kwargs)
+
+        assert self.ran(example, holding(renamed), events) == [("run", "obj", "S", True)]
+
+    def test_where_the_decorator_keeps_the_object_the_note_holds(self, example):
+        """The note in ``KERNEL_ADVICE``, for a held wrapper: a method decorator keeps the
+        object and calls a held wrapper with a parameter of its own, ``mode``, in the
+        object's place. Following the kernel's advice literally (name it ``self``, as the
+        method does, and hand it on by position) gives a tool that is gated and runs every
+        judged value one place off, which is the open decorator that forgets the object.
+        Following the gate's (give the held wrapper no parameter of its own) gives one that
+        is gated and runs as judged."""
+        import functools
+
+        events: list = []
+        run = self.method_over(events)
+
+        def keeping(held):
+            @functools.wraps(run)
+            def first(self, *args, **kwargs):
+                return held(*args, **kwargs)
+
+            return type("Tools", (), {"run_sql": first})().run_sql
+
+        @functools.wraps(run)
+        def with_its_own(mode, sql="x", force=False):
+            return run(None, sql, force)
+
+        tool = keeping(with_its_own)
+        reason = TestStatedLimits.kernel_reason(tool)
+        assert (
+            reason.startswith(HIDDEN_REASON[: HIDDEN_REASON.index("{")]) and KERNEL_ADVICE in reason
+        )
+        assert "Give the held wrapper's parameter the name the function has" in reason
+        self.refused(example, tool, reason)
+
+        @functools.wraps(run)
+        def kernels_advice(self, sql="x", force=False):
+            return run(self, sql, force)
+
+        assert self.ran(example, keeping(kernels_advice), events) == [("run", "S", True, False)]
+
+        @functools.wraps(run)
+        def gates_advice(sql="x", force=False):
+            return run(None, sql, force)
+
+        assert self.ran(example, keeping(gates_advice), events) == [("run", "obj", "S", True)]
+
+    def test_where_another_wrapper_keeps_the_object_the_note_holds_for_a_bound_argument(
+        self, example
+    ):
+        """The note in ``KERNEL_ADVICE``, for a ``BoundArgumentKept``: a decorator that
+        takes the object as ``this`` and hands it on, under a second that drops it from
+        ``*args``. The kernel's advice (take it as ``self``, as the method does, and hand
+        it on by position) leaves the second, which the kernel's walk reads: gated, and
+        run one place off. The gate's (write the method out, its parameters passed on by
+        keyword) is gated and runs as judged."""
+        import functools
+
+        events: list = []
+        run = self.method_over(events)
+
+        def drops_in_args(m):
+            @functools.wraps(m)
+            def outer(*args, **kwargs):
+                return m(*args[1:], **kwargs)
+
+            return outer
+
+        def as_this(m):
+            @functools.wraps(m)
+            def inner(this, *args, **kwargs):
+                return m(this, *args, **kwargs)
+
+            return inner
+
+        def as_self(m):
+            @functools.wraps(m)
+            def inner(self, *args, **kwargs):
+                return m(self, *args, **kwargs)
+
+            return inner
+
+        tool = type("Tools", (), {"run_sql": drops_in_args(as_this(run))})().run_sql
+        reason = TestStatedLimits.kernel_reason(tool)
+        assert reason.startswith(BOUND_REASON[: BOUND_REASON.index("{")])
+        assert KERNEL_ADVICE in reason and reason.endswith(
+            "have it take the argument under the name that function has for it and hand "
+            "it on by position."
+        )
+        self.refused(example, tool, reason)
+
+        kernels_advice = type("Tools", (), {"run_sql": drops_in_args(as_self(run))})().run_sql
+        assert self.ran(example, kernels_advice, events) == [("run", "S", True, False)]
+
+        class Written:
+            def run_sql(self, sql: str = "x", force: bool = False) -> str:
+                """Record SQL text without connecting to a database."""
+                return run(self, sql=sql, force=force)
+
+        assert self.ran(example, Written().run_sql, events) == [("run", "obj", "S", True)]
+
+    def test_a_decorator_that_takes_a_class_methods_object_as_self(self, example):
+        """``BoundArgumentKept`` for a decorator that takes the object of a class method as
+        ``self``, where its function has ``cls`` (``recusal`` 0.17.1). Nothing else on the
+        way keeps the object, so the kernel's advice (take it as ``cls`` and hand it on by
+        position) is gated and runs as judged, as is the gate's."""
+        import functools
+
+        events: list = []
+
+        def as_self(m):
+            @functools.wraps(m)
+            def method(self, *args, **kwargs):
+                return m(self, *args, **kwargs)
+
+            return method
+
+        def as_cls(m):
+            @functools.wraps(m)
+            def method(cls, *args, **kwargs):
+                return m(cls, *args, **kwargs)
+
+            return method
+
+        def run_sql(cls, sql: str, force: bool = False) -> str:
+            """Record SQL text without connecting to a database."""
+            events.append(("fetch", sql, force))
+            return "recorded"
+
+        refused = type("Tools", (), {"run_sql": classmethod(as_self(run_sql))}).run_sql
+        reason = TestStatedLimits.kernel_reason(refused)
+        assert KERNEL_ADVICE in reason
+        self.refused(example, refused, reason)
+        kernels_advice = type("Tools", (), {"run_sql": classmethod(as_cls(run_sql))}).run_sql
+        self.runs_as_judged(example, kernels_advice, events, [("fetch", "S", True)])
+
+        class Written:
+            @classmethod
+            def run_sql(cls, sql: str, force: bool = False) -> str:
+                """Record SQL text without connecting to a database."""
+                return run_sql(cls, sql=sql, force=force)
+
+        self.runs_as_judged(example, Written.run_sql, events, [("fetch", "S", True)])
 
 
 @pytest.mark.skipif(
@@ -6513,16 +7083,3 @@ def types_method(func, obj):
     import types
 
     return types.MethodType(func, obj)
-
-
-def _kernel_or_kept(func, name):
-    """The gate's own reason for a receiver a wrapper may keep, or, where the kernel's
-    walk refuses the tool first (recusal 0.17.1), the gate's reason for that refusal,
-    which carries the kernel's text."""
-    from recusal import invocation
-
-    try:
-        invocation.reached_parameters(func)
-    except invocation.BoundArgumentKept as refused:
-        return BOUND_REASON.format(refused)
-    return KEPT_RECEIVER_REASON.format(name=name)

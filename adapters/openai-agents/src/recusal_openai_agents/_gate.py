@@ -57,14 +57,15 @@ when you call them, naming the tool and the cause (:func:`_tool_refusal`):
   is bound runs every value one place off (:func:`_kept_receiver`);
 - a decorator whose signature cannot be read, and a function under more wrappers than
   the walk reads;
-- what the kernel's walk (``recusal.invocation.reached_parameters``, ``recusal`` 0.17.0
+- what the kernel's walk (``recusal.invocation.reached_parameters``, ``recusal`` 0.17.1
   or later) refuses by a class of its own, each with a reason that says what was found
   and what to do (:func:`_unread_reason`): a decorator that holds a second wrapper of
   the function, where that wrapper takes a parameter the walk cannot account for, takes
-  the tool's parameters in another order, or the way from it cannot be judged
+  the tool's parameters in another order or a bound argument under another name than
+  the function it hands the call to, or the way from it cannot be judged
   (``HiddenWrapper``), a ``functools.lru_cache`` wrapper whose function cannot be told
-  (``UnreadCache``), a bound argument the walk cannot follow through a wrapper
-  (``BoundArgumentKept``), a declared signature (``DeclaredSignature``), a
+  (``UnreadCache``), a bound argument the walk cannot follow through a wrapper, also
+  where only a call by keyword would fail (``BoundArgumentKept``), a declared signature (``DeclaredSignature``), a
   single-dispatch function with nothing registered (``OpenDispatch``), and a callable
   that answers for another object (``ProxiedCallable``; a weak proxy, ``WeakProxy``,
   gets the reason this gate gives the ones it finds). Some tools refused for these run
@@ -333,15 +334,24 @@ _BODY_NOT_READ = (
     "that calls the refused one is gated with the cause still inside it."
 )
 
-#: For a reason that quotes the kernel's text: that text ends with the kernel's own advice,
-#: which in ``recusal`` 0.17.0 can be to call the refused function from a plain function
-#: and register that. This note comes before the kernel's text, so that the reader meets
-#: it first, and says plainly not to follow that part. The kernel's advice is under
-#: revision on its own branch (kernel-0.17.1); once the floor is a kernel whose advice
-#: removes the cause, this note and the tests that hold it can go.
+#: For a reason that quotes the kernel's text for a bound argument (``HiddenWrapper``,
+#: ``BoundArgumentKept``): that text ends with the kernel's own advice. In ``recusal``
+#: 0.17.0 that advice could be to call the refused function from a plain function, and
+#: this note said not to follow that part; 0.17.1, the floor, advises no such function.
+#: One piece of its advice still assumes what a signature cannot show: to take a bound
+#: argument under the name the function has for that place and hand it on by position.
+#: Where another wrapper on the way keeps the object (a method decorator that does not
+#: pass ``self`` on, or one that holds the renamed wrapper and calls it without the
+#: object), the tool so rewritten can be gated and run every judged value one place off:
+#: it is then the decorator that forgets its object, stated as open. The gate's own advice,
+#: which comes first, does not depend on that. The note comes before the kernel's text,
+#: so that the reader meets it first.
 _KERNEL_ADVICE = (
-    "The kernel's report below ends with advice of its own, which can be to call the "
-    "refused function from a plain function and register that: do not follow that part. "
+    "The kernel's report below ends with advice of its own. Where it is to take the "
+    "argument under the name the function has for that place and hand it on by position, "
+    "it removes the cause only where no other wrapper on the way keeps the object (a "
+    "method decorator that does not pass `self` on): where one does, the tool so written "
+    "can be gated and run every judged value one place off, so follow the advice above. "
     + _BODY_NOT_READ
 )
 
@@ -402,10 +412,12 @@ _OPEN_DISPATCH = (
 #: For the kernel walk's ``ProxiedCallable`` that is not a ``WeakProxy`` (``recusal``
 #: 0.17.0): a callable on the way answers for ``__wrapped__`` without holding one, or shows
 #: another class than its own. The kernel's own text goes in the braces, whole: it says
-#: which of the two was found, names no value, and ends with the kernel's advice. That
-#: advice can be to register a plain function that calls it, which would hide the cause:
-#: ``_KERNEL_ADVICE`` says which plain function is meant. A tool refused for this may run
-#: correctly.
+#: which of the two was found, names no value, and ends with the kernel's advice. In
+#: ``recusal`` 0.17.0 that advice was to register a plain function that calls it, which
+#: would hide the cause, and ``_KERNEL_ADVICE`` came first; 0.17.1, the floor, advises
+#: giving the object a ``__wrapped__`` of its own, handing every argument on to it, or
+#: registering what it calls, each of which removes the cause, so no note comes first. A
+#: tool refused for this may run correctly.
 _PROXIED_CALLABLE = (
     "a callable on the way to the function it runs answers for another object (it answers "
     "for `__wrapped__` without holding one, as a proxy or a class-based decorator that "
@@ -415,16 +427,18 @@ _PROXIED_CALLABLE = (
     "the other attributes on with `__getattr__` is read once it holds `__wrapped__` "
     "itself: call `functools.update_wrapper(self, fn)` in its `__init__`. For any other "
     "such object, register the function it calls itself. "
-    + _KERNEL_ADVICE
+    + _BODY_NOT_READ
     + " The kernel's walk reports: {}."
 )
 
 #: For the kernel walk's ``HiddenWrapper``. The kernel's own text goes in the braces. It
 #: says what was found: a parameter of the held wrapper that the tool does not declare, a
 #: parameter the tool does declare that the held wrapper takes itself or takes in another
-#: place, or only that the way from the held wrapper to the function could not be judged
-#: (it passes a single-dispatch function, a weak proxy of a helper, a cache named again
-#: over something other than a plain function, or does not end), with no parameter named.
+#: place, a bound argument the held wrapper takes under another name than the function it
+#: hands the call to has for that place (``recusal`` 0.17.1), or only that the way from
+#: the held wrapper to the function could not be judged (it passes a single-dispatch
+#: function, a weak proxy of a helper, a cache named again over something other than a
+#: plain function, or does not end or comes back on itself), with no parameter named.
 #: It never holds a value, and it ends with the kernel's advice (``_KERNEL_ADVICE``). A
 #: tool refused for the last cause may run correctly.
 _HIDDEN_WRAPPER = (
@@ -473,13 +487,17 @@ _BOUND_ARGUMENT_KEPT = (
 #: reads the tool's parameters through that method or partial, ``inspect.signature``
 #: leaves the place out and the SDK passes every declared parameter by position
 #: (``FuncSchema.to_call_args``), so a wrapper that drops what is bound runs every value
-#: one place off. ``recusal`` 0.17.0 refuses such a facade only where the parameter the
-#: object would fill has a default (``BoundArgumentKept``). True of every tool it is given
-#: for: it says "where", because behind a cache named again for a function that shows the
-#: whole signature the SDK reads that signature instead, and dropping what is bound can be
-#: what makes the call correct. A method's object place named ``self`` or ``cls`` is not
-#: refused, and a decorator that drops it is not found: that is stated as open. Names a
-#: parameter, never a value.
+#: one place off. The kernel's walk is asked first. It refuses such a facade where the
+#: wrapper takes the object under another name than the function has for that place
+#: (``BoundArgumentKept``; ``recusal`` 0.17.0 did so only where that place has a default),
+#: and reads it where the wrapper takes the object in ``*args`` or under the function's
+#: own name for that place: this reason is for what the kernel's walk reads. True of every
+#: tool it is given for: it says "where", because behind a cache named again for a
+#: function that shows the whole signature the SDK reads that signature instead, and
+#: dropping what is bound can be what makes the call correct. A method's object place
+#: named ``self`` or ``cls`` is not refused here, and a decorator that drops it under that
+#: name or in ``*args`` is not found: that is stated as open. Names a parameter, never a
+#: value.
 _KEPT_RECEIVER = (
     "a wrapper on the way to the function it runs (it names `__wrapped__`) is handed an "
     "argument bound on the way (the object of a method, or a positional argument of a "

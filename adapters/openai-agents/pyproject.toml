@@ -33,12 +33,16 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # 0.17.0 is the first release whose `recusal.invocation` has `cache_target`, which this
-    # gate's own walk takes the step from a cache to what it calls with, and the refusal
-    # classes it imports and gives a reason for beside those of 0.16.0 (`OpenDispatch`,
-    # `ProxiedCallable`, `WeakProxy`); its walk refuses a weak proxy, a single-dispatch
-    # function with nothing registered and the held wrappers 0.16.0 did not find.
-    "recusal>=0.17.0,<1",
+    # 0.17.1 is the first release whose walk refuses a bound argument a wrapper may keep
+    # where only a call by keyword would fail (`BoundArgumentKept`; this SDK calls by
+    # position, so beside 0.17.0 some such tools were gated and ran every value one place
+    # off), a held wrapper that takes a bound argument under another name than the
+    # function it hands the call to (`HiddenWrapper`), and a held chain of `__wrapped__`
+    # that comes back on itself; and whose refusal messages, which some reasons quote,
+    # advise no plain function that calls the refused one. 0.17.0 added `cache_target`, which this gate's
+    # own walk takes the step from a cache to what it calls with, and the classes
+    # `OpenDispatch`, `ProxiedCallable` and `WeakProxy` it imports.
+    "recusal>=0.17.1,<1",
     # The lower bound is the version the pinned CI lane tests; the weekly latest lane
     # (.github/workflows/compat.yml) tests the newest release.
     "openai-agents>=0.24.0,<1",
