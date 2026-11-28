@@ -614,8 +614,9 @@ before the fifth are in one commit. All are in the changelog entry for 0.2.1.
 `recusal-google-adk-v0.2.1`, 2026-11-22). Its gate is the one 0.2.0 shipped (tag
 `recusal-google-adk-v0.2.0`, 2026-11-21): 0.2.1 adds annotations only. 0.2.2 is prepared
 and requires `recusal` 0.17.1; it is not released until its tag says so. It is not a
-review round: it changes no rule of the gate's own, gives every refusal of the kernel's
-walk a reason of its own, and its package page states what that walk refuses, what it
+review round: it adds one rule of the gate's own (the one `recusal-pydantic-ai` has for
+a method's object past a wrapper that names its parameters), gives every refusal of the
+kernel's walk a reason of its own, and its package page states what that walk refuses, what it
 refuses that runs correctly and what it still reads (the changelog entry for 0.2.2, under
 Unreleased). It is tested with the versions in
 [`adapters/google-adk/tested-with.txt`](../adapters/google-adk/tested-with.txt).
@@ -689,12 +690,15 @@ in the changelog entry for 0.2.0.
 - Stated on the package page from 0.2.2, each held by a test named `test_open_`: a method
   decorator that forgets to pass the object on (gated; the ADK's call raises `TypeError`),
   the same where the place it leaves has a default (that parameter runs at its default,
-  unjudged), a method decorator that names the parameters and passes them on by position
-  without the object (it runs shifted by keyword too), a held wrapper without
-  `functools.wraps` that takes the object under another name and drops it, and a held
-  wrapper the kernel's walk does not find. The kernel's entries for 0.17.0 and 0.17.1
-  state each as read. `recusal-pydantic-ai` refuses the third by a rule of its own; this
-  gate has none.
+  unjudged), a held wrapper without `functools.wraps` that takes the object under another
+  name and drops it, and a held wrapper the kernel's walk does not find. The kernel's
+  entries for 0.17.0 and 0.17.1 state each as read.
+- Closed while 0.2.2 was prepared, by the rule `recusal-pydantic-ai` has for the object of
+  a bound method: a method decorator that names the method's parameters and passes them
+  on by position without the object (`def wrapper(self, table, limit=10): return
+  fn(table, limit)`) ran shifted under the ADK's call by keyword too, and is refused
+  where a parameter with a default could fill the gap. Held by
+  `test_closed_a_decorator_that_names_the_parameters_and_drops_the_object`.
 
 **Where you can help.**
 

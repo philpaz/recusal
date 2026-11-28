@@ -72,8 +72,10 @@ from recusal.invocation import PartialMethodSignature as _PartialMethodSignature
 from recusal.invocation import ProxiedCallable as _ProxiedCallable
 from recusal.invocation import UnreadCache as _UnreadCache
 from recusal.invocation import WeakProxy as _WeakProxy
+from recusal.invocation import cache_target as _cache_target
 from recusal.invocation import detached as _detached
 from recusal.invocation import json_data as _json_data
+from recusal.invocation import reached_callables as _reached_callables
 from recusal.invocation import reached_parameters as _reached_parameters
 from recusal.invocation import unsupported_signature as _unsupported_signature
 
@@ -147,6 +149,9 @@ def _prepared(tool: Any, args: dict[str, Any]) -> tuple[Optional[dict[str, Any]]
     why = _unsupported_signature(func, skip)
     if why is not None:
         return None, _signature_reason(func, why, skip)
+    why = _object_past_a_wrapper(func, skip)
+    if why is not None:
+        return None, why
     parameters = inspect.signature(func).parameters
     raw: dict[str, Any] = {}
     # A parameter whose default is ``None`` (``region: str = None``) and that the call
@@ -492,6 +497,125 @@ _WALK_REFUSALS = (
     _ProxiedCallable,
     _BoundArgumentKept,
 )
+
+
+#: The object ``functools.lru_cache`` returns.
+_LRU_WRAPPER = type(functools.lru_cache(maxsize=None)(lambda: None))
+
+
+def _positional(parameter: Any) -> bool:
+    return parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+
+
+def _keeps_nothing(callable_: Any) -> bool:
+    """A ``functools.lru_cache`` wrapper that calls the function it names: its level is a
+    copy of the one under it, and it hands every argument on. A cache named again for
+    another function is the wrapper it calls, and counts as that one."""
+    function = getattr(callable_, "__func__", callable_)
+    if type(function) is not _LRU_WRAPPER:
+        return False
+    try:
+        return bool(_cache_target(function) is getattr(function, "__wrapped__", None))
+    except Exception:  # noqa: BLE001, a cache that cannot be told counts as a wrapper
+        return False
+
+
+#: For a method whose wrapper names the method's parameters itself and takes the object
+#: in the place of the method's own (``_object_past_a_wrapper``).
+_OBJECT_PAST_A_WRAPPER = (
+    "a decorator on this method takes the method's object in the place of `{held}` and "
+    "names the method's other parameters itself ({names}). The ADK passes the judged "
+    "values to it by keyword, and whether its body hands the object on, or passes those "
+    "values on by position without it, cannot be read from its signature: in the second "
+    "case each value runs one parameter off (the first as `{held}`), and `{last}`, which "
+    "has a default, runs at it, a value no policy judged. So the tool is refused, whichever "
+    "it does; a wrapper that hands the object on is refused too, although it runs "
+    "correctly. Write the decorator's wrapper with `*args` and `**kwargs` after the object "
+    "and hand them on with it (`def wrapper(self, *args, **kwargs): return fn(self, *args, "
+    "**kwargs)`), or give the agent the method without that decorator. " + _BODY_NOT_READ
+)
+
+#: For a method whose function under such a wrapper does not take the object as a plain
+#: positional parameter with no default, or takes more by position after it.
+_OBJECT_UNPLACED = (
+    "a decorator on this method names a parameter of the method's own and takes the "
+    "method's object in the place of `{held}`, and the method's function {how}, so "
+    "whether the object reaches `{held}` or the function runs on another value there "
+    "depends on the wrapper's body, which cannot be read. Write the decorator's wrapper "
+    "with `*args` and `**kwargs` after the object and hand them on with it (`def "
+    "wrapper(self, *args, **kwargs): return fn(self, *args, **kwargs)`), or give the agent "
+    "the method without that decorator. " + _BODY_NOT_READ
+)
+
+
+def _object_past_a_wrapper(func: Any, skip: tuple = ()) -> Optional[str]:
+    """Why a method's object may not reach the place the walk reads it in, or None.
+
+    The rule of ``recusal-pydantic-ai`` for the object of a bound method past a wrapper
+    that names a positional parameter, made for a call by keyword. The kernel's walk reads
+    the object of a method as filling its function's leading parameter, under every
+    wrapper, and states as read by design a wrapper that takes it under that very name
+    and passes the rest on by position in its body (``def wrapper(self, table,
+    limit=10): return fn(table, limit)``): the ADK calls that wrapper by keyword, its
+    named parameters take the judged values, and the body ran ``fn(self="t", table=5,
+    limit=10)`` for judged ``{table: "t", limit: 5}``. From the signature such a wrapper
+    cannot be told from one that hands the object on.
+
+    Asked of every bound method among the callables the kernel's walk stands on, where a
+    wrapper under the method (one with parameters of its own: a cache that calls the
+    function it names keeps nothing) names a positional parameter. Refused where the
+    method's function takes its object otherwise than as a positional parameter with no
+    default, takes more by position after it, or where the values a wrapper names after
+    the object could move up a place and leave a parameter with a default to fill: a
+    wrapper that names ``n`` positional parameters after the object can pass ``n`` values
+    on by position, and the ``n``-th positional parameter of the function after its
+    object is the one they would leave. Where it has no default, a wrapper that kept the
+    object fails the call, and nothing runs. An ordinary method decorator (``def
+    wrapper(self, *args, **kwargs)``) names none after the object and is read."""
+    try:
+        stood = _reached_callables(func, skip)
+    except Exception:  # noqa: BLE001, the kernel's own refusal is given before this
+        return None
+    seen: set = set()
+    for step in stood:
+        if not inspect.ismethod(step) or id(step.__func__) in seen:
+            continue
+        seen.add(id(step.__func__))
+        try:
+            levels = _reached_parameters(step.__func__, skip)
+            under = _reached_callables(step.__func__, skip)
+        except Exception:  # noqa: BLE001, read as the kernel reads the tool
+            continue
+        if len(levels) < 2 or len(levels) != len(under):
+            continue
+        wrappers = [
+            list(level.values())
+            for level, callable_ in zip(levels[:-1], under[:-1])
+            if not _keeps_nothing(callable_)
+        ]
+        naming = [level for level in wrappers if level and _positional(level[0])]
+        if not naming:
+            continue
+        inner = list(levels[-1].values())
+        if not inner:
+            continue
+        held = inner[0]
+        if not _positional(held) or held.default is not held.empty:
+            how = "takes it with a default, or not by position"
+            return _OBJECT_UNPLACED.format(held=held.name, how=how)
+        later = [parameter for parameter in inner[1:] if _positional(parameter)]
+        for parameter in inner[1:]:
+            if parameter.kind in (parameter.VAR_POSITIONAL, parameter.POSITIONAL_ONLY):
+                how = f"takes `{parameter.name}` by position after it as well"
+                return _OBJECT_UNPLACED.format(held=held.name, how=how)
+        reach = max(sum(map(_positional, level[1:])) for level in naming)
+        reach = min(reach, len(later))
+        if reach and later[reach - 1].default is not inspect.Parameter.empty:
+            names = ", ".join(f"`{parameter.name}`" for parameter in later[:reach])
+            return _OBJECT_PAST_A_WRAPPER.format(
+                held=held.name, names=names, last=later[reach - 1].name
+            )
+    return None
 
 
 def _signature_reason(func: Any, why: str, skip: tuple = ()) -> str:

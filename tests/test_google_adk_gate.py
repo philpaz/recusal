@@ -2986,29 +2986,115 @@ class TestStatedLimits:
         assert judged == {"sql": "Q", "note": "N"}
         assert done == [("execute", "main", "Q", "N")]
 
-    def test_open_a_decorator_that_names_the_parameters_and_drops_the_object(self, example):
-        """The last shape the kernel states under "Still read": a method decorator that
-        takes the object under the name the method has for it and passes the rest on by
-        position in its body. It runs shifted by keyword too: gated, judged
-        ``{table: 't', limit: 5}``, it ran ``self='t'``, ``table=5``, ``limit=10``."""
-        ran: list = []
-
-        def deco(fn):
-            @functools.wraps(fn)
-            def wrapper(self, table, limit=10):
-                return fn(table, limit)
-
-            return wrapper
+    @staticmethod
+    def naming(ran, body, cached=False):
+        """A method whose decorator's wrapper takes the object as ``self`` and names the
+        method's parameters itself; ``body`` is what it calls the method's function with.
+        With ``cached``, ``functools.wraps(fn)`` written above a ``functools.lru_cache``
+        of that wrapper, the shape the review of ``recusal-pydantic-ai`` 0.2.1 found."""
 
         def purge(self, table: str, limit: int = 10) -> str:
             """Purge a table."""
             ran.append(("purge", _owner(self), table, limit))
             return "recorded"
 
-        tool = _method(deco(purge))
-        judged, done = _runs_as_judged(example, tool, {"table": "t", "limit": 5}, ran)
-        assert judged == {"table": "t", "limit": 5}
-        assert done == [("purge", "t", 5, 10)]
+        def wrapper(self, table, limit=10):
+            return body(purge, self, table, limit)
+
+        wrapped = functools.update_wrapper(wrapper, purge)
+        if cached:
+            wrapped = functools.update_wrapper(functools.lru_cache(maxsize=None)(wrapper), purge)
+        return _method(wrapped)
+
+    @pytest.mark.parametrize("cached", [False, True], ids=["direct", "cache named again"])
+    def test_closed_a_decorator_that_names_the_parameters_and_drops_the_object(
+        self, example, cached
+    ):
+        """0.2.2: the last shape the kernel states under "Still read", a method decorator
+        that takes the object as ``self`` and passes the rest on by position in its body
+        without it. It ran shifted under the ADK's call by keyword too: beside 48cd651 it
+        was gated, judged ``{table: 't', limit: 5}``, and ran ``self='t'``, ``table=5``,
+        ``limit=10``. The rule ``recusal-pydantic-ai`` has for it is this gate's now
+        (``_object_past_a_wrapper``): refused before the policy is asked."""
+
+        def make():
+            ran: list = []
+            return self.naming(ran, lambda fn, obj, table, limit: fn(table, limit), cached), ran
+
+        tool, ran = make()
+        response, seen, raised = _gated_run(example, tool, {"table": "t", "limit": 5})
+        assert raised is None and seen == [] and ran == []  # beside 48cd651: ran self='t'
+        reason = getattr(_adapter(), "_OBJECT_PAST_A_WRAPPER", "").format(
+            held="self", names="`table`, `limit`", last="limit"
+        )
+        _refused(example, make, {"table": "TABLE-THIS", "limit": 5}, reason)
+
+    def test_open_a_wrapper_whose_body_moves_the_values_over_a_plain_function(self, example):
+        """Over a plain function the place moved out of is not an object's: a wrapper that
+        restates the function's parameters and passes them on in other places in its body
+        is read, and runs what its body passes (judged ``{database: 'D', sql: 'Q'}``, ran
+        ``database='Q'``). The decorator's own code, which no gate reads."""
+        ran: list = []
+
+        def execute(database: str, sql: str = "SELECT 1") -> str:
+            """Run SQL on a database."""
+            ran.append(("execute", database, sql))
+            return "recorded"
+
+        @functools.wraps(execute)
+        def wrapper(database, sql="SELECT 1"):
+            return execute(sql)
+
+        judged, done = _runs_as_judged(example, wrapper, {"database": "D", "sql": "Q"}, ran)
+        assert judged == {"database": "D", "sql": "Q"}
+        assert done == [("execute", "Q", "SELECT 1")]
+
+    def test_the_advice_for_a_decorator_that_names_the_parameters(self, example):
+        """Followed literally: a wrapper with ``*args`` and ``**kwargs`` after the object,
+        handing them on with it, is gated and runs as judged; and the method with no
+        decorator."""
+        ran: list = []
+
+        def purge(self, table: str, limit: int = 10) -> str:
+            """Purge a table."""
+            ran.append(("purge", _owner(self), table, limit))
+            return "recorded"
+
+        @functools.wraps(purge)
+        def wrapper(self, *args, **kwargs):
+            return purge(self, *args, **kwargs)
+
+        for tool in (_method(wrapper), _method(purge)):
+            del ran[:]
+            judged, done = _runs_as_judged(example, tool, {"table": "t", "limit": 5}, ran)
+            assert judged == {"table": "t", "limit": 5} and done == [("purge", "obj", "t", 5)]
+
+    def test_a_decorator_that_names_the_parameters_is_read_where_a_kept_object_fails(self, example):
+        """Where the last parameter the named values could move into has no default, a
+        wrapper that kept the object fails the call, and nothing runs one place off: such
+        a stack is read, as ``recusal-pydantic-ai`` reads it. The ADK's call of the
+        dropping form raises ``TypeError``; the form that hands the object on runs as
+        judged."""
+        ran: list = []
+
+        def purge(self, table: str) -> str:
+            """Purge a table."""
+            ran.append(("purge", _owner(self), table))
+            return "recorded"
+
+        def deco(hand_on):
+            @functools.wraps(purge)
+            def wrapper(self, table):
+                return purge(self, table) if hand_on else purge(table)
+
+            return _method(wrapper)
+
+        judged, done = _runs_as_judged(example, deco(True), {"table": "t"}, ran)
+        assert judged == {"table": "t"} and done == [("purge", "obj", "t")]
+        del ran[:]
+        response, seen, raised = _gated_run(example, deco(False), {"table": "t"})
+        assert seen == [{"table": "t"}] and response is None
+        assert isinstance(raised, TypeError) and ran == []
 
     def test_open_a_held_wrapper_without_wraps_that_takes_the_object_under_another_name(
         self, example
@@ -3175,6 +3261,20 @@ class TestStatedLimits:
 
             return _method(facade), ran
 
+        def naming_and_handing_on():
+            ran: list = []
+
+            def purge(self, table: str, limit: int = 10) -> str:
+                """Purge a table."""
+                ran.append(("purge", _owner(self), table, limit))
+                return "recorded"
+
+            @functools.wraps(purge)
+            def wrapper(self, table, limit=10):
+                return purge(self, table, limit)
+
+            return _method(wrapper), ran
+
         fetched = [("fetch", "S", 5)]
         run_sql = [("run", "obj", "S", True)]
         sql_limit = {"sql": "S", "limit": 5}
@@ -3273,6 +3373,14 @@ class TestStatedLimits:
                 "0.17.1",
                 "The same facade as under 0.16.0 where that parameter has no default",
             ),
+            "a method decorator that names the parameters and hands the object on": (
+                naming_and_handing_on,
+                {"table": "t", "limit": 5},
+                [("purge", "obj", "t", 5)],
+                "0.2.2",
+                "A method decorator whose wrapper takes the object as `self` and names the "
+                "method's parameters itself",
+            ),
         }
 
     kept: list = []
@@ -3293,15 +3401,16 @@ class TestStatedLimits:
             "a held wrapper that does the same",
             "a held helper whose chain of __wrapped__ comes back on itself",
             "a facade that passes a value of its own where the place has no default",
+            "a method decorator that names the parameters and hands the object on",
         ],
     )
     def test_refused_although_correct_beside_the_kernels_of_0_16_0_to_0_17_1(self, example, shape):
         """Each runs correctly with no gate, called by keyword as the ADK calls it, and is
         refused by this gate beside ``recusal`` 0.17.1, before the policy is asked and
         before anything runs. 0.2.1 beside ``recusal`` 0.15.1 gated each, and each was
-        first refused by the kernel ``since`` names (run while 0.2.2 was prepared). The
-        package page lists each, under the release that refuses it, with what to write
-        instead."""
+        first refused by the kernel ``since`` names (run while 0.2.2 was prepared), or,
+        where it names 0.2.2, by this gate's own rule for a method's object. The package
+        page lists each, under the release that refuses it, with what to write instead."""
         make, args, expected, since, page = self.correct_shapes()[shape]
         tool, ran = make()
         response, raised = _ungated_run(example, tool, args)
@@ -3418,7 +3527,7 @@ class TestStatedLimits:
         """The list on the package page has one part for each kernel release, and every
         item of it is held by a shape above."""
         listed = _refused_although_correct_on_the_page()
-        assert sorted(listed) == ["0.16.0", "0.17.0", "0.17.1"]
+        assert sorted(listed) == ["0.16.0", "0.17.0", "0.17.1", "0.2.2"]
         pages = [" ".join(entry[4].split()) for entry in self.correct_shapes().values()]
         for since, text in listed.items():
             items = [item for item in text.split(" - ") if item.strip()][1:]
@@ -3437,4 +3546,6 @@ def _refused_although_correct_on_the_page():
         for version in ("0.16.0", "0.17.0", "0.17.1"):
             if flat.startswith(f"New with `recusal` {version}"):
                 parts[version] = flat
+        if flat.startswith("New in 0.2.2, by a rule of this gate's own"):
+            parts["0.2.2"] = flat
     return parts

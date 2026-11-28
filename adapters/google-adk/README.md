@@ -173,7 +173,21 @@ path.
   - a class-based decorator that is also a descriptor (its class defines `__get__`);
   - more wrappers than the walk reads;
   - a `functools.partial` as the tool, and a tool whose annotations
-    `typing.get_type_hints` cannot resolve.
+    `typing.get_type_hints` cannot resolve;
+  - by a rule of this gate's own since 0.2.2, the one `recusal-pydantic-ai` has: a method
+    whose decorator's wrapper takes the object in the place of the method's own and names
+    the method's other parameters itself, where the values it names could move up a
+    place and leave a parameter with a default to fill (`def wrapper(self, table,
+    limit=10)` over `def purge(self, table: str, limit: int = 10)`). The kernel's walk
+    reads it by design, and the ADK calls it by keyword, so its named parameters take the
+    judged values: with `return fn(table, limit)` in its body, 0.2.2 as first prepared
+    gated it, judged `{table: "t", limit: 5}`, and ran `self="t"`, `table=5`,
+    `limit=10`. Refused also under `functools.wraps(fn)` written above a
+    `functools.lru_cache` of that wrapper. Where that parameter has no default, a wrapper
+    that kept the object fails the call and nothing runs, and the stack is read. Write the
+    wrapper with `*args` and `**kwargs` after the object and hand them on with it
+    (`def wrapper(self, *args, **kwargs): return fn(self, *args, **kwargs)`), which is
+    read.
 
   Read to the end, so that a wrapper with a parameter of its own is refused, naming the
   parameter, and one that only passes its arguments on is accepted: `functools.wraps`
@@ -280,6 +294,12 @@ before anything runs. Each was run through this gate, and so was each remedy bel
   return run(*args, **kwargs)`). 0.2.1 beside `recusal` 0.17.0 gated both, and the call
   raised `TypeError`. The kernel's entries for 0.16.0, 0.17.0 and 0.17.1 in the
   changelog have the whole lists for its walk.
+- New in 0.2.2, by a rule of this gate's own (above):
+  - A method decorator whose wrapper takes the object as `self` and names the method's
+    parameters itself, and hands the object on (`def wrapper(self, table, limit=10):
+    return fn(self, table, limit)`), over a method with a positional parameter that has a
+    default. Write the wrapper with `*args` and `**kwargs` after the object and hand them
+    on with it.
 
 **Open**, stated so you can judge them. A test named `test_open_` holds each.
 
@@ -298,18 +318,18 @@ before anything runs. Each was run through this gate, and so was each remedy bel
   note: str = "")` is gated, and called by keyword `database` runs at its default, which
   no policy judged; the judged values run in their places. Hand the object on, or give
   the agent the function itself.
-- **A method decorator that names the parameters and passes them on by position without
-  the object.** `def wrapper(self, table, limit=10): return fn(table, limit)` under
-  `functools.wraps(fn)` over `def purge(self, table: str, limit: int = 10)`: gated, and it
-  runs shifted by keyword too. Judged `{table: "t", limit: 5}`, it ran `self="t"`,
-  `table=5`, `limit=10`. The kernel's entry for 0.17.1 states it as the last shape under
-  "Still read"; `recusal-pydantic-ai` refuses it by a rule of its own, which this gate
-  does not have. Pass the object on (`return fn(self, table, limit)`).
 - **A held wrapper without `functools.wraps` that takes the object under another name and
   drops it** (`def forward(receiver, *args, **kwargs): return run(*args, **kwargs)`,
   called by a `functools.wraps` pass-through): the kernel reads it by design, since every
   correct held wrapper written without `functools.wraps` has the same shape. It is gated,
   and the ADK's call raises a `TypeError`. The same with `functools.wraps` is refused.
+- **A wrapper whose body hands the values on in other places than its signature names
+  them.** Over a plain function, `@functools.wraps(fn) def wrapper(database, sql="SELECT
+  1"): return fn(sql)` names the function's parameters and is read; the ADK's call by
+  keyword gives each judged value to the wrapper by name, and its body runs
+  `fn(database="Q")` for judged `{database: "D", sql: "Q"}`. This is the decorator's own
+  code, which no gate reads, as `kwargs.setdefault(...)` is (above); on a method, where
+  the place moved out of is the object's, the rule above refuses it.
 - **A held wrapper the kernel's walk does not find.** One that names nothing as
   `__wrapped__`, and one a `functools.partial` binds as an argument under a
   `functools.wraps` of the function (`functools.wraps(f)(functools.partial(helper,
@@ -334,8 +354,9 @@ development: it is not a finished or certified security product, and it is provi
 Apache-2.0 without warranty.
 [What the reviews are, and where every adapter stands](https://github.com/philpaz/recusal#project-status).
 
-**What 0.2.2 changes.** It requires `recusal` 0.17.1 (0.2.1 allowed 0.15.0) and changes
-no rule of the gate's own. Beside `recusal` 0.15.1, 0.2.1 gated decorated tools that then
+**What 0.2.2 changes.** It requires `recusal` 0.17.1 (0.2.1 allowed 0.15.0), and adds one
+rule of the gate's own, for a method decorator that names the method's parameters and may
+drop the object (above). Beside `recusal` 0.15.1, 0.2.1 gated decorated tools that then
 ran a value no policy judged: a decorator that holds a second wrapper with a parameter of
 its own, and a wrapper with a parameter of its own under a
 `functools.wraps(f)(functools.partial(helper, f))` decorator or under a
