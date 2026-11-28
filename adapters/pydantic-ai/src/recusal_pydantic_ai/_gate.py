@@ -70,8 +70,8 @@ from pydantic_ai.toolsets.set_metadata import SetMetadataToolset
 from recusal import Finding, decide
 
 # The refusals the kernel's walk makes by a class of its own, each given a reason of its
-# own here (``_walk_reason``). ``recusal`` 0.17.0, the oldest this package allows, has all
-# of them: ``OpenDispatch``, ``ProxiedCallable`` and ``WeakProxy`` are new in it.
+# own here (``_walk_reason``). ``recusal`` 0.17.1, the oldest this package allows, has all
+# of them: ``OpenDispatch``, ``ProxiedCallable`` and ``WeakProxy`` are new in 0.17.0.
 from recusal.invocation import BoundArgumentKept as _BoundArgumentKept
 from recusal.invocation import DeclaredSignature as _DeclaredSignature
 from recusal.invocation import DispatchedAtCallTime as _DispatchedAtCallTime
@@ -1500,14 +1500,13 @@ _PROXIED_REMEDY = (
     f"Otherwise {_PLAIN}"
 )
 
-#: Said after the kernel's own words, which end with the kernel's remedy; where that is to
-#: register a plain function, this is what the gate does with one.
-_KERNEL_REMEDY = (
-    "a plain function registered in its place is judged by its own parameters and its body "
-    "is not read: give it the parameters of the function that does the work (the "
-    "innermost one), with the same defaults, and call that function directly, not the "
-    "decorated one"
-)
+#: Said after the kernel's own words. Where they give advice they end with it, and since
+#: ``recusal`` 0.17.1 that advice removes the cause and is never to call the refused
+#: function from a plain function (0.17.0 advised that for a bound argument, which the
+#: gate corrected here); some name no remedy (a held wrapper's parameter of its own, a
+#: chain of ``__wrapped__`` that comes back on itself). So this is offered beside the
+#: kernel's advice, or alone where there is none, and assumes neither.
+_KERNEL_REMEDY = f"Otherwise, or where no remedy is named above, {_PLAIN}"
 
 #: The remedy for a declared signature, by the attribute the kernel found.
 _UNDECLARE = {
@@ -1562,7 +1561,8 @@ def _walk_reason(refused: BaseException) -> str:
     (``ProxiedCallable``, three shapes) gets the kernel's own words, which say which shape
     and name no value, and the remedy for the ordinary one. A hidden wrapper, a bound
     argument and a cache get the kernel's own words, which name a parameter and never a
-    value, and what to do."""
+    value and end with the kernel's advice where it has any, and then the remedy this gate
+    reads whatever the walk found (``_KERNEL_REMEDY``)."""
     if isinstance(refused, _DispatchedAtCallTime):
         return _DISPATCHED
     if isinstance(refused, _OpenDispatch):
@@ -1574,14 +1574,14 @@ def _walk_reason(refused: BaseException) -> str:
     if isinstance(refused, _ProxiedCallable):
         return f"{_PROXIED} (the kernel's walk reports: {refused}). {_PROXIED_REMEDY}"
     if isinstance(refused, _BoundArgumentKept):
-        return f"the function this tool runs cannot be read: {refused}; {_KERNEL_REMEDY}"
+        return f"the function this tool runs cannot be read: {refused}. {_KERNEL_REMEDY}"
     if isinstance(refused, _UnreadCache):
-        return f"a cache on the function this tool runs cannot be read: {refused}; {_KERNEL_REMEDY}"
+        return f"a cache on the function this tool runs cannot be read: {refused}. {_KERNEL_REMEDY}"
     return (
         "a decorator on the function this tool runs holds a second wrapper of that "
         "function (in its closure or on the decorator object), which is not reached "
-        f"through `__wrapped__` and so is not read like one applied directly: {refused}; "
-        f"{_PLAIN}"
+        f"through `__wrapped__` and so is not read like one applied directly: {refused}. "
+        f"{_KERNEL_REMEDY}"
     )
 
 

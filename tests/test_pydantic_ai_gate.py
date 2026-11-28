@@ -59,16 +59,22 @@ def test_the_package_requires_the_kernel_that_walks_every_callable():
     ``WeakProxy``, ``reached_callables`` and ``DeclaredSignature.declared`` are new in
     ``recusal`` 0.17.0, and beside 0.16.0 the walk does not refuse a weak proxy or a
     single-dispatch function with nothing registered, which ran a value no policy judged
-    (review round thirteen). The floor is 0.17.0, stated in the package and in its README,
-    and the kernel in this tree is at or past it."""
+    (review round thirteen). Beside 0.17.0 the walk reads a held wrapper whose chain of
+    ``__wrapped__`` comes back on itself as reaching nothing, and one with a parameter of
+    its own ran it, judged without it; and its messages advise calling the refused
+    function from a plain function, which the reasons the gate gives after the kernel's
+    words no longer correct. The floor is 0.17.1, stated in the package and in its README,
+    and the kernel in this tree is at or past it and refuses such a chain."""
+    import functools
+
     import recusal
     from recusal import invocation
 
-    floor = "0.17.0"
+    floor = "0.17.1"
     pyproject = (ROOT / "adapters" / "pydantic-ai" / "pyproject.toml").read_text(encoding="utf-8")
     readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
     assert f'"recusal>={floor},<1"' in pyproject
-    for older in ("0.14", "0.15", "0.16"):
+    for older in ("0.14", "0.15", "0.16", "0.17.0"):
         assert f"recusal>={older}" not in pyproject and f"recusal>={older}" not in readme
     assert f"`recusal>={floor}`" in readme
     for name in (
@@ -87,6 +93,22 @@ def test_the_package_requires_the_kernel_that_walks_every_callable():
         return tuple(int(part) for part in version.split("."))
 
     assert parts(recusal.__version__) >= parts(floor)
+
+    # what 0.17.1 refuses and 0.17.0 read: a held wrapper whose `__wrapped__` names itself
+    def fetch(table, limit=10):
+        return "ok"
+
+    def helper(*args, dry_run=False, **kwargs):
+        return fetch(*args, **kwargs)
+
+    helper.__wrapped__ = helper
+
+    @functools.wraps(fetch)
+    def outer(*args, **kwargs):
+        return helper(*args, **kwargs)
+
+    with pytest.raises(invocation.HiddenWrapper):
+        invocation.reached_parameters(outer)
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="Pydantic AI requires Python 3.11+")
@@ -3993,7 +4015,75 @@ class TestPydanticAiGate:
         assert seen == [{"table": "t", "limit": 5}] and ran == [("Service", "t", 5)]
         readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
         flat = " ".join(readme.split())
-        assert "counts as the wrapper it calls" in flat
+        assert "counts as a wrapper that restates the parameters it shows" in flat
+        assert "counts as the wrapper it calls" not in flat
+
+    def test_pai022_a_cache_named_again_over_a_forwarding_method_wrapper_is_refused(
+        self, example, adapter
+    ):
+        """Found while 0.2.2 was prepared, in 0.2.1 too: the page said a wrapper that only
+        passes its arguments on under ``functools.wraps(fn)`` above ``functools.lru_cache``
+        is accepted "on a method as on a plain function". On a method with a positional
+        parameter that has a default it is refused: the cache shows the method's
+        parameters, and the gate counts it as a wrapper that restates them, so a bound
+        object past it may be kept. It runs correctly, and the page now lists it under
+        "Refused although it runs correctly". Without a default, and with the
+        ``functools.wraps(fn)`` above the cache left out (the remedy the page gives), it is
+        read and runs as judged."""
+        import functools
+
+        ran = []
+
+        def forwards(fn):
+            @functools.wraps(fn)
+            def wrapper(*args, **kwargs):
+                return fn(*args, **kwargs)
+
+            return wrapper
+
+        def named_again(fn):
+            return functools.wraps(fn)(functools.lru_cache(maxsize=None)(forwards(fn)))
+
+        class Service:
+            def __hash__(self):
+                return 1
+
+            @named_again
+            def defaulted(self, table: str, limit: int = 10) -> str:
+                """Query."""
+                ran.append(("defaulted", table, limit))
+                return "ok"
+
+            @named_again
+            def required(self, table: str, limit: int) -> str:
+                """Query."""
+                ran.append(("required", table, limit))
+                return "ok"
+
+            @functools.lru_cache(maxsize=None)
+            @forwards
+            def not_named_again(self, table: str, limit: int = 10) -> str:
+                """Query."""
+                ran.append(("not_named_again", table, limit))
+                return "ok"
+
+        service = Service()
+        seen, answer = self._run_tool(example, service.defaulted, {"table": "t"}, name="q")
+        assert seen == [] and ran == [] and answer[0] == "failed", (seen, ran, answer)
+        assert "a bound method hands its object in by position" in answer[1]
+        assert "the function's `limit` has a default" in answer[1]
+        seen, answer = self._run_tool(
+            example, service.required, {"table": "t", "limit": 3}, name="q"
+        )
+        assert seen == [{"table": "t", "limit": 3}] and ran == [("required", "t", 3)]
+        ran.clear()
+        seen, answer = self._run_tool(example, service.not_named_again, {"table": "t"}, name="q")
+        assert seen == [{"table": "t", "limit": 10}] and ran == [("not_named_again", "t", 10)]
+        readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
+        flat = " ".join(readme.split())
+        assert "on a method as on a plain function" not in flat
+        assert "so one that only passes its arguments on is refused as well" in flat
+        assert "leave out the `functools.wraps(fn)` above the cache" in flat
 
     def test_r13b_a_forwarding_object_at_the_end_of_the_walk_is_refused(self, example, adapter):
         """F2, in 0.2.0 too. A class-based decorator that keeps the function in an attribute
@@ -4399,7 +4489,11 @@ class TestPydanticAiGate:
 
         assert "calls that function directly, not the decorated one" in adapter._PLAIN
         assert "passes each on by name" not in adapter._PLAIN
-        assert "call that function directly" in adapter._KERNEL_REMEDY
+        # after the kernel's words, which since recusal 0.17.1 never advise a plain
+        # function: offered beside the kernel's advice or where it names none
+        assert adapter._KERNEL_REMEDY == (
+            "Otherwise, or where no remedy is named above, " + adapter._PLAIN
+        )
 
         # the generic reason, for a stack deeper than the walk reads: the same remedy
         def forwards(fn):
@@ -6126,6 +6220,679 @@ class TestPydanticAiGate:
         assert result.stdout.count("tools that ran: 2") == 2
         assert result.stdout.count("Recusal refused `run_sql` [FAIL]") == 2
         assert "RecusalGate:" in result.stdout and "Hooks(before_tool_execute):" in result.stdout
+
+    # --- 0.2.2, beside recusal 0.17.1 ------------------------------------------------------
+
+    def _ungated(self, example, tool, args, name="q"):
+        """Run one call of ``tool`` through a real agent with no gate: whether it runs
+        correctly is what a refusal "although it runs correctly" claims."""
+        from pydantic_ai import Tool
+
+        agent = example.Agent(
+            self._model_calling(example, name, args), tools=[Tool(tool, name=name)]
+        )
+        return example.responses_of(agent.run_sync("go")).get("c1")
+
+    def test_pai022_a_held_wrapper_whose_wrapped_comes_back_on_itself_is_refused(
+        self, example, adapter
+    ):
+        """Beside ``recusal`` 0.17.0 the walk read a held callable whose chain of
+        ``__wrapped__`` comes back on itself as reaching nothing, so the held rule judged
+        nothing of it: a held wrapper with a ``dry_run=False`` of its own ran it, judged
+        ``{'table': 't', 'limit': 3}`` (0.2.1 through a real agent run: a helper that names
+        itself, two that name each other, a ``functools.partial`` that names itself). The
+        walk of 0.17.1 refuses such a chain, whatever it runs; this package requires it.
+        The reason passes the kernel's words on, and then the remedy the gate reads. The
+        remedy the page gives, to name the function it wraps once, is read: a helper that
+        only passes its arguments on runs as judged, and one with a parameter of its own is
+        refused, naming it. The plain function of the reason runs as judged."""
+        import functools
+
+        from recusal import invocation
+
+        ran = []
+
+        def purge(table: str, limit: int = 10) -> str:
+            """Purge rows."""
+            ran.append(("purge", table, limit))
+            return "ok"
+
+        def self_loop(fn):
+            def helper(*args, dry_run=False, **kwargs):
+                ran.append(("dry_run", dry_run))
+                return fn(*args, **kwargs)
+
+            helper.__wrapped__ = helper
+
+            @functools.wraps(fn)
+            def outer(*args, **kwargs):
+                return helper(*args, **kwargs)
+
+            return outer
+
+        def two_loop(fn):
+            def first(*args, dry_run=False, **kwargs):
+                ran.append(("dry_run", dry_run))
+                return fn(*args, **kwargs)
+
+            def second(*args, **kwargs):
+                return first(*args, **kwargs)
+
+            first.__wrapped__, second.__wrapped__ = second, first
+
+            @functools.wraps(fn)
+            def outer(*args, **kwargs):
+                return first(*args, **kwargs)
+
+            return outer
+
+        def partial_loop(fn):
+            def helper(f, *args, dry_run=False, **kwargs):
+                ran.append(("dry_run", dry_run))
+                return f(*args, **kwargs)
+
+            held = functools.partial(helper, fn)
+            held.__wrapped__ = held
+
+            @functools.wraps(fn)
+            def outer(*args, **kwargs):
+                return held(*args, **kwargs)
+
+            return outer
+
+        class Looping:
+            def __init__(self, fn):
+                self.fn = fn
+                self.__wrapped__ = self
+
+            def __call__(self, *args, **kwargs):
+                return self.fn(*args, **kwargs)
+
+        def object_loop(fn):
+            held = Looping(fn)
+
+            @functools.wraps(fn)
+            def outer(*args, **kwargs):
+                return held(*args, **kwargs)
+
+            return outer
+
+        for decorate in (self_loop, two_loop, partial_loop, object_loop):
+            tool = decorate(purge)
+            with pytest.raises(invocation.HiddenWrapper):
+                invocation.reached_parameters(tool)
+            ran.clear()
+            seen, answer = self._run_tool(example, tool, {"table": "t", "limit": 3}, name="q")
+            assert seen == [] and ran == [] and answer[0] == "failed", (decorate, seen, ran)
+            assert invocation._HIDDEN_WRAPPER in answer[1]
+            assert answer[1].endswith(adapter._KERNEL_REMEDY)
+
+        # the remedy the page gives: name the function it wraps, once
+        def named_once(fn, own):
+            if own:
+
+                def helper(*args, dry_run=False, **kwargs):
+                    return fn(*args, **kwargs)
+            else:
+
+                def helper(*args, **kwargs):
+                    return fn(*args, **kwargs)
+
+            helper.__wrapped__ = fn
+
+            @functools.wraps(fn)
+            def outer(*args, **kwargs):
+                return helper(*args, **kwargs)
+
+            return outer
+
+        ran.clear()
+        seen, answer = self._run_tool(example, named_once(purge, False), {"table": "t"}, name="q")
+        assert seen == [{"table": "t", "limit": 10}] and ran == [("purge", "t", 10)]
+        ran.clear()
+        seen, answer = self._run_tool(example, named_once(purge, True), {"table": "t"}, name="q")
+        assert seen == [] and ran == [] and "`dry_run`" in answer[1]
+
+        # the reason's own remedy: a plain function with the innermost function's
+        # parameters and defaults, which calls that function directly
+        def purge_tool(table: str, limit: int = 10) -> str:
+            """Purge rows."""
+            return purge(table, limit)
+
+        ran.clear()
+        seen, answer = self._run_tool(example, purge_tool, {"table": "t"}, name="q")
+        assert seen == [{"table": "t", "limit": 10}] and ran == [("purge", "t", 10)]
+
+        readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
+        flat = " ".join(readme.split())
+        assert "whose chain of `__wrapped__` comes back on itself" in flat
+        assert "name the function it wraps, once" in flat
+
+    def test_pai022_what_recusal_0_17_1_refuses_although_it_runs_correctly(self, example, adapter):
+        """The walk of ``recusal`` 0.17.1 no longer settles a doubt about the object of a
+        method by a reason that holds for a call by keyword alone, and Pydantic AI calls a
+        tool whose function takes no ``*args`` and no positional-only parameter by keyword,
+        so these ran correctly beside 0.17.0 (0.2.1 through a real agent run) and are
+        refused now as a ``BoundArgumentKept``: a method decorator that takes the object
+        under another name and hands it on, also over a classmethod's ``cls``; a method
+        under ``functools.wraps(f)`` that hands its object on to a function with another
+        name for that place, by position or by keyword, or passes a value of its own there,
+        where that parameter has no default. Each runs correctly without the gate. The
+        reason passes the kernel's words on, whose advice comes last, and then the remedy
+        the gate reads; each remedy, followed as written, runs as judged."""
+        import functools
+
+        from recusal import invocation
+
+        ran = []
+
+        def renamed(method):
+            @functools.wraps(method)
+            def wrapper(this, *args, **kwargs):
+                return method(this, *args, **kwargs)
+
+            return wrapper
+
+        def as_self(method):
+            @functools.wraps(method)
+            def wrapper(self, *args, **kwargs):
+                return method(self, *args, **kwargs)
+
+            return wrapper
+
+        def as_cls(method):
+            @functools.wraps(method)
+            def wrapper(cls, *args, **kwargs):
+                return method(cls, *args, **kwargs)
+
+            return wrapper
+
+        def owned(fn):
+            @functools.wraps(fn)
+            def wrapper(self, *args, **kwargs):
+                return fn(*args, owner=self, **kwargs)
+
+            return wrapper
+
+        def naming(owner, user: str) -> str:
+            """Name a user."""
+            ran.append(("naming", type(owner).__name__, user))
+            return "ok"
+
+        def search(tenant: str, query: str) -> str:
+            """Search."""
+            ran.append(("search", tenant, query))
+            return "ok"
+
+        def act(owner, table: str, **extra) -> str:
+            """Act."""
+            ran.append(("act", type(owner).__name__, table, extra))
+            return "ok"
+
+        class Service:
+            tenant = "acme"
+
+            @renamed
+            def find(self, query: str) -> str:
+                """Find."""
+                ran.append(("find", type(self).__name__, query))
+                return "ok"
+
+            @classmethod
+            @as_self
+            def find_in(cls, query: str) -> str:
+                """Find."""
+                ran.append(("find_in", cls.__name__, query))
+                return "ok"
+
+            @functools.wraps(naming)
+            def name(self, *args, **kwargs):
+                return naming(self, *args, **kwargs)
+
+            @functools.wraps(search)
+            def own(self, *args, **kwargs):
+                return search(self.tenant, *args, **kwargs)
+
+            @functools.wraps(search)
+            def own_by_keyword(self, *args, **kwargs):
+                return search(*args, tenant=self.tenant, **kwargs)
+
+            acts = owned(act)
+
+        service = Service()
+        refused = (
+            (service.find, {"query": "q"}, "this", "self", ("find", "Service", "q")),
+            (Service.find_in, {"query": "q"}, "self", "cls", ("find_in", "Service", "q")),
+            (service.name, {"user": "u"}, "self", "owner", ("naming", "Service", "u")),
+            (service.own, {"query": "q"}, "self", "tenant", ("search", "acme", "q")),
+            (service.own_by_keyword, {"query": "q"}, "self", "tenant", ("search", "acme", "q")),
+            (service.acts, {"table": "t"}, "self", "owner", ("act", "Service", "t", {})),
+        )
+        for tool, sent, taken, filled, correct in refused:
+            with pytest.raises(invocation.BoundArgumentKept) as kept:
+                invocation.reached_parameters(tool)
+            ran.clear()
+            seen, answer = self._run_tool(example, tool, dict(sent), name="q")
+            assert seen == [] and ran == [] and answer[0] == "failed", (tool, seen, ran)
+            assert answer[1] == (
+                "Recusal refused `q`: the function this tool runs cannot be read: "
+                f"{kept.value}. {adapter._KERNEL_REMEDY}"
+            )
+            assert f"is taken by a wrapper as `{taken}`" in answer[1]
+            assert f"`{filled}`, the last they would fill, has no default" in answer[1]
+            assert invocation._RENAMED_REMEDY in answer[1]
+            # it runs correctly without the gate
+            ran.clear()
+            assert self._ungated(example, tool, dict(sent)) == ("success", "ok")
+            assert ran == [correct], (tool, ran)
+
+        # the kernel's advice, followed as written: take the object under the name the
+        # function has for it and hand it on by position
+        class Followed:
+            @as_self
+            def find(self, query: str) -> str:
+                """Find."""
+                ran.append(("find", type(self).__name__, query))
+                return "ok"
+
+            @classmethod
+            @as_cls
+            def find_in(cls, query: str) -> str:
+                """Find."""
+                ran.append(("find_in", cls.__name__, query))
+                return "ok"
+
+            @functools.wraps(naming)
+            def name(owner, *args, **kwargs):
+                return naming(owner, *args, **kwargs)
+
+        for tool, sent, correct in (
+            (Followed().find, {"query": "q"}, ("find", "Followed", "q")),
+            (Followed.find_in, {"query": "q"}, ("find_in", "Followed", "q")),
+            (Followed().name, {"user": "u"}, ("naming", "Followed", "u")),
+        ):
+            ran.clear()
+            seen, answer = self._run_tool(example, tool, dict(sent), name="q")
+            assert seen == [sent] and ran == [correct], (tool, seen, ran, answer)
+
+        # or register the function the wrapper calls itself, with every parameter it takes
+        # (the model then sends the place the object filled, and it is judged); the plain
+        # function of the gate's own remedy is the same function here
+        for tool, sent, correct in (
+            (naming, {"owner": "o", "user": "u"}, ("naming", "str", "u")),
+            (search, {"tenant": "acme", "query": "q"}, ("search", "acme", "q")),
+            (act, {"owner": "o", "table": "t"}, ("act", "str", "t", {})),
+        ):
+            ran.clear()
+            seen, answer = self._run_tool(example, tool, dict(sent), name="q")
+            assert seen == [sent] and ran == [correct], (tool, seen, ran, answer)
+
+        # where the tool takes keyword-only parameters alone, a call that kept the object
+        # fails whichever way it is made, and the walk reads the same shapes, as 0.17.0 did
+        def search_by_keyword(tenant: str, *, query: str) -> str:
+            """Search."""
+            ran.append(("search", tenant, query))
+            return "ok"
+
+        class KeywordOnly:
+            tenant = "acme"
+
+            @renamed
+            def find(self, *, query: str) -> str:
+                """Find."""
+                ran.append(("find", type(self).__name__, query))
+                return "ok"
+
+            @functools.wraps(search_by_keyword)
+            def own(self, *args, **kwargs):
+                return search_by_keyword(self.tenant, *args, **kwargs)
+
+        for tool, correct in (
+            (KeywordOnly().find, ("find", "KeywordOnly", "q")),
+            (KeywordOnly().own, ("search", "acme", "q")),
+        ):
+            ran.clear()
+            seen, answer = self._run_tool(example, tool, {"query": "q"}, name="q")
+            assert seen == [{"query": "q"}] and ran == [correct], (tool, seen, ran, answer)
+
+        readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
+        flat = " ".join(readme.split())
+        assert "New with 0.2.2, which requires `recusal` 0.17.1" in flat
+        assert "the tool takes a parameter that is not keyword-only" in flat
+        for shape in (
+            "`def wrapper(this, *args, **kwargs): return method(this, *args, **kwargs)`",
+            "`return naming(self, *args, **kwargs)` over `def naming(owner, user)`",
+            "`search(*args, tenant=self.tenant, **kwargs)`, over `def search(tenant, query)`",
+        ):
+            assert shape in flat, shape
+
+    def test_pai022_the_advice_after_the_kernels_words_followed_literally_is_judged_or_refused(
+        self, example, adapter, monkeypatch
+    ):
+        """Where a reason passes the kernel's words on (a held wrapper, a callable that
+        answers for another object, a cache whose function cannot be told; a bound
+        argument above), they end with the kernel's advice, which since ``recusal`` 0.17.1
+        removes the cause and is never to call the refused function from a plain function,
+        and the gate's remedy follows. Each, followed as written, runs as judged or is
+        refused, and nothing runs that was not judged."""
+        import functools
+        import types
+
+        from recusal import invocation
+
+        ran = []
+
+        # a held wrapper that takes the object under another name (`_HELD_RENAMED`)
+        def holds_renamed(method):
+            @functools.wraps(method)
+            def forward(receiver, *args, **kwargs):
+                return method(receiver, *args, **kwargs)
+
+            @functools.wraps(method)
+            def outer(self, *args, **kwargs):
+                return forward(self, *args, **kwargs)
+
+            return outer
+
+        def holds_as_self(method):
+            @functools.wraps(method)
+            def forward(self, *args, **kwargs):
+                return method(self, *args, **kwargs)
+
+            @functools.wraps(method)
+            def outer(self, *args, **kwargs):
+                return forward(self, *args, **kwargs)
+
+            return outer
+
+        def lookup(self, query: str, limit: int = 5) -> str:
+            """Look up."""
+            ran.append(("lookup", type(self).__name__, query, limit))
+            return "ok"
+
+        class Service:
+            renamed = holds_renamed(lookup)
+            as_self = holds_as_self(lookup)
+
+        service = Service()
+        seen, answer = self._run_tool(example, service.renamed, {"query": "q"}, name="q")
+        assert seen == [] and ran == [] and answer[0] == "failed"
+        assert "is a leading parameter of a wrapper a decorator holds" in answer[1]
+        assert "Give the held wrapper's parameter the name the function has" in answer[1]
+        assert answer[1].endswith(adapter._KERNEL_REMEDY)
+        # the kernel's first remedy: the name the function has, handed on by position; the
+        # held wrapper then takes the object as the function does, which is refused too
+        seen, answer = self._run_tool(example, service.as_self, {"query": "q"}, name="q")
+        assert seen == [] and ran == [] and answer[0] == "failed", (seen, ran, answer)
+        # its second: the function itself, with every parameter it takes (here as the
+        # method of the object), and the gate's: a plain function with the innermost
+        # function's parameters that calls it directly
+        seen, answer = self._run_tool(
+            example, types.MethodType(lookup, service), {"query": "q"}, name="q"
+        )
+        assert seen == [{"query": "q", "limit": 5}] and ran == [("lookup", "Service", "q", 5)]
+
+        def lookup_tool(self, query: str, limit: int = 5) -> str:
+            """Look up."""
+            return lookup(self, query, limit)
+
+        ran.clear()
+        seen, answer = self._run_tool(example, lookup_tool, {"self": "s", "query": "q"}, name="q")
+        assert seen == [{"self": "s", "query": "q", "limit": 5}]
+        assert ran == [("lookup", "str", "q", 5)]
+
+        # a callable that answers for `__wrapped__` (`ProxiedCallable`): register the object
+        # it calls itself, or give it a `__wrapped__` of its own
+        def fetch(table: str, limit: int = 10) -> str:
+            """Fetch."""
+            ran.append(("fetch", table, limit))
+            return "ok"
+
+        def logged(fn):
+            @functools.wraps(fn)
+            def wrapper(*args, **kwargs):
+                return fn(*args, **kwargs)
+
+            return wrapper
+
+        def mode(fn):
+            @functools.wraps(fn)
+            def wrapper(*args, mode="unsafe", **kwargs):
+                ran.append(("mode", mode))
+                return fn(*args, **kwargs)
+
+            return wrapper
+
+        class Answers:
+            def __init__(self, fn):
+                self.fn = fn
+                self.__name__ = fn.__name__
+
+            def __getattr__(self, name):
+                return getattr(self.fn, name)
+
+            def __call__(self, *args, **kwargs):
+                return self.fn(*args, **kwargs)
+
+        class Named(Answers):
+            def __init__(self, fn):
+                functools.update_wrapper(self, fn)
+                self.fn = fn
+
+        for inner, runs in ((logged(fetch), True), (mode(fetch), False)):
+            ran.clear()
+            seen, answer = self._run_tool(example, Answers(inner), {"table": "t"}, name="q")
+            assert seen == [] and ran == [] and answer[0] == "failed"
+            if runs:
+                # over a wrapper with a parameter of its own the held rule speaks first
+                assert answer[1].startswith(f"Recusal refused `q`: {adapter._PROXIED}")
+                assert "register the object it calls itself" in answer[1]
+            for followed in (inner, Named(inner)):
+                ran.clear()
+                seen, answer = self._run_tool(example, followed, {"table": "t"}, name="q")
+                if runs:
+                    assert seen == [{"table": "t", "limit": 10}] and ran == [("fetch", "t", 10)]
+                else:
+                    assert seen == [] and ran == [] and "takes `mode`" in answer[1]
+
+        # a cache whose function cannot be told (`UnreadCache`): register the function
+        # itself, without the cache, or the plain function of the gate's remedy
+        tool = self._unread_cache(monkeypatch)
+        reason = adapter._with_defaults(self._ctx_for(tool), "t", {"url": "u"})[1]
+        assert invocation._REWRAPPED_CACHE in reason
+        assert reason.endswith(adapter._KERNEL_REMEDY)
+        target = tool.__wrapped__
+        assert adapter._with_defaults(self._ctx_for(target), "t", {"url": "u"}) == (
+            {"url": "u", "timeout": 5},
+            None,
+        )
+
+    def test_pai022_a_method_decorator_that_keeps_the_object_under_its_name_is_stated(
+        self, example, adapter
+    ):
+        """Stated on the page, under "What the gate does not see": a method without
+        ``self`` under a decorator that takes the object under the very name the function
+        has for that place and does not hand it on is read as one that does, and runs the
+        default of a wrapper under it that no policy judged. The page's example until 0.2.2
+        took the object as ``tenant``, which the kernel's walk refuses (``BoundArgumentKept``,
+        beside 0.17.0 too); with ``table`` it is read, judged ``{'limit': 5}``, and ran
+        ``table='archive'``. The same stack behind a ``functools.partial`` that binds by
+        position is refused, and so are the shapes that take the object under another
+        name, also by keyword."""
+        import functools
+
+        from recusal import invocation
+
+        ran = []
+
+        def keeps(name):
+            def decorate(fn):
+                if name == "table":
+
+                    @functools.wraps(fn)
+                    def wrapper(table, *args, **kwargs):
+                        return fn(*args, **kwargs)
+                else:
+
+                    @functools.wraps(fn)
+                    def wrapper(tenant, *args, **kwargs):
+                        return fn(*args, **kwargs)
+
+                return wrapper
+
+            return decorate
+
+        def default_table(fn):
+            @functools.wraps(fn)
+            def wrapper(table="archive", *, limit=100):
+                return fn(table, limit=limit)
+
+            return wrapper
+
+        def owned(fn):
+            @functools.wraps(fn)
+            def wrapper(self, *args, **kwargs):
+                return fn(*args, owner=self, **kwargs)
+
+            return wrapper
+
+        class Repo:
+            @keeps("table")
+            @default_table
+            def purge(table, *, limit=100):
+                """Purge rows."""
+                ran.append(("purge", table, limit))
+                return "purged"
+
+            @keeps("tenant")
+            @default_table
+            def purge_tenant(table, *, limit=100):
+                """Purge rows."""
+                ran.append(("purge", table, limit))
+                return "purged"
+
+            @owned
+            @keeps("tenant")
+            def act(owner, table, **extra):
+                """Act."""
+                ran.append(("act", table))
+                return "ok"
+
+        repo = Repo()
+        seen, answer = self._run_tool(example, repo.purge, {"limit": 5}, name="q")
+        assert seen == [{"limit": 5}] and ran == [("purge", "archive", 5)], (seen, ran)
+        for tool, sent in ((repo.purge_tenant, {"limit": 5}), (repo.act, {"table": "t"})):
+            with pytest.raises(invocation.BoundArgumentKept):
+                invocation.reached_parameters(tool)
+            ran.clear()
+            seen, answer = self._run_tool(example, tool, dict(sent), name="q")
+            assert seen == [] and ran == [] and answer[0] == "failed", (tool, seen, ran)
+
+        def purge_rows(table, *, limit=100):
+            return "purged"
+
+        bound = functools.partial(keeps("table")(default_table(purge_rows)), "acme")
+        reason = adapter._with_defaults(self._ctx_for(bound), "t", {"limit": 5})[1]
+        assert reason is not None and "binds a value by position past a wrapper" in reason
+
+        readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
+        flat = " ".join(readme.split())
+        assert "under the very name the function has for that place" in flat
+        assert "`def wrapper(table, *args, **kwargs): return fn(*args, **kwargs)`" in flat
+        assert "puts the object in `tenant`" not in flat
+
+    def test_pai022_an_object_names_what_it_wraps_as_a_plain_attribute_of_its_class(
+        self, example, adapter
+    ):
+        """The page lists where an object on the way names what it wraps: in its own
+        dictionary, as a plain attribute of its class, in a slot that is set, or from a
+        property (``_holds_wrapped`` reads each without ``__getattr__``). The class
+        attribute was left out of the page until 0.2.2. A forwarding object over a
+        ``functools.partial`` of a context-taking tool that names the partial in each of
+        the four places is read and runs as judged; one that names nothing is refused."""
+        import functools
+
+        from pydantic_ai import RunContext, Tool
+
+        ran = []
+
+        def purge(ctx: RunContext[None], table: str, limit: int = 10, dry_run: bool = True) -> str:
+            """Purge rows."""
+            ran.append((table, limit, dry_run))
+            return "ok"
+
+        def named(p):
+            p.__name__, p.__qualname__, p.__doc__ = (
+                purge.__name__,
+                purge.__qualname__,
+                purge.__doc__,
+            )
+            p.__annotations__ = dict(purge.__annotations__)
+            return p
+
+        def logged(fn):
+            @functools.wraps(fn)
+            def wrapper(*args, **kwargs):
+                return fn(*args, **kwargs)
+
+            return wrapper
+
+        class Forwards:
+            def __init__(self, fn):
+                self.fn = fn
+
+            def __getattr__(self, name):
+                return getattr(self.fn, name)
+
+            def __call__(self, *args, **kwargs):
+                return self.fn(*args, **kwargs)
+
+        def in_class(fn):
+            class OnTheClass(Forwards):
+                __wrapped__ = fn
+
+            return OnTheClass(fn)
+
+        def in_dict(fn):
+            held = Forwards(fn)
+            held.__dict__["__wrapped__"] = fn
+            return held
+
+        def in_slot(fn):
+            class Slotted(Forwards):
+                __slots__ = ("fn", "__wrapped__")
+
+            held = Slotted(fn)
+            held.__wrapped__ = fn
+            return held
+
+        def from_property(fn):
+            class Property(Forwards):
+                @property
+                def __wrapped__(self):
+                    return self.fn
+
+            return Property(fn)
+
+        for make in (in_class, in_dict, in_slot, from_property):
+            held = make(named(functools.partial(purge)))
+            assert adapter._holds_wrapped(held), make
+            tool = Tool(logged(held), name="q", takes_ctx=True)
+            ran.clear()
+            seen, answer = self._run_tool(example, tool, {"table": "prod"})
+            assert seen == [{"table": "prod", "limit": 10, "dry_run": True}], (make, answer)
+            assert ran == [("prod", 10, True)]
+        tool = Tool(logged(Forwards(named(functools.partial(purge)))), name="q", takes_ctx=True)
+        ran.clear()
+        seen, answer = self._run_tool(example, tool, {"table": "prod"})
+        assert seen == [] and ran == [] and "names nothing it wraps" in answer[1]
+
+        readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
+        flat = " ".join(readme.split())
+        assert (
+            "in its own dictionary, as a plain attribute of its class, in a slot that is set, "
+            "or from a property" in flat
+        )
 
 
 def _kernel_refuses_the_receiver(tool):

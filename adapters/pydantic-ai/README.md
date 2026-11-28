@@ -45,13 +45,17 @@ Install it from PyPI:
 pip install recusal-pydantic-ai
 ```
 
-Requires Python 3.11+ (Pydantic AI's minimum), `recusal>=0.17.0` and
+Requires Python 3.11+ (Pydantic AI's minimum), `recusal>=0.17.1` and
 `pydantic-ai-slim>=2.67.0`. It is tested on every pull request against exactly
-`pydantic-ai-slim==2.67.0`, and weekly against the newest release. From 0.2.1 the floor
-is `recusal` 0.17.0, whose walk refuses a `weakref.proxy` on the way and a
-single-dispatch function with nothing registered: beside 0.16.0, which 0.2.0 allowed,
-both ran a value no policy judged (see "Refused although it runs correctly" below for
-what this costs).
+`pydantic-ai-slim==2.67.0`, and weekly against the newest release. From 0.2.2 the floor
+is `recusal` 0.17.1, whose walk refuses a wrapper a decorator holds whose chain of
+`__wrapped__` comes back on itself: beside 0.17.0, which 0.2.1 allowed, such a held
+wrapper with a `dry_run=False` of its own ran it, judged without it. The refusal messages
+of 0.17.1 no longer advise calling the refused function from a plain function, and the
+reasons this gate gives after the kernel's words rely on that. From 0.2.1 the floor was
+`recusal` 0.17.0, whose walk refuses a `weakref.proxy` on the way and a single-dispatch
+function with nothing registered: beside 0.16.0, which 0.2.0 allowed, both ran a value no
+policy judged. See "Refused although it runs correctly" below for what each floor costs.
 
 The package ships inline types (`py.typed`) for your editor and type checker. From 0.1.2
 every function signature in it is annotated.
@@ -187,7 +191,8 @@ by keyword), prefer it. Also refused:
   named again for another function calls, and behind the `__wrapped__` that a tool which
   is a `functools.partial` carries, along a chain of such names to its end. An object
   names what it wraps where it holds a `__wrapped__` that is not None, read without
-  `__getattr__`: in its own dictionary, in a slot that is set, or from a property. A
+  `__getattr__`: in its own dictionary, as a plain attribute of its class, in a slot that
+  is set, or from a property. A
   `__wrapped__` slot that is declared and never set names nothing (a lookup on the object
   then falls to `__getattr__`), and such an object is refused too. Give the
   object a `__wrapped__` that names what it calls (`functools.update_wrapper(self, fn)`
@@ -222,8 +227,11 @@ by keyword), prefer it. Also refused:
   not read like one applied directly. Refused where the inner wrapper takes a parameter
   of its own, and where it takes the tool's parameters in another order (beside
   `recusal` 0.16.0 one that took them swapped ran them swapped: judged `sql=''`,
-  `force=True`; ran `sql=True`, `force=''`). The reason names the parameters. Register a
-  plain function in its place, as above. Not found, by design
+  `force=True`; ran `sql=True`, `force=''`). The reason names the parameters. Refused
+  too, since `recusal` 0.17.1, where a callable the decorator holds names a chain of
+  `__wrapped__` that comes back on itself, which 0.17.0 read as reaching nothing: one
+  with a `dry_run=False` of its own ran it, judged without it. Register a plain function
+  in its place, as above. Not found, by design
   of the kernel's walk: an inner wrapper held any other way, among them a plain
   function or a lambda that names nothing as `__wrapped__`, a callable object's
   `__call__` that names nothing, a wrapper held in a container, a slot or a non-callable
@@ -243,13 +251,19 @@ by keyword), prefer it. Also refused:
   parameter has a default. The kernel reads the second and the third like the same
   decorator written with a nested function, so a wrapper with a parameter of its own is
   refused, naming the parameter, and one that only passes its arguments on is accepted,
-  on a method as on a plain function, whatever the cache calls. This gate has rules of
-  its own for the first (a partial that binds by position and carries a name, see
-  below) and the fourth (a bound object past a naming wrapper), and refuses them. Not
-  found: a wrapper that takes the bound object under the same name as the first
-  parameter of the function it wraps and does not hand it on. A cache whose function
-  cannot be told from what it refers to is refused, not read: apply the cache to the
-  function itself. For the others, register a plain function in their place, as above.
+  whatever the cache calls. On a method with a positional parameter that has a default,
+  the second is refused, also where the wrapper only passes its arguments on: the cache
+  shows the method's parameters, and this gate counts it as a wrapper that names them
+  (see "The object of a bound method" below). This gate has a rule of its own for the
+  first (a partial that binds by position and carries a name, see below), and refuses
+  it. The kernel's walk refuses the fourth (`BoundArgumentKept`), and since `recusal`
+  0.17.1 also where that first parameter has no default and the tool takes a parameter
+  that is not keyword-only. Not found: a wrapper that takes
+  the bound object under the same name as the first parameter of the function it wraps
+  and does not hand it on (see "A method whose decorators were written for free
+  functions" below). A cache whose function cannot be told from what it refers to is
+  refused, not read: apply the cache to the function itself. For the others, register a
+  plain function in their place, as above.
 - **A single-dispatch function** (`functools.singledispatch`, or the callable a
   `singledispatchmethod` hands out). With an implementation registered beside its base
   one, or in its place (`register(object)`), the implementation that runs is chosen at
@@ -328,7 +342,9 @@ by keyword), prefer it. Also refused:
   call is refused when the last parameter of the function they reach has a default. A
   `functools.lru_cache` or `functools.cache` wrapper applied to the function it names
   keeps nothing and does not count as such a wrapper; one named again for another
-  function (`functools.wraps(f)` above the cache) counts as the wrapper it calls. Before
+  function (`functools.wraps(f)` above the cache) counts as a wrapper that restates the
+  parameters it shows, which are those of the function it is named for, whatever the
+  wrapper it calls takes. Before
   0.2.1, in 0.2.0 too, it did not: a method decorated with `functools.wraps(fn)` above
   `functools.lru_cache` above `def wrapper(self, table, limit=10): return fn(table,
   limit)` was judged `{"table": "t", "limit": 5}` and ran `self="t"`, `table=5`,
@@ -337,7 +353,8 @@ by keyword), prefer it. Also refused:
   has a default is refused. That refusal is conservative: no wrapper body that passes
   the object on can misuse such a stack, and it is the price of not reading bodies. An
   ordinary method decorator (`def wrapper(self, *args, **kwargs)`) over a method whose
-  other parameters are named and not positional-only is not refused.
+  other parameters are named and not positional-only is not refused; under a cache named
+  again it is, where a positional parameter of the method has a default.
 - **A keyword a `functools.partial` binds that does not reach the parameter it names**:
   `functools.partial(fetch, limit=77)` over `def fetch(table, limit=10, /, **extra)`.
   Python does not bind a keyword to a positional-only parameter, so `**extra` takes
@@ -351,10 +368,33 @@ by keyword), prefer it. Also refused:
 
 **Refused although it runs correctly.** The gate reads parameters, not bodies, so some
 tools that run as judged are refused, each with a reason that says what to write
-instead. New with 0.2.1, which requires `recusal` 0.17.0: the walk of 0.17.0 refuses
-these, and the walk of 0.16.0, beside which 0.2.0 can be installed, read them (the first
-two, and a single-dispatch function nothing is registered on, were checked through this
-gate: as it stood before 0.2.1, beside 0.16.0, it ran them as judged):
+instead. New with 0.2.2, which requires `recusal` 0.17.1: the walk of 0.17.1 refuses
+these, and the walk of 0.17.0, beside which 0.2.1 can be installed, read them (each was
+checked through this gate: 0.2.1 beside 0.17.0 ran it as judged):
+
+- a method decorator whose wrapper takes the object under another name than the method
+  has for it and hands it on (`def wrapper(this, *args, **kwargs): return method(this,
+  *args, **kwargs)` over `def find(self, query)`), or takes it as `self` over the `cls`
+  of a classmethod, where the tool takes a parameter that is not keyword-only: take the
+  object under the name the method has for it and hand it on by position;
+- a method decorator, or a method under `functools.wraps(f)`, that hands its object on
+  to a function that has another name for that place, by position or by keyword
+  (`return naming(self, *args, **kwargs)` over `def naming(owner, user)`, `return
+  fn(*args, owner=self, **kwargs)` over `def act(owner, table, **extra)`), or that passes
+  a value of its own in that place (`return search(self.tenant, *args, **kwargs)`, or
+  `search(*args, tenant=self.tenant, **kwargs)`, over `def search(tenant, query)`),
+  where that parameter has no default and the tool takes a parameter that is not
+  keyword-only (0.17.0 refused these where it has one): register the function itself,
+  with every parameter it takes;
+- a decorator that holds a callable whose chain of `__wrapped__` comes back on itself (a
+  helper with `helper.__wrapped__ = helper`, two helpers that name each other, an object
+  or a `functools.partial` that names itself), whatever it runs: name the function it
+  wraps, once.
+
+New with 0.2.1, which requires `recusal` 0.17.0: the walk of 0.17.0 refuses these, and
+the walk of 0.16.0, beside which 0.2.0 can be installed, read them (the first two, and a
+single-dispatch function nothing is registered on, were checked through this gate: as it
+stood before 0.2.1, beside 0.16.0, it ran them as judged):
 
 - a `weakref.proxy` of a plain function, as the tool or anywhere on the way: register
   the function itself;
@@ -394,12 +434,16 @@ release:
   the object a `__wrapped__` (`functools.update_wrapper(self, fn)`, and over a partial
   of an annotated function the function's annotations on the partial);
 - a method decorator named again above a cache (`functools.wraps(fn)` above
-  `functools.lru_cache`) whose wrapper restates the method's parameters and does hand
-  the object on, over a method whose positional parameter has a default, as the same
-  wrapper without the cache is.
+  `functools.lru_cache`), over a method with a positional parameter that has a default,
+  whatever the wrapper under the cache takes: the cache counts as a wrapper that restates
+  the method's parameters, so one that only passes its arguments on is refused as well
+  as one that restates them and hands the object on (the page said so of the second
+  alone until 0.2.2). Where the wrapper only passes its arguments on, leave out the
+  `functools.wraps(fn)` above the cache.
 
 Refused before 0.2.1 too, and still: a declared signature that matches the real
-parameters; a facade method that does hand its bound object on (`BoundArgumentKept`); a
+parameters; a facade method that does hand its bound object on, where the parameter its
+object would fill has a default (`BoundArgumentKept`); a
 method decorator that restates the method's parameters over a method whose positional
 parameter has a default (see above); and every wrapper with a parameter of its own,
 whatever its body does with it. For each, register a plain function in its place, as
@@ -620,14 +664,19 @@ path.
 - **A method whose decorators were written for free functions.** For a bound method the
   object is read as filling the leading parameter of the function, and the rules above
   assume each wrapper under it takes the object first, as `def wrapper(self, *args,
-  **kwargs)` does. A method without `self` under decorators that take something else
-  there is not read that way: `class Repo` with `@scoped @default_table def
-  purge(table, *, limit=100)`, where `scoped` has `def wrapper(tenant, *args, **kwargs)`
-  and `default_table` has `def wrapper(table="archive", *, limit=100)`, puts the object
-  in `tenant` and runs `table="archive"`, the wrapper's own default, with the policy
-  handed `{"limit": 5}`. So does a wrapper that hands the object on by keyword
-  (`fn(*args, owner=self, **kwargs)`) above one whose leading parameter the model can
-  then fill through the function's `**extra`. The same stacks behind a
+  **kwargs)` does. A method without `self` under a decorator that takes the object under
+  the very name the function has for that place and does not hand it on is not told
+  apart from one that does: `class Repo` with `@scoped @default_table def purge(table, *,
+  limit=100)`, where `scoped` has `def wrapper(table, *args, **kwargs): return
+  fn(*args, **kwargs)` and `default_table` has `def wrapper(table="archive", *,
+  limit=100)`, runs `table="archive"`, the wrapper's own default, with the policy handed
+  `{"limit": 5}`. Where the decorator takes the object under another name (`def
+  wrapper(tenant, *args, **kwargs)`, or `self` and then `fn(*args, owner=self,
+  **kwargs)` over `def act(owner, table, **extra)`), the kernel's walk refuses the stack
+  (`BoundArgumentKept`) where the place the object would fill has a default, and since
+  `recusal` 0.17.1 also where it has none and the tool takes a parameter that is not
+  keyword-only, which 0.17.0 read (Pydantic AI then ran the call, or failed it for want
+  of the value). The same stacks behind a
   `functools.partial` that binds by position are refused.
 - **An output validator.** A function registered with `@agent.output_validator` runs on
   the model's output, plain text and plain structured output included, and is not
@@ -656,7 +705,7 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 
 ## Status
 
-**In-depth review under way.** Its fixes so far are released in 0.2.1, and the review continues. Recusal is a Beta (`0.x`) open-source project in active
+**In-depth review under way.** Its fixes so far are released in 0.2.2, and the review continues. Recusal is a Beta (`0.x`) open-source project in active
 development: it is not a finished or certified security product, and it is provided under
 Apache-2.0 without warranty.
 [What the reviews are, and where every adapter stands](https://github.com/philpaz/recusal#project-status).
@@ -664,7 +713,9 @@ Apache-2.0 without warranty.
 **Open from the latest review round** (round thirteen, beside `recusal` 0.16.0), stated
 so you can judge them. What it found that ran a value no policy judged is closed in 0.2.1
 by its floor, `recusal` 0.17.0, whose walk refuses each shape, and each is held by a
-test of this package. These are stated and not changed:
+test of this package. A held wrapper whose chain of `__wrapped__` comes back on itself,
+which beside 0.17.0 ran a parameter of its own unjudged, is closed in 0.2.2 by its floor,
+`recusal` 0.17.1. These are stated and not changed:
 
 - A value a `functools.partial` binds by position is not shown to the policy (see
   above), and neither is a keyword it binds that names no parameter of the function and
@@ -675,8 +726,10 @@ test of this package. These are stated and not changed:
 - What the kernel's walk does not find, by design: an inner wrapper held where no
   attribute a callable names reaches it (a plain function or a lambda that names nothing
   as `__wrapped__`, a container, a slot, a wrapper built on its first use), listed in
-  the changelog's 0.17.0 entry under "Still not found, by design". And what a wrapper's
-  body does, which no rule here reads (see "What the gate does not see").
+  the changelog's 0.17.0 entry under "Still not found, by design"; and a chain of
+  `__wrapped__` that comes back on itself where the link back is kept on a class, in a
+  property or a slot, or answered by `__getattr__` (the 0.17.1 entry). And what a
+  wrapper's body does, which no rule here reads (see "What the gate does not see").
 - Not covered by round thirteen: MCP toolsets, durable execution, tools the provider
   runs, realtime sessions, `run_stream_events`, any Python but 3.12, and mutation
   testing of the gate.
