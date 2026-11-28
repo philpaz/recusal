@@ -112,7 +112,8 @@ the **no**.
 The core is plain Python with no dependencies, so it gates any agent loop that lets you
 check a tool call before it runs. Each row says how far that is proved today: **Tested**
 means a runnable example with its own tests in this repository's CI. **Coming** links
-the pull request or claimed issue where the work is happening. **Wanted** links an open
+the pull request or claimed issue where the work is happening, or the pull request that
+brought in a draft adapter that is not released yet. **Wanted** links an open
 issue nobody has taken yet: comment there to pick it up.
 
 <!-- works-with:start -->
@@ -140,7 +141,7 @@ issue nobody has taken yet: comment there to pick it up.
 | Pydantic AI `Agent`, capability and hook | Tested | [`examples/pydantic_ai_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/pydantic_ai_gate.py) |
 | Pydantic AI audit trail | Tested | [`examples/pydantic_ai_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/pydantic_ai_audit.py) |
 | OpenAI Codex CLI, `PreToolUse` hook | Coming | [#290](https://github.com/philpaz/recusal/issues/290) |
-| LlamaIndex | Wanted | [#109](https://github.com/philpaz/recusal/issues/109) |
+| LlamaIndex `FunctionTool`, a draft adapter in progress by @Varma0604, not released | Coming | [#311](https://github.com/philpaz/recusal/pull/311) |
 <!-- works-with:end -->
 
 xAI documents its Grok API as using the same request formats as OpenAI's, so #81 is
