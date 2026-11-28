@@ -716,8 +716,7 @@ _HELD_TOO_MANY = (
     f"{_HELD_LIMIT} callables, so not all of what it holds could be read for a second "
     "wrapper that takes the method's object and passes the values on without it. The "
     "tool is refused, although it may run correctly. Keep the decorator's own code to "
-    "the wrappers it calls, or give the agent the method without that decorator. "
-    + _BODY_NOT_READ
+    "the wrappers it calls, or give the agent the method without that decorator. " + _BODY_NOT_READ
 )
 
 

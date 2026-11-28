@@ -3903,6 +3903,21 @@ class TestStatedLimits:
 
             return _method(logged), ran
 
+        def naming_many():
+            ran: list = []
+            space: dict = {"functools": functools, "run": _run(ran)}
+            names = [f"filler_{i}" for i in range(600)]
+            lines = [line for name in names for line in (f"def {name}():", "    pass")]
+            lines += [
+                "@functools.wraps(run)",
+                "def logged(self, *args, **kwargs):",
+                "    if False:",
+                f"        {'; '.join(names)}",
+                "    return run(self, *args, **kwargs)",
+            ]
+            exec("\n".join(lines), space)
+            return _method(space["logged"]), ran
+
         def naming_and_handing_on():
             ran: list = []
 
@@ -4066,6 +4081,13 @@ class TestStatedLimits:
                 "0.2.2",
                 "A method decorator whose body merely names a module-level `functools.wraps` "
                 "function",
+            ),
+            "a method decorator whose code names more than 512 callables": (
+                naming_many,
+                sql_force,
+                run_sql,
+                "0.2.2",
+                "A method decorator that holds, or whose code names, more than 512 callables",
             ),
             "a method decorator that names the parameters and hands the object on": (
                 naming_and_handing_on,
