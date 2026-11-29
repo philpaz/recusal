@@ -61,7 +61,9 @@ def http_host(value):
         and not any(c.isspace() for c in value)
         and "\\" not in value
     ):
-        # Backslashes and userinfo are where URL parsers disagree on the host.
+        # Backslashes and userinfo are where URL parsers disagree on the host:
+        # urlparse reads "https://evil.com\@example.com/" as example.com,
+        # while a browser reads it as evil.com.
         try:
             parsed = urlparse(value)
             if parsed.scheme in ("http", "https") and "@" not in parsed.netloc:

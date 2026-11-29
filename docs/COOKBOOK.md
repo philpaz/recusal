@@ -971,11 +971,12 @@ assert policy("WebFetch", {"url": "https://b.example.com/tickets"})
 ```
 
 A missing active tenant, unknown tenant, missing URL, or host outside that tenant's
-set refuses. Host matching is case-insensitive and permits a trailing DNS dot;
+set refuses. Host matching is case-insensitive and permits trailing DNS dots;
 subdomains must be listed separately. Backslashes, userinfo, control characters,
 IP literals and numeric-address spellings refuse. Configure ASCII DNS names,
 using their ASCII punycode spelling when needed. Rebuild the policy when the
-trusted active tenant or its approved destinations change.
+trusted active tenant or its approved destinations change. Supply `http_tools` and
+all tenant host sets as collections of names; a bare string is invalid configuration.
 
 Run `python examples/tenant_http_policy.py` offline. Copy both example modules
 into the hook project when using an installed wheel: they are repository examples,

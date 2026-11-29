@@ -10,6 +10,7 @@ or application-level controls. A clean finding list defers to host permissions.
 import os
 import re
 import sys
+from collections.abc import Collection, Mapping
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -33,12 +34,28 @@ def _dns_host(value):
     return host
 
 
+def _name_collection(value, label):
+    """Snapshot a collection of names; reject strings and other invalid types."""
+    if not isinstance(value, Collection) or isinstance(value, (str, bytes, Mapping)):
+        raise TypeError(f"{label} must be a collection of strings")
+    names = tuple(value)
+    if any(not isinstance(name, str) for name in names):
+        raise TypeError(f"{label} must contain only strings")
+    return names
+
+
 def make_tenant_http_policy(active_id, hosts_by_tenant, http_tools=("WebFetch",)):
     """Bind the host-owned subject and an exact-host snapshot for one session or turn."""
+    if not isinstance(hosts_by_tenant, Mapping):
+        raise TypeError("hosts_by_tenant must map tenant IDs to host collections")
+    tools = frozenset(_name_collection(http_tools, "http_tools"))
+    hosts_by_tenant = {
+        tenant: _name_collection(hosts, "tenant hosts")
+        for tenant, hosts in hosts_by_tenant.items()
+    }
     bound = isinstance(active_id, str) and bool(active_id.strip())
     hosts = hosts_by_tenant.get(active_id, ()) if bound else ()
     allowed = frozenset(filter(None, (_dns_host(host) for host in hosts)))
-    tools = frozenset(http_tools)
 
     def policy(tool_name, tool_input):
         if tool_name not in tools:

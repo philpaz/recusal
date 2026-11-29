@@ -75,6 +75,38 @@ def test_tool_input_cannot_select_another_tenant():
     assert decide("WebFetch", arguments, policy)[0] == "deny"
 
 
+@pytest.mark.parametrize(
+    "http_tools",
+    ["WebFetch", b"WebFetch", None, {"WebFetch": True}, ["WebFetch", 7]],
+)
+def test_http_tools_must_be_a_collection_of_names(http_tools):
+    with pytest.raises(TypeError, match="http_tools"):
+        make_tenant_http_policy("C1001", HOSTS, http_tools=http_tools)
+
+
+@pytest.mark.parametrize(
+    "tenant_hosts",
+    ["a.example.com", b"a.example.com", None, {"a.example.com": True}, ["a.example.com", 7]],
+)
+def test_all_tenants_require_host_name_collections(tenant_hosts):
+    # Validate inactive tenants too, so a later tenant switch cannot inherit bad config.
+    hosts = {"C1001": {"a.example.com"}, "C2002": tenant_hosts}
+    with pytest.raises(TypeError, match="tenant hosts"):
+        make_tenant_http_policy("C1001", hosts)
+
+
+def test_hosts_by_tenant_requires_mapping():
+    with pytest.raises(TypeError, match="hosts_by_tenant"):
+        make_tenant_http_policy("C1001", ["a.example.com"])
+
+
+def test_name_collections_accept_lists_and_tuples():
+    policy = make_tenant_http_policy(
+        "C1001", {"C1001": ["a.example.com"]}, http_tools=("WebFetch",)
+    )
+    assert decide("WebFetch", {"url": "https://a.example.com/"}, policy)[0] == "defer"
+
+
 def test_tenant_configuration_is_snapshotted():
     hosts = {"C1001": {"a.example.com"}}
     policy = make_tenant_http_policy("C1001", hosts)
