@@ -950,16 +950,27 @@ extend one chain.
 
 ## 24. Operate the audit log when it refuses
 
-A refused audit append also refuses the tool call. Stop the log's writers before
-investigating or recovering it, and preserve a copy of the damaged bytes first.
+A refused audit append also refuses the tool call **when the gate is wired to
+fail closed**: `decide(..., audit=log, fail_closed=True)` and the Claude Code
+`run_pretooluse_hook(..., audit=log, fail_closed=True)` turn audit-write failures
+into denials. `fail_closed=True` is the default for both; without that wiring
+(or with `fail_closed=False`), an audit refusal alone does not guarantee that the
+tool call is denied. Stop all log writers before investigating or recovering the
+file, and preserve a copy of the damaged bytes first.
 The [offline operations example](../examples/audit_operations.py) creates three
 temporary logs and demonstrates these different recovery paths:
 
 | Refusal | What it establishes | Operator response |
 |---|---|---|
-| `AuditFramingError` from `append` | The unterminated final line is not complete JSON. No new entry was written. | Keep the original file; truncate the working copy to the error's `offset`; run strict verification before resuming. |
+| `AuditFramingError` from `append` | The unterminated final line is not complete JSON. No new entry was written. | Keep a copy of the damaged file; truncate the log to the error's `offset`; verify (`recusal audit verify`) before resuming. |
 | `AuditIntegrityError` with `verify_on_open=True` | The existing file fails strict verification. | Investigate. Do not delete failing records or recompute hashes to make it pass. Restore from an independently trusted source when one is available, then verify. |
 | `AuditIntegrityError` with `expected_head` | The local file does not match the protected external count and hash, even if its remaining prefix verifies alone. | Keep the external head authoritative. Recover the missing or altered records from a trusted source; require the recovered file to match that head before resuming. |
+
+Before truncating, confirm the file still ends exactly at
+`error.offset + error.length` bytes. If its size has changed since the refusal,
+stop and investigate rather than risk removing new data. The example creates
+the `.damaged` backup exclusively before checking and truncating; it does not
+replace an existing file or follow an existing backup symlink.
 
 Run all three cases without touching an existing log:
 
