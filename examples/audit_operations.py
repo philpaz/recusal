@@ -91,8 +91,8 @@ def integrity_example(directory):
     """Investigate a hash mismatch; restore a trusted copy instead of editing hashes."""
     path = directory / "integrity.jsonl"
     _seed(path, 2)
-    trusted = path.read_bytes()  # stand-in for a protected, independently trusted copy
-    lines = trusted.splitlines()
+    good_copy = path.read_bytes()  # stand-in for a protected, independently trusted copy
+    lines = good_copy.splitlines()
     changed = json.loads(lines[0])
     changed["actor"] = "unexpected-actor"
     lines[0] = json.dumps(changed).encode("utf-8")
@@ -112,7 +112,7 @@ def integrity_example(directory):
     print("Investigate; do not delete records or recompute hashes to conceal the mismatch.")
     # For this synthetic case we know what changed and retained the original bytes.
     # An operator without a trusted recovery source must keep the gate stopped.
-    path.write_bytes(trusted)
+    path.write_bytes(good_copy)
     _verified(path)
     resumed = AuditLog(str(path), verify_on_open=True)
     resumed.append(compute_verdict([]), action="resumed")
@@ -125,9 +125,9 @@ def anchor_example(directory):
     """A valid prefix still fails its protected head; restore data, not the anchor."""
     path = directory / "anchor.jsonl"
     log = _seed(path, 2)
-    trusted = path.read_bytes()
+    good_copy = path.read_bytes()
     expected_head = (2, log.last_hash)  # stand-in for an independently protected witness
-    path.write_bytes(trusted.splitlines(keepends=True)[0])
+    path.write_bytes(good_copy.splitlines(keepends=True)[0])
     damaged = path.read_bytes()
     _verified(path)  # the remaining prefix is self-consistent
 
@@ -142,7 +142,7 @@ def anchor_example(directory):
     backup = _backup(path)
     print(f"ANCHOR REFUSED: {refusal}")
     print("The external head stays authoritative; do not lower it to the local prefix.")
-    path.write_bytes(trusted)
+    path.write_bytes(good_copy)
     _verified(path, expected_head)
     resumed = AuditLog(str(path), verify_on_open=True, expected_head=expected_head)
     entry = resumed.append(compute_verdict([]), action="resumed")
