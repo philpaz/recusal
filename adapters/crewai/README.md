@@ -45,11 +45,14 @@ Install it from PyPI:
 pip install recusal-crewai
 ```
 
-Requires Python 3.11+, `recusal>=0.14.0` and `crewai>=1.15.42`. It is
+Requires Python 3.11+, `recusal>=0.17.2` and `crewai>=1.15.42`. It is
 tested on every pull request against exactly `crewai==1.15.44`, and weekly against the
-newest release. The floor is the first CrewAI release in which `chromadb` is optional:
-earlier releases install `chromadb` 1.5.9, which has published advisories and no fixed
-release.
+newest release. The CrewAI floor is the first CrewAI release in which `chromadb` is
+optional: earlier releases install `chromadb` 1.5.9, which has published advisories and no
+fixed release. The kernel floor is the first `recusal` whose walk judges a wrapper a
+decorator holds whatever it names as `__wrapped__`: the gate asks that walk of every tool
+(see "What the kernel's walk refuses" below), and beside an older kernel the package does
+not import.
 
 The package ships inline types (`py.typed`) for your editor and type checker.
 
@@ -162,45 +165,102 @@ order of a turn's entries on the chain is not always the order the model propose
   the schema too. The gate holds a tool to CrewAI's and Pydantic's own machinery and
   refuses what it can tell is not stock; code written to show the gate one thing and do
   another is, like the tool's body, the tool's own code.
-- **Not seen beside `recusal` 0.15.1 or older, refused beside a later kernel:** a
-  decorator that applies another `functools.wraps` wrapper of the same function inside
-  itself, holds it in its closure, in a module global it names or on a class-based decorator's instance and calls
-  that one, where the inner wrapper takes a parameter of its own (that parameter runs
-  with a value the policy did not see); and a `functools.singledispatch` function with
-  an implementation registered beside its base one, behind a wrapper that passes its
-  first argument by position (the implementation that runs is chosen by the type of
-  the argument and has defaults of its own; the bare function, called by keyword,
-  fails in Python). The gate asks a
-  kernel later than 0.15.1 (0.15.1 is the newest release as this is written) for these two and refuses the call before the policy runs.
-  An inner wrapper held any other way (a plain function or a lambda that names nothing
-  as `__wrapped__`, a callable object, a container) is not found beside any kernel.
-  A `functools.partialmethod` over a callable object is refused beside every kernel,
-  with a reason that says so. For each, call the function from a plain function and
-  give the tool that.
+- **What the kernel's walk refuses.** The gate reads a tool's callable with a walk of
+  its own, which follows `__wrapped__`, a method's function, a `functools.partial`'s
+  function and a callable object's `__call__`. It then asks the walk of
+  `recusal.invocation` (`reached_parameters`) of the same callable, holds every level it
+  returns to the schema, and refuses the call before the policy runs on any exception
+  that walk raises. That walk finds what the gate's own does not: a decorator that holds
+  a second wrapper with a parameter of its own (`HiddenWrapper`; since `recusal` 0.17.2
+  whatever that wrapper names as `__wrapped__`), a `functools.lru_cache` whose function
+  cannot be told (`UnreadCache`), a single-dispatch function on the way, with an
+  implementation registered (`DispatchedAtCallTime`) or with only its base
+  (`OpenDispatch`), a `weakref.proxy` (`WeakProxy`) or an object that answers for
+  `__wrapped__` without holding one (`ProxiedCallable`), a `__text_signature__` or a
+  `__code__` that `inspect.signature` can read in place of the parameters Python binds
+  (`DeclaredSignature`), a bound argument a wrapper takes under another name and may keep
+  (`BoundArgumentKept`), a `functools.partialmethod` over a callable object
+  (`PartialMethodSignature`, which the gate's own walk refuses too), and a callable it
+  cannot inspect. Each refusal has a reason of its own: what was found, why it is
+  refused, and what to write instead, ending "The gate reads a plain function's
+  parameters and never its body, so a plain function that calls the refused one is
+  gated with the cause still inside it." 0.2.2 asked nothing of the kernel's walk:
+  beside `recusal` 0.17.2 it gated a tool of each of these shapes, and some ran a value
+  no policy judged (the changelog entry for 0.2.3 lists them).
+- **How CrewAI calls a tool: by keyword.** On the text route `CrewStructuredTool.invoke`
+  calls `self.func(**parsed_args, **kwargs)`; on the native routes the executor calls
+  `tool_func(**args_dict)`, the original tool's `run`, which calls the callable with no
+  positional argument. The only value that goes in by position is the object of a bound
+  method. So where the kernel's walk refuses a bound argument because a call by keyword
+  would fail and one by position would run each value one place off, CrewAI's call fails
+  with a `TypeError`, which CrewAI reports to the model as the tool's error, and nothing
+  runs shifted. The kernel's text for a bound argument can end with the advice to take
+  the argument under the name the function has for that place and hand it on by
+  position. That removes the cause only where no other wrapper on the way keeps the
+  object: under a method decorator that does not pass `self` on, the tool so written is
+  gated and CrewAI's call raises a `TypeError`. The two reasons that quote that advice
+  say so before it.
 - **Refused beside every kernel:** a `functools.wraps` wrapper that passes `*args` or
   `**kwargs` on and also names a parameter the function it wraps takes
   (`def wrapper(*args, limit=1000, **kwargs)` around `def fetch(query, limit=10)`): the
   wrapper keeps the judged value and the function runs with its own default. Drop the
-  name from the wrapper, or pass it on by name.
-- **Four more decorator shapes, not found beside `recusal` 0.15.1 or older.** This
-  package reads a tool with a walk of its own, which follows `__wrapped__` and nothing
-  else, so each of these lets a value run that the policy did not judge: a decorator
-  written as `functools.wraps(f)(functools.partial(helper, f))` over a wrapper with a
-  parameter of its own; `@functools.wraps(f)` above `@functools.lru_cache` above a
-  wrapper with a parameter of its own (on a function or on a method, and whatever the
-  cache calls: a wrapper, a `functools.partial`, a callable object, a second cache); a
-  class-based decorator written inside the
-  decorator, whose `__call__` calls a second wrapper the decorator built, or one at
-  module level whose `__call__` names that wrapper as a global; and a method that
-  delegates to a free function under `functools.wraps` of it and keeps its object,
-  where the free function's first parameter has a default, with or without decorators
-  on the free function that only pass their arguments on. Beside a kernel later than
-  0.15.1 the gate asks the kernel's walk as well, holds every level it returns to the
-  schema, and refuses all four with the cause. Until that kernel is this package's
-  floor, an install beside 0.15.1, 0.15.0 or 0.14.x has these four. Not found beside any
-  kernel: a wrapper that takes the bound object under the same name as the first
-  parameter of the function it wraps and does not hand it on. For each, call the
-  function from a plain function and give the tool that.
+  name from the wrapper, so that the value reaches the function in `**kwargs`, or make the
+  function itself the tool.
+- **Refused although it runs correctly**, new in 0.2.3 because the kernel's walk refuses
+  it. 0.2.2 gated each, and each runs as judged. What to write instead follows each:
+  - a `weakref.proxy` of a plain function on the way to the function, and a decorator
+    that holds a `weakref.proxy` of a callable the walk does not otherwise read (a
+    `functools.partial` of the function, say): put the object itself in its place;
+  - a single-dispatch function with nothing registered but its base, behind a wrapper
+    that passes its first argument by position: make the base function the tool (the
+    dispatcher names it as `__wrapped__`);
+  - a class-based decorator that keeps the function in an attribute and hands every
+    other attribute on with `__getattr__`, over a `functools.wraps` wrapper or a cache
+    (`ProxiedCallable`), or over a plain function, whose `__code__` it then shows
+    (`DeclaredSignature`): call `functools.update_wrapper(self, fn)` in its `__init__`;
+  - a `__text_signature__` that matches the parameters: delete it;
+  - a method decorator whose wrapper takes the object under another name than the
+    method has for it and hands it on (`def wrapper(this, *args, **kwargs): return
+    fn(this, *args, **kwargs)`), and one that takes it as `self` and hands it on to a
+    function with another name for that place (`def search(owner, url, timeout=5)`):
+    take the object under the name the function has for it, or make the function itself
+    the tool;
+  - a decorator whose wrapper names a module-level `functools.wraps` helper with a
+    parameter of its own and calls it with values of its own
+    (`@functools.wraps(target) def audit_note(message, level="info")`, an item of the
+    kernel's 0.17.2 list): keep the call to the helper out of the decorator's body (in
+    the body of the tool's own function, say, which the gate does not read);
+  - a callable the kernel's walk cannot inspect, such as a `functools.partial` of
+    `functools.wraps(cached)(functools.partial(relay, cached))` over a
+    `functools.lru_cache`: make the function itself the tool.
+
+  `test_refused_although_correct_beside_the_kernel_of_0_17_2` in
+  `tests/test_crewai_gate.py` holds each item and its remedy.
+- **Open: read, gated, and not run as judged.** Each is held by a test named
+  `test_open_` in `tests/test_crewai_gate.py`:
+  - a decorator that holds a plain inner function with a parameter of its own, which
+    names nothing as `__wrapped__` (`def inner(*args, dry_run=False, **kwargs)`, called
+    by a `functools.wraps(fn)` wrapper), and the same inner function held under a
+    `functools.lru_cache`: judged `{'url': 'u', 'timeout': 9}`, it ran `dry_run=False`.
+    The kernel's entry for 0.17.2 states both as read, under "Still read, by design",
+    with the other shapes its walk still reads;
+  - a decorator that drops a method's object, from `*args` (`def wrapper(*args,
+    **kwargs): return fn(*args[1:], **kwargs)`) or under the name the function has for
+    that place (`def wrapper(table, *args, **kwargs)`), set on a class over a function
+    whose first parameter has a default (`def purge(table="audit", limit=10)`): CrewAI's
+    schema leaves `table` out as the object's place, the policy is handed `{'limit': 5}`,
+    and the call ran `table='audit'`. Where that parameter has no default, such a wrapper,
+    which passes the rest on as it received them, makes CrewAI's call raise a `TypeError`
+    before the function runs;
+  - a decorator on a `BaseTool`'s `_run(self, account: str, amount: int = 7)` that
+    restates the parameters and passes them on by position without `self`
+    (`@functools.wraps(f) def w(self, account, amount=7): return f(account, amount)`),
+    the same with keyword-only parameters (`def w(self, *, account, amount=7)`), and the
+    first held by a pass-through decorator (`@functools.wraps(f) def outer(*a, **k):
+    return inner(*a, **k)`): judged `{'account': 'ACCT', 'amount': 55}`, each ran
+    `self='ACCT'`, `account=55`, `amount=7`, on both routes. CrewAI calls by keyword; the
+    wrapper's own body moves each value one place, and `self` having no default does not
+    stop it.
 - **Annotations:** `str`, `int`, `float`, `bool`, optionals, and lists and string-keyed
   dicts of those. `Literal`, `Enum`, `Any`, `Annotated` and models are refused; use
   `str` and check the value in your policy. CrewAI builds an MCP tool's `enum`
@@ -240,7 +300,7 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 
 ## Status
 
-**In-depth review complete.** Its fixes are released in 0.2.1. Recusal is a Beta (`0.x`) open-source project in active
+**In-depth review complete.** Its fixes are released in 0.2.3. Recusal is a Beta (`0.x`) open-source project in active
 development: it is not a finished or certified security product, and it is provided under
 Apache-2.0 without warranty.
 [What the reviews are, and where every adapter stands](https://github.com/philpaz/recusal#project-status).

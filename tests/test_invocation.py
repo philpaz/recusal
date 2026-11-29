@@ -5190,7 +5190,20 @@ SHARED = {
 
 #: The gates that import the shared helpers, and the names each one uses.
 USERS = {
-    "adapters/crewai/src/recusal_crewai/_gate.py": {"json_data", "supported_annotation"},
+    "adapters/crewai/src/recusal_crewai/_gate.py": {
+        "BoundArgumentKept",
+        "DeclaredSignature",
+        "DispatchedAtCallTime",
+        "HiddenWrapper",
+        "OpenDispatch",
+        "PartialMethodSignature",
+        "ProxiedCallable",
+        "UnreadCache",
+        "WeakProxy",
+        "json_data",
+        "reached_parameters",
+        "supported_annotation",
+    },
     "adapters/google-adk/src/recusal_google_adk/_gate.py": {
         "BoundArgumentKept",
         "DeclaredSignature",

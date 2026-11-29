@@ -627,8 +627,14 @@ decorated tool. `recusal-crewai` still carries its own copy.
 
 ## `recusal-crewai`
 
-**Where it stands.** `recusal-crewai` 0.2.1 is released (tag `recusal-crewai-v0.2.1`,
-2026-11-20). It is tested with the versions in
+**Where it stands.** `recusal-crewai` 0.2.2 is released (tag `recusal-crewai-v0.2.2`,
+2026-11-23); the fixes of its review are in 0.2.1 (tag `recusal-crewai-v0.2.1`,
+2026-11-20), and 0.2.2 raised the CrewAI floor. 0.2.3 is prepared and requires `recusal`
+0.17.2; it is not released until its tag says so. It is not a review round: it asks the
+kernel's walk of every tool and refuses the call on any exception that walk raises, gives
+every refusal of the walk a reason of its own, and its package page states what that walk
+refuses, what it refuses that runs correctly and what it still reads (the changelog entry
+for 0.2.3, under Unreleased). It is tested with the versions in
 [`adapters/crewai/tested-with.txt`](../adapters/crewai/tested-with.txt).
 [Package](../adapters/crewai/README.md).
 
@@ -659,17 +665,55 @@ before the fifth are in one commit. All are in the changelog entry for 0.2.1.
   exactly, and refuses a schema whose validation would change them.
 - **After the ninth** (commit `fd18711`). Documentation only: which MCP tools are refused,
   and where an error raised by a hook is outside the gate.
+- **0.2.3, beside `recusal` 0.17.2** (no new review round). The project's own work while
+  0.2.3 was prepared, each shape with a real tool through a real `Crew` on both routes,
+  beside 0.17.2 and, for 0.2.2, beside 0.15.1 and 0.17.2:
+  - Found while 0.2.3 was prepared, on main after 0.2.2 (not released): the gate asked
+    the kernel's walk but let every exception of it but four classes through
+    (`except Exception: return None`). A weak proxy of a cache named again over a wrapper
+    with a parameter of its own, and a `__text_signature__` over a parameter the schema
+    omits, each ran `skip_review=True` unjudged. Every exception the walk raises now
+    refuses the call. Held by
+    `test_the_code_on_main_after_0_2_2_let_two_of_these_run_unjudged`.
+  - Closed by the floor: 0.2.2 asks no walk of the kernel's, and beside 0.17.2 it gated a
+    tool of each refusal class of the walk, most of which ran a value no policy judged.
+    Held by `test_each_refusal_of_the_kernels_walk_through_a_real_crew` in `TestKernel0172`
+    in [`tests/test_crewai_gate.py`](../tests/test_crewai_gate.py).
+  - CrewAI calls a tool by keyword (`self.func(**parsed_args, **kwargs)` in
+    `CrewStructuredTool.invoke`, `tool_func(**args_dict)` on the native routes). So the
+    shapes the kernel refuses because a call by position would run shifted fail under
+    CrewAI when they keep the object, and run correctly when they hand it on.
+  - The reasons. The advice to call the refused function from a plain function and give
+    the tool that is gone from the reasons and the page: the gate reads a plain
+    function's parameters and never its body. Every refusal of the walk has a reason of
+    its own, and the advice of each, followed on a real tool, is gated and runs as judged
+    or is refused for a second cause. The kernel's advice to take a bound argument under
+    the name the function has for it and hand it on by position, followed where another
+    decorator drops the object, gives a tool that is gated and whose call CrewAI fails
+    with `TypeError`; the two reasons that quote that advice say so before it.
+  - Refused although they run correctly, new in 0.2.3: the package page lists each with
+    what to write instead, each held by
+    `test_refused_although_correct_beside_the_kernel_of_0_17_2`.
 
 **Open items.**
 
 - No open finding of a review is recorded in the repository for this package.
 - The package still carries its own copy of the walk (`_reached_parameters` in
-  [`_gate.py`](../adapters/crewai/src/recusal_crewai/_gate.py)). The changelog entry for
-  0.15.0 says it moves to the kernel's walk in its next release. That release is not
-  made. Since commit `4650c71` the gate also asks a kernel later than 0.15.1 for what
-  that copy does not find; beside 0.15.1 or older, the four shapes of kernel review
-  round six, a decorator that holds a second wrapper and a single-dispatch function are
-  not found, and the package page says so.
+  [`_gate.py`](../adapters/crewai/src/recusal_crewai/_gate.py)). From 0.2.3 it also asks
+  the kernel's walk of every tool, holds every level that walk returns to the schema, and
+  refuses the call on any exception that walk raises; the floor is `recusal` 0.17.2.
+- Stated on the package page from 0.2.3, each held by a test named `test_open_`: a
+  decorator that holds a plain inner function with a parameter of its own, which names
+  nothing as `__wrapped__`, plain or under a `functools.lru_cache` (that parameter runs at
+  its default, unjudged), and a decorator that drops a method's object over a function
+  whose first parameter has a default (that parameter runs at its default, unjudged;
+  with no default, a wrapper that passes the rest on as it received them makes CrewAI's
+  call raise `TypeError`). The kernel's entries for 0.16.0 and 0.17.2 state these as
+  read. Found by the review at `d642634`, and stated too: a decorator on a `BaseTool`'s
+  `_run` that restates the parameters and passes them on by position without `self`
+  (`def w(self, account, amount=7): return f(account, amount)`), keyword-only or held
+  by a pass-through `outer(*a, **k)`, runs each value one place off (judged
+  `{'account': 'ACCT', 'amount': 55}`, it ran `self='ACCT'`, `account=55`, `amount=7`).
 - An MCP tool with an `enum` parameter is refused on every call, because CrewAI builds
   the parameter as a `Literal`. The README says so.
 
@@ -678,6 +722,8 @@ before the fifth are in one commit. All are in the changelog entry for 0.2.1.
 - Review `_calling_site` and `_identity_problem` in `_gate.py`. They read CrewAI's own
   functions to find the tool about to run, and tests pin each local variable and
   attribute they read there.
+- Review `_kernel_refusal` and `_walk_reason` in `_gate.py`, and decorate a tool the ways
+  your application does.
 - Run the adapter's tests against a CrewAI release newer than the pinned one and report
   what fails.
 - The scripts of this package's review are not in the repository, so it has no section in
