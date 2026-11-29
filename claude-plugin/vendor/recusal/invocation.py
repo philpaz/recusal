@@ -2360,7 +2360,8 @@ def _refuse_hidden_wrapper(walk: Any, skip: Any) -> List[Any]:
     and a single-dispatch function (a serializer built with ``functools.singledispatch``):
     one always names its base as ``__wrapped__``, which is no sign that it stands in
     for the function, so it stays on the rule of 0.17.1 and is refused only where it
-    reaches a callable the walk read.
+    reaches a callable the walk read, or where its base is itself a ``functools.wraps``
+    wrapper this rule judges.
 
     Refused with it: a held wrapper whose leading parameter, in the place of an
     argument the holder receives bound, has a default the tool does not declare; and
@@ -2431,7 +2432,8 @@ def _refuse_hidden_wrapper(walk: Any, skip: Any) -> List[Any]:
     one whose ``__wrapped__`` is kept on its class, given by a property or kept in
     ``__slots__``, which names nothing in its own dictionary; nor a single-dispatch
     function held by a decorator, which is judged as 0.17.1 judged it (one called in
-    place of the function can run what a plain held helper can); one that is, or is held
+    place of the function can run what a plain held helper can), but where its base is
+    itself a ``functools.wraps`` wrapper the rule judges; one that is, or is held
     by, an object that keeps it where no instance dictionary shows it (a slot, a C
     structure, as a wrapper a C extension builds and the proxies of ``wrapt`` do), or
     by an object that is not callable (a settings object, a ``types.SimpleNamespace``),

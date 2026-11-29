@@ -583,7 +583,8 @@ plugin's vendored copy of it is regenerated. No adapter changes with it.
     whether a cache whose function cannot be told is refused, and whether what a held
     wrapper holds is searched in turn: each now follows the rule above. A held
     single-dispatch function stays on the rule of 0.17.1, refused only where it reaches
-    a callable the walk read: it always names its base as `__wrapped__`, which is no
+    a callable the walk read, or where its base is itself a `functools.wraps` wrapper
+    the rule above judges: it always names its base as `__wrapped__`, which is no
     sign that it stands in for the function (see Still read below). The names the code of a wrapper refers to were read 32 functions
     deep and the rest skipped, so a global named only below was never searched: the held
     search now refuses there, as every other bound of it refuses. The bounds (a step 32

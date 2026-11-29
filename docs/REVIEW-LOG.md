@@ -561,7 +561,8 @@ decorated tool. `recusal-crewai` still carries its own copy.
     function, handing it the function and the tool's arguments. Still read, and
     stated: a held wrapper that names nothing as `__wrapped__` (its `__wrapped__` on
     its class, a property or a slot included), also under a `functools.lru_cache`, and
-    a held single-dispatch function that reaches nothing the walk read.
+    a held single-dispatch function that reaches nothing the walk read and whose base
+    is not itself a `functools.wraps` wrapper the rule judges.
   - Checked by a differential of generated decorator stacks against 0.17.1, in separate
     processes, each called by position and by keyword; the script is not in the
     repository, so no count is stated here. Three tests of
