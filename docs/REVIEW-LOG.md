@@ -548,32 +548,45 @@ decorated tool. `recusal-crewai` still carries its own copy.
     the same condition in its own copy of the look.
   - The change judges a held value that names a `__wrapped__` whatever that names, and
     passes over what the walk itself stands on or steps through, so ordinary stacked
-    decorators are read as before. The same condition decided whether a held
-    single-dispatch function and a held cache whose function cannot be told are refused,
-    and whether what a held wrapper holds is searched in turn; each now follows the new
-    rule. The names a wrapper's code refers to were read 32 functions deep and the rest
+    decorators are read as before. The same condition decided whether a held cache
+    whose function cannot be told is refused, and whether what a held wrapper holds is
+    searched in turn; each now follows the new rule. A held single-dispatch function
+    stays on the rule of 0.17.1: it always names its base as `__wrapped__`. The names a wrapper's code refers to were read 32 functions deep and the rest
     skipped; the held search now refuses there. What only the new rule refuses is raised
     after every refusal 0.17.1 makes, so a tool 0.17.1 refused keeps its class and
     reason.
   - Refused although they run correctly, listed in the changelog: a decorator that
-    names an unrelated `functools.wraps` helper with a parameter of its own, or a
-    single-dispatch function, and only calls it with values of its own. Still read, and
-    stated: a held wrapper that names nothing as `__wrapped__`, also under a
-    `functools.lru_cache`.
+    names an unrelated `functools.wraps` helper with a parameter of its own and only
+    calls it with values of its own, and one that calls such a helper in place of the
+    function, handing it the function and the tool's arguments. Still read, and
+    stated: a held wrapper that names nothing as `__wrapped__` (its `__wrapped__` on
+    its class, a property or a slot included), also under a `functools.lru_cache`, and
+    a held single-dispatch function that reaches nothing the walk read.
   - Checked by a differential of generated decorator stacks against 0.17.1, in separate
     processes, each called by position and by keyword; the script is not in the
-    repository, so no count is stated here. Four tests of
+    repository, so no count is stated here. Three tests of
     [`tests/test_invocation.py`](../tests/test_invocation.py) that pinned a held shape as
     read now pin it as refused, each where the new verdict is the rule's: a held wrapper
-    of an equal but other callable, a dispatcher merely held, a wrapper and a dispatcher
-    of another function named as globals, and a class-based decorator whose `__call__`
-    names a wrapper of another function. One adapter test changes the same way:
+    of an equal but other callable, a wrapper of another function named as a global,
+    and a class-based decorator whose `__call__` names a wrapper of another function. One adapter test changes the same way:
     `test_a_helper_a_body_only_names_is_refused_and_the_remedy_is_read` in
     [`tests/test_google_adk_gate.py`](../tests/test_google_adk_gate.py), since the kernel
     now refuses one of the two remedies the `recusal-google-adk` 0.2.2 page gives for
     that row (the page is not changed by this release). Pinned by the tests named
-    `test_z_` on the pull request's branch. No review of the change itself has been made
-    yet.
+    `test_z_` on the pull request's branch.
+  - **One review of the change itself**, at commit `9e4dcc6`, again a review by the
+    project and not one from outside it. It found the way closed, nothing 0.17.1
+    refuses read, every bound refusing, and ordinary decorators read. It asked for one
+    verdict to be taken back: a decorator that hands the tool's result to a
+    `functools.singledispatch` serializer was refused, while a plain `def to_json(obj)`
+    in its place is read, and a held dispatcher called in place of the function can do
+    no more than a plain held helper, which is already a stated limit; a held
+    single-dispatch function is judged as 0.17.1 judged it now. It asked for three
+    sentences of the changelog to be completed: a `__wrapped__` kept on the class, by a
+    property or in `__slots__` names nothing, so such a held wrapper is read; a helper
+    called in place of the function with the function and the tool's arguments
+    (`inner(fn, *a, **k)`) is refused although it runs correctly; and a held wrapper
+    that names nothing misruns with no cache over it too.
 
 **Where you can help.**
 
@@ -587,7 +600,7 @@ decorated tool. `recusal-crewai` still carries its own copy.
   not found, by design" in the kernel entry for 0.17.0, and say which of those
   shapes exist in real code you know.
 - Read "Refused although it runs correctly" in the entry for 0.17.2 and tell us whether
-  a decorator you use names a decorated helper or a single-dispatch function that way.
+  a decorator you use names or calls a decorated helper that way.
 
 ## `recusal-crewai`
 

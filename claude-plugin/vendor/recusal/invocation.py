@@ -2109,7 +2109,13 @@ def _hidden_levels(
                     continue
                 # since 0.17.2, a value that names what it wraps is on the way whatever
                 # its ``__wrapped__`` reaches (:func:`_names_a_wrapped`)
-                by_name = named is not None and _names_a_wrapped(value, stood_on)
+                # a single-dispatch function always names its base so, which is no sign
+                # that it stands in for the function: it stays on the rule of 0.17.1
+                by_name = (
+                    named is not None
+                    and _names_a_wrapped(value, stood_on)
+                    and not (type(value) is types.FunctionType and _chosen_at_call_time(value))
+                )
                 if known[4] and named is not None:
                     # it holds names that were not read: what they hold is not known
                     named.refused.append(HiddenWrapper(_HIDDEN_WRAPPER))
@@ -2340,15 +2346,21 @@ def _refuse_hidden_wrapper(walk: Any, skip: Any) -> List[Any]:
     refused with the class and the reason it had. Refused although it runs correctly,
     new with 0.17.2: a decorator whose wrapper names, as a module global or in its
     closure, a ``functools.wraps`` function with a parameter of its own the tool does
-    not declare, or a single-dispatch function, that the wrapper only calls with values
-    of its own (a logging or auditing helper that is itself decorated, a serializer
-    built with ``functools.singledispatch``); and a name the code reads only as an
-    attribute that is also such a global. Nothing in a signature tells that wrapper
-    from one the decorator calls in place of the function. Refused too, whatever they
-    run: a chain of held wrappers 32 deep, each named for something else and holding the
-    next, and a wrapper with a function nested more than 32 deep. A helper a decorator
-    calls through a ``functools.lru_cache`` that names the plain function it calls is
-    read: the cache passes the call on and has no parameter of its own.
+    not declare, that the wrapper only calls with values of its own (a logging or
+    auditing helper that is itself decorated); one that calls such a helper in place of
+    the function and hands it the function and the tool's arguments (``inner(fn, *a,
+    **k)`` with no default of its own, a plain function or a class-based decorator's
+    ``__call__``): ``fn`` is a parameter the tool does not declare; and a name the code
+    reads only as an attribute that is also such a global. Nothing in a signature tells
+    that wrapper from one the decorator calls in place of the function. Refused too,
+    whatever they run: a chain of held wrappers 32 deep, each named for something else
+    and holding the next, and a wrapper with a function nested more than 32 deep. Read:
+    a helper a decorator calls through a ``functools.lru_cache`` that names the plain
+    function it calls (the cache passes the call on and has no parameter of its own),
+    and a single-dispatch function (a serializer built with ``functools.singledispatch``):
+    one always names its base as ``__wrapped__``, which is no sign that it stands in
+    for the function, so it stays on the rule of 0.17.1 and is refused only where it
+    reaches a callable the walk read.
 
     Refused with it: a held wrapper whose leading parameter, in the place of an
     argument the holder receives bound, has a default the tool does not declare; and
@@ -2415,7 +2427,11 @@ def _refuse_hidden_wrapper(walk: Any, skip: Any) -> List[Any]:
     cache names what it calls, and that says nothing of what the wrapper wraps, so the
     wrapper is not judged; and what such a wrapper holds is not searched, so a
     ``functools.wraps`` wrapper the decorator reaches only through a plain helper that
-    calls it is not found either; one that is, or is held
+    calls it is not found either; nor, since 0.17.2 judges a value by what it names,
+    one whose ``__wrapped__`` is kept on its class, given by a property or kept in
+    ``__slots__``, which names nothing in its own dictionary; nor a single-dispatch
+    function held by a decorator, which is judged as 0.17.1 judged it (one called in
+    place of the function can run what a plain held helper can); one that is, or is held
     by, an object that keeps it where no instance dictionary shows it (a slot, a C
     structure, as a wrapper a C extension builds and the proxies of ``wrapt`` do), or
     by an object that is not callable (a settings object, a ``types.SimpleNamespace``),

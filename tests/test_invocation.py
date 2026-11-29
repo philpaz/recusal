@@ -3221,15 +3221,12 @@ def test_what_only_looks_like_a_dispatcher_is_walked():
 
     assert _levels(closing) == [own]
     assert _levels(holding_the_descriptor) == [own]
+    assert _levels(_holding(lookup, search)) == [_FORWARD, own]
     assert _levels(_holding(descriptor, search)) == [_FORWARD, own]
     assert _levels(Tool()) == [own, own]
-    # since 0.17.2 a dispatcher a wrapper holds is on the way whatever it names as
-    # ``__wrapped__``: one held by a wrapper of another function is refused, as one of
-    # that function is, although a wrapper that only holds it runs correctly
-    for merely_holding in (_holding(lookup, search), Decorated(search)):
-        with pytest.raises(HiddenWrapper) as refused:
-            reached_parameters(merely_holding)
-        assert str(refused.value) == invocation._HIDDEN_WRAPPER
+    # 0.17.2 judges a held value that names a ``__wrapped__`` whatever it names, but not
+    # a single-dispatch function: it always names its base so, and stays on 0.17.1's rule
+    assert _levels(Decorated(search)) == [_FORWARD, _FORWARD, own]
 
     # a dispatcher that no longer names its base cannot be shown to run the base alone
     nameless = functools.singledispatch(search)
@@ -4111,27 +4108,31 @@ def _calls_a_base_only_dispatcher_of_another_function(*args, **kwargs):
 
 def test_what_a_wrapper_calls_by_a_global_name_is_otherwise_not_refused():
     """A logger, a plain function, a forwarding wrapper of the same function or of another
-    one, and a ``functools.partial`` of another function are what an ordinary decorator
-    calls: none names a ``__wrapped__`` with a parameter of its own, and each is read."""
-    for tool in (_calls_global_helpers, _calls_a_partial_and_a_forwarder_of_another_function):
+    one, a ``functools.partial`` of another function and a dispatcher of another function
+    (registered, or with its base alone) are what an ordinary decorator calls: none names
+    a ``__wrapped__`` with a parameter of its own, and a single-dispatch function always
+    names its base so, which is no sign that it stands in for the function. Each is
+    read."""
+    for tool in (
+        _calls_global_helpers,
+        _calls_a_partial_and_a_forwarder_of_another_function,
+        _calls_a_dispatcher_of_another_function,
+        _calls_a_base_only_dispatcher_of_another_function,
+    ):
         assert tool("u", timeout=5) == 5
         assert _levels(tool) == [_FORWARD, _FETCH]
         assert unsupported_signature(tool) is None
 
 
-def test_a_wrapper_or_dispatcher_of_another_function_named_as_a_global_is_refused():
-    """0.17.1 read a second wrapper or a dispatcher held in a module global only where it
-    wrapped a callable the walk read, so a ``functools.wraps`` wrapper of ANOTHER function
-    with a parameter of its own, and a dispatcher of another function, were read whatever
-    the decorator called them with. Since 0.17.2 each is judged whatever it names as
-    ``__wrapped__``: refused, although each of these wrappers only calls it with values of
-    its own and runs correctly."""
+def test_a_wrapper_of_another_function_named_as_a_global_is_refused():
+    """0.17.1 read a second wrapper held in a module global only where it wrapped a
+    callable the walk read, so a ``functools.wraps`` wrapper of ANOTHER function with a
+    parameter of its own was read whatever the decorator called it with. Since 0.17.2 it
+    is judged whatever it names as ``__wrapped__``: refused, although each of these
+    wrappers only calls it with values of its own and runs correctly."""
     for tool, reason in (
         (_calls_a_wrapper_of_another_function, "`timeout` is taken by a wrapper"),
-        (_calls_a_dispatcher_of_another_function, invocation._HIDDEN_WRAPPER),
-        (_calls_a_base_only_dispatcher_of_another_function, invocation._HIDDEN_WRAPPER),
-        # all of them: what the search cannot judge is said before a parameter
-        (_calls_globals_of_another_function, invocation._HIDDEN_WRAPPER),
+        (_calls_globals_of_another_function, "`timeout` is taken by a wrapper"),
     ):
         assert tool("u", timeout=5) == 5  # it runs correctly
         with pytest.raises(HiddenWrapper) as refused:
@@ -10551,18 +10552,70 @@ def _z_names_the_settings(*args, **kwargs):
 def test_z_what_0_17_2_refuses_although_it_runs_correctly():
     """Refused although it runs correctly, new with 0.17.2: a decorator whose wrapper
     names an unrelated module-level ``functools.wraps`` function with a parameter of its
-    own, or a single-dispatch function, and only calls it with values of its own. Its
-    signature cannot be told from a held wrapper the decorator calls in place of the
-    function. A cached helper (``functools.lru_cache`` over a plain function) is read: a
-    cache that names what it calls passes the call on and has no parameter of its own."""
+    own and only calls it with values of its own; and one that calls a held
+    ``functools.wraps`` helper, or a class-based decorator, named for something else, in
+    place of the function, handing it the function and the tool's arguments
+    (``inner(fn, *a, **k)``, no default of its own): ``fn`` is a parameter the tool does
+    not declare. Their signatures cannot be told from a held wrapper with a parameter of
+    its own that the decorator calls in place of the function. A cached helper
+    (``functools.lru_cache`` over a plain function) is read: a cache that names what it
+    calls passes the call on and has no parameter of its own."""
+    import functools
+
+    def handing(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    class Handing:
+        def __init__(self):
+            functools.update_wrapper(self, _ZOther().fetch)
+
+        def __call__(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+    def in_place(held):
+        @functools.wraps(_z_fetch)
+        def outer(*args, **kwargs):
+            return held(_z_fetch, *args, **kwargs)
+
+        return outer
+
     for tool, reason in (
         (_z_names_the_audit_note, "is a parameter of a function the call reaches"),
-        (_z_names_the_renderer, invocation._HIDDEN_WRAPPER),
+        (in_place(functools.wraps(_ZOther().fetch)(handing)), "`fn` is a parameter"),
+        (in_place(Handing()), "`fn` is a parameter"),
     ):
         _, runs = _x_calls(tool, {"sql": "s", "limit": 5})
         assert runs == [[{"sql": "s", "limit": 5}]] * 2  # it runs correctly
         assert reason in unsupported_signature(tool)
     _x_read_and_run(_z_names_the_settings, {"sql": "s", "limit": 5}, {"sql": "s", "limit": 5})
+
+
+def test_z_a_decorator_that_calls_a_single_dispatch_serializer_is_read():
+    """The review of 9e4dcc6: a decorator that hands the tool's result to a
+    ``functools.singledispatch`` serializer was read by 0.17.1 and refused by the first
+    form of 0.17.2. A single-dispatch function always names its base as ``__wrapped__``,
+    which is no sign that it stands in for the function, and a plain ``def to_json(obj)``
+    in its place is read: it stays on the rule of 0.17.1, refused only where it reaches
+    a callable the walk read (``test_a_dispatcher_in_a_module_global_the_wrapper_names_is_refused``).
+    Read, and runs as judged, by position and by keyword; so is a decorator that names
+    ``_z_render`` and calls it with a value of its own."""
+    import functools
+
+    @functools.singledispatch
+    def to_json(value):
+        return str(value)
+
+    @to_json.register(dict)
+    def _(value, indent=None):
+        return repr(value)
+
+    @functools.wraps(_z_fetch)
+    def serialized(*args, **kwargs):
+        return to_json(_z_fetch(*args, **kwargs))
+
+    sent, ran = {"sql": "s", "limit": 5}, {"sql": "s", "limit": 5}
+    _x_read_and_run(serialized, sent, ran)
+    _x_read_and_run(_z_names_the_renderer, sent, ran)
 
 
 def test_z_a_held_cache_of_a_wrapper_that_names_nothing_is_still_read():

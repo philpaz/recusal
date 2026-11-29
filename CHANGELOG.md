@@ -571,7 +571,7 @@ plugin's vendored copy of it is regenerated. No adapter changes with it.
     its `__wrapped__` reaches. It is judged by the rule and the code that judge one that
     reaches a callable the walk read: a parameter of its own, a leading parameter in the
     place of a bound argument, the order of its parameters, the name of a bound place,
-    a single-dispatch function, a cache whose function cannot be told. What it holds is
+    a cache whose function cannot be told. What it holds is
     searched in turn, so a wrapper held by one named for something else is found too.
     What the function it names passes the call on to is not judged for that: the
     function it names need never run. A callable the walk itself stands on or steps
@@ -580,9 +580,11 @@ plugin's vendored copy of it is regenerated. No adapter changes with it.
     over, as before, and judged where the walk reads it, so ordinary stacked decorators
     are read as they were.
   - *The same condition elsewhere in the held search, looked at.* It also decided
-    whether a single-dispatch function or a cache whose function cannot be told is
-    refused, and whether what a held wrapper holds is searched in turn: each now follows
-    the rule above. The names the code of a wrapper refers to were read 32 functions
+    whether a cache whose function cannot be told is refused, and whether what a held
+    wrapper holds is searched in turn: each now follows the rule above. A held
+    single-dispatch function stays on the rule of 0.17.1, refused only where it reaches
+    a callable the walk read: it always names its base as `__wrapped__`, which is no
+    sign that it stands in for the function (see Still read below). The names the code of a wrapper refers to were read 32 functions
     deep and the rest skipped, so a global named only below was never searched: the held
     search now refuses there, as every other bound of it refuses. The bounds (a step 32
     links from the held value, 32 held wrappers deep, 16,384 callables in one search or
@@ -604,13 +606,15 @@ plugin's vendored copy of it is regenerated. No adapter changes with it.
       declare, or one that passes the call on and takes a name the tool declares, and
       calls it only with values of its own (a logging or auditing helper that is itself
       decorated, `@functools.wraps(target) def audit_note(message, level="info")`).
-    - A decorator whose wrapper names a single-dispatch function, whatever is registered
-      on it, and calls it with values of its own (a serializer built with
-      `functools.singledispatch`); and one whose class-based decorator keeps such a
-      function as an attribute.
+    - A decorator that calls such a helper in place of the function and hands it the
+      function and the tool's arguments, with no default of its own (`return
+      inner(fn, *a, **k)` over `@functools.wraps(Other().fetch) def inner(fn, *a,
+      **k): return fn(*a, **k)`, or a class-based decorator named for something else
+      whose `__call__` takes `(self, fn, *a, **k)`): `fn` is a parameter the tool does
+      not declare.
     - The same where the code reads the name only as an attribute (`self.note(...)`) and
-      the module has a global of that name of either kind: the code object does not tell
-      the two apart.
+      the module has a global of that name: the code object does not tell the two
+      apart.
     - A chain of held `functools.wraps` wrappers 32 deep, each named for something else
       and holding the next, and a walk whose held wrappers named for something else hold
       more than 16,384 values; and a wrapper with a function nested more than 32 deep in
@@ -618,7 +622,8 @@ plugin's vendored copy of it is regenerated. No adapter changes with it.
 
     A decorator whose wrapper calls a helper through a `functools.lru_cache` of a plain
     function (`@functools.lru_cache def settings(env="prod")`) is read: the cache names
-    what it calls, passes the call on, and has no parameter of its own.
+    what it calls, passes the call on, and has no parameter of its own. So is one that
+    hands the tool's result to a serializer built with `functools.singledispatch`.
 
     The first item changes what the page of `recusal-google-adk` 0.2.2 says beside this
     kernel. It lists a method decorator whose body merely names a module-level
@@ -630,22 +635,30 @@ plugin's vendored copy of it is regenerated. No adapter changes with it.
     and its page are not changed by this release.
   - *Still read, by design.* A held wrapper that names nothing as `__wrapped__` (a plain
     inner function, a lambda, a helper written without `functools.wraps`) is not found,
-    as in 0.17.1, and neither is one held under a `functools.lru_cache`: the cache names
+    as in 0.17.1. A `__wrapped__` the rule reads is one kept in the value's own
+    dictionary, so one kept on its class, given by a property or kept in `__slots__`
+    names nothing: such a held wrapper with a parameter of its own is read, and a call
+    ran its `dry_run=False` with nothing judged. Nor is a held wrapper found under a
+    `functools.lru_cache`: the cache names
     the wrapper, as every cache names what it calls, and that says nothing of what the
     wrapper wraps. Its parameter of its own runs at its default. Refusing it would refuse
     every decorator that calls a cached helper with a parameter. Nor is what such a
     wrapper holds searched: a held `functools.wraps` wrapper with a parameter of its own
     that the decorator reaches only through a plain helper (`def helper(*a, **k): return
-    inner(*a, **k)`) is read, and its parameter runs at its default, as in 0.17.1. The
-    other shapes the 0.17.1 entry lists as still read are still read.
+    inner(*a, **k)`) is read, and its parameter runs at its default, as in 0.17.1. A
+    single-dispatch function a decorator holds is judged as 0.17.1 judged it: called in
+    place of the function, it can run what a plain held helper can, which is the same
+    stated limit. The other shapes the 0.17.1 entry lists as still read are still
+    read.
   - *How it was checked.* A differential of generated decorator stacks, each read by
     0.17.1 (`git archive v0.17.1 recusal`) and by this change in separate processes, and
     each called by position and by keyword: nothing 0.17.1 refuses is read; no tool both
     refuse changes its class or reason, by `reached_parameters` or by
     `unsupported_signature`; every stack read runs as judged, by position and by keyword,
     but for the stated limits (a receiver kept in `*args` or under its own name, and a
-    held wrapper that names nothing under a cache); and every stack newly refused holds
-    a wrapper of the hole above or names an unrelated helper of the kinds listed above.
+    held wrapper that names nothing, with a cache over it or without); and every stack
+    newly refused holds a wrapper of the hole above or names an unrelated helper of the
+    kinds listed above.
     The script is not in the repository, so no count is stated here.
 
 ## [0.17.1] - 2026-11-27
