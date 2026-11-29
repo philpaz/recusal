@@ -1,5 +1,6 @@
 """Regression tests for the offline CrewAI + Recusal tool-hook example."""
 
+import functools
 import subprocess
 import sys
 from pathlib import Path
@@ -1752,7 +1753,12 @@ class TestBothRoutes:
         plain.__signature__ = inspect.signature(shown)
         declared = kit.tool("delete_rows")(plain)
         why = gate._unsupported_tool(declared.to_structured_tool())
-        assert why == "its callable declares a signature that is not its own"
+        # the kernel's class and the kernel's reason for it, from this package's own walk
+        assert why.startswith(
+            "the function this tool runs, or a callable on the way to it, carries a "
+            "`__signature__` attribute, whatever its value."
+        )
+        assert why.endswith(gate._BODY_NOT_READ)
 
     def test_a_call_with_no_name_or_a_tool_with_no_name_is_refused(self, kit):
         gate = _adapter()
@@ -3366,8 +3372,14 @@ class TestBothRoutes:
         absent = "its callable's parameter `force` is absent from the argument schema"
         check = gate._incomplete_callable
         partialmethod = check(as_tool(account.over_object).to_structured_tool())
-        assert partialmethod.startswith("its callable is a `functools.partialmethod` over a")
-        assert "give the tool a plain function that calls it, or put the" in partialmethod
+        assert partialmethod == gate._PARTIALMETHOD
+        assert "Write the method out in place of the partialmethod" in partialmethod
+        assert "give the tool a plain function" not in partialmethod
+        assert partialmethod.endswith(gate._BODY_NOT_READ)
+        # the kernel's class: this package's walk and the kernel's give one reason for it
+        from recusal.invocation import PartialMethodSignature
+
+        assert gate._PartialMethodSignature is PartialMethodSignature
         assert partialmethod != uninspectable and issubclass(
             gate._PartialMethodSignature, TypeError
         )
@@ -3407,15 +3419,16 @@ class TestBothRoutes:
                 assert ran == [] and seen == [] and decisions == ["FAIL"]
 
     @pytest.mark.parametrize("native", [True, False], ids=["native", "text"])
-    def test_the_two_refusals_a_later_kernel_makes_by_name_are_asked_of_it(
+    def test_the_kernels_walk_is_asked_and_every_refusal_of_it_refuses(
         self, kit, native, monkeypatch
     ):
         """This package's own walk follows ``__wrapped__`` alone. A decorator that applies
         another wrapper inside itself kept the judged ``timeout`` and the function ran with
         its own ``5``; a single-dispatch function ran a registered implementation's own
-        default. A kernel later than 0.15.1 finds both, so it is asked, and the reason
-        says what it found and what to do. Beside an older kernel neither is found: both
-        outcomes are held here."""
+        default. The kernel's walk finds both, so it is asked, and the reason says what it
+        found and what to do. 0.2.2 asked nothing; the code on main after it asked the
+        kernel for four classes and let every other failure of the walk through. Since
+        0.2.3 every exception the walk raises refuses the tool."""
         import functools
 
         from recusal import invocation
@@ -3455,27 +3468,13 @@ class TestBothRoutes:
         def _(key: int, deep: bool = False, skip_review: bool = True) -> str:
             return "found"
 
-        class Released:  # the names 0.15.0 has
-            pass
-
-        for name in ("HiddenWrapper", "DispatchedAtCallTime"):
-            assert gate._walk_refusal(Released, name) is gate._NotInThisKernel
-            expected = getattr(invocation, name, gate._NotInThisKernel)
-            assert gate._walk_refusal(invocation, name) is expected
-            assert getattr(gate, "_" + name) is expected
-
-        later = hasattr(invocation, "HiddenWrapper")
         hidden = gate._unsupported_tool(kit.tool("fetch")(fetch).to_structured_tool())
         chosen = gate._unsupported_tool(kit.tool("lookup")(lookup).to_structured_tool())
-        if later:
-            assert hidden.startswith("a decorator on its callable holds a second wrapper of it")
-            assert "`timeout` is taken by a wrapper and by the function it wraps" in hidden
-            assert "call the decorated function from a plain function" in hidden
-            assert "30" not in hidden
-            assert chosen.startswith("its callable is a single-dispatch function")
-            assert "chosen at call time" in chosen
-        else:
-            assert hidden is None and chosen is None
+        assert hidden.startswith("a decorator on the function this tool runs holds a second")
+        assert "`timeout` is taken by a wrapper and by the function it wraps" in hidden
+        assert "plain function and give the tool" not in hidden
+        assert "30" not in hidden
+        assert chosen == gate._DISPATCHED and "chosen at call time" in chosen
 
         _, decisions, error = kit.run(
             [self.proposal(native, "fetch", {"url": "u", "timeout": 9999})],
@@ -3484,14 +3483,11 @@ class TestBothRoutes:
             native=native,
         )
         assert error is None
-        if later:
-            assert ran == [] and seen == [] and decisions == ["FAIL"]
-        else:
-            assert seen == [("fetch", {"url": "u", "timeout": 9999})] and ran == [("u", 5)]
+        assert ran == [] and seen == [] and decisions == ["FAIL"]
 
-        # the other shapes this package's own walk does not find, beside a later kernel:
-        # a wrapper under a partial that carries the ``__wrapped__``, and a method that
-        # keeps its object from the free function it names
+        # the other shapes this package's own walk does not find: a wrapper under a partial
+        # that carries the ``__wrapped__``, and a method that keeps its object from the free
+        # function it names
         def audited(function):
             @functools.wraps(function)
             def wrapper(*args, skip_review: bool = True, **kwargs):
@@ -3521,17 +3517,12 @@ class TestBothRoutes:
 
         under_a_partial = swapped(retry(audited(free_search)))
         kept = swapped(Tools().search)
-        if later:
-            assert under_a_partial == (
-                "its callable's parameter `skip_review` is absent from the argument schema"
-            )
-            assert kept.startswith("its callable cannot be read: an argument bound on the way")
-            assert (
-                "taken by a wrapper as `self`" in kept and "`url`, the last they would fill" in kept
-            )
-        else:
-            assert under_a_partial is None and kept is None
-        assert swapped(retry(free_search)) is None  # the decorator alone, beside either kernel
+        assert under_a_partial == (
+            "its callable's parameter `skip_review` is absent from the argument schema"
+        )
+        assert kept.startswith("a wrapper on the way to the function this tool runs is handed")
+        assert "taken by a wrapper as `self`" in kept and "`url`, the last they would fill" in kept
+        assert swapped(retry(free_search)) is None  # the decorator alone
 
         # a cache named again for the function, over a wrapper with a parameter of its
         # own, and a class-based decorator whose ``__call__`` closes over a second wrapper
@@ -3553,27 +3544,21 @@ class TestBothRoutes:
             return Tool()
 
         named_again, in_a_class = swapped(cached_and_audited(free_search)), swapped(inside(fetch))
-        if later:
-            assert named_again == (
-                "its callable's parameter `skip_review` is absent from the argument schema"
-            )
-            assert in_a_class.startswith("a decorator on its callable holds a second wrapper")
-        else:  # the package page states these, until a later kernel is the floor
-            assert named_again is None and in_a_class is None
+        assert named_again == (
+            "its callable's parameter `skip_review` is absent from the argument schema"
+        )
+        assert in_a_class.startswith("a decorator on the function this tool runs holds a second")
 
         # a cache whose function cannot be told has a reason of its own
-        if later:
-            unread = functools.update_wrapper(
-                functools.lru_cache(maxsize=None)(lambda *a, **k: free_search(*a, **k)), free_search
-            )
-            real = invocation._referents
-            monkeypatch.setattr(invocation, "_referents", lambda value: real(value)[:-1])
-            reason = swapped(unread)
-            monkeypatch.undo()
-            assert reason.startswith(
-                "a cache on its callable cannot be read: a `functools.lru_cache` wrapper names"
-            )
-            assert "holds a second wrapper" not in reason
+        unread = functools.update_wrapper(
+            functools.lru_cache(maxsize=None)(lambda *a, **k: free_search(*a, **k)), free_search
+        )
+        real = invocation._referents
+        monkeypatch.setattr(invocation, "_referents", lambda value: real(value)[:-1])
+        reason = swapped(unread)
+        monkeypatch.undo()
+        assert reason == gate._UNREAD_CACHE
+        assert "holds a second wrapper" not in reason
 
         # beside every kernel: a forwarding wrapper that keeps a parameter the function
         # takes too (judged ``timeout=9``, ran the function's own 5)
@@ -3589,6 +3574,8 @@ class TestBothRoutes:
         assert kept_parameter.startswith(
             "its callable's parameter `timeout` is taken by a wrapper and by the function it wraps"
         )
+        assert "Drop the name from the wrapper, so that the value reaches" in kept_parameter
+        assert kept_parameter.endswith(gate._BODY_NOT_READ)
         passing = functools.wraps(free_search)(lambda *a, **k: free_search(*a, **k))
         assert swapped(passing) is None
 
@@ -3601,20 +3588,23 @@ class TestBothRoutes:
         restating = inspect.signature(lambda url="*", timeout=5: None).parameters
         assert _undeclared_only([own, restating]) is None  # no level forwards
 
-        # a kernel without the walk, or without the two names, is not asked anything
-        monkeypatch.setattr(gate, "_HiddenWrapper", gate._NotInThisKernel)
-        assert gate._kernel_refusal(fetch) is None and gate._kernel_refusal(lookup) is None
-        monkeypatch.undo()
-        monkeypatch.setattr(gate, "_invocation", Released)
-        assert gate._kernel_refusal(fetch) is None
-        monkeypatch.undo()
-
-        # and a failure of the kernel's walk that is not one of the two decides nothing
+        # and any other failure of the kernel's walk refuses too (it changed nothing before)
         def failing(func):
             raise RuntimeError("the walk failed")
 
-        monkeypatch.setattr(invocation, "reached_parameters", failing)
-        assert gate._kernel_refusal(fetch) is None
+        fields = {"url": None, "timeout": None}
+        monkeypatch.setattr(gate, "_kernel_walk", failing)
+        assert gate._kernel_refusal(free_search, fields) == gate._UNINSPECTABLE
+        assert swapped(passing) == gate._UNINSPECTABLE
+        _, decisions, error = kit.run(
+            [self.proposal(native, "fetch", {"url": "u", "timeout": 9})],
+            [kit.tool("fetch")(free_search)],
+            lambda name, args: seen.append((name, dict(args))) or [],
+            native=native,
+        )
+        assert error is None and seen == [] and decisions == ["FAIL"]
+        monkeypatch.undo()
+        assert gate._kernel_refusal(free_search, fields) is None
 
     @pytest.mark.parametrize("native", [True, False], ids=["native", "text"])
     def test_a_tool_class_with_its_own_attribute_lookup_is_refused(self, kit, native):
@@ -3683,3 +3673,1188 @@ class TestBothRoutes:
         built.func = Runner
         why = gate._incomplete_callable(built.to_structured_tool())
         assert why == "its callable cannot be inspected for its parameters"
+
+
+# --- recusal-crewai 0.2.3: the kernel's walk of 0.17.2, and a reason for each refusal ------
+#
+# Each shape below is a tool the walk of ``recusal`` 0.17.2 refuses. 0.2.2 asked no walk of
+# the kernel's, and the code on main after it asked for four classes and let every other
+# failure of the walk through (``except Exception: return None``). Every shape here is run
+# through a real Crew, with the gate's hooks installed as an application installs them.
+
+
+def _k172_fetch(ran):
+    def fetch(url: str, timeout: int = 5) -> str:
+        ran.append(("fetch", url, timeout))
+        return "fetched"
+
+    return fetch
+
+
+def _k172_audited(fn, ran):
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, skip_review: bool = True, **kwargs):
+        ran.append(("skip_review", skip_review))
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+class _K172Other:
+    def fetch(self, url: str = "", timeout: int = 5) -> str:
+        return "other"
+
+
+class _K172Forward:
+    """A class-based decorator that keeps the function and hands every other attribute on
+    with ``__getattr__``."""
+
+    def __init__(self, fn):
+        self.fn = fn
+
+    def __getattr__(self, name):
+        return getattr(self.fn, name)
+
+    def __call__(self, *args, **kwargs):
+        return self.fn(*args, **kwargs)
+
+
+def _k172_dispatcher(ran, register):
+    import functools
+
+    @functools.singledispatch
+    def lookup(key, deep: bool = False) -> str:
+        ran.append(("base", key, deep))
+        return "found"
+
+    if register:
+
+        @lookup.register
+        def _(key: str, deep: bool = False, skip_review: bool = True) -> str:
+            ran.append(("str", key, deep, skip_review))
+            return "found"
+
+    @functools.wraps(lookup)
+    def by_position(key: str, deep: bool = False) -> str:
+        return lookup(key, deep=deep)
+
+    return lookup, by_position
+
+
+def _k172_shapes(ran):
+    """``name: (tool callable, its parameters, the call's arguments, what ran without the
+    gate)``. The last is what 0.2.2 beside 0.17.2 let run (``scratchpad`` probe of the
+    release, re-run here without the gate): a value no policy judged, or the call as
+    judged where the kernel refuses a shape that runs correctly."""
+    import functools
+    import weakref
+
+    url = ("url: str, timeout: int = 5", {"url": "u", "timeout": 9})
+    shapes = {}
+
+    fn = _k172_fetch(ran)
+    inner = _k172_audited(fn, ran)
+
+    @functools.wraps(fn)
+    def holds(*args, **kwargs):
+        return inner(*args, **kwargs)
+
+    shapes["HiddenWrapper"] = (holds, *url, [("skip_review", True), ("fetch", "u", 9)])
+
+    fn = _k172_fetch(ran)
+
+    @functools.wraps(_K172Other().fetch)
+    def named_for_other(*args, dry_run=False, **kwargs):
+        ran.append(("dry_run", dry_run))
+        return fn(*args, **kwargs)
+
+    @functools.wraps(fn)
+    def holds_other(*args, **kwargs):
+        return named_for_other(*args, **kwargs)
+
+    shapes["HiddenWrapper named for another object"] = (
+        holds_other,
+        *url,
+        [("dry_run", False), ("fetch", "u", 9)],
+    )
+
+    fn = _k172_fetch(ran)
+    named_again = functools.update_wrapper(
+        functools.lru_cache(maxsize=8)(_k172_audited(fn, ran)), fn
+    )
+    shapes["UnreadCache"] = (named_again, *url, [("skip_review", True), ("fetch", "u", 9)])
+
+    _, dispatched = _k172_dispatcher(ran, register=True)
+    shapes["DispatchedAtCallTime"] = (
+        dispatched,
+        "key: str, deep: bool = False",
+        {"key": "k", "deep": True},
+        [("str", "k", True, True)],
+    )
+    _, open_dispatch = _k172_dispatcher(ran, register=False)
+    shapes["OpenDispatch"] = (
+        open_dispatch,
+        "key: str, deep: bool = False",
+        {"key": "k", "deep": True},
+        [("base", "k", True)],
+    )
+
+    def forcing(function):
+        @functools.wraps(function)
+        def wrapper(*args, force=True, **kwargs):
+            ran.append(("force", force))
+            return function(*args, **kwargs)
+
+        return wrapper
+
+    class Typed:
+        def __init__(self, function):
+            functools.update_wrapper(self, function)
+            self.function = function
+
+        def __call__(self, account, amount: int) -> str:
+            return self.function(account, amount)
+
+    def charge(account, amount: int) -> str:
+        ran.append(("charged", amount))
+        return "charged"
+
+    class Account:
+        over_object = functools.partialmethod(Typed(forcing(charge)))
+
+    shapes["PartialMethodSignature"] = (
+        Account().over_object,
+        "amount: int",
+        {"amount": 5},
+        [("force", True), ("charged", 5)],
+    )
+
+    fn = _k172_fetch(ran)
+    cache = functools.update_wrapper(functools.lru_cache(maxsize=8)(_k172_audited(fn, ran)), fn)
+    keep = [cache]
+    shapes["WeakProxy"] = (
+        weakref.proxy(cache),
+        *url,
+        [("skip_review", True), ("fetch", "u", 9)],
+    )
+    plain = _k172_fetch(ran)
+    keep.append(plain)
+    shapes["WeakProxy of a plain function"] = (weakref.proxy(plain), *url, [("fetch", "u", 9)])
+
+    fn = _k172_fetch(ran)
+
+    @functools.wraps(fn)
+    def traced(*args, **kwargs):
+        return fn(*args, **kwargs)
+
+    shapes["ProxiedCallable"] = (_K172Forward(traced), *url, [("fetch", "u", 9)])
+
+    def texted(url: str, timeout: int = 5, skip_review: bool = True) -> str:
+        ran.append(("texted", url, timeout, skip_review))
+        return "fetched"
+
+    texted.__text_signature__ = "(url, timeout=5)"
+    shapes["DeclaredSignature __text_signature__"] = (
+        texted,
+        *url,
+        [("texted", "u", 9, True)],
+    )
+
+    def shown(url: str, timeout: int = 5) -> str:
+        return "x"
+
+    class Coded:
+        def __init__(self):
+            self.__name__ = "coded"
+            self.__code__ = shown.__code__
+            self.__defaults__ = shown.__defaults__
+            self.__kwdefaults__ = None
+            self.__annotations__ = {}
+
+        def __call__(self, url: str, timeout: int = 5) -> str:
+            ran.append(("coded", url, timeout))
+            return "fetched"
+
+    shapes["DeclaredSignature __code__"] = (Coded(), *url, [("coded", "u", 9)])
+
+    def execute(database, sql: str = "SELECT 1", note: str = "") -> str:
+        ran.append(("execute", database, sql, note))
+        return "done"
+
+    class Repo:
+        @functools.wraps(execute)
+        def method(self, *args, **kwargs):
+            return execute(*args, **kwargs)
+
+    # CrewAI calls by keyword: the call fails for want of ``database`` and nothing runs
+    shapes["BoundArgumentKept"] = (
+        Repo().method,
+        "sql: str = 'SELECT 1', note: str = ''",
+        {"sql": "S", "note": "N"},
+        [],
+    )
+
+    def free_search(url: str = "*", timeout: int = 5) -> str:
+        ran.append(("free_search", url, timeout))
+        return "found"
+
+    class Tools:
+        @functools.wraps(free_search)
+        def search(self, *args, **kwargs):
+            return free_search(*args, **kwargs)
+
+    shapes["BoundArgumentKept over a defaulted place"] = (
+        Tools().search,
+        "timeout: int = 5",
+        {"timeout": 9},
+        [("free_search", "*", 9)],
+    )
+    shapes["_keep"] = keep
+    return shapes
+
+
+#: The reason each shape is refused with, by the name of the gate's constant or function.
+_K172_REASONS = {
+    "HiddenWrapper": "_HIDDEN_WRAPPER",
+    "HiddenWrapper named for another object": "_HIDDEN_WRAPPER",
+    "UnreadCache": "_UNREAD_CACHE",
+    "DispatchedAtCallTime": "_DISPATCHED",
+    "OpenDispatch": "_OPEN_DISPATCH",
+    "PartialMethodSignature": "_PARTIALMETHOD",
+    "WeakProxy": "_WEAK_PROXY",
+    "WeakProxy of a plain function": "_WEAK_PROXY",
+    "ProxiedCallable": "_PROXIED_CALLABLE",
+    "DeclaredSignature __text_signature__": "_declared_reason",
+    "DeclaredSignature __code__": "_declared_reason",
+    "BoundArgumentKept": "_BOUND_ARGUMENT_KEPT",
+    "BoundArgumentKept over a defaulted place": "_BOUND_ARGUMENT_KEPT",
+}
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="recusal-crewai requires Python 3.11+")
+class TestKernel0172:
+    """recusal-crewai 0.2.3 beside recusal 0.17.2: every refusal the kernel's walk raises
+    refuses here, each with a reason of its own whose advice, followed literally, gives a
+    tool that runs as judged or is refused."""
+
+    @pytest.fixture
+    def example(self):
+        pytest.importorskip("crewai", reason="crewai is not installed")
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("recusal_crewai_0172_example", EXAMPLE)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        from crewai.hooks import clear_after_tool_call_hooks, clear_before_tool_call_hooks
+
+        clear_before_tool_call_hooks()
+        clear_after_tool_call_hooks()
+        yield module
+        clear_before_tool_call_hooks()
+        clear_after_tool_call_hooks()
+
+    @staticmethod
+    def tool(example, func, spec):
+        """A CrewAI tool named ``t`` whose schema CrewAI builds from ``spec`` and whose
+        callable is ``func``."""
+        scope: dict = {}
+        exec(f"def t({spec}) -> str:\n    'The tool.'\n    return 'x'\n", scope)
+        built = example.tool("t")(scope["t"])
+        built.func = func
+        return built
+
+    @staticmethod
+    def crew(example, tool, args, *, native=True, gated=True):
+        """One call to ``t`` with ``args`` through a real Crew: what the model was told
+        about it, and what the policy was handed."""
+        import json
+        import logging
+
+        seen: list = []
+
+        def policy(name, judged):
+            seen.append(dict(judged))
+            return []
+
+        class Turns(example.BaseLLM):
+            def __init__(self):
+                super().__init__(model="scripted")
+                self.heard = []
+
+            def call(self, messages, tools=None, callbacks=None, available_functions=None, **_):
+                self.heard.append(messages)
+                if len(self.heard) == 1:
+                    if native:
+                        return [example._tool_call("c1", "t", args)]
+                    return f"Thought: use it\nAction: t\nAction Input: {json.dumps(args)}"
+                return "Thought: I now know the final answer\nFinal Answer: done"
+
+            def supports_function_calling(self):
+                return native
+
+            def supports_stop_words(self):
+                return False
+
+            def get_context_window_size(self):
+                return 100_000
+
+        logging.disable(logging.CRITICAL)
+        llm = Turns()
+        agent = example.Agent(role="r", goal="g", backstory="b", llm=llm, tools=[tool])
+        task = example.Task(description="go", expected_output="done", agent=agent)
+        crew = example.Crew(agents=[agent], tasks=[task], verbose=False)
+        uninstall = example.install_recusal_hooks(policy) if gated else (lambda: None)
+        try:
+            crew.kickoff()
+        finally:
+            uninstall()
+            logging.disable(logging.NOTSET)
+        told = " ".join(str(m.get("content")) for m in llm.heard[-1] if isinstance(m, dict))
+        return told, seen
+
+    def refused(self, example, func, spec, args, reason, ran, native=True):
+        """Refused before the policy is asked, with ``reason``, and nothing runs."""
+        del ran[:]
+        told, seen = self.crew(example, self.tool(example, func, spec), args, native=native)
+        assert f"Recusal refused `t`: {reason}" in told, told
+        assert seen == [] and ran == [], (seen, ran)
+
+    def runs_as_judged(self, example, func, spec, args, ran, expected, native=True):
+        """Gated: the policy is handed ``args`` and the call runs ``expected``."""
+        del ran[:]
+        told, seen = self.crew(example, self.tool(example, func, spec), args, native=native)
+        assert "Recusal refused" not in told, told
+        assert seen == [args], (told, seen)
+        assert ran == expected, (told, ran)
+
+    @staticmethod
+    def reason_for(gate, name, func):
+        """The reason the gate gives for the shape ``name`` (``_K172_REASONS``)."""
+        from recusal import invocation
+
+        constant = _K172_REASONS[name]
+        if constant == "_declared_reason":
+            with pytest.raises(invocation.DeclaredSignature) as raised:
+                invocation.reached_parameters(func)
+            return gate._declared_reason(raised.value)
+        text = getattr(gate, constant)
+        if "{}" in text:
+            with pytest.raises(Exception) as raised:
+                invocation.reached_parameters(func)
+            return text.format(raised.value)
+        return text
+
+    # --- the floor ------------------------------------------------------------------------
+
+    def test_the_package_requires_recusal_0_17_2(self, example):
+        """The floor is 0.17.2 since 0.2.3: the walk the gate asks of every tool judges a
+        wrapper a decorator holds whatever it names as ``__wrapped__`` from that release on.
+        It is stated in the package and on its page, no older floor is, and the kernel in
+        this tree is at or past it."""
+        import recusal
+        from recusal import invocation
+
+        gate = _adapter()
+        floor = "0.17.2"
+        pyproject = (ROOT / "adapters" / "crewai" / "pyproject.toml").read_text(encoding="utf-8")
+        readme = (ROOT / "adapters" / "crewai" / "README.md").read_text(encoding="utf-8")
+        assert f'"recusal>={floor},<1"' in pyproject
+        assert f"`recusal>={floor}`" in readme
+        for older in ("recusal>=0.14", "recusal>=0.15", "recusal>=0.16", "recusal>=0.17.0"):
+            assert older not in pyproject and older not in readme, older
+        assert "recusal>=0.17.1" not in pyproject and "recusal>=0.17.1" not in readme
+        assert gate._FLOOR == (0, 17, 2) <= gate._release(recusal.__version__)
+        for name in ("reached_parameters", "BoundArgumentKept", "OpenDispatch", "WeakProxy"):
+            assert hasattr(invocation, name), name
+        for gone in ("_NotInThisKernel", "_walk_refusal", "_invocation"):
+            assert not hasattr(gate, gone), gone
+
+    @pytest.mark.parametrize(
+        "prepare",
+        [
+            "import recusal; recusal.__version__ = '0.17.1'; ",
+            "import recusal; recusal.__version__ = '0.17.2rc1'; ",
+            "import recusal.invocation as kernel; del kernel.WeakProxy; ",
+            "import recusal.invocation as kernel; del kernel.reached_parameters; ",
+        ],
+        ids=["0.17.1", "a pre-release", "no WeakProxy", "no reached_parameters"],
+    )
+    def test_the_package_does_not_import_beside_an_older_kernel(self, example, prepare):
+        """An installer told to ignore the declared dependency can still pair the package
+        with an older kernel. It then fails at import, naming the floor, instead of gating
+        without the walk of 0.17.2: by the kernel's version, and by a name the gate imports
+        that the kernel lacks."""
+        paths = [str(ROOT), str(ROOT / "adapters" / "crewai" / "src")]
+        for before, imports in ((prepare, False), ("", True)):
+            code = f"import sys; sys.path[:0] = {paths!r}; {before}import recusal_crewai"
+            result = subprocess.run(
+                [sys.executable, "-c", code], capture_output=True, text=True, check=False
+            )
+            assert (result.returncode == 0) is imports, result.stderr
+            if imports:
+                continue
+            if "__version__" in prepare:
+                assert "ImportError: recusal-crewai requires recusal>=0.17.2" in result.stderr
+            else:
+                name = prepare.split("del kernel.")[1].split(";")[0]
+                assert f"ImportError: cannot import name '{name}'" in result.stderr
+
+    def test_the_release_numbers_of_a_kernel_version(self, example):
+        gate = _adapter()
+        assert gate._release("0.17.2") == (0, 17, 2) >= gate._FLOOR
+        assert gate._release("1.0.0") > gate._FLOOR
+        for older in ("0.17.1", "0.17.2rc1", "0.17", "", "x.17.2", "0.9.9"):
+            assert gate._release(older) < gate._FLOOR, older
+
+    # --- how CrewAI calls a tool ----------------------------------------------------------
+
+    @pytest.mark.parametrize("native", [True, False], ids=["native", "text"])
+    def test_crewai_calls_a_tool_by_keyword(self, example, native):
+        """Every value the policy judged reaches the tool's callable by keyword, on both
+        routes: ``CrewStructuredTool.invoke`` calls ``self.func(**parsed_args, **kwargs)``,
+        and the native routes call ``tool_func(**args_dict)``, whose ``run`` calls the
+        callable with no positional argument. Only the object of a bound method goes in by
+        position. The reasons that quote the kernel's advice for a bound argument rely on
+        this."""
+        import functools
+
+        calls: list = []
+
+        def run(sql: str, force: bool = False) -> str:
+            return "recorded"
+
+        @functools.wraps(run)
+        def recording(*args, **kwargs):
+            calls.append((args, kwargs))
+            return run(*args, **kwargs)
+
+        def method(self, sql: str, force: bool = False) -> str:
+            return "recorded"
+
+        def handing_on(fn):
+            @functools.wraps(fn)
+            def wrapper(self, *args, **kwargs):
+                calls.append((args, kwargs))
+                return fn(self, *args, **kwargs)
+
+            return wrapper
+
+        class Repo:
+            run = handing_on(method)
+
+        for func, positional in ((recording, ()), (Repo().run, ())):
+            del calls[:]
+            told, seen = self.crew(
+                example,
+                self.tool(example, func, "sql: str, force: bool = False"),
+                {"sql": "S", "force": True},
+                native=native,
+            )
+            assert seen == [{"sql": "S", "force": True}], told
+            assert calls == [(positional, {"sql": "S", "force": True})], calls
+
+        from crewai.tools import structured_tool
+
+        source = Path(structured_tool.__file__).read_text(encoding="utf-8")
+        assert "result = self.func(**parsed_args, **kwargs)" in source
+
+    # --- a reason of its own for every refusal of the walk --------------------------------
+
+    def test_every_exception_class_of_the_walk_has_a_reason_of_its_own(self, example):
+        """The classes the gate gives reasons for are every exception class
+        ``recusal.invocation`` defines, none is passed on as its name alone, every reason
+        ends by saying a plain function's body is not read, and the advice to call the
+        function from a plain function and give the tool that is gone."""
+        import inspect
+
+        from recusal import invocation
+
+        gate = _adapter()
+        defined = {
+            value
+            for value in vars(invocation).values()
+            if isinstance(value, type)
+            and issubclass(value, BaseException)
+            and value.__module__ == invocation.__name__
+        }
+        covered = {
+            kind for kind in defined if any(issubclass(kind, base) for base in gate._WALK_REFUSALS)
+        }
+        assert covered == defined and len(defined) == 9
+        for kind in defined:
+            try:
+                refused = kind("found")
+            except TypeError:
+                refused = kind()
+            reason = gate._walk_reason(refused)
+            assert kind.__name__ not in reason, kind
+            assert reason.count(gate._BODY_NOT_READ) == 1, kind
+            assert "cannot be inspected (" not in reason, kind
+        # and the walk's plain exceptions: each refuses with a reason that says what to do
+        descriptor = ValueError(gate._KERNEL_DESCRIPTOR + " (a class-based decorator ...)")
+        assert gate._walk_reason(descriptor) == gate._DESCRIPTOR
+        assert gate._walk_reason(ValueError("too many wrappers to inspect")) == (
+            gate._TOO_MANY_WRAPPERS
+        )
+        for anything in (ValueError("no signature found"), RuntimeError("x"), KeyError("k")):
+            assert gate._walk_reason(anything) == gate._UNINSPECTABLE
+        for reason in (gate._DESCRIPTOR, gate._TOO_MANY_WRAPPERS, gate._UNINSPECTABLE):
+            assert reason.endswith(gate._BODY_NOT_READ)
+        source = inspect.getsource(gate)
+        for gone in (
+            "give the tool that",
+            "from a plain function and give",
+            "plain function that calls it",
+        ):
+            assert gone not in source, gone
+        page = (ROOT / "adapters" / "crewai" / "README.md").read_text(encoding="utf-8")
+        assert "give the tool that" not in page and "plain function that calls it" not in page
+
+    @pytest.mark.parametrize("name", sorted(_K172_REASONS))
+    @pytest.mark.parametrize("native", [True, False], ids=["native", "text"])
+    def test_each_refusal_of_the_kernels_walk_through_a_real_crew(
+        self, example, name, native, monkeypatch
+    ):
+        """A real tool of each shape: without the gate it runs as listed (a value no policy
+        judged, or the call as judged where the kernel refuses a shape that runs correctly,
+        or nothing where CrewAI's call by keyword fails), and through the gate it is refused
+        before the policy is asked with the gate's own reason for that class."""
+        from recusal import invocation
+
+        gate = _adapter()
+        ran: list = []
+        if name == "UnreadCache":
+            real = invocation._referents
+            monkeypatch.setattr(invocation, "_referents", lambda value: real(value)[:-1])
+        shapes = _k172_shapes(ran)  # held: a proxy's object lives in it
+        func, spec, args, unguarded = shapes[name]
+        reason = self.reason_for(gate, name, func)
+        assert reason.count(gate._BODY_NOT_READ) == 1
+        assert reason.endswith(gate._BODY_NOT_READ) or "The kernel's walk reports: " in reason
+        self.refused(example, func, spec, args, reason, ran, native=native)
+        shapes = _k172_shapes(ran)  # a fresh one, no cache
+        func, spec, args, unguarded = shapes[name]
+        del ran[:]
+        self.crew(example, self.tool(example, func, spec), args, native=native, gated=False)
+        assert ran == unguarded, ran
+
+    def test_the_code_on_main_after_0_2_2_let_two_of_these_run_unjudged(self, example):
+        """The two the walk raises by classes that code did not name: a weak proxy of a
+        cache named again over a wrapper with ``skip_review=True`` of its own, and a
+        ``__text_signature__`` that hides ``skip_review=True``. Its ``_kernel_refusal``
+        returned None for both, so both ran ``skip_review=True`` with the policy handed
+        ``{'url': 'u', 'timeout': 9}``. Both refuse now, as every refusal of the walk
+        does."""
+        gate = _adapter()
+        ran: list = []
+        shapes = _k172_shapes(ran)
+        fields = {"url": None, "timeout": None}
+        for name in ("WeakProxy", "DeclaredSignature __text_signature__"):
+            func = shapes[name][0]
+            assert gate._undeclared(gate._reached_parameters(func), fields) is None, name
+            assert gate._kernel_refusal(func, fields) == self.reason_for(gate, name, func)
+
+    # --- every reason's advice, followed literally ----------------------------------------
+
+    @pytest.mark.parametrize("native", [True, False], ids=["native", "text"])
+    def test_the_advice_of_every_reason_followed_literally(self, example, native, monkeypatch):
+        """For each reason, the tool its advice says to write, run through a real Crew: each
+        is gated and runs as judged, or is refused for a cause the first one hid."""
+        import functools
+        import weakref
+
+        gate = _adapter()
+        ran: list = []
+        url, args = "url: str, timeout: int = 5", {"url": "u", "timeout": 9}
+
+        # HiddenWrapper: the held wrapper with no parameter of its own (the value passed
+        # explicitly in its body), handing each argument on; or the function itself
+        for named_for in (None, _K172Other().fetch):
+            fn = _k172_fetch(ran)
+
+            def make_inner(fn=fn, named_for=named_for):
+                @functools.wraps(named_for or fn)
+                def inner(*a, **k):
+                    ran.append(("skip_review", True))
+                    return fn(*a, **k)
+
+                return inner
+
+            inner = make_inner()
+
+            def holder(fn=fn, inner=inner):
+                @functools.wraps(fn)
+                def outer(*a, **k):
+                    return inner(*a, **k)
+
+                return outer
+
+            self.runs_as_judged(
+                example,
+                holder(),
+                url,
+                args,
+                ran,
+                [("skip_review", True), ("fetch", "u", 9)],
+                native=native,
+            )
+            self.runs_as_judged(example, fn, url, args, ran, [("fetch", "u", 9)], native=native)
+
+        # UnreadCache: the function itself, without the cache and its decorator
+        fn = _k172_fetch(ran)
+        self.runs_as_judged(example, fn, url, args, ran, [("fetch", "u", 9)], native=native)
+
+        # DispatchedAtCallTime: one plain function, a branch on the type in its own body
+        def lookup(key: str, deep: bool = False, skip_review: bool = True) -> str:
+            if isinstance(key, str):
+                ran.append(("str", key, deep, skip_review))
+            else:
+                ran.append(("base", key, deep))
+            return "found"
+
+        self.runs_as_judged(
+            example,
+            lookup,
+            "key: str, deep: bool = False, skip_review: bool = True",
+            {"key": "k", "deep": True, "skip_review": False},
+            ran,
+            [("str", "k", True, False)],
+            native=native,
+        )
+        # OpenDispatch: the base function itself, which the dispatcher names
+        dispatcher, _ = _k172_dispatcher(ran, register=False)
+        self.runs_as_judged(
+            example,
+            dispatcher.__wrapped__,
+            "key: str, deep: bool = False",
+            {"key": "k", "deep": True},
+            ran,
+            [("base", "k", True)],
+            native=native,
+        )
+
+        # PartialMethodSignature: the method written out, the bound value a default of its own
+        class Account:
+            def charge(self, amount: int, force: bool = True) -> str:
+                ran.append(("charged", amount, force))
+                return "charged"
+
+        self.runs_as_judged(
+            example,
+            Account().charge,
+            "amount: int, force: bool = True",
+            {"amount": 5, "force": False},
+            ran,
+            [("charged", 5, False)],
+            native=native,
+        )
+
+        # WeakProxy: the object the proxy stands for in its place. For the cache named again
+        # over a wrapper of its own, that object is refused for the cause the proxy hid
+        plain = _k172_fetch(ran)
+        self.runs_as_judged(example, plain, url, args, ran, [("fetch", "u", 9)], native=native)
+        fn = _k172_fetch(ran)
+        cache = functools.update_wrapper(functools.lru_cache(maxsize=8)(_k172_audited(fn, ran)), fn)
+        assert weakref.proxy(cache)("u", timeout=1) == "fetched"
+        self.refused(
+            example,
+            cache,
+            url,
+            args,
+            "its arguments cannot be judged (its callable's parameter `skip_review` is absent "
+            "from the argument schema)",
+            ran,
+            native=native,
+        )
+
+        # ProxiedCallable: the class-based decorator holds ``__wrapped__`` itself
+        class Holding(_K172Forward):
+            def __init__(self, fn):
+                functools.update_wrapper(self, fn)
+                self.fn = fn
+
+        fn = _k172_fetch(ran)
+
+        @functools.wraps(fn)
+        def traced(*a, **k):
+            return fn(*a, **k)
+
+        self.runs_as_judged(
+            example, Holding(traced), url, args, ran, [("fetch", "u", 9)], native=native
+        )
+        self.refused(
+            example,
+            Holding(_k172_audited(_k172_fetch(ran), ran)),
+            url,
+            args,
+            "its arguments cannot be judged (its callable's parameter `skip_review` is absent "
+            "from the argument schema)",
+            ran,
+            native=native,
+        )
+
+        # DeclaredSignature: the ``__text_signature__`` deleted, so the real parameters are
+        # read (and CrewAI's schema, built from them, declares ``skip_review``); the
+        # ``__code__`` object given a ``__wrapped__``
+        def texted(url: str, timeout: int = 5, skip_review: bool = True) -> str:
+            ran.append(("texted", url, timeout, skip_review))
+            return "fetched"
+
+        texted.__text_signature__ = "(url, timeout=5)"
+        del texted.__text_signature__
+        self.runs_as_judged(
+            example,
+            texted,
+            "url: str, timeout: int = 5, skip_review: bool = True",
+            {"url": "u", "timeout": 9, "skip_review": False},
+            ran,
+            [("texted", "u", 9, False)],
+            native=native,
+        )
+        self.refused(
+            example,
+            texted,
+            url,
+            args,
+            "its arguments cannot be judged (its callable's parameter `skip_review` is absent "
+            "from the argument schema)",
+            ran,
+            native=native,
+        )
+
+        def real(url: str, timeout: int = 5) -> str:
+            ran.append(("coded", url, timeout))
+            return "fetched"
+
+        class Coded:
+            def __init__(self, fn):
+                functools.update_wrapper(self, fn)
+                self.__code__ = fn.__code__
+                self.__defaults__ = fn.__defaults__
+                self.__kwdefaults__ = None
+                self.fn = fn
+
+            def __call__(self, url: str, timeout: int = 5) -> str:
+                return self.fn(url, timeout)
+
+        self.runs_as_judged(
+            example, Coded(real), url, args, ran, [("coded", "u", 9)], native=native
+        )
+
+        # BoundArgumentKept: the function itself; or the method written without
+        # ``functools.wraps``, naming the tool's parameters and passing them on by keyword to
+        # a function this gate accepts on its own
+        def execute(database: str, sql: str = "SELECT 1", note: str = "") -> str:
+            ran.append(("execute", database, sql, note))
+            return "done"
+
+        self.runs_as_judged(
+            example,
+            execute,
+            "database: str, sql: str = 'SELECT 1', note: str = ''",
+            {"database": "D", "sql": "S", "note": "N"},
+            ran,
+            [("execute", "D", "S", "N")],
+            native=native,
+        )
+
+        class Repo:
+            database = "main"
+
+            def method(self, sql: str = "SELECT 1", note: str = "") -> str:
+                return execute(self.database, sql=sql, note=note)
+
+        self.runs_as_judged(
+            example,
+            Repo().method,
+            "sql: str = 'SELECT 1', note: str = ''",
+            {"sql": "S", "note": "N"},
+            ran,
+            [("execute", "main", "S", "N")],
+            native=native,
+        )
+
+        # the kept parameter of a forwarding wrapper: dropped from the wrapper, or passed on
+        def fetch_limit(query: str, limit: int = 10) -> str:
+            ran.append(("fetch", query, limit))
+            return "fetched"
+
+        def dropped(fn):
+            @functools.wraps(fn)
+            def wrapper(*a, **k):
+                return fn(*a, **k)
+
+            return wrapper
+
+        def kept(fn):
+            @functools.wraps(fn)
+            def wrapper(*a, limit=1000, **k):
+                return fn(*a, **k)
+
+            return wrapper
+
+        spec, call = "query: str, limit: int = 10", {"query": "q", "limit": 5}
+        reason = gate._unsupported_tool(
+            self.tool(example, kept(fetch_limit), spec).to_structured_tool()
+        )
+        assert "Drop the name from the wrapper, so that the value reaches" in reason
+        for remedy in (dropped(fetch_limit), fetch_limit):
+            self.runs_as_judged(
+                example, remedy, spec, call, ran, [("fetch", "q", 5)], native=native
+            )
+
+    @pytest.mark.parametrize("native", [True, False], ids=["native", "text"])
+    def test_the_kernels_rename_advice_where_another_wrapper_keeps_the_object(
+        self, example, native
+    ):
+        """The kernel's text for a bound argument a wrapper takes under another name ends
+        with the advice to take it under the name the function has for it and hand it on
+        by position. Followed literally, it removes the cause where nothing else keeps the
+        object: the tool is gated and runs as judged. Under a second decorator that drops
+        the object from ``*args``, the tool so written is gated, and CrewAI's call by
+        keyword raises a TypeError: nothing runs. The reason says so before the kernel's
+        text, and the gate's own advice (the function itself) runs as judged in both."""
+        import functools
+
+        gate = _adapter()
+        ran: list = []
+
+        def search(self, query: str, limit: int = 5) -> str:
+            ran.append(("search", type(self).__name__, query, limit))
+            return "found"
+
+        def renaming(fn):
+            @functools.wraps(fn)
+            def wrapper(this, *args, **kwargs):
+                return fn(this, *args, **kwargs)
+
+            return wrapper
+
+        def handing_on(fn):  # the kernel's advice, followed
+            @functools.wraps(fn)
+            def wrapper(self, *args, **kwargs):
+                return fn(self, *args, **kwargs)
+
+            return wrapper
+
+        def dropping(fn):  # a second decorator that keeps the object
+            @functools.wraps(fn)
+            def wrapper(*args, **kwargs):
+                return fn(*args[1:], **kwargs)
+
+            return wrapper
+
+        spec, args = "query: str, limit: int = 5", {"query": "q", "limit": 7}
+
+        class Renamed:
+            run = renaming(search)
+
+        reason = gate._unsupported_tool(
+            self.tool(example, Renamed().run, spec).to_structured_tool()
+        )
+        assert reason.startswith("a wrapper on the way to the function this tool runs is handed")
+        assert gate._KERNEL_ADVICE in reason
+        assert "have it take the argument under the name that function has for it" in reason
+        assert reason.index(gate._KERNEL_ADVICE) < reason.index("The kernel's walk reports:")
+
+        class Followed:
+            run = handing_on(search)
+
+        self.runs_as_judged(
+            example,
+            Followed().run,
+            spec,
+            args,
+            ran,
+            [("search", "Followed", "q", 7)],
+            native=native,
+        )
+
+        class UnderAKeeper:
+            run = dropping(handing_on(search))
+
+        del ran[:]
+        told, seen = self.crew(
+            example, self.tool(example, UnderAKeeper().run, spec), args, native=native
+        )
+        assert "Recusal refused" not in told and seen == [args]
+        assert ran == []  # CrewAI's call by keyword raised a TypeError for want of `self`
+        assert "self" in told and "missing" in told, told
+
+        class Itself:
+            def run(self, query: str, limit: int = 5) -> str:
+                return search(self, query, limit)
+
+        self.runs_as_judged(
+            example, Itself().run, spec, args, ran, [("search", "Itself", "q", 7)], native=native
+        )
+
+    # --- refused although it runs correctly, new in 0.2.3 ---------------------------------
+
+    @pytest.mark.parametrize("native", [True, False], ids=["native", "text"])
+    def test_refused_although_correct_beside_the_kernel_of_0_17_2(self, example, native):
+        """Each item the package page lists under "Refused although it runs correctly":
+        0.2.2 gated it, and without the gate it runs as judged; it is refused now, and the
+        remedy the page gives runs as judged."""
+        import functools
+        import weakref
+
+        gate = _adapter()
+        ran: list = []
+        url, args = "url: str, timeout: int = 5", {"url": "u", "timeout": 9}
+        as_judged = [("fetch", "u", 9)]
+
+        def correct_but_refused(func, spec=url, call=args, expected=None):
+            expected = as_judged if expected is None else expected
+            del ran[:]
+            self.crew(example, self.tool(example, func, spec), call, native=native, gated=False)
+            assert ran == expected, ran
+            del ran[:]
+            told, seen = self.crew(example, self.tool(example, func, spec), call, native=native)
+            assert "Recusal refused `t`: " in told and seen == [] and ran == [], told
+
+        # a weak proxy of a plain function, on the way or held by a decorator; remedy: the
+        # function itself in its place
+        fn = _k172_fetch(ran)
+        correct_but_refused(weakref.proxy(fn))
+
+        def handing(function, *a, **k):
+            return function(*a, **k)
+
+        # held: a partial helper named for a proxy of a ``functools.partial`` of the function
+        partial = functools.partial(fn)  # held here, so that the proxy's object lives
+        proxied = weakref.proxy(partial)
+        held = functools.wraps(proxied)(functools.partial(handing, proxied))
+        correct_but_refused(held)
+        self.runs_as_judged(example, fn, url, args, ran, as_judged, native=native)
+        self.runs_as_judged(
+            example,
+            functools.wraps(fn)(functools.partial(handing, fn)),
+            url,
+            args,
+            ran,
+            as_judged,
+            native=native,
+        )
+        assert partial.func is fn
+
+        # a single-dispatch function with nothing registered, called by position; remedy:
+        # its base function
+        dispatcher, by_position = _k172_dispatcher(ran, register=False)
+        call, expected = {"key": "k", "deep": True}, [("base", "k", True)]
+        correct_but_refused(by_position, "key: str, deep: bool = False", call, expected)
+        self.runs_as_judged(
+            example,
+            dispatcher.__wrapped__,
+            "key: str, deep: bool = False",
+            call,
+            ran,
+            expected,
+            native=native,
+        )
+
+        # a class-based decorator that hands every attribute on with ``__getattr__``, over a
+        # ``functools.wraps`` wrapper or over a plain function (whose ``__code__`` it then
+        # shows); remedy: ``functools.update_wrapper(self, fn)`` in its ``__init__``
+        class Holding(_K172Forward):
+            def __init__(self, fn):
+                functools.update_wrapper(self, fn)
+                self.fn = fn
+
+        fn = _k172_fetch(ran)
+
+        @functools.wraps(fn)
+        def traced(*a, **k):
+            return fn(*a, **k)
+
+        correct_but_refused(_K172Forward(traced))
+        correct_but_refused(_K172Forward(fn))
+        self.runs_as_judged(example, Holding(traced), url, args, ran, as_judged, native=native)
+        self.runs_as_judged(example, Holding(fn), url, args, ran, as_judged, native=native)
+
+        # a ``__text_signature__`` that matches the parameters; remedy: delete it
+        def texted(url: str, timeout: int = 5) -> str:
+            ran.append(("fetch", url, timeout))
+            return "fetched"
+
+        texted.__text_signature__ = "(url, timeout=5)"
+        correct_but_refused(texted)
+        del texted.__text_signature__
+        self.runs_as_judged(example, texted, url, args, ran, as_judged, native=native)
+
+        # a method decorator that takes the object under another name and hands it on, and
+        # one that takes it as ``self`` and hands it on to a function with another name for
+        # that place; remedy: the name the function has for it (the kernel's advice), or
+        # the function itself
+        def search(self, url: str, timeout: int = 5) -> str:
+            ran.append(("fetch", url, timeout))
+            return "fetched"
+
+        def owner_search(owner, url: str, timeout: int = 5) -> str:
+            ran.append(("fetch", url, timeout))
+            return "fetched"
+
+        def renaming(fn):
+            @functools.wraps(fn)
+            def wrapper(this, *a, **k):
+                return fn(this, *a, **k)
+
+            return wrapper
+
+        def handing_on(fn):
+            @functools.wraps(fn)
+            def wrapper(self, *a, **k):
+                return fn(self, *a, **k)
+
+            return wrapper
+
+        class Renamed:
+            run = renaming(search)
+
+        class Facade:
+            run = handing_on(owner_search)
+
+        class Followed:
+            run = handing_on(search)
+
+        correct_but_refused(Renamed().run)
+        correct_but_refused(Facade().run)
+        self.runs_as_judged(example, Followed().run, url, args, ran, as_judged, native=native)
+
+        # a decorator whose wrapper names a module-level ``functools.wraps`` helper with a
+        # parameter of its own and calls it with values of its own (0.17.2); remedy: keep
+        # the call to the helper out of the decorator's body, in the tool's own function
+        def noting(fn):
+            @functools.wraps(fn)
+            def wrapper(*a, **k):
+                _k172_audit_note("called")
+                return fn(*a, **k)
+
+            return wrapper
+
+        def noting_fetch(url: str, timeout: int = 5) -> str:
+            _k172_audit_note("called")
+            ran.append(("fetch", url, timeout))
+            return "fetched"
+
+        correct_but_refused(noting(fn))
+        self.runs_as_judged(example, traced, url, args, ran, as_judged, native=native)
+        self.runs_as_judged(example, noting_fetch, url, args, ran, as_judged, native=native)
+
+        # a tool the kernel's walk cannot inspect: a ``functools.partial`` of the partial
+        # helper idiom over a cache; remedy: the function itself
+        def relay(function, *a, **k):
+            return function(*a, **k)
+
+        cached = functools.lru_cache(maxsize=None)(_k172_fetch(ran))
+        idiom = functools.partial(functools.wraps(cached)(functools.partial(relay, cached)), "u")
+        correct_but_refused(idiom, "timeout: int = 5", {"timeout": 9})
+        assert gate._kernel_refusal(idiom, {"timeout": None}) == gate._UNINSPECTABLE
+
+    # --- stated as open ---------------------------------------------------------------------
+
+    @pytest.mark.parametrize("native", [True, False], ids=["native", "text"])
+    def test_open_a_held_wrapper_that_names_nothing_as_wrapped(self, example, native):
+        """Open (the kernel's 0.17.2 entry, "Still read, by design"): a decorator that holds
+        a plain inner function with a parameter of its own, which names nothing as
+        ``__wrapped__``, is not found, and ``dry_run`` runs at its default with the policy
+        handed ``{'url': 'u', 'timeout': 9}``. So is the same inner function held under a
+        ``functools.lru_cache``."""
+        import functools
+
+        ran: list = []
+
+        def guarded(fn, cached):
+            def inner(*a, dry_run=False, **k):
+                ran.append(("dry_run", dry_run))
+                return fn(*a, **k)
+
+            held = functools.lru_cache(maxsize=None)(inner) if cached else inner
+
+            @functools.wraps(fn)
+            def outer(*a, **k):
+                return held(*a, **k)
+
+            return outer
+
+        url, args = "url: str, timeout: int = 5", {"url": "u", "timeout": 9}
+        for cached in (False, True):
+            self.runs_as_judged(
+                example,
+                guarded(_k172_fetch(ran), cached),
+                url,
+                args,
+                ran,
+                [("dry_run", False), ("fetch", "u", 9)],
+                native=native,
+            )
+
+    @pytest.mark.parametrize("native", [True, False], ids=["native", "text"])
+    def test_open_a_method_decorator_that_drops_the_object(self, example, native):
+        """Open (the kernel states a wrapper that takes the object in ``*args`` and drops
+        it as read): a decorator that drops the object, set on a class over a function
+        whose first parameter has a default. CrewAI's schema leaves that parameter out, as
+        the object's place, the policy is handed ``{'limit': 5}`` and the call runs
+        ``table='audit'``, a default no policy judged; the same where the wrapper takes the
+        object under that parameter's own name. Where that parameter has no default,
+        CrewAI's call by keyword raises a TypeError and nothing runs."""
+        import functools
+
+        ran: list = []
+
+        def purge(table: str = "audit", limit: int = 10) -> str:
+            ran.append(("purge", table, limit))
+            return "purged"
+
+        def strict(table: str, limit: int = 10) -> str:
+            ran.append(("purge", table, limit))
+            return "purged"
+
+        def in_args(fn):
+            @functools.wraps(fn)
+            def wrapper(*args, **kwargs):
+                return fn(*args[1:], **kwargs)
+
+            return wrapper
+
+        def same_name(fn):
+            @functools.wraps(fn)
+            def wrapper(table, *args, **kwargs):
+                return fn(*args, **kwargs)
+
+            return wrapper
+
+        for decorate in (in_args, same_name):
+
+            class Tools:
+                run = decorate(purge)
+                fails = decorate(strict)
+
+            self.runs_as_judged(
+                example,
+                Tools().run,
+                "limit: int = 10",
+                {"limit": 5},
+                ran,
+                [("purge", "audit", 5)],
+                native=native,
+            )
+            del ran[:]
+            told, seen = self.crew(
+                example, self.tool(example, Tools().fails, "limit: int = 10"), {"limit": 5}
+            )
+            assert seen == [{"limit": 5}] and ran == [] and "table" in told, told
+
+
+def _k172_note_target(message: str) -> str:
+    return message
+
+
+@functools.wraps(_k172_note_target)
+def _k172_audit_note(message, level="info"):
+    """A module-level ``functools.wraps`` helper with a parameter of its own."""
+    return message

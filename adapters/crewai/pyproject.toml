@@ -33,8 +33,17 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # 0.14.0 is the first release where `decide` and `recusal.invocation` are public.
-    "recusal>=0.14.0,<1",
+    # 0.17.2 is the first release whose walk judges a wrapper a decorator holds whatever it
+    # names as `__wrapped__` (`HiddenWrapper`); 0.17.1 added the refusal of a bound
+    # argument a wrapper may keep where only a call by keyword would fail
+    # (`BoundArgumentKept`), 0.17.0 the classes `OpenDispatch`, `ProxiedCallable` and
+    # `WeakProxy`, and 0.16.0 `HiddenWrapper`, `UnreadCache`, `DispatchedAtCallTime`,
+    # `PartialMethodSignature` and `BoundArgumentKept`. The gate asks that walk of every
+    # tool, imports each class and gives it a reason of its own, and any refusal of the
+    # walk refuses the call. Beside 0.17.2 this package's 0.2.2 asked no walk of the
+    # kernel's and gated decorated tools that ran a value no policy judged. Beside an
+    # older kernel the package fails at import.
+    "recusal>=0.17.2,<1",
     # The lower bound is the version the pinned CI lane tests; the weekly latest lane
     # (.github/workflows/compat.yml) tests the newest release.
     "crewai>=1.15.42,<2",
