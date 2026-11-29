@@ -30,18 +30,35 @@ def _parsed_lines(raw):
     return parsed
 
 
-def _assert_append_boundary(before, resume, *, must_succeed=False):
+def _tail_must_refuse(before):
+    # Predict the outcome from the file's final bytes, independently of append().
+    fragment = before.rsplit(b"\n", 1)[-1]
+    if not fragment.strip():
+        return False
+    try:
+        json.loads(fragment.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return True
+    return False
+
+
+def _assert_append_boundary(before, resume):
+    expects_refusal = _tail_must_refuse(before)
     with TemporaryDirectory() as directory:
         path = Path(directory) / "audit.jsonl"
         path.write_bytes(before)
         log = AuditLog(str(path), resume=resume)
         try:
             appended = log.append(VERDICT, action={"label": "new"})
-        except AuditFramingError:
-            assert not must_succeed
+        except AuditFramingError as error:
+            assert expects_refusal
             assert path.read_bytes() == before
+            fragment = before.rsplit(b"\n", 1)[-1]
+            assert error.offset == len(before) - len(fragment)
+            assert error.length == len(fragment)
             return
 
+        assert not expects_refusal
         after = path.read_bytes()
         assert after.startswith(before)
         assert after.endswith(b"\n")
@@ -78,7 +95,7 @@ def test_arbitrary_endings_never_fuse_or_rewrite_existing_records(tail, terminat
     resume=st.sampled_from(["full", "tail"]),
 )
 def test_complete_records_with_any_terminator_remain_readable(label, newline, resume):
-    _assert_append_boundary(_record(label) + newline, resume, must_succeed=True)
+    _assert_append_boundary(_record(label) + newline, resume)
 
 
 @st.composite
@@ -104,13 +121,24 @@ def test_every_nonempty_partial_record_refuses_without_a_write(fragment, resume)
         assert raised.value.length == len(fragment)
 
 
+@pytest.mark.parametrize("resume", ["full", "tail"])
+def test_every_byte_offset_of_one_record_is_classified(resume):
+    existing = _record("existing") + b"\n"
+    record = _record("every offset")
+    for offset in range(len(record) + 1):
+        before = existing + record[:offset]
+        # Empty and complete records append; every nonempty proper prefix refuses.
+        assert _tail_must_refuse(before) == (0 < offset < len(record))
+        _assert_append_boundary(before, resume)
+
+
 @DETERMINISTIC
 @given(resume=st.sampled_from(["full", "tail"]))
 def test_complete_record_larger_than_the_tail_window_is_terminated(resume):
-    _assert_append_boundary(_record("x" * 65537), resume, must_succeed=True)
+    _assert_append_boundary(_record("x" * 65537), resume)
 
 
 @DETERMINISTIC
 @given(resume=st.sampled_from(["full", "tail"]))
 def test_empty_file_appends_without_a_spurious_separator(resume):
-    _assert_append_boundary(b"", resume, must_succeed=True)
+    _assert_append_boundary(b"", resume)
