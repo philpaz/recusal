@@ -1747,14 +1747,17 @@ def test_a_held_wrapper_of_anything_the_walk_reads_is_found():
         with pytest.raises(HiddenWrapper):
             reached_parameters(holding(guarded, wrapped))
 
-    # an equal callable is not the one the walk reads
+    # an equal callable is not the one the walk reads, and nothing is compared: since
+    # 0.17.2 the held wrapper of it is judged all the same, for it names a ``__wrapped__``
+    # (0.17.1 read it, and a call ran ``limit=1`` kept for itself)
     class Alike(Tool):
         __eq__ = _touch("__eq__", True)
         __hash__ = _touch("__hash__", 0)
 
     one, other = Tool(), Alike()
     del _TOUCHED[:]
-    reached_parameters(holding(keeping_limit(other), one))
+    with pytest.raises(HiddenWrapper, match="`limit` is taken by a wrapper"):
+        reached_parameters(holding(keeping_limit(other), one))
     assert _TOUCHED == []
 
 
@@ -3218,10 +3221,15 @@ def test_what_only_looks_like_a_dispatcher_is_walked():
 
     assert _levels(closing) == [own]
     assert _levels(holding_the_descriptor) == [own]
-    assert _levels(_holding(lookup, search)) == [_FORWARD, own]
     assert _levels(_holding(descriptor, search)) == [_FORWARD, own]
     assert _levels(Tool()) == [own, own]
-    assert _levels(Decorated(search)) == [_FORWARD, _FORWARD, own]
+    # since 0.17.2 a dispatcher a wrapper holds is on the way whatever it names as
+    # ``__wrapped__``: one held by a wrapper of another function is refused, as one of
+    # that function is, although a wrapper that only holds it runs correctly
+    for merely_holding in (_holding(lookup, search), Decorated(search)):
+        with pytest.raises(HiddenWrapper) as refused:
+            reached_parameters(merely_holding)
+        assert str(refused.value) == invocation._HIDDEN_WRAPPER
 
     # a dispatcher that no longer names its base cannot be shown to run the base alone
     nameless = functools.singledispatch(search)
@@ -3971,8 +3979,9 @@ def test_the_partialmethod_check_prepares_nothing_and_runs_before_any_walk_state
 #
 # A wrapper written beside the function it wraps can call a second wrapper of that function
 # by its global name. It is in no closure cell and is held all the same: the module globals
-# the code of a wrapper names are read like its closure cells, and judged by the same rule,
-# so only a wrapper or a dispatcher OF A CALLABLE THE WALK READ is refused.
+# the code of a wrapper names are read like its closure cells, and judged by the same rule.
+# 0.17.1 refused only a wrapper or a dispatcher OF A CALLABLE THE WALK READ; since 0.17.2
+# a held value that names a ``__wrapped__`` is judged whatever it names.
 
 
 def _global_fetch(url: str, timeout: int = 999999) -> int:
@@ -4070,15 +4079,65 @@ def test_a_dispatcher_in_a_module_global_the_wrapper_names_is_refused():
     assert unsupported_signature(_calls_a_global_dispatcher) == invocation._HIDDEN_WRAPPER
 
 
+@_wraps(_global_fetch)
+def _calls_a_partial_and_a_forwarder_of_another_function(*args, **kwargs):
+    _GLOBAL_PARTIAL_OF_OTHER("u")
+    _GLOBAL_FORWARDS_OTHER("u")
+    return _global_fetch(*args, **kwargs)
+
+
+_GLOBAL_FORWARDS_OTHER = __import__("functools").wraps(_global_other)(
+    lambda *args, **kwargs: _global_other(*args, **kwargs)
+)
+
+
+@_wraps(_global_fetch)
+def _calls_a_wrapper_of_another_function(*args, **kwargs):
+    _GLOBAL_GUARDED_OTHER("u")
+    return _global_fetch(*args, **kwargs)
+
+
+@_wraps(_global_fetch)
+def _calls_a_dispatcher_of_another_function(*args, **kwargs):
+    _GLOBAL_DISPATCHER_OTHER(1)
+    return _global_fetch(*args, **kwargs)
+
+
+@_wraps(_global_fetch)
+def _calls_a_base_only_dispatcher_of_another_function(*args, **kwargs):
+    _GLOBAL_DISPATCHER_BASE_ONLY("k")
+    return _global_fetch(*args, **kwargs)
+
+
 def test_what_a_wrapper_calls_by_a_global_name_is_otherwise_not_refused():
-    """Only a second wrapper or a dispatcher of a callable the walk read counts, and only
-    with a parameter of its own (or more than its base to run). A logger, a plain function,
-    a forwarding wrapper of the same function, and a wrapper, a ``functools.partial`` and a
-    registered dispatcher of ANOTHER function are what an ordinary decorator calls."""
-    for tool in (_calls_global_helpers, _calls_globals_of_another_function):
+    """A logger, a plain function, a forwarding wrapper of the same function or of another
+    one, and a ``functools.partial`` of another function are what an ordinary decorator
+    calls: none names a ``__wrapped__`` with a parameter of its own, and each is read."""
+    for tool in (_calls_global_helpers, _calls_a_partial_and_a_forwarder_of_another_function):
         assert tool("u", timeout=5) == 5
         assert _levels(tool) == [_FORWARD, _FETCH]
         assert unsupported_signature(tool) is None
+
+
+def test_a_wrapper_or_dispatcher_of_another_function_named_as_a_global_is_refused():
+    """0.17.1 read a second wrapper or a dispatcher held in a module global only where it
+    wrapped a callable the walk read, so a ``functools.wraps`` wrapper of ANOTHER function
+    with a parameter of its own, and a dispatcher of another function, were read whatever
+    the decorator called them with. Since 0.17.2 each is judged whatever it names as
+    ``__wrapped__``: refused, although each of these wrappers only calls it with values of
+    its own and runs correctly."""
+    for tool, reason in (
+        (_calls_a_wrapper_of_another_function, "`timeout` is taken by a wrapper"),
+        (_calls_a_dispatcher_of_another_function, invocation._HIDDEN_WRAPPER),
+        (_calls_a_base_only_dispatcher_of_another_function, invocation._HIDDEN_WRAPPER),
+        # all of them: what the search cannot judge is said before a parameter
+        (_calls_globals_of_another_function, invocation._HIDDEN_WRAPPER),
+    ):
+        assert tool("u", timeout=5) == 5  # it runs correctly
+        with pytest.raises(HiddenWrapper) as refused:
+            reached_parameters(tool)
+        assert str(refused.value).startswith(reason)
+        assert unsupported_signature(tool) == str(refused.value)
 
 
 def test_the_globals_of_a_wrapper_are_read_without_running_anything():
@@ -4620,7 +4679,11 @@ def test_b_what_the_call_of_a_class_based_decorator_holds_is_read():
     for held in (fetch, _traced(fetch), lambda *a, **k: fetch(*a, **k), log.debug):
         tool = tool_decorator(fetch, held)
         assert _levels(tool) == [_FORWARD, _FORWARD, _FETCH]
-    assert _levels(ToolGlobal(_global_other)) == [_FORWARD, _FORWARD, _FETCH]
+    # since 0.17.2 a ``functools.wraps`` wrapper with a parameter of its own that the
+    # ``__call__`` names is judged whatever it wraps: here one of another function, which
+    # 0.17.1 read although the call runs it, ``timeout`` kept for itself
+    with pytest.raises(HiddenWrapper, match="`timeout` is taken by a wrapper"):
+        reached_parameters(ToolGlobal(_global_other))
     assert invocation._class_attribute(Inherits, "__call__") is Base.__dict__["__call__"]
     assert invocation._class_attribute(Inherits, "no_such_name") is invocation._MISSING
 
@@ -5979,13 +6042,18 @@ def test_the_globals_a_wrapper_names_are_looked_up_as_they_stand_and_named_once(
 
     monkeypatch.setattr(invocation, "_names", counting)
     monkeypatch.setitem(globals(), "_SEVEN_GUARDED", _traced(_six_fetch))
+    # each code object is named once: the wrapper's, and (since 0.17.2, which searches a
+    # held ``functools.wraps`` wrapper whatever it wraps) those of what it holds, where an
+    # earlier walk has not named them already
     for _ in range(3):
         assert unsupported_signature(wrapper) is None
-    assert named == [wrapper.__code__]
+    assert named[:1] == [wrapper.__code__]
+    assert len({id(code) for code in named}) == len(named)
     assert invocation._kept(wrapper.__code__) == ("_SEVEN_GUARDED",)
     monkeypatch.setitem(globals(), "_SEVEN_GUARDED", _six_audited(_six_fetch))
     assert unsupported_signature(wrapper).startswith(_SIX_UNDECLARED)
-    assert named == [wrapper.__code__]
+    assert named.count(wrapper.__code__) == 1
+    assert len({id(code) for code in named}) == len(named)
     assert invocation._named_globals(wrapper) == [globals()["_SEVEN_GUARDED"]]
     monkeypatch.delitem(globals(), "_SEVEN_GUARDED")
     assert invocation._named_globals(wrapper) == []  # a name that is not there is no value
@@ -10289,3 +10357,332 @@ def test_y_a_method_decorator_that_forgets_self_is_still_read():
     _x_read_and_run(
         Tools().passes, {"sql": "S", "force": True}, {"self": "RECV", "sql": "S", "force": True}
     )
+
+
+# --- 0.17.2: a held wrapper is judged whatever its ``__wrapped__`` reaches ----------------
+#
+# The held rule of 0.17.1 judged a held value only where what it passes the call on to
+# reached, by identity, a callable the walk read. A decorator that calls a held
+# ``functools.wraps`` wrapper named for anything else (another object's method, another
+# function) ran that wrapper's own parameter with nothing judged.
+
+
+def _z_fetch(sql: str = "", limit: int = 10) -> str:
+    _X.append({"sql": sql, "limit": limit})
+    return "rows"
+
+
+class _ZOther:
+    def fetch(self, sql: str = "", limit: int = 10) -> str:
+        return "other"
+
+
+def _z_unrelated(sql: str = "", limit: int = 10) -> str:
+    return "unrelated"
+
+
+def _z_holding(held):
+    """A ``functools.wraps(_z_fetch)`` pass-through that calls ``held`` in its place."""
+    import functools
+
+    @functools.wraps(_z_fetch)
+    def outer(*args, **kwargs):
+        return held(*args, **kwargs)
+
+    return outer
+
+
+def _z_inner(named_for):
+    """A wrapper of ``_z_fetch`` with a ``dry_run=False`` of its own, named for
+    ``named_for``."""
+    import functools
+
+    @functools.wraps(named_for)
+    def inner(*args, dry_run=False, **kwargs):
+        _X.append({"dry_run": dry_run})
+        return _z_fetch(*args, **kwargs)
+
+    return inner
+
+
+class _ZOwnCall:
+    """A class-based decorator named for ``target`` whose ``__call__`` has a keyword of
+    its own, and reaches the function through ``call``, which names nothing."""
+
+    def __init__(self, target, call):
+        import functools
+
+        functools.update_wrapper(self, target)
+        self.call = call
+
+    def __call__(self, *args, dry_run=False, **kwargs):
+        _X.append({"dry_run": dry_run})
+        return self.call(*args, **kwargs)
+
+
+def _z_dropping_helper(function, *args, dry_run=False, **kwargs):
+    _X.append({"dry_run": dry_run})
+    return function(*args, **kwargs)
+
+
+def _z_holes():
+    import functools
+
+    return {
+        "named for another object's method": _z_holding(_z_inner(_ZOther().fetch)),
+        "named for another function": _z_holding(_z_inner(_z_unrelated)),
+        "named for a partial of another function": _z_holding(
+            _z_inner(functools.partial(_z_unrelated))
+        ),
+        "a class-based decorator named for another method": _z_holding(
+            _ZOwnCall(_ZOther().fetch, lambda *a, **k: _z_fetch(*a, **k))
+        ),
+        "a partial of a helper named for another method": _z_holding(
+            functools.wraps(_ZOther().fetch)(functools.partial(_z_dropping_helper, _z_fetch))
+        ),
+        "two deep": _z_holding(functools.wraps(_z_unrelated)(lambda *a, **k: _Z_SECOND(*a, **k))),
+    }
+
+
+_Z_SECOND = _z_inner(_z_unrelated)
+
+
+@pytest.mark.parametrize("name", sorted(_z_holes()))
+def test_z_a_held_wrapper_named_for_what_the_walk_does_not_read_is_judged(name):
+    """The 0.18.0 design work's finding 3, reproduced on 0.17.1: a decorator holds
+    ``inner`` (``dry_run=False``) made with ``functools.wraps(Other().fetch)``; the walk
+    never reads ``Other().fetch``, so the held rule judged nothing, ``unsupported_signature``
+    returned None, and a call ran ``dry_run=False`` unjudged. Since 0.17.2 a held value
+    that names a ``__wrapped__`` is a wrapper on the way whatever that names: a plain
+    function, a class-based decorator, a ``functools.partial`` named for something else,
+    and one held two deep, by a held wrapper that is named for something else too."""
+    tool = _z_holes()[name]
+    _, runs = _x_calls(tool, {"sql": "s", "limit": 5})
+    assert runs == [[{"dry_run": False}, {"sql": "s", "limit": 5}]] * 2  # ran unjudged
+    with pytest.raises(HiddenWrapper) as refused:
+        reached_parameters(tool)
+    assert str(refused.value) == _X_OWN.format(name="dry_run")
+    assert unsupported_signature(tool) == str(refused.value)
+
+
+_X_OWN = (
+    "`{name}` is a parameter of a function the call reaches that the tool does not declare, "
+    "so it would run with a value no policy judged"
+)
+
+
+def test_z_ordinary_stacked_decorators_are_read_as_before():
+    """What the walk itself stands on or steps through is passed over: the function a
+    ``functools.wraps`` wrapper decorates sits in its closure, a cache keeps it in its own
+    dictionary, a class-based decorator in an attribute. Ordinary stacks of them, and a
+    held wrapper named for another object's method that only passes the call on, are
+    read and run as judged, by position and by keyword."""
+    import functools
+
+    class Passing:
+        def __init__(self, function):
+            functools.update_wrapper(self, function)
+            self.function = function
+
+        def __call__(self, *args, **kwargs):
+            return self.function(*args, **kwargs)
+
+    def passing(named_for):
+        @functools.wraps(named_for)
+        def inner(*args, **kwargs):
+            return _z_fetch(*args, **kwargs)
+
+        return inner
+
+    ran = {"sql": "s", "limit": 5}
+    for tool in (
+        _traced(_traced(_z_fetch)),
+        functools.lru_cache(maxsize=None)(_traced(_z_fetch)),
+        _traced(functools.lru_cache(maxsize=None)(_z_fetch)),
+        Passing(_traced(_z_fetch)),
+        _traced(Passing(_z_fetch)),
+        _z_holding(_traced(_z_fetch)),
+        _z_holding(passing(_ZOther().fetch)),
+        _z_holding(passing(_z_unrelated)),
+    ):
+        _x_read_and_run(tool, {"sql": "s", "limit": 5}, ran)
+
+
+def _z_note_target(message: str) -> str:
+    return message
+
+
+_z_functools = __import__("functools")
+
+
+@_z_functools.wraps(_z_note_target)
+def _z_audit_note(message, level="info"):
+    return message
+
+
+@_z_functools.singledispatch
+def _z_render(value):
+    return str(value)
+
+
+@_z_functools.lru_cache(maxsize=None)
+def _z_settings(env="prod"):
+    return env
+
+
+@_z_functools.wraps(_z_fetch)
+def _z_names_the_audit_note(*args, **kwargs):
+    _z_audit_note("called")
+    return _z_fetch(*args, **kwargs)
+
+
+@_z_functools.wraps(_z_fetch)
+def _z_names_the_renderer(*args, **kwargs):
+    _z_render(1)
+    return _z_fetch(*args, **kwargs)
+
+
+@_z_functools.wraps(_z_fetch)
+def _z_names_the_settings(*args, **kwargs):
+    _z_settings()
+    return _z_fetch(*args, **kwargs)
+
+
+def test_z_what_0_17_2_refuses_although_it_runs_correctly():
+    """Refused although it runs correctly, new with 0.17.2: a decorator whose wrapper
+    names an unrelated module-level ``functools.wraps`` function with a parameter of its
+    own, or a single-dispatch function, and only calls it with values of its own. Its
+    signature cannot be told from a held wrapper the decorator calls in place of the
+    function. A cached helper (``functools.lru_cache`` over a plain function) is read: a
+    cache that names what it calls passes the call on and has no parameter of its own."""
+    for tool, reason in (
+        (_z_names_the_audit_note, "is a parameter of a function the call reaches"),
+        (_z_names_the_renderer, invocation._HIDDEN_WRAPPER),
+    ):
+        _, runs = _x_calls(tool, {"sql": "s", "limit": 5})
+        assert runs == [[{"sql": "s", "limit": 5}]] * 2  # it runs correctly
+        assert reason in unsupported_signature(tool)
+    _x_read_and_run(_z_names_the_settings, {"sql": "s", "limit": 5}, {"sql": "s", "limit": 5})
+
+
+def test_z_a_held_cache_of_a_wrapper_that_names_nothing_is_still_read():
+    """Stated, not closed: a held ``functools.lru_cache`` of a wrapper that names nothing
+    as ``__wrapped__`` is read as the wrapper is, as a held plain wrapper written without
+    ``functools.wraps`` is (``test_y_a_held_wrapper_that_names_nothing_is_still_read``): its
+    ``dry_run`` runs at its default. The cache names what it calls, as every cache does,
+    and that says nothing of what it wraps; refusing it would refuse every decorator that
+    calls a cached helper with a parameter (``_z_settings``)."""
+    import functools
+
+    def inner(*args, dry_run=False, **kwargs):
+        _X.append({"dry_run": dry_run})
+        return _z_fetch(*args, **kwargs)
+
+    tool = _z_holding(functools.lru_cache(maxsize=None)(inner))
+    _, runs = _x_calls(tool, {"sql": "s", "limit": 5})
+    assert runs[0] == [{"dry_run": False}, {"sql": "s", "limit": 5}]
+    assert unsupported_signature(tool) is None
+    assert "under a cache" in invocation._refuse_hidden_wrapper.__doc__
+
+
+def test_z_a_wrapper_reached_only_through_a_plain_helper_is_still_read():
+    """Stated, not closed: what a held wrapper that names nothing holds is not searched,
+    so a held ``functools.wraps`` wrapper with a parameter of its own that the decorator
+    reaches only through a plain helper is read, and its ``dry_run`` runs at its default,
+    as in 0.17.1. Searching what every plain helper holds would judge every helper a
+    decorator calls."""
+
+    def helper(*args, **kwargs):
+        return _Z_SECOND(*args, **kwargs)
+
+    tool = _z_holding(helper)
+    _, runs = _x_calls(tool, {"sql": "s", "limit": 5})
+    assert runs == [[{"dry_run": False}, {"sql": "s", "limit": 5}]] * 2
+    assert unsupported_signature(tool) is None
+    assert "only through a plain helper" in invocation._refuse_hidden_wrapper.__doc__
+
+
+def test_z_a_tool_0_17_1_refused_keeps_the_reason_it_had():
+    """What only the rule 0.17.2 adds refuses is raised after every refusal 0.17.1 makes,
+    the bound arguments 0.17.1 refuses at the end of the walk among them: a tool 0.17.1
+    refused is refused with the class and the reason it had."""
+    import functools
+
+    def leading(function):
+        @functools.wraps(function)
+        def wrapper(mode="OWN", *args, **kwargs):
+            return function(*args, **kwargs)
+
+        return wrapper
+
+    hole = _z_inner(_z_unrelated)
+    over_the_hole = _z_holding(hole)
+    tool = functools.partial(leading(over_the_hole), "B0")
+    with pytest.raises(invocation.BoundArgumentKept):
+        reached_parameters(tool)
+    # without the bound argument the hole is what is refused
+    with pytest.raises(HiddenWrapper, match="`dry_run` is a parameter"):
+        reached_parameters(leading(over_the_hole))
+
+
+def test_z_a_chain_of_held_wrappers_past_the_bound_is_refused(monkeypatch):
+    """What a held wrapper found by its name holds is searched in turn, to the bounds of
+    the held search, and past them the tool is refused, never read: a chain of held
+    ``functools.wraps`` wrappers, each named for another function and calling the next,
+    32 deep, and a search that holds more values than ``_HELD_NODES``. Refused although
+    each runs correctly; 0.17.1 read both. A short chain is read."""
+    import functools
+
+    def make(after):
+        @functools.wraps(_z_unrelated)
+        def inner(*args, **kwargs):
+            return after(*args, **kwargs)
+
+        return inner
+
+    def chain(length):
+        held: Any = _z_fetch
+        for _ in range(length):
+            held = make(held)  # each holds the next in its closure
+        return _z_holding(held)
+
+    ran = {"sql": "s", "limit": 5}
+    _x_read_and_run(chain(4), {"sql": "s", "limit": 5}, ran)
+    long = chain(40)
+    _, runs = _x_calls(long, {"sql": "s", "limit": 5})
+    assert runs == [[ran]] * 2  # it runs correctly
+    with pytest.raises(HiddenWrapper) as refused:
+        reached_parameters(long)
+    assert str(refused.value) == invocation._HIDDEN_WRAPPER
+    monkeypatch.setattr(invocation, "_HELD_NODES", 2)
+    with pytest.raises(HiddenWrapper):
+        reached_parameters(chain(4))
+
+
+def test_z_names_nested_past_the_bound_are_refused():
+    """The names the code of a wrapper refers to are read 32 functions deep. 0.17.1 read
+    no further and searched nothing named below, so a held wrapper with a parameter of its
+    own named only there was never judged. Since 0.17.2 the held search refuses where
+    names were left unread, after every refusal 0.17.1 makes: refused although it runs
+    correctly where nothing harmful is named there."""
+    import functools
+
+    def nested(depth, name):
+        text = "def level0(*args, **kwargs):\n"
+        for at in range(1, depth + 1):
+            text += "    " * at + f"def level{at}():\n"
+        text += "    " * (depth + 1) + f"return {name}\n"
+        text += "    return _z_fetch(*args, **kwargs)\n"
+        scope = {"_z_fetch": _z_fetch, name: _Z_SECOND}
+        exec(text, scope)  # noqa: S102, code built here, nothing from outside
+        return functools.wraps(_z_fetch)(scope["level0"])
+
+    shallow, deep = nested(8, "_Z_HELD"), nested(40, "_Z_HELD")
+    assert invocation._UNREAD_NAMES not in invocation._names(shallow.__code__)
+    assert invocation._UNREAD_NAMES in invocation._names(deep.__code__)
+    assert "`dry_run` is a parameter" in unsupported_signature(shallow)
+    _, runs = _x_calls(deep, {"sql": "s", "limit": 5})
+    assert runs == [[{"sql": "s", "limit": 5}]] * 2
+    with pytest.raises(HiddenWrapper) as refused:
+        reached_parameters(deep)
+    assert str(refused.value) == invocation._HIDDEN_WRAPPER

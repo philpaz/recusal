@@ -147,7 +147,10 @@ def unsupported_signature(func: Callable[..., Any], skip: Tuple[str, ...] = ()) 
     reason it had. Last of all come the two refusals 0.17.1 adds, for a bound argument a
     wrapper may keep where a call by position would then run each argument one place
     from where it was judged (:func:`_rebound`, :func:`_held_renamed`): a tool 0.17.0
-    refused is refused with the reason it had."""
+    refused is refused with the reason it had. After them come those 0.17.2 adds, for a
+    held wrapper judged whatever its ``__wrapped__`` reaches
+    (:func:`_refuse_hidden_wrapper`): a tool 0.17.1 refused is refused with the reason it
+    had."""
     try:
         parameters = inspect.signature(func).parameters
         # resolves string annotations (PEP 563) and keeps Annotated so it can be refused
@@ -245,9 +248,10 @@ _DECLARED = {
 
 
 class HiddenWrapper(ValueError):
-    """A callable on the way holds a second wrapper of a callable the walk reads: one that
-    names what it wraps as ``__wrapped__``, that the walk does not reach, and that has a
-    parameter of its own, so the walk cannot read every parameter the call reaches.
+    """A callable on the way holds a second wrapper: one that names what it wraps as
+    ``__wrapped__``, that the walk does not reach, and that has a parameter of its own,
+    so the walk cannot read every parameter the call reaches. Since 0.17.2 whatever that
+    ``__wrapped__`` names: 0.17.1 asked that it lead to a callable the walk reads.
 
     Raised for exactly what :func:`_refuse_hidden_wrapper` describes, which also lists what
     is not found: among others a second wrapper that names nothing as ``__wrapped__``, and
@@ -1502,16 +1506,27 @@ def _cells(function: Any) -> List[Any]:
     return held
 
 
-def _names(code: Any, depth: int = 0) -> List[str]:
+#: Among the names :func:`_names` finds, and the values :func:`_named_globals` returns,
+#: where the code of the function has a function nested more than 32 deep, whose names
+#: were not read. A plain ``object()``, which no search stands on (:func:`_held_steps`);
+#: since 0.17.2 the held search refuses where it finds it, after every refusal 0.17.1
+#: makes (:func:`_refuse_hidden_wrapper`). 0.17.1 stopped reading there, and what the
+#: names below hold was never searched.
+_UNREAD_NAMES: Any = object()
+
+
+def _names(code: Any, depth: int = 0) -> List[Any]:
     """The names the code of a function refers to that are not its locals or its closure
     (``co_names``: the globals it reads, and the attributes it reads off anything), with
     those of every function, lambda and comprehension defined inside it. Read from the
     code objects alone; nothing is run. A function nested more than 32 deep is not read
-    further."""
-    found = [name for name in code.co_names if type(name) is str]
-    if depth < _DEPTH:
-        for constant in code.co_consts:
-            if type(constant) is types.CodeType:
+    further, and :data:`_UNREAD_NAMES` stands among the names in its place."""
+    found: List[Any] = [name for name in code.co_names if type(name) is str]
+    for constant in code.co_consts:
+        if type(constant) is types.CodeType:
+            if depth >= _DEPTH:
+                found.append(_UNREAD_NAMES)  # still going: what it names is not known
+            else:
                 found.extend(_names(constant, depth + 1))
     return found
 
@@ -1526,9 +1541,12 @@ def _named_globals(function: Any) -> List[Any]:
     ``__globals__``, read through the C-level accessor and only when it is exactly a
     ``dict``. A name the code uses only as an attribute (``self.guarded``) and that is
     also a global is included: the code object does not tell the two apart. Builtins are
-    not read. What is returned is then judged like anything else held: only a value
-    that reaches, by identity, a callable the walk read is a hidden
-    wrapper, so a helper, a logger or a formatter the wrapper calls is not.
+    not read. What is returned is then judged like anything else held
+    (:func:`_hidden_levels`): only a value that reaches, by identity, a callable the walk
+    read, or, since 0.17.2, that names what it wraps itself (:func:`_names_a_wrapped`),
+    is a hidden wrapper. So a plain helper, a logger or a formatter the wrapper calls is
+    not; a ``functools.wraps`` function its code names is, whatever it wraps, and is
+    refused for a parameter of its own although the wrapper may only name it.
 
     Each name is looked up in the namespace, which is what the function's own code does
     with it each time it runs (a global is read by this lookup): a handful of reads,
@@ -1538,7 +1556,9 @@ def _named_globals(function: Any) -> List[Any]:
     A key that is not exactly a ``str`` is compared, by its own ``__eq__``, only if it
     hashes as one of the names looked up, as it is whenever the function reads that
     global. The names a code object refers to cannot change, so they are found once for
-    each code object and kept (:func:`_keep`)."""
+    each code object and kept (:func:`_keep`). Where some of them could not be read (a
+    function nested more than 32 deep), :data:`_UNREAD_NAMES` is returned among the
+    values, last."""
     namespace = _function_globals(function)
     if type(namespace) is not dict:
         return []
@@ -1548,13 +1568,19 @@ def _named_globals(function: Any) -> List[Any]:
         names = tuple(dict.fromkeys(_names(code)))  # each once, in the order of the code
         _keep(code, names)
     held = []
+    deeper = False
     for name in names:
+        if name is _UNREAD_NAMES:
+            deeper = True
+            continue
         try:
             value = namespace.get(name, _MISSING)
         except Exception:  # noqa: BLE001, a key of the namespace that raises when compared
             raise ValueError("the module globals a wrapper names cannot be read") from None
         if value is not _MISSING:
             held.append(value)
+    if deeper:
+        held.append(_UNREAD_NAMES)
     return held
 
 
@@ -1697,7 +1723,8 @@ def _walk(tool: Any, declared: Any) -> Any:
     declares (``declared``, :func:`_declared`), whether the two checks are on
     (``checked``, :func:`_prepare`: where it is False the walk collects nothing held),
     and the refusals 0.17.1 adds, made last of all (``late``: :func:`_rebound`,
-    :func:`_held_renamed`).
+    :func:`_held_renamed`); after them, those 0.17.2 adds (``named``, with the levels of
+    the held wrappers only they find, ``named_levels``: :func:`_refuse_hidden_wrapper`).
     A plain namespace, not a class of this module: importing the module defines no
     class but the exceptions it adds."""
     declared = _MISSING if declared is None else declared
@@ -1712,6 +1739,8 @@ def _walk(tool: Any, declared: Any) -> Any:
         stood=[],
         proxied=None,
         late=[],
+        named=[],
+        named_levels=[],
         checked=_prepare(),
     )
 
@@ -1809,7 +1838,9 @@ def _held_steps(value: Any, bound: int, direct: int, calls: Dict[int, Any]) -> A
       places of it filled for certain; or None;
     - a plain function that is on the way whenever ``value`` is (what a cache named
       again calls), or ``_MISSING``;
-    - whether a way through ``value`` cannot be judged by parameters.
+    - whether a way through ``value`` cannot be judged by parameters;
+    - whether some of what ``value`` holds was not read (:data:`_UNREAD_NAMES`, which is
+      left out of the steps).
 
     ``value`` is read by its exact type and through what that type defines in C:
 
@@ -1847,6 +1878,7 @@ def _held_steps(value: Any, bound: int, direct: int, calls: Dict[int, Any]) -> A
     judged: Any = None
     forced: Any = _MISSING
     odd = False
+    unread = False
     if _wrapped_loops(value):
         # a chain of ``__wrapped__`` that comes back on itself, through any kind of
         # object (``inspect.unwrap`` refuses one too): what it stands for is not known
@@ -1902,7 +1934,10 @@ def _held_steps(value: Any, bound: int, direct: int, calls: Dict[int, Any]) -> A
         steps.extend((held, bound, 0) for held in _held(value, wrapped if names else None))
         if names:
             judged = (call, bound + 1, direct + 1)
-    return steps, judged, forced, odd
+    if any(step[0] is _UNREAD_NAMES for step in steps):
+        unread = True
+        steps = [step for step in steps if step[0] is not _UNREAD_NAMES]
+    return steps, judged, forced, odd, unread
 
 
 def _wrapped_loops(function: Any) -> bool:
@@ -1937,6 +1972,26 @@ def _wrapped_link(value: Any) -> Any:
     return _entry(_instance_attributes(value), "__wrapped__")
 
 
+def _names_a_wrapped(value: Any, stood: List[Any]) -> bool:
+    """True if a held ``value`` the search stands on names what it wraps, where it keeps
+    the name (:func:`_wrapped_link`: a ``__wrapped__`` that is not None, in the own
+    ``__dict__`` of a plain function or of a ``functools.lru_cache`` wrapper, or in the
+    instance dictionary of anything else), and is not, by identity, one of ``stood``:
+    a callable the walk itself stands on or steps through, which is judged where the walk
+    reads it.
+
+    Since 0.17.2 such a value is a wrapper on the way, whatever its ``__wrapped__``
+    reaches (:func:`_hidden_levels`). 0.17.1 judged it only where what it passes the call
+    on to reached a callable the walk read: a held ``functools.wraps(Other().fetch)``
+    wrapper with a ``dry_run=False`` of its own, called by the decorator in place of the
+    function, ran ``dry_run=False`` with nothing judged, because the method it names is
+    nothing the walk read. Nothing is called."""
+    link = _wrapped_link(value)
+    if link is _MISSING or link is None:
+        return False
+    return not any(value is seen for seen in stood)
+
+
 def _hidden_levels(
     value: Any,
     read: List[Any],
@@ -1944,6 +1999,7 @@ def _hidden_levels(
     held: Optional[List[Tuple[Any, int]]] = None,
     stood: Optional[List[Any]] = None,
     calls: Optional[Dict[int, Any]] = None,
+    named: Any = None,
 ) -> List[Tuple[Any, int, int, Any]]:
     """The wrappers the walk did not read between a held ``value`` and a callable it did
     read, or none when ``value`` reaches no such callable: each as the plain function
@@ -1960,6 +2016,18 @@ def _hidden_levels(
     ``__call__`` of an object that reaches and names a ``__wrapped__``: they are
     returned, in the order they were found, the nearest first, for the judgement the
     caller makes (:func:`_refuse_hidden_wrapper`).
+
+    ``named``, since 0.17.2, takes what is found by the rule 0.17.2 adds: a namespace
+    with the lists ``found``, ``held`` and ``refused``. Under that rule a callable also
+    reaches when it names what it wraps itself and is not one of ``stood``
+    (:func:`_names_a_wrapped`), whatever its ``__wrapped__`` reaches. What reaches only
+    by that rule goes to ``named``: its wrappers to ``found``, what they hold to
+    ``held``, and what would refuse it, which would be raised under the rule of 0.17.1,
+    to ``refused`` as the exception, in place of being raised; so does a value that holds
+    names that were not read (:data:`_UNREAD_NAMES`). The caller refuses all of it after
+    every refusal 0.17.1 makes. What a value that reaches only by naming a
+    ``__wrapped__`` passes the call on to is not judged for that: the function it names
+    need never run.
 
     ``bound`` is the number of leading arguments the callable that holds ``value``
     receives bound (its receiver, when the walk reached it as a method). Each bound
@@ -1995,12 +2063,14 @@ def _hidden_levels(
         return []
     if calls is None:
         calls = {}
+    stood_on = read if stood is None else stood
     # each callable stood on, for one count of bound arguments and of certain places:
     # the value, what is known of it (:func:`_held_steps`), the callables it steps to
     # (by their place here), whether it reaches, whether it is a proxy that is not read,
-    # and the callable it was first reached from. ``places`` finds one again by the
-    # ``id()`` of the value and the two counts: an ``int`` key, so nothing of the value
-    # is hashed or compared, and every value stays referred to from ``pending``
+    # the callable it was first reached from, and whether it reaches by the rule 0.17.2
+    # adds. ``places`` finds one again by the ``id()`` of the value and the two counts:
+    # an ``int`` key, so nothing of the value is hashed or compared, and every value
+    # stays referred to from ``pending``
     nodes: List[List[Any]] = []
     places: Dict[Tuple[int, int, int], int] = {}
     pending: List[Tuple[Any, int, int, int, int]] = [(value, bound, 0, 0, -1)]
@@ -2025,21 +2095,28 @@ def _hidden_levels(
                     break
             known: Any = None
             unread = False
+            by_name = False
             if reaches:
                 pass
             elif any(type(value) is proxy for proxy in _PROXIES):
                 if type(value) is not _PROXIES[-1]:
                     continue  # a proxy of what is not callable passes no call on
-                reaches = _stands_for(value, read if stood is None else stood)
+                reaches = _stands_for(value, stood_on)
                 unread = not reaches
             else:
                 known = _held_steps(value, bound, direct, calls)
                 if known is None:
                     continue
+                # since 0.17.2, a value that names what it wraps is on the way whatever
+                # its ``__wrapped__`` reaches (:func:`_names_a_wrapped`)
+                by_name = named is not None and _names_a_wrapped(value, stood_on)
+                if known[4] and named is not None:
+                    # it holds names that were not read: what they hold is not known
+                    named.refused.append(HiddenWrapper(_HIDDEN_WRAPPER))
             if len(nodes) >= _HELD_NODES:
                 raise HiddenWrapper(_HIDDEN_WRAPPER)
             place = places[key] = len(nodes)
-            nodes.append([value, known, [], reaches, unread, parent])
+            nodes.append([value, known, [], reaches, unread, parent, reaches or by_name])
             if known is not None:
                 for step in known[0]:
                     if id(type(step[0])) not in _NEVER_FOLLOWED:
@@ -2049,35 +2126,61 @@ def _hidden_levels(
     for node in nodes:
         if node[4]:
             raise HiddenWrapper(_HELD_WEAK_PROXY)
-    changed = any(node[3] for node in nodes)  # nothing reaches unless something read does
-    while changed:
-        changed = False
-        for node in nodes:
-            if not node[3] and any(nodes[index][3] for index in node[2]):
-                node[3] = changed = True
-            if node[3] and node[1] is not None and node[1][2] is not _MISSING:
-                for other in nodes:  # what a cache that reaches calls is on the way
-                    if other[0] is node[1][2] and not other[3]:
-                        other[3] = changed = True
+    _spread(nodes, 3)  # nothing reaches unless something read does
+    _spread(nodes, 6)  # by the rule 0.17.2 adds, or something names what it wraps
     found: List[Tuple[Any, int, int, Any]] = []
     for node in nodes:
-        if not node[3] or node[1] is None:
+        if not node[6] or node[1] is None:
             continue
-        _, judged, _, odd = node[1]
+        # what reaches only by the rule 0.17.2 adds is refused after every refusal
+        # 0.17.1 makes, so that a tool it refused keeps the reason it had
+        old = node[3]
+        _, judged, _, odd, _ = node[1]
         if odd:
-            raise HiddenWrapper(_HIDDEN_WRAPPER)
+            if old:
+                raise HiddenWrapper(_HIDDEN_WRAPPER)
+            named.refused.append(HiddenWrapper(_HIDDEN_WRAPPER))
+            continue
         if judged is None:
             continue
         function, its_bound, its_direct = judged
-        found.append((function, its_bound, its_direct, _named_by_partial(nodes, node)))
+        level = (function, its_bound, its_direct, _named_by_partial(nodes, node))
+        (found if old else named.found).append(level)
         if function is node[0]:
             if _chosen_at_call_time(function):
-                raise HiddenWrapper(_HIDDEN_WRAPPER)
-            if held is not None:
-                # what a wrapper found holds is held too: a second wrapper inside it
+                if old:
+                    raise HiddenWrapper(_HIDDEN_WRAPPER)
+                named.refused.append(HiddenWrapper(_HIDDEN_WRAPPER))
+                continue
+            # what a wrapper found holds is held too: a second wrapper inside it
+            if old:
+                if held is not None:
+                    inside = _cells(function) + _named_globals(function)
+                    held.extend((each, its_bound) for each in inside)
+                continue
+            try:
                 inside = _cells(function) + _named_globals(function)
-                held.extend((each, its_bound) for each in inside)
+            except ValueError as refused:  # a namespace that cannot be read
+                named.refused.append(refused)
+                continue
+            named.held.extend((each, its_bound) for each in inside)
     return found
+
+
+def _spread(nodes: List[List[Any]], at: int) -> None:
+    """Mark, at the place ``at`` of each node of :func:`_hidden_levels`, every node that
+    reaches: one that passes the call on to a node that reaches, and what a cache that
+    reaches calls, until nothing changes."""
+    changed = any(node[at] for node in nodes)
+    while changed:
+        changed = False
+        for node in nodes:
+            if not node[at] and any(nodes[index][at] for index in node[2]):
+                node[at] = changed = True
+            if node[at] and node[1] is not None and node[1][2] is not _MISSING:
+                for other in nodes:  # what a cache that reaches calls is on the way
+                    if other[0] is node[1][2] and not other[at]:
+                        other[at] = changed = True
 
 
 def _named_by_partial(nodes: List[List[Any]], node: List[Any]) -> Any:
@@ -2190,7 +2293,17 @@ def _refuse_hidden_wrapper(walk: Any, skip: Any) -> List[Any]:
       way may pass a class-based decorator, a callable object, a ``functools.partial``
       that carries a ``__wrapped__``, a cache named again for another function or one
       that names nothing (through the function it calls), and a ``weakref.proxy`` of a
-      callable the walk stood on, a method or a partial itself among them;
+      callable the walk stood on, a method or a partial itself among them. Or, since
+      0.17.2, it reaches, through such callables, one that names what it wraps itself
+      (:func:`_names_a_wrapped`: a ``__wrapped__`` that is not None, kept in the object's
+      own dictionary), whatever that ``__wrapped__`` reaches: a ``functools.wraps``
+      wrapper is taken for a wrapper on the way. 0.17.1 judged it only where its
+      ``__wrapped__`` led to a callable the walk read, so a decorator that called a held
+      ``functools.wraps(Other().fetch)`` wrapper with a ``dry_run=False`` of its own in
+      place of the function ran ``dry_run=False`` with nothing judged. A callable the
+      walk itself stands on or steps through (the function a wrapper decorates, in its
+      closure; what a cache keeps in its own dictionary) is judged where the walk reads
+      it, and is passed over here, so ordinary stacked decorators are read as before;
     - a plain function on the way, or the ``__call__`` of an object on the way that
       names a ``__wrapped__``, has a parameter of its own, by the same rule and the same
       code that judge a wrapper the walk reads (:func:`_argument_of_its_own`: a name the
@@ -2216,7 +2329,26 @@ def _refuse_hidden_wrapper(walk: Any, skip: Any) -> List[Any]:
     function or the function it names, or whose function cannot be told; and a held
     ``weakref.proxy`` of a callable that is not known to stand for a callable the walk
     stood on (:func:`_stands_for`), whether or not anything behind it reaches the
-    function: a proxy is not read.
+    function: a proxy is not read. Since 0.17.2, the same bounds hold for what is found
+    by the name of a ``__wrapped__`` alone, and a wrapper whose code names globals inside
+    a function nested more than 32 deep is refused too: those names are not read
+    (:data:`_UNREAD_NAMES`), and 0.17.1 accepted what they might hold.
+
+    Since 0.17.2, what only a value that names a ``__wrapped__`` whatever it reaches is
+    refused for is refused at the end of the walk, after every refusal 0.17.1 makes,
+    those 0.17.1 makes at the end of the walk among them: a tool 0.17.1 refused is
+    refused with the class and the reason it had. Refused although it runs correctly,
+    new with 0.17.2: a decorator whose wrapper names, as a module global or in its
+    closure, a ``functools.wraps`` function with a parameter of its own the tool does
+    not declare, or a single-dispatch function, that the wrapper only calls with values
+    of its own (a logging or auditing helper that is itself decorated, a serializer
+    built with ``functools.singledispatch``); and a name the code reads only as an
+    attribute that is also such a global. Nothing in a signature tells that wrapper
+    from one the decorator calls in place of the function. Refused too, whatever they
+    run: a chain of held wrappers 32 deep, each named for something else and holding the
+    next, and a wrapper with a function nested more than 32 deep. A helper a decorator
+    calls through a ``functools.lru_cache`` that names the plain function it calls is
+    read: the cache passes the call on and has no parameter of its own.
 
     Refused with it: a held wrapper whose leading parameter, in the place of an
     argument the holder receives bound, has a default the tool does not declare; and
@@ -2278,7 +2410,12 @@ def _refuse_hidden_wrapper(walk: Any, skip: Any) -> List[Any]:
     Not found, by design: a second wrapper that does not itself name what it wraps (a plain
     inner function, a lambda, a helper, a bound method of an object that holds the
     function, and the ``__call__`` of a callable object that names nothing as
-    ``__wrapped__``, which is passed through and not judged); one that is, or is held
+    ``__wrapped__``, which is passed through and not judged), also where it is held
+    under a cache: a held ``functools.lru_cache`` of such a wrapper names it, as every
+    cache names what it calls, and that says nothing of what the wrapper wraps, so the
+    wrapper is not judged; and what such a wrapper holds is not searched, so a
+    ``functools.wraps`` wrapper the decorator reaches only through a plain helper that
+    calls it is not found either; one that is, or is held
     by, an object that keeps it where no instance dictionary shows it (a slot, a C
     structure, as a wrapper a C extension builds and the proxies of ``wrapt`` do), or
     by an object that is not callable (a settings object, a ``types.SimpleNamespace``),
@@ -2309,25 +2446,84 @@ def _refuse_hidden_wrapper(walk: Any, skip: Any) -> List[Any]:
     """
     found: List[Tuple[Any, int, int, Any]] = []
     calls: Dict[int, Any] = {}
+    # what is found by the rule 0.17.2 adds alone, refused after every refusal 0.17.1
+    # makes (:func:`_hidden_levels`)
+    named = types.SimpleNamespace(found=[], held=[], refused=walk.named)
     # what the callables of the walk hold, then what each wrapper found among it holds
-    # itself, and so on: each value once for each count of bound arguments
-    roots: List[Tuple[Any, int, int]] = [(value, bound, 0) for value, bound in walk.held]
-    first, at = len(roots), 0
+    # itself, and so on: each value once for each count of bound arguments. A root is
+    # one 0.17.1 searches (``old``), or one only a wrapper found by the rule 0.17.2 adds
+    # holds: everything found from that one is 0.17.2's
+    roots: List[Tuple[Any, int, int, bool]] = []
+    for value, bound in walk.held:
+        if value is _UNREAD_NAMES:
+            named.refused.append(HiddenWrapper(_HIDDEN_WRAPPER))
+        else:
+            roots.append((value, bound, 0, True))
+    first, at, olds, full = len(roots), 0, 0, False
     while at < len(roots):
-        value, bound, depth = roots[at]
+        value, bound, depth, old = roots[at]
         at += 1
         inside: List[Tuple[Any, int]] = []
-        found.extend(_hidden_levels(value, walk.read, bound, inside, walk.stood, calls))
-        for each, its_bound in inside:
+        if old:
+            named.held = []
+            found.extend(_hidden_levels(value, walk.read, bound, inside, walk.stood, calls, named))
+            later = named.held
+        else:
+            alone = types.SimpleNamespace(found=[], held=[], refused=named.refused)
+            try:
+                levels = _hidden_levels(value, walk.read, bound, inside, walk.stood, calls, alone)
+            except ValueError as refused:  # HiddenWrapper among them
+                named.refused.append(refused)
+                continue
+            except Exception as raised:  # noqa: BLE001, refused as the walk refuses it
+                refusal = _refusal_of(raised, [walk.tool, *walk.stood])
+                refusal.__cause__ = raised
+                named.refused.append(refusal)
+                continue
+            named.found.extend(levels + alone.found)
+            later, inside = inside + alone.held, []
+        # what this root's wrappers hold: those of the wrappers 0.17.1 finds are roots
+        # 0.17.1 searches, the rest are 0.17.2's alone
+        candidates = [(e, b, True) for e, b in inside] + [(e, b, False) for e, b in later]
+        for each, its_bound, searched_by_0171 in candidates:
             if id(type(each)) in _NEVER_FOLLOWED:
                 continue
-            if any(each is root and its_bound == had for root, had, _ in roots[first:]):
+            if each is _UNREAD_NAMES:
+                named.refused.append(HiddenWrapper(_HIDDEN_WRAPPER))
                 continue
-            if depth + 1 >= _DEPTH or len(roots) - first >= _HELD_NODES:
-                raise HiddenWrapper(_HIDDEN_WRAPPER)  # still going: not known
-            roots.append((each, its_bound, depth + 1))
-    if not found:
-        return []
+            if searched_by_0171:
+                # as 0.17.1 searches it: against its own roots and bounds alone
+                if any(each is root and its_bound == had for root, had, _, o in roots[first:] if o):
+                    continue
+                if depth + 1 >= _DEPTH or olds >= _HELD_NODES:
+                    raise HiddenWrapper(_HIDDEN_WRAPPER)  # still going: not known
+                olds += 1
+            else:
+                if full or any(each is root and its_bound == had for root, had, _, _ in roots):
+                    continue
+                if depth + 1 >= _DEPTH or len(roots) - first >= _HELD_NODES:
+                    # still going: not known, and refused after 0.17.1's refusals
+                    named.refused.append(HiddenWrapper(_HIDDEN_WRAPPER))
+                    full = True
+                    continue
+            roots.append((each, its_bound, depth + 1, searched_by_0171))
+    hidden = _judged_held(walk, skip, found, None) if found else []
+    if named.found:
+        try:
+            walk.named_levels = _judged_held(walk, skip, named.found, hidden)
+        except ValueError as refused:  # HiddenWrapper among them
+            named.refused.append(refused)
+    return hidden
+
+
+def _judged_held(walk: Any, skip: Any, found: List[Any], before: Optional[List[Any]]) -> List[Any]:
+    """The levels of the held wrappers ``found`` (:func:`_hidden_levels`), judged as
+    :func:`_refuse_hidden_wrapper` says, beside the levels the walk read: raises
+    :class:`HiddenWrapper` for one of them, and adds the reasons :func:`_held_renamed`
+    gives to those raised at the end of the walk (``walk.late``). With ``before``, the
+    held levels judged already, ``found`` is what the rule 0.17.2 adds finds alone: it is
+    judged beside ``before`` too, and those reasons go to ``walk.named``, raised after
+    every refusal 0.17.1 makes."""
     declared = _declared(walk)
     if declared is None:
         raise HiddenWrapper(_HIDDEN_WRAPPER)
@@ -2353,8 +2549,10 @@ def _refuse_hidden_wrapper(walk: Any, skip: Any) -> List[Any]:
         hidden.append(_held_level(function, taken))
         positions.append(_held_positions(function, taken))
         renamed.extend(_held_renamed(function, bound, taken, declared, via))
-    levels = [_read_level(parameters) for parameters in walk.found] + hidden
-    why = _argument_of_its_own(levels, declared, skip, range(len(walk.found), len(levels)))
+    levels = [_read_level(parameters) for parameters in walk.found] + (before or []) + hidden
+    why = _argument_of_its_own(
+        levels, declared, skip, range(len(levels) - len(hidden), len(levels))
+    )
     if why is not None:
         raise HiddenWrapper(why)
     # the levels the walk read are returned to the caller, who can hold their order to
@@ -2366,8 +2564,10 @@ def _refuse_hidden_wrapper(walk: Any, skip: Any) -> List[Any]:
             if name != shown:
                 raise HiddenWrapper(_HELD_IN_ANOTHER_PLACE.format(name=name, declared=shown))
     # refused at the end of the walk, after every refusal 0.17.0 makes, so that a tool
-    # it refused keeps the reason it had
-    walk.late.extend(HiddenWrapper(reason) for reason in renamed)
+    # it refused keeps the reason it had; and 0.17.2's after every refusal of 0.17.1
+    (walk.named if before is not None else walk.late).extend(
+        HiddenWrapper(reason) for reason in renamed
+    )
     return hidden
 
 
@@ -3192,8 +3392,8 @@ def reached_parameters(func: Any, skip: Tuple[str, ...] = ()) -> List[Any]:
     ``functools.partial`` itself carries) and a callable object's ``__call__``. ``skip`` names
     the parameters the framework injects itself, as for :func:`unsupported_signature`.
     Raises :class:`DeclaredSignature`, :class:`HiddenWrapper` (a ``ValueError``: a callable
-    on the way holds a second ``functools.wraps`` wrapper of a callable the walk reads,
-    with a parameter of its own), :class:`DispatchedAtCallTime` (a ``ValueError``: a
+    on the way holds a second ``functools.wraps`` wrapper, with a parameter of its own,
+    which since 0.17.2 is judged whatever it names as ``__wrapped__``), :class:`DispatchedAtCallTime` (a ``ValueError``: a
     ``functools.singledispatch`` function or ``singledispatchmethod`` on the way can run
     something other than its base implementation), :class:`OpenDispatch` (a
     ``ValueError``: one on the way has nothing registered but its base, and an
@@ -3213,7 +3413,10 @@ def reached_parameters(func: Any, skip: Tuple[str, ...] = ()) -> List[Any]:
     The refusals 0.17.1 adds (that :class:`BoundArgumentKept`, and a
     :class:`HiddenWrapper` for a held wrapper that takes a bound argument under another
     name than the function it wraps, :func:`_held_renamed`) are raised last of all, so
-    a tool 0.17.0 refused is refused with the class and the reason it had.
+    a tool 0.17.0 refused is refused with the class and the reason it had; and after them
+    the refusals 0.17.2 adds (a held wrapper judged whatever its ``__wrapped__`` reaches,
+    :func:`_refuse_hidden_wrapper`), so a tool 0.17.1 refused is refused with the class
+    and the reason it had.
 
     Those are all it raises of its own accord, and so for :func:`reached_callables`
     and :func:`own_parameters`. What the code of a callable on the way raises while it
@@ -3310,17 +3513,27 @@ def _walked(func: Any, skip: Any, walk: Any, proxied: Any, stood: Any) -> List[A
     for _ in range(_DEPTH):
         if not pending:
             hidden = _refuse_hidden_wrapper(walk, skip)
-            _refuse_kept_by_name(walk, [_read_level(level) for level in found] + hidden)
+            levels = [_read_level(level) for level in found] + hidden
+            _refuse_kept_by_name(walk, levels)
+            if walk.named_levels:
+                # 0.17.2: with the held wrappers only its rule finds, refused after every
+                # refusal 0.17.1 makes
+                try:
+                    _refuse_kept_by_name(walk, levels + walk.named_levels)
+                except BoundArgumentKept as refused:
+                    walk.named.append(refused)
             if walk.proxied is not None:
                 # after whatever else refuses the tool says so: behind a proxy the walk
                 # read by names alone, and what it read proves nothing
                 if proxied is None:
                     raise walk.proxied
                 proxied.append(str(walk.proxied))
+            # what 0.17.1 refuses that 0.17.0 read, last of all: a bound argument a wrapper
+            # may keep, which a call by position would run shifted (:func:`_rebound`,
+            # :func:`_held_renamed`); and after it what 0.17.2 refuses that 0.17.1 read: a
+            # held wrapper judged whatever its ``__wrapped__`` reaches
+            walk.late.extend(walk.named)
             if walk.late:
-                # what 0.17.1 refuses that 0.17.0 read, last of all: a bound argument a
-                # wrapper may keep, which a call by position would run shifted
-                # (:func:`_rebound`, :func:`_held_renamed`)
                 if proxied is None:
                     raise walk.late[0]
                 proxied.append(str(walk.late[0]))
