@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from examples import audit_operations
 from examples.audit_operations import PARTIAL, anchor_example, framing_example, integrity_example
 from recusal.audit import load, verify_file
 
@@ -47,6 +48,47 @@ def test_examples_do_not_replace_a_preexisting_damaged_copy(tmp_path, demo, name
         assert verify_file(str(path))[0] is False
     else:
         assert len(load(str(path))) == 1
+
+
+@pytest.mark.parametrize(
+    "demo,name",
+    [(framing_example, "framing"), (integrity_example, "integrity"), (anchor_example, "anchor")],
+)
+def test_examples_do_not_follow_existing_backup_symlink(tmp_path, demo, name):
+    protected = tmp_path / "protected-evidence"
+    protected.write_bytes(b"existing evidence must remain unchanged")
+    backup = tmp_path / (name + ".damaged")
+    try:
+        backup.symlink_to(protected)
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f"symlinks unavailable on this platform: {error}")
+
+    with pytest.raises(FileExistsError):
+        demo(tmp_path)
+
+    assert backup.is_symlink()
+    assert protected.read_bytes() == b"existing evidence must remain unchanged"
+
+
+@pytest.mark.parametrize("change", ["grow", "shrink"])
+def test_framing_recovery_refuses_changed_log_length(tmp_path, monkeypatch, change):
+    original_backup = audit_operations._backup
+    altered_bytes = []
+
+    def backup_then_change(path):
+        backup = original_backup(path)
+        original = path.read_bytes()
+        changed = original + b"late-write" if change == "grow" else original[:-1]
+        path.write_bytes(changed)
+        altered_bytes.append(changed)
+        return backup
+
+    monkeypatch.setattr(audit_operations, "_backup", backup_then_change)
+    with pytest.raises(RuntimeError, match="length changed"):
+        framing_example(tmp_path)
+
+    assert (tmp_path / "framing.jsonl").read_bytes() == altered_bytes[0]
+    assert (tmp_path / "framing.damaged").read_bytes().endswith(PARTIAL)
 
 
 def test_framing_recovery_keeps_original_prefix_and_damaged_tail(tmp_path, capsys):
