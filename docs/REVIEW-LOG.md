@@ -567,8 +567,13 @@ decorated tool. `recusal-crewai` still carries its own copy.
     read now pin it as refused, each where the new verdict is the rule's: a held wrapper
     of an equal but other callable, a dispatcher merely held, a wrapper and a dispatcher
     of another function named as globals, and a class-based decorator whose `__call__`
-    names a wrapper of another function. Pinned by the tests named `test_z_` on the pull
-    request's branch. No review of the change itself has been made yet.
+    names a wrapper of another function. One adapter test changes the same way:
+    `test_a_helper_a_body_only_names_is_refused_and_the_remedy_is_read` in
+    [`tests/test_google_adk_gate.py`](../tests/test_google_adk_gate.py), since the kernel
+    now refuses one of the two remedies the `recusal-google-adk` 0.2.2 page gives for
+    that row (the page is not changed by this release). Pinned by the tests named
+    `test_z_` on the pull request's branch. No review of the change itself has been made
+    yet.
 
 **Where you can help.**
 

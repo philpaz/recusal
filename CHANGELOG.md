@@ -619,6 +619,15 @@ plugin's vendored copy of it is regenerated. No adapter changes with it.
     A decorator whose wrapper calls a helper through a `functools.lru_cache` of a plain
     function (`@functools.lru_cache def settings(env="prod")`) is read: the cache names
     what it calls, passes the call on, and has no parameter of its own.
+
+    The first item changes what the page of `recusal-google-adk` 0.2.2 says beside this
+    kernel. It lists a method decorator whose body merely names a module-level
+    `functools.wraps` function that takes the object's name and a parameter as refused
+    by that gate, with two remedies: name the helper's first parameter otherwise, or keep
+    it out of the decorator's body. Beside 0.17.2 the kernel refuses the first remedy too
+    (the helper's `note` is a parameter the tool does not declare); the second is read.
+    The test of that row in `tests/test_google_adk_gate.py` now holds this; the adapter
+    and its page are not changed by this release.
   - *Still read, by design.* A held wrapper that names nothing as `__wrapped__` (a plain
     inner function, a lambda, a helper written without `functools.wraps`) is not found,
     as in 0.17.1, and neither is one held under a `functools.lru_cache`: the cache names

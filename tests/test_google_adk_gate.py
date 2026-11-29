@@ -3544,8 +3544,11 @@ class TestStatedLimits:
         is refused as holding a second wrapper. A condition that let it through (the held
         value must wrap a callable the walk reads) let two held drops through as well, so
         the look fails closed and this is refused although it runs correctly; the page
-        lists it. Its remedy, the helper's first parameter named otherwise, is read."""
-        adapter = _adapter()
+        lists it. Beside ``recusal`` 0.17.2 the kernel's held rule refuses it first, and
+        refuses the helper's first parameter named otherwise too: the kernel judges a held
+        ``functools.wraps`` function whatever it wraps, and ``note`` is a parameter the
+        tool does not declare. The other remedy the page gives, the helper kept out of the
+        decorator's body, is read."""
         ran: list = []
         run = _run(ran)
 
@@ -3555,15 +3558,20 @@ class TestStatedLimits:
                 _audit_note(self, "never")
             return run(self, *args, **kwargs)
 
-        response, seen, raised = _gated_run(example, _method(logged), {"sql": "S", "force": True})
-        assert raised is None and seen == [] and ran == []
-        prefix = adapter._HELD_NAMING[: adapter._HELD_NAMING.index("{")]
-        assert response["error"].startswith("Recusal refused `run`: " + prefix)
+        @functools.wraps(run)
+        def renamed(self, *args, **kwargs):
+            if False:  # pragma: no cover - named, never called
+                _audit_note_renamed(self, "never")
+            return run(self, *args, **kwargs)
+
+        for tool in (logged, renamed):
+            response, seen, raised = _gated_run(example, _method(tool), {"sql": "S", "force": True})
+            assert raised is None and seen == [] and ran == []
+            assert response["error"].startswith("Recusal refused `run`: "), response
+            assert "`note` is a parameter of a function the call reaches" in response["error"]
 
         @functools.wraps(run)
         def remedied(self, *args, **kwargs):
-            if False:  # pragma: no cover - named, never called
-                _audit_note_renamed(self, "never")
             return run(self, *args, **kwargs)
 
         judged, done = _runs_as_judged(example, _method(remedied), {"sql": "S", "force": True}, ran)
