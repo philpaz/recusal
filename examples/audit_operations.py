@@ -74,7 +74,9 @@ def framing_example(directory):
     with path.open("r+b") as stream:
         stream.seek(0, os.SEEK_END)
         if stream.tell() != expected_end:
-            raise RuntimeError("audit log length changed since the framing refusal; do not truncate")
+            raise RuntimeError(
+                "audit log length changed since the framing refusal; do not truncate"
+            )
         stream.truncate(offset)
     _verified(path)  # a framing repair does not imply that the earlier chain is intact
     resumed = AuditLog(str(path), verify_on_open=True)
