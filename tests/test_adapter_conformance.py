@@ -182,6 +182,14 @@ class Adapter:
     #: The arguments a route passes ahead of the judged ones follow the tool (a run
     #: context: Pydantic AI's ``takes_ctx``, the Agents SDK's ``takes_context``).
     call_style: dict[str, str] = field(default_factory=dict)
+    #: route -> whether the route hands ``judge_tool`` ``by_name=True`` once its adapter
+    #: moves (what ``unsupported_signature`` asks of the tool's own parameters first).
+    #: Named for the routes whose adapter refuses today what only that asks: the Responses
+    #: and Chat loops and the Google ADK call ``unsupported_signature``, and the OpenAI
+    #: Agents SDK refuses a variadic parameter of the tool (``_judged_names``), so that
+    #: route passes ``True`` too, or a plain ``def run(self, *args)`` is read. Nothing
+    #: reads it before then.
+    by_name: dict[str, bool] = field(default_factory=dict)
 
 
 def _refused(text: str) -> bool:
@@ -531,6 +539,7 @@ ADAPTERS: dict[str, Adapter] = {
             "streamed": _openai_agents_charge(True),
         },
         call_style={"run": POSITION, "streamed": POSITION},
+        by_name={"run": True, "streamed": True},
     ),
     "openai_agents_mcp": Adapter(
         "openai_agents_mcp_gate.py",
@@ -553,6 +562,7 @@ ADAPTERS: dict[str, Adapter] = {
             "chat": _standard_charge(_openai_chat),
         },
         call_style={"responses": KEYWORD, "chat": KEYWORD},
+        by_name={"responses": True, "chat": True},
     ),
     "google_adk": Adapter(
         "google_adk_gate.py",
@@ -569,6 +579,7 @@ ADAPTERS: dict[str, Adapter] = {
             "plugin": _google_adk_later_transform(True),
         },
         call_style={"callback": KEYWORD, "plugin": KEYWORD},
+        by_name={"callback": True, "plugin": True},
     ),
     "crewai": Adapter(
         "crewai_gate.py",
@@ -588,6 +599,7 @@ ADAPTERS: dict[str, Adapter] = {
         {"capability": _pydantic_ai(False), "hooks": _pydantic_ai(True)},
         {"capability", "hooks"},
         call_style={"capability": KEYWORD, "hooks": KEYWORD},
+        by_name={"capability": False, "hooks": False},
     ),
 }
 
@@ -953,6 +965,10 @@ def test_every_route_names_the_call_style_its_framework_uses():
     for name, adapter in ADAPTERS.items():
         assert set(adapter.call_style) == set(adapter.routes), name
         assert set(adapter.call_style.values()) <= {KEYWORD, POSITION}, name
+    # the four adapters that carry such rules today name ``by_name`` for every route
+    for name in ("openai_agents", "openai_responses", "google_adk", "pydantic_ai"):
+        assert set(ADAPTERS[name].by_name) == set(ADAPTERS[name].routes), name
+    assert all(ADAPTERS["openai_agents"].by_name.values())
 
 
 def test_this_file_runs_in_every_runtime_lane():

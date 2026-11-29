@@ -496,6 +496,25 @@ def ctx_names_a_helper(fn: Any) -> Any:
     return w
 
 
+def held_object_with_a_non_plain_call(fn: Any) -> Any:
+    """A held class-based wrapper named for the function (``functools.update_wrapper``)
+    whose ``__call__`` is a ``staticmethod`` with a parameter of its own (``mode``): its
+    parameters cannot be read from a code object, and the held rule of 0.17.2 does not
+    stand on it. Rule H refuses it as it stands; it runs correctly."""
+
+    def forward(*a, mode="unsafe", **k):
+        return fn(*a, **k)
+
+    caller = type("Caller", (), {"__call__": staticmethod(forward)})
+    held = functools.update_wrapper(caller(), fn)
+
+    @functools.wraps(fn)
+    def outer(*a, **k):
+        return held(*a, **k)
+
+    return outer
+
+
 # --- the held bound, past 16,384 callables -----------------------------------------------
 
 
@@ -833,6 +852,26 @@ def _rows() -> List[Shape]:
             BOTH_R,
             HeldObjectDropped,
             AS_JUDGED,
+        ),
+        Shape(
+            "held-600-callables",
+            held_past_the_bound(600),
+            METHOD_ARGS,
+            BOTH_R,
+            HiddenWrapper,
+            AS_JUDGED,
+            note="past rule H's bound of 512 held callables in one walk, the bound "
+            "recusal-google-adk 0.2.2 refuses at",
+        ),
+        Shape(
+            "held-object-with-a-non-plain-call",
+            method(held_object_with_a_non_plain_call),
+            METHOD_ARGS,
+            BOTH_R,
+            HiddenWrapper,
+            AS_JUDGED,
+            note="a held wrapper whose parameters cannot be read from a code object is "
+            "refused, never passed over",
         ),
         Shape(
             "held-past-the-bound",

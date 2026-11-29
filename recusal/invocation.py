@@ -3812,11 +3812,22 @@ def judge_tool(
       forwards ``*args`` naming fewer positional places than a wrapper above it; a
       keyword a partial binds that names a positional-only parameter; and a level that
       names a parameter and is not, name for name and kind for kind, the signature the
-      tool shows (less ``skip``).
+      tool shows, the names in ``skip`` left out of both and the ``leading`` places kept
+      in both: a decorator that names a run context and forwards the rest (``def
+      wrapper(ctx, *args, **kwargs)``), under that name or another, is refused, as one
+      adapter's own rule refused it before 0.18.0, although it runs correctly.
     - H (:class:`HeldObjectDropped`): what every callable the walk stands on or steps
       through holds (:func:`_refuse_held_dropping`), where a held ``functools.wraps``
       wrapper takes in its leading places the names the function has for an argument
-      bound on the way, and names a parameter after them.
+      bound on the way, and names a parameter after them; and a held wrapper whose
+      parameters cannot be read from a code object; past 512 held callables in one walk,
+      the tool is refused as it stands.
+
+    What each framework route passes (its call style, its leading arguments, and
+    ``by_name``) is wiring the adapter owns; ``tests/test_adapter_conformance.py`` names
+    it for each route. A route whose adapter refused a variadic parameter of the tool
+    before 0.18.0 passes ``by_name=True``: without it a plain ``def run(self, *args)``
+    is read.
 
     Where the walk's checks are off (:func:`_prepare`), the tool is refused with a
     :class:`HiddenWrapper`: the held reading H relies on cannot be made. Reads
@@ -3835,18 +3846,24 @@ def judged_parameters(
     *,
     call_style: Optional[str] = None,
     leading: int = 0,
-) -> Tuple[Any, ...]:
-    """The parameters a judged call of ``func`` fills, in the order
-    ``inspect.signature`` shows them, less ``skip`` and the ``leading`` ones, each with
-    the default the call runs with where the call leaves it out: the default the
-    signature shows, which rule K of :func:`judge_tool` holds every level to (a wrapper
-    whose default differs is refused). A gate completes the judged arguments from these
-    alone. Raises the refusal :func:`judge_tool` would return."""
+) -> Tuple[Tuple[str, Any], ...]:
+    """The parameters a judged call of ``func`` fills, as ``(name, default)`` pairs in the
+    order ``inspect.signature`` shows them, less ``skip`` and the ``leading`` ones: the
+    default is the one the call runs with where the call leaves the parameter out, and
+    ``inspect.Parameter.empty`` where it has none. It is the default the signature shows,
+    which rule K of :func:`judge_tool` holds every level to (a wrapper whose default
+    differs is refused). A gate completes the judged arguments from these alone, and
+    reads no signature for it. ``*args`` and ``**kwargs`` are among them, under their
+    names, with no default. Raises the refusal :func:`judge_tool` would return."""
     found = judge_tool(func, skip, call_style=call_style, leading=leading)
     if found is not None:
         raise found[0]
     shown = list(inspect.signature(func).parameters.values())
-    return tuple(parameter for parameter in shown[leading:] if parameter.name not in skip)
+    return tuple(
+        (str(parameter.name), parameter.default)
+        for parameter in shown[leading:]
+        if parameter.name not in skip
+    )
 
 
 def _judge_tool(func: Any, skip: Any, call_style: Any, leading: Any, by_name: bool) -> None:
@@ -4560,12 +4577,49 @@ _POSITIONAL_KINDS = (
 )
 
 
+#: How many held callables rule H stands on in one walk, each counted once by ``id()``
+#: (:func:`_refuse_held_dropping`), before it refuses the tool as it stands: the bound
+#: one adapter gave its own look at what a decorator holds before 0.18.0, so that no tool
+#: it refused for its bound is read. The held search of 0.17.2 keeps its own,
+#: :data:`_HELD_NODES`.
+_HELD_CALLABLES = 512
+
+#: Where rule H meets a held callable that names what it wraps and whose parameters it
+#: cannot read from a code object.
+_HELD_UNREAD_CALL = (
+    "a callable on the way holds a wrapper that names what it wraps as `__wrapped__` and "
+    "is called through a `__call__` that is not a function written in Python (one "
+    "implemented in C, a `staticmethod`, another callable object), so its parameters "
+    "cannot be read from a "
+    "code object and whether it takes the place of an argument bound on the way cannot be "
+    "told"
+)
+
+_PASSES_ON = [
+    ("args", inspect.Parameter.VAR_POSITIONAL),
+    ("kwargs", inspect.Parameter.VAR_KEYWORD),
+]
+
+
+def _held_all(value: Any, wrapped: Any) -> List[Any]:
+    """What rule H reads a held ``value`` to hold: what :func:`_held` reads, and, for a
+    value that is not a plain function, every value of its instance dictionary (those
+    ``functools.update_wrapper`` copied over included)."""
+    found = _held(value, wrapped)
+    if type(value) is not types.FunctionType:
+        found += _listed(_instance_attributes(value).values)
+    return found
+
+
 def _held_node(value: Any, bound: int = 0, depth: int = 0) -> Any:
-    """What rule H reads of a held ``value``, or None for a value the search does not
-    stand on: whether it names what it wraps in its own dictionary, the ways its
-    parameters read (after ``bound`` positional ones), and what it holds and names, which
-    is searched in turn. Read by exact type and through what the type defines in C, as
-    :func:`_held_steps` reads; nothing is called."""
+    """What rule H reads of a held ``value``, or None for a value that is not callable or
+    that the search does not stand on (a ``weakref.proxy``, a type it never follows):
+    whether it names what it wraps in its own dictionary, the ways its parameters read
+    (after ``bound`` positional ones), or None where they cannot be read from a code
+    object, and what it holds and names, which is searched in turn. Read by exact type
+    and through what the type defines in C, as :func:`_held_steps` reads; nothing is
+    called. A ``functools.lru_cache`` wrapper reads as one that passes every argument on:
+    what it calls is searched in turn."""
     kind = type(value)
     if depth > _DEPTH or any(kind is proxy for proxy in _PROXIES):
         return None
@@ -4582,10 +4636,12 @@ def _held_node(value: Any, bound: int = 0, depth: int = 0) -> Any:
         else:
             function, more = _static_function(value), 0
         found = _held_node(function, bound + more, depth + 1)
-        if found is None:
-            return None
-        names, readings, inside = found
         link = _wrapped_link(value)
+        if found is None:
+            if link is _MISSING or link is None:
+                return None
+            return True, None, [link, function]  # it names a wrapped: unread, refused
+        names, readings, inside = found
         if link is not _MISSING and link is not None and not names:
             names, inside = True, inside + [link]
         return names, readings, inside
@@ -4593,33 +4649,30 @@ def _held_node(value: Any, bound: int = 0, depth: int = 0) -> Any:
         wrapped = _own(value, "__wrapped__")
         names = wrapped is not _MISSING and wrapped is not None
         called = _cache_calls(value, wrapped if names else None)
-        inside = _held(value, wrapped if names else None) + ([wrapped] if names else [])
+        inside = _held_all(value, wrapped if names else None) + ([wrapped] if names else [])
         if called is not _MISSING and called is not None and called is not wrapped:
             inside.append(called)
-        return names, [], inside
+        return names, [_PASSES_ON], inside
     if kind is _PARTIAL:
         wrapped = _entry(_instance_attributes(value), "__wrapped__")
         names = wrapped is not _MISSING and wrapped is not None
         args = _partial_args(value)
         own = len(args) if type(args) is tuple else 0
         function = _partial_function(value)
-        bound_readings: List[Any] = []
-        if type(function) is types.FunctionType:
-            bound_readings = _function_readings(function, bound + own)
-        elif type(function) is types.MethodType:
-            under = _method_function(function)
-            if type(under) is types.FunctionType:
-                bound_readings = _function_readings(under, bound + own + 1)
-        inside = _held(value, wrapped if names else None) + ([wrapped] if names else [])
-        return names, bound_readings, inside + [function]
+        under = _held_node(function, bound + own, depth + 1)
+        readings = None if under is None else under[1]
+        inside = _held_all(value, wrapped if names else None) + ([wrapped] if names else [])
+        return names, readings, inside + [function]
     if id(kind) in _NEVER_FOLLOWED:
         return None
-    call = _python_call(kind)
-    if call is None:
-        return None
+    call = _class_attribute(kind, "__call__")
+    if call is _MISSING:
+        return None  # not callable
     wrapped = _entry(_instance_attributes(value), "__wrapped__")
     names = wrapped is not _MISSING and wrapped is not None
-    inside = _held(value, wrapped if names else None) + ([wrapped] if names else [])
+    inside = _held_all(value, wrapped if names else None) + ([wrapped] if names else [])
+    if type(call) is not types.FunctionType:
+        return names, None, inside
     return names, _function_readings(call, bound + 1), inside
 
 
@@ -4665,10 +4718,13 @@ def _refuse_held_dropping(func: Any, steps: Any, stood: Any, walk: Any, leading:
     A held value counts where it is callable and names ``__wrapped__`` in its own
     dictionary, whatever it wraps (:func:`_held_node`); what it holds and names is
     searched in turn. It is refused (:class:`HeldObjectDropped`) where its leading places
-    take the names of a place and it names a parameter after them. Bounds, failing
-    closed with :class:`HiddenWrapper`: at most :data:`_HELD_NODES` callables in all,
-    each seed and each value counted once by ``id()``, and 32 links from a seed. Names
-    that were not read (:data:`_UNREAD_NAMES`) refuse as the held search refuses them."""
+    take the names of a place and it names a parameter after them. One whose parameters
+    cannot be read from a code object (its ``__call__`` is not a plain function) is
+    refused as it stands (:class:`HiddenWrapper`), never passed over. Bounds, failing
+    closed with :class:`HiddenWrapper`: :data:`_HELD_CALLABLES` held callables in one
+    walk, each counted once by ``id()``, with more still to look at; and 32 links from a
+    seed. Names that were not read (:data:`_UNREAD_NAMES`) refuse as the held search
+    refuses them."""
     seeds: List[Any] = []
     for each in [*walk.stood, *steps, *stood]:
         if not any(each is seed for seed in seeds):
@@ -4703,10 +4759,13 @@ def _refuse_held_dropping(func: Any, steps: Any, stood: Any, walk: Any, leading:
             called = _cache_calls(holder, named)
             if called is not _MISSING and called is not None:
                 passed.add(id(called))
-        pending.extend((value, 1) for value in _held(holder, named))
-    seen: Set[int] = {id(seed) for seed in seeds}
+        pending.extend((value, 1) for value in _held_all(holder, named))
+    seen: Set[int] = set()
     kept: List[Any] = list(seeds)  # every value stays referred to while its ``id()`` is kept
     while pending:
+        if len(seen) >= _HELD_CALLABLES:
+            # more to look at past the bound: what it holds is not known
+            raise HiddenWrapper(_HIDDEN_WRAPPER)
         value, depth = pending.pop()
         if value is _UNREAD_NAMES:
             raise HiddenWrapper(_HIDDEN_WRAPPER)  # what those names hold is not known
@@ -4717,11 +4776,11 @@ def _refuse_held_dropping(func: Any, steps: Any, stood: Any, walk: Any, leading:
             continue
         seen.add(id(value))
         kept.append(value)
-        if len(seen) > _HELD_NODES:
-            raise HiddenWrapper(_HIDDEN_WRAPPER)  # still going: what it holds is not known
         names, readings, inside = node
         if not names or id(value) in passed:
             continue
+        if readings is None:
+            raise HiddenWrapper(_HELD_UNREAD_CALL)
         for parameters in readings:
             taken = _takes_the_places(parameters, places)
             if taken is not None:

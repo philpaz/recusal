@@ -12,6 +12,7 @@ with each adapter's move to ``judge_tool``.
 """
 
 import functools
+import inspect
 
 import pytest
 from conformance import shapes
@@ -57,8 +58,11 @@ def test_without_a_call_style_both_styles_rules_are_asked(row):
 def test_judged_parameters_give_the_rows_names_and_defaults(row):
     for style in [style for style in STYLES if row.verdict[style] == shapes.READ]:
         given = invocation.judged_parameters(row.build(), call_style=style, leading=row.leading)
+        # pairs of a name and a default, so that a gate reads no ``.default`` itself
+        assert all(type(name) is str for name, _ in given)
         names = tuple(
-            (p.name, shapes.REQUIRED if p.default is p.empty else p.default) for p in given
+            (name, shapes.REQUIRED if default is inspect.Parameter.empty else default)
+            for name, default in given
         )
         assert names == row.parameters, (row.name, style, names)
 

@@ -37,19 +37,28 @@ adapter is a separate distribution on PyPI under its own version and tag.
     bound value in a place not named `self` or `cls`; of every wrapper, whether it takes
     the function's parameters under another name, kind, order or default, or leaves one
     out, and whether a level that names a parameter is, name for name and kind for kind,
-    the signature the tool shows; and of what every callable on the way holds, whether a
-    held `functools.wraps` wrapper takes in its leading places the names the function has
-    for an argument bound on the way (the object of a method, a partial's positional
-    arguments, a run context) and names a parameter after them. Where the walk's checks
-    are off (`functools` not the standard library's own at the first walk) it refuses.
+    the signature the tool shows (the names in `skip` left out of both, the places of
+    the arguments passed ahead of the judged ones kept in both, so that a decorator that
+    names a run context and forwards the rest is refused, as `recusal-openai-agents`
+    0.2.4 refuses it today); and of what every callable on the way holds, whether a held
+    `functools.wraps` wrapper takes in its leading places the names the function has for
+    an argument bound on the way (the object of a method, a partial's positional
+    arguments, a run context) and names a parameter after them. A held wrapper whose
+    parameters cannot be read from a code object (a `__call__` that is not a plain
+    function) is refused, never passed over, and past 512 held callables in one walk,
+    the bound `recusal-google-adk` 0.2.2 gives its own look, the tool is refused as it
+    stands. Where the walk's checks are off (`functools` not the standard library's own
+    at the first walk) it refuses.
     `call_style` is how the framework passes the judged values (`KEYWORD`, `POSITION`, or
     None for both); `leading` counts the arguments it passes by position ahead of them (a
     run context); `by_name` asks first what `unsupported_signature` asks of the tool's own
     parameters. It raises nothing but what is not an `Exception`.
   - `judged_parameters(func, skip=(), *, call_style=None, leading=0)`: the parameters a
-    judged call fills, in the order `inspect.signature` shows them, less `skip` and the
-    `leading` ones, each with the default the call runs with where the call leaves it
-    out; raises the refusal `judge_tool` would return.
+    judged call fills, as `(name, default)` pairs in the order `inspect.signature` shows
+    them, less `skip` and the `leading` ones, the default the call runs with where the
+    call leaves the parameter out (`inspect.Parameter.empty` where it has none), so that
+    a gate completes the judged arguments without reading a signature or a `.default`
+    itself; raises the refusal `judge_tool` would return.
   - `refusal_reason(refused, *, call_style=None)`: the one class-to-reason mapping for a
     refusal of the walk or of `judge_tool`: the kernel's own words, the advice that
     removes the cause for its class where the words give none, what such a call does at
