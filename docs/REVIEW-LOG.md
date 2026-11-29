@@ -614,6 +614,14 @@ decorated tool. `recusal-crewai` still carries its own copy.
   are read through each route's real entry point and so checks the call style and the
   leading arguments each route passes; it must land with the first adapter's move to
   `judge_tool`. Until then the registry's call styles are read by nothing.
+  - **The review of the pull request**, by the project, found the boundary scan blind to
+    aliases, built names, `.kind` read before a comparison and the kernel's private names
+    read as attributes; the reason past the held bound advising what its helpers already
+    did; Python's words for a `functools.partial` that binds what its function does not
+    take, with the values it binds, passed on in a refusal by the walk and by
+    `judge_tool`; and `judged_parameters` judging otherwise than `judge_tool` and
+    reading the signature a second time. Each is closed on the pull request's branch and
+    held by a test there.
 
 **Where you can help.**
 

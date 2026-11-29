@@ -428,6 +428,17 @@ def _partial_over_positional_only() -> Any:
     return functools.partial(f, 1)
 
 
+#: A synthetic secret, bound where a value can be, that no refusal's words may hold.
+SECRET = "sk-SYNTHETIC-SECRET-12345"
+
+
+def _partial_binding_what_its_function_does_not_take() -> Any:
+    def fetch(sql: str, limit: int = 10) -> str:
+        return _rec(sql=sql, limit=limit)
+
+    return functools.partial(fetch, token=SECRET)
+
+
 def _partial_plain() -> Any:
     def fetch(tenant: str, sql: str, limit: int = 10) -> str:
         return _rec(tenant=tenant, sql=sql, limit=limit)
@@ -795,6 +806,16 @@ def _rows() -> List[Shape]:
             {KEYWORD: {"a": 1, "kw": {"a": 5}}, POSITION: {"a": 1, "kw": {"a": 5}}},
         ),
         Shape(
+            "partial-binding-what-its-function-does-not-take",
+            _partial_binding_what_its_function_does_not_take,
+            {"sql": "s"},
+            BOTH_R,
+            ValueError,
+            {KEYWORD: "TypeError", POSITION: "TypeError"},
+            note="inspect.signature's words for it repeat the partial and its values: the "
+            "refusal's words are the kernel's own",
+        ),
+        Shape(
             "partial-plain",
             _partial_plain,
             {"sql": "s", "limit": 5},
@@ -1071,7 +1092,10 @@ def call(row: Shape, tool: Any, style: str) -> Any:
     leading context first, by position; then, by keyword, every parameter a keyword can
     fill (but a positional-only one, and every one before a ``*args``), or, by position,
     every parameter before the first ``*args``, keyword-only or ``**kwargs``."""
-    parameters = list(_parameters_of(tool).values())[row.leading :]
+    try:
+        parameters = list(_parameters_of(tool).values())[row.leading :]
+    except ValueError:  # a signature ``inspect`` cannot read: every value by keyword
+        return tool(*([CTX] * row.leading), **row.args)
     star = next((i for i, p in enumerate(parameters) if p.kind is p.VAR_POSITIONAL), None)
     positional: List[Any] = [CTX] * row.leading
     named: Dict[str, Any] = {}

@@ -177,6 +177,158 @@ def test_past_the_held_bound_the_reason_says_so_and_its_advice_can_be_followed()
         assert "no parameter of its own" not in reason
 
 
+def _with_the_secret(tool):
+    """``tool`` with the synthetic secret bound at every place a value can be bound on
+    the way to it: by position, by keyword under its first parameter and under a name it
+    does not take, past the places it has, as a wrapper's default, and held."""
+    try:
+        shown = list(inspect.signature(tool).parameters)
+    except ValueError:  # a partial that binds what its function does not take
+        shown = []
+
+    @functools.wraps(tool)
+    def defaulted(*a, secret=shapes.SECRET, **k):
+        return tool(*a, **k)
+
+    def holder(*a, **k):
+        _ = shapes.SECRET
+        return tool(*a, **k)
+
+    yield functools.partial(tool, shapes.SECRET)
+    if shown:
+        yield functools.partial(tool, **{shown[0]: shapes.SECRET})
+    yield functools.partial(tool, token=shapes.SECRET)
+    yield functools.partial(tool, *([shapes.SECRET] * (len(shown) + 2)))
+    yield defaulted
+    yield functools.wraps(tool)(holder)
+
+
+def test_no_refusal_holds_a_value_or_the_callables_representation():
+    """Every reason ``judge_tool`` returns over the table, and the words of every
+    refusal, with the synthetic secret bound at every value site: neither holds the
+    secret, nor a callable's representation (which repeats it and an address of the
+    process). Nor does a refusal of ``reached_parameters``."""
+    seen = 0
+    for row in ROWS:
+        if row.name == "held-past-the-bound":
+            continue  # 16,400 callables: read once by the other tests
+        for tool in _with_the_secret(row.build()):
+            for style in (*STYLES, None):
+                for by_name in (False, True):
+                    found = invocation.judge_tool(
+                        tool, call_style=style, leading=row.leading, by_name=by_name
+                    )
+                    if found is None:
+                        continue
+                    seen += 1
+                    refused, reason = found
+                    for words in (reason, str(refused), *map(str, refused.args)):
+                        assert shapes.SECRET not in words, (row.name, words)
+                        assert " at 0x" not in words and "<function" not in words, words
+            try:
+                invocation.reached_parameters(tool)
+            except Exception as refused:  # noqa: BLE001
+                assert shapes.SECRET not in str(refused), (row.name, str(refused))
+                assert " at 0x" not in str(refused), (row.name, str(refused))
+    assert seen > 500
+
+
+def test_a_partial_binding_what_its_function_does_not_take_says_what_to_correct():
+    (row,) = [r for r in ROWS if r.name == "partial-binding-what-its-function-does-not-take"]
+    refused, reason = invocation.judge_tool(row.build(), call_style=invocation.KEYWORD)
+    assert type(refused) is ValueError and str(refused) == invocation._PARTIAL_ARGUMENTS
+    assert reason == f"{invocation._PARTIAL_ARGUMENTS}. {invocation._BODY_NOT_READ}"
+    assert "bind only arguments the function takes" in reason
+    assert shapes.SECRET in str(refused.__cause__)  # Python's own words, kept as the cause
+    # the existing walk raises the same class, in the same words
+    with pytest.raises(ValueError) as raised:
+        invocation.reached_parameters(row.build())
+    assert str(raised.value) == invocation._PARTIAL_ARGUMENTS
+    assert invocation.unsupported_signature(row.build()) == "its signature cannot be inspected"
+
+
+def test_a_refusal_reason_forwards_no_foreign_words():
+    for foreign in (
+        ValueError(f"no signature for <object holding {shapes.SECRET}>"),
+        TypeError(f"{shapes.SECRET} is not a callable object"),
+        RuntimeError(shapes.SECRET),
+        KeyError(shapes.SECRET),
+    ):
+        reason = invocation.refusal_reason(foreign)
+        assert shapes.SECRET not in reason and reason.endswith(invocation._BODY_NOT_READ)
+    # the kernel's own words, and every class of the module's own, are as they were
+    kept = invocation.HiddenWrapper(invocation._HIDDEN_WRAPPER)
+    assert invocation.refusal_reason(kept).startswith(invocation._HIDDEN_WRAPPER)
+    deep = ValueError("too many wrappers to inspect")
+    assert invocation.refusal_reason(deep).startswith("too many wrappers to inspect")
+
+
+#: The options the conformance registry gives the routes: each call style, and
+#: ``by_name`` either way.
+OPTIONS = [(style, by_name) for style in (*STYLES, None) for by_name in (False, True)]
+
+
+@pytest.mark.parametrize("row", [r for r in ROWS if r.name != "held-past-the-bound"], ids=_id)
+def test_judge_tool_and_judged_parameters_make_one_judgement(row):
+    """For the same options, ``judge_tool`` reads a tool where ``judged_parameters``
+    returns its parameters, and refuses it with the class that one raises."""
+    for style, by_name in OPTIONS:
+        options = {"call_style": style, "leading": row.leading, "by_name": by_name}
+        found = invocation.judge_tool(row.build(), **options)
+        try:
+            given = invocation.judged_parameters(row.build(), **options)
+        except Exception as raised:  # noqa: BLE001
+            assert found is not None, (row.name, options, raised)
+            assert type(raised) is type(found[0]), (row.name, options)
+            assert str(raised) == str(found[0])
+        else:
+            assert found is None, (row.name, options, found)
+            assert all(type(name) is str for name, _ in given)
+
+
+def test_validation_and_extraction_agree_on_the_variadic_and_positional_only_rows():
+    for name in ("plain-method (self, *args)", "plain-method (self, x, /, y=1)"):
+        (row,) = [r for r in ROWS if r.name == name]
+        assert invocation.judged_parameters(row.build(), call_style=invocation.KEYWORD)
+        with pytest.raises(invocation.UnjudgedParameter):
+            invocation.judged_parameters(row.build(), call_style=invocation.KEYWORD, by_name=True)
+
+
+def test_an_accepted_tool_with_an_omitted_default_and_a_leading_context():
+    """The context a framework passes first, and a parameter it injects by name
+    (``skip``), are left out; the default a call that leaves ``limit`` out runs with is
+    given, and the order is the signature's."""
+
+    def lookup(ctx, table: str, limit: int = 5, tool_context=None) -> str:
+        return table
+
+    for by_name in (False, True):
+        given = invocation.judged_parameters(
+            lookup,
+            ("tool_context",),
+            call_style=invocation.KEYWORD,
+            leading=1,
+            by_name=by_name,
+        )
+        assert given == (("table", inspect.Parameter.empty), ("limit", 5))
+
+
+def test_extraction_projects_the_judgement_and_reads_no_signature_after_it(monkeypatch):
+    """``judged_parameters`` gives what the one judgement validated, and reads the
+    signature no second time: here the judgement is made to show other parameters, and
+    those are what it returns."""
+
+    def fetch(sql: str, limit: int = 10) -> str:
+        return sql
+
+    shown = inspect.signature(lambda other, limit=3: None).parameters
+    monkeypatch.setattr(invocation, "_judge_tool", lambda *a: shown)
+    assert invocation.judged_parameters(fetch) == (
+        ("other", inspect.Parameter.empty),
+        ("limit", 3),
+    )
+
+
 def test_the_rename_advice_states_what_the_call_does_at_each_style():
     """D6: the advice to take a bound argument under the function's name says where it
     removes the cause and what such a call does, and avoids the words a released adapter

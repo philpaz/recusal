@@ -478,8 +478,14 @@ def own_parameters(func: Any, _depth: int = 0) -> Any:
     """
     try:
         return _parameters_of(func, _depth)
-    except (DeclaredSignature, TypeError, ValueError):
-        raise
+    except (DeclaredSignature, TypeError, ValueError) as raised:
+        # since 0.18.0 the words of a ``TypeError`` or ``ValueError`` the kernel did not
+        # write (``inspect.signature``'s, or the callable's own) are not passed on: they
+        # can hold a value or the callable's representation (:func:`_value_free`)
+        safe = _value_free(raised)
+        if safe is raised:
+            raise
+        raise safe from raised
     except Exception as raised:  # noqa: BLE001, the callable's own code raised
         raise _refusal_of(raised, (func,)) from raised
 
@@ -3548,8 +3554,11 @@ def _reached(
         judged.walk = walk
     try:
         return _walked(func, skip, walk, proxied, stood, judged)
-    except (DeclaredSignature, TypeError, ValueError):
-        raise
+    except (DeclaredSignature, TypeError, ValueError) as raised:
+        safe = _value_free(raised)  # the words of a foreign error stay out (since 0.18.0)
+        if safe is raised:
+            raise
+        raise safe from raised
     except Exception as raised:  # noqa: BLE001, the code of a callable on the way raised
         raise _refusal_of(raised, [func, *walk.stood]) from raised
 
@@ -3730,6 +3739,90 @@ _PARTIAL_HINTS = (
     "the tool is a `functools.partial`, and the types of its parameters cannot be read from one"
 )
 
+_PARTIAL_ARGUMENTS = (
+    "a `functools.partial` on the way binds arguments its function does not take (a "
+    "keyword it has no parameter for, or more positional arguments than it has places), "
+    "so `inspect.signature` cannot read it; bind only arguments the function takes"
+)
+
+#: In place of the words of a ``ValueError`` or ``TypeError`` the kernel did not write
+#: (:func:`_value_free`), by its class.
+_FOREIGN = {
+    ValueError: (
+        "a callable on the way cannot be read: `inspect.signature`, or the callable's own "
+        "code, raised a `ValueError`, whose words are not passed on, since they can hold a "
+        "value or the callable's representation"
+    ),
+    TypeError: (
+        "a callable on the way cannot be read: `inspect.signature`, or the callable's own "
+        "code, raised a `TypeError`, whose words are not passed on, since they can hold a "
+        "value or the callable's representation"
+    ),
+}
+
+
+def _kernel_texts() -> frozenset:
+    """The words of every plain ``ValueError`` and ``TypeError`` this module raises: each
+    names a cause, and no value."""
+    return frozenset(
+        {
+            _RAISED_WHEN_READ,
+            _DESCRIPTOR,
+            _UNLISTED,
+            "too many wrappers to inspect",
+            "a class is not inspected as a callable",
+            "not a `functools.lru_cache` wrapper",
+            "a declared signature cannot be looked for",
+            "the module globals a wrapper names cannot be read",
+            "its callable object's `__call__` is not a plain method",
+            "too many callables to read",
+            _CALL_STYLE,
+            _LEADING,
+            _NO_LEADING_PLACE,
+            _UNINSPECTABLE_TOOL,
+            _PARTIAL_HINTS,
+            _PARTIAL_ARGUMENTS,
+            *_FOREIGN.values(),
+        }
+    )
+
+
+def _value_free(raised: Any) -> Any:
+    """``raised`` itself where its words are the kernel's own; otherwise, for a plain
+    ``ValueError`` or ``TypeError`` (``inspect.signature``'s, the callable's own code's),
+    a new one of the same class whose words name the cause and hold no value, with
+    ``raised`` as its ``__cause__``. Python's words for a ``functools.partial`` that binds
+    arguments its function does not take repeat the partial's representation, and with
+    it the values bound and the address of the function; other words can hold anything.
+    A refusal of a class of this module's own is passed through: its words are the
+    kernel's, and name parameters, never a value."""
+    if type(raised) is not ValueError and type(raised) is not TypeError:
+        return raised
+    words = raised.args[0] if len(raised.args) == 1 and type(raised.args[0]) is str else None
+    if words is not None and words in _kernel_texts():
+        return raised
+    if type(raised) is ValueError and words is not None and words.startswith("partial object "):
+        safe: Exception = ValueError(_PARTIAL_ARGUMENTS)
+    else:
+        safe = type(raised)(_FOREIGN[type(raised)])
+    safe.__cause__ = raised
+    return safe
+
+
+def _as_refusal(raised: Exception) -> Exception:
+    """What :func:`judge_tool` returns for an ``Exception`` it caught: a refusal of this
+    module's own as it is; a plain ``ValueError`` or ``TypeError`` with words of its own
+    (:func:`_value_free`); anything else as the ``ValueError`` the walk raises for what a
+    callable's code raised (:func:`_refusal_of`), with it as the ``__cause__``."""
+    if type(raised).__module__ == __name__:
+        return raised
+    if type(raised) is ValueError or type(raised) is TypeError:
+        return _value_free(raised)
+    safe = _refusal_of(raised, ())
+    safe.__cause__ = raised
+    return safe
+
+
 #: How many callables :func:`_steps_of` lists before the tool is refused as it stands:
 #: far more than the walk reads (32 levels, each a method, its function, a partial and
 #: what they wrap at most).
@@ -3833,11 +3926,30 @@ def judge_tool(
     :class:`HiddenWrapper`: the held reading H relies on cannot be made. Reads
     signatures and what callables hold, and runs nothing of the tool. Raises nothing but
     what is not an ``Exception``."""
+    refused, _ = _judgement(func, skip, call_style, leading, by_name)
+    if refused is None:
+        return None
+    return refused, refusal_reason(refused, call_style=call_style)
+
+
+def _judgement(
+    func: Any, skip: Any, call_style: Any, leading: Any, by_name: bool
+) -> Tuple[Optional[Exception], Optional[Tuple[Tuple[str, Any], ...]]]:
+    """The one judgement of :func:`judge_tool` and :func:`judged_parameters`: ``(refusal,
+    None)``, or ``(None, parameters)``, the parameters read from the signature the walk
+    validated (no second reading after the verdict), as :func:`judged_parameters` gives
+    them."""
     try:
-        _judge_tool(func, tuple(skip), call_style, leading, by_name)
+        skip = tuple(skip)
+        declared = _judge_tool(func, skip, call_style, leading, by_name)
     except Exception as refused:  # noqa: BLE001, every refusal is returned, not raised
-        return refused, refusal_reason(refused, call_style=call_style)
-    return None
+        return _as_refusal(refused), None
+    shown = list(declared.values())
+    return None, tuple(
+        (str(parameter.name), parameter.default)
+        for parameter in shown[leading:]
+        if parameter.name not in skip
+    )
 
 
 def judged_parameters(
@@ -3846,6 +3958,7 @@ def judged_parameters(
     *,
     call_style: Optional[str] = None,
     leading: int = 0,
+    by_name: bool = False,
 ) -> Tuple[Tuple[str, Any], ...]:
     """The parameters a judged call of ``func`` fills, as ``(name, default)`` pairs in the
     order ``inspect.signature`` shows them, less ``skip`` and the ``leading`` ones: the
@@ -3854,20 +3967,19 @@ def judged_parameters(
     which rule K of :func:`judge_tool` holds every level to (a wrapper whose default
     differs is refused). A gate completes the judged arguments from these alone, and
     reads no signature for it. ``*args`` and ``**kwargs`` are among them, under their
-    names, with no default. Raises the refusal :func:`judge_tool` would return."""
-    found = judge_tool(func, skip, call_style=call_style, leading=leading)
-    if found is not None:
-        raise found[0]
-    shown = list(inspect.signature(func).parameters.values())
-    return tuple(
-        (str(parameter.name), parameter.default)
-        for parameter in shown[leading:]
-        if parameter.name not in skip
-    )
+    names, with no default. It takes the arguments :func:`judge_tool` takes and makes the
+    same one judgement: it returns where that reads the tool, read from the signature
+    the walk validated, and raises the refusal it would return where it refuses."""
+    refused, parameters = _judgement(func, skip, call_style, leading, by_name)
+    if refused is not None:
+        raise refused
+    assert parameters is not None
+    return parameters
 
 
-def _judge_tool(func: Any, skip: Any, call_style: Any, leading: Any, by_name: bool) -> None:
-    """:func:`judge_tool`, raising its refusal."""
+def _judge_tool(func: Any, skip: Any, call_style: Any, leading: Any, by_name: bool) -> Any:
+    """:func:`judge_tool`, raising its refusal; where it reads the tool, the parameters
+    the tool shows, as the walk validated them."""
     if call_style is not None and not (
         type(call_style) is str and call_style in (KEYWORD, POSITION)
     ):
@@ -3896,6 +4008,7 @@ def _judge_tool(func: Any, skip: Any, call_style: Any, leading: Any, by_name: bo
     except Exception as raised:  # noqa: BLE001, the code of a callable on the way raised
         # as the walk turns it into a refusal (:func:`_refusal_of`)
         raise _refusal_of(raised, [func, *walk.stood]) from raised
+    return declared
 
 
 def _refuse_by_name(func: Any, skip: Any, leading: int, stood: Any, judged: Any) -> None:
@@ -4901,6 +5014,8 @@ def refusal_reason(refused: Any, *, call_style: Optional[str] = None) -> str:
     value. Raises nothing but what is not an ``Exception``."""
     style = call_style if type(call_style) is str and call_style in (KEYWORD, POSITION) else None
     consequence = _CONSEQUENCE[style]
+    if isinstance(refused, Exception):
+        refused = _as_refusal(refused)  # the words of a foreign error are not forwarded
     try:
         cause = str(refused)
     except Exception:  # noqa: BLE001, a refusal whose text cannot be read is still one
@@ -4931,8 +5046,8 @@ def refusal_reason(refused: Any, *, call_style: Optional[str] = None) -> str:
         pass  # the message gives its advice
     elif isinstance(refused, UnjudgedParameter):
         parts.extend(advice for found, advice in _PARAMETER_REMEDY if found in cause)
-    elif cause in (_CALL_STYLE, _LEADING, _NO_LEADING_PLACE):
-        pass
+    elif cause in (_CALL_STYLE, _LEADING, _NO_LEADING_PLACE, _PARTIAL_ARGUMENTS):
+        pass  # the message says what to correct
     elif _a_descriptor(refused):
         pass  # the message gives its advice
     elif cause == "too many wrappers to inspect":

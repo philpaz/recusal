@@ -53,12 +53,15 @@ adapter is a separate distribution on PyPI under its own version and tag.
     None for both); `leading` counts the arguments it passes by position ahead of them (a
     run context); `by_name` asks first what `unsupported_signature` asks of the tool's own
     parameters. It raises nothing but what is not an `Exception`.
-  - `judged_parameters(func, skip=(), *, call_style=None, leading=0)`: the parameters a
-    judged call fills, as `(name, default)` pairs in the order `inspect.signature` shows
-    them, less `skip` and the `leading` ones, the default the call runs with where the
-    call leaves the parameter out (`inspect.Parameter.empty` where it has none), so that
-    a gate completes the judged arguments without reading a signature or a `.default`
-    itself; raises the refusal `judge_tool` would return.
+  - `judged_parameters(func, skip=(), *, call_style=None, leading=0, by_name=False)`:
+    the parameters a judged call fills, as `(name, default)` pairs in the order
+    `inspect.signature` shows them, less `skip` and the `leading` ones, the default the
+    call runs with where the call leaves the parameter out (`inspect.Parameter.empty`
+    where it has none), so that a gate completes the judged arguments without reading a
+    signature or a `.default` itself. It takes the arguments `judge_tool` takes and makes
+    the same one judgement: it returns where `judge_tool` reads the tool, from the
+    signature the walk validated and not from a second reading, and raises the very
+    refusal `judge_tool` returns where it refuses.
   - `refusal_reason(refused, *, call_style=None)`: the one class-to-reason mapping for a
     refusal of the walk or of `judge_tool`: the kernel's own words, the advice that
     removes the cause for its class where the words give none, what such a call does at
@@ -72,7 +75,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
   - *The existing functions are unchanged* in what they read and refuse:
     `reached_parameters`, `reached_callables`, `own_parameters`,
     `unsupported_signature` and `cache_target` give the verdict and the class 0.17.2
-    gives, with the one text of their messages under Changed below. Checked by a
+    gives, with the texts of their messages under Changed below. Checked by a
     differential of generated decorator stacks against 0.17.2, in separate processes;
     the script is not in the repository, so no count is stated here.
   - *Refused by `judge_tool` although it runs correctly*, because a signature cannot tell
@@ -114,6 +117,23 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Changed
 
+- **Kernel: the words of an error the kernel did not write are not passed on.** Found
+  by the review of the 0.18.0 pull request. Where `inspect.signature`, or a callable's
+  own code, raises a plain `ValueError` or `TypeError` while the walk reads a callable,
+  `own_parameters`, `reached_parameters` and `reached_callables` raised it with its own
+  words, and those can hold a value: for a `functools.partial` that binds an argument
+  its function does not take (`functools.partial(fetch, token=...)`), Python's words
+  repeat the partial, with every value it binds and the address of the function. Such
+  an error is now raised as one of the same class in words of the kernel's own, which
+  name the cause and no value ("a `functools.partial` on the way binds arguments its
+  function does not take ...; bind only arguments the function takes", or that a
+  callable on the way cannot be read), with the original as its `__cause__`. The
+  verdict and the class are those of 0.17.2, and so is every message the kernel itself
+  writes; `unsupported_signature` already gave "its signature cannot be inspected" for
+  it. `judge_tool` and `refusal_reason` forward no such words either. Held by
+  `test_no_refusal_holds_a_value_or_the_callables_representation` in
+  `tests/test_reading_conformance.py`, which binds a synthetic secret at every value
+  site of every shape of the table.
 - **Kernel: the advice of a `BoundArgumentKept` to take the bound argument under the
   function's name says where that removes the cause.** Found by the design work for
   0.18.0. The advice, "have it take the argument under the name that function has for it

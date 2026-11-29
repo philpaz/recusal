@@ -6399,8 +6399,12 @@ def test_s_what_a_kept_argument_cannot_move_is_read_as_before():
     unknown = functools.partial(_traced(_six_search), force=True)
     with pytest.raises(TypeError, match="force"):
         unknown()
-    with pytest.raises(ValueError, match="incorrect arguments"):
+    # since 0.18.0 in words of the kernel's own, which repeat neither the partial's
+    # representation nor its values; Python's words are the ``__cause__``
+    with pytest.raises(ValueError, match="binds arguments its function does not take") as raised:
         reached_parameters(unknown)
+    assert type(raised.value) is ValueError and "force" not in str(raised.value)
+    assert "incorrect arguments" in str(raised.value.__cause__)
 
 
 def _eight_named_self(method):
