@@ -249,8 +249,18 @@ order of a turn's entries on the chain is not always the order the model propose
     that place (`def wrapper(table, *args, **kwargs)`), set on a class over a function
     whose first parameter has a default (`def purge(table="audit", limit=10)`): CrewAI's
     schema leaves `table` out as the object's place, the policy is handed `{'limit': 5}`,
-    and the call ran `table='audit'`. Where that parameter has no default, CrewAI's call
-    raises a `TypeError` and nothing runs.
+    and the call ran `table='audit'`. Where that parameter has no default, such a wrapper,
+    which passes the rest on as it received them, makes CrewAI's call raise a `TypeError`
+    before the function runs;
+  - a decorator on a `BaseTool`'s `_run(self, account: str, amount: int = 7)` that
+    restates the parameters and passes them on by position without `self`
+    (`@functools.wraps(f) def w(self, account, amount=7): return f(account, amount)`),
+    the same with keyword-only parameters (`def w(self, *, account, amount=7)`), and the
+    first held by a pass-through decorator (`@functools.wraps(f) def outer(*a, **k):
+    return inner(*a, **k)`): judged `{'account': 'ACCT', 'amount': 55}`, each ran
+    `self='ACCT'`, `account=55`, `amount=7`, on both routes. CrewAI calls by keyword; the
+    wrapper's own body moves each value one place, and `self` having no default does not
+    stop it.
 - **Annotations:** `str`, `int`, `float`, `bool`, optionals, and lists and string-keyed
   dicts of those. `Literal`, `Enum`, `Any`, `Annotated` and models are refused; use
   `str` and check the value in your policy. CrewAI builds an MCP tool's `enum`
@@ -290,7 +300,7 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 
 ## Status
 
-**In-depth review complete.** Its fixes are released in 0.2.1. Recusal is a Beta (`0.x`) open-source project in active
+**In-depth review complete.** Its fixes are released in 0.2.3. Recusal is a Beta (`0.x`) open-source project in active
 development: it is not a finished or certified security product, and it is provided under
 Apache-2.0 without warranty.
 [What the reviews are, and where every adapter stands](https://github.com/philpaz/recusal#project-status).

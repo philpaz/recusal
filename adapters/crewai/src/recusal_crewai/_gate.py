@@ -791,15 +791,17 @@ _TOO_MANY_WRAPPERS = (
     "walk reads them all, or make the function itself the tool. " + _BODY_NOT_READ
 )
 
-#: For anything else the kernel's walk raises: ``inspect.signature`` raised for a callable
-#: on the way, or the code of one raised while the walk read it. Any exception the walk
+#: For anything else the kernel's walk raises, and for what this package's own walk
+#: raises beyond a ``TypeError`` or a ``ValueError``: ``inspect.signature`` raised for a
+#: callable on the way, or the code of one raised while it was read (a ``__wrapped__``
+#: that raises, a ``weakref.proxy`` whose object is gone). Any exception either walk
 #: raises refuses the tool.
 _UNINSPECTABLE = (
-    "a callable on the way to the function this tool runs cannot be inspected by the "
-    "kernel's walk: `inspect.signature` raises for it, or its own code raised while it "
-    "was read, so the parameters the call reaches cannot be told. Make the function "
-    "itself the tool, without the callable that could not be read on the way to it. "
-    + _BODY_NOT_READ
+    "a callable on the way to the function this tool runs cannot be inspected: "
+    "`inspect.signature` raises for it, or its own code raised while it was read (an "
+    "attribute such as `__wrapped__` that raises, a `weakref.proxy` whose object is gone), "
+    "so the parameters the call reaches cannot be told. Make the function itself the "
+    "tool, without the callable that could not be read on the way to it. " + _BODY_NOT_READ
 )
 
 
@@ -869,6 +871,8 @@ def _incomplete_callable(tool: Any) -> Optional[str]:
         return _Whole(_walk_reason(refused))
     except (TypeError, ValueError):
         return "its callable cannot be inspected for its parameters"
+    except Exception:  # noqa: BLE001, what the walk cannot read is refused with a reason
+        return _Whole(_UNINSPECTABLE)
     fields = tool.args_schema.model_fields
     return _undeclared(levels, fields) or _kernel_refusal(func, fields)
 

@@ -79,6 +79,12 @@ adapter is a separate distribution on PyPI under its own version and tag.
     that does is refused as well, so it now advises dropping the name or making the
     function itself the tool. `test_every_exception_class_of_the_walk_has_a_reason_of_its_own`
     holds the classes to every exception class `recusal.invocation` defines.
+    Found by the review of this change at `d642634`: what the gate's own walk raised
+    beyond a `TypeError` or a `ValueError` (a `__wrapped__` that raises `RuntimeError`,
+    the `ReferenceError` of a `weakref.proxy` whose object is gone) blocked the call with
+    CrewAI's own line and no reason; it is refused now with the reason for a callable
+    that cannot be inspected
+    (`test_a_callable_whose_own_code_raises_while_it_is_read_is_refused_with_a_reason`).
   - **Every reason's advice, followed literally.**
     `test_the_advice_of_every_reason_followed_literally` writes the tool each reason says
     to write and runs it through a real Crew on both routes: each is gated and runs as
@@ -114,18 +120,36 @@ adapter is a separate distribution on PyPI under its own version and tag.
     (judged `{'url': 'u', 'timeout': 9}`, each ran `dry_run=False`); and a decorator that
     drops a method's object from `*args`, or under the name the function has for that
     place, over a function whose first parameter has a default (CrewAI's schema leaves it
-    out as the object's place; judged `{'limit': 5}`, it ran `table='audit'`), where a
-    parameter without a default makes CrewAI's call raise `TypeError`. The kernel's entries
-    for 0.16.0 and 0.17.2 state these as read. No rule of another adapter's for a dropped
-    object, a parameter's kind or a held wrapper is added here.
+    out as the object's place; judged `{'limit': 5}`, it ran `table='audit'`; where that
+    parameter has no default, such a wrapper, which passes the rest on as it received
+    them, makes CrewAI's call raise `TypeError` before the function runs). The kernel's
+    entries for 0.16.0 and 0.17.2 state these as read. Found by the review of this change
+    at `d642634`, and stated too: a decorator on a `BaseTool`'s `_run(self, account: str,
+    amount: int = 7)` that restates the parameters and passes them on by position without
+    `self` (`def w(self, account, amount=7): return f(account, amount)` under
+    `functools.wraps(f)`), the same with keyword-only parameters (`def w(self, *, account,
+    amount=7)`), and the first held by a pass-through `outer(*a, **k)`. Judged
+    `{'account': 'ACCT', 'amount': 55}`, each ran `self='ACCT'`, `account=55`, `amount=7`
+    on both routes: `self` has no default, and the call still runs one place off, because
+    the wrapper's own body moves the values
+    (`test_open_a_method_decorator_on_run_that_names_the_parameters_and_drops_self`). No
+    rule of another adapter's for a dropped object, a parameter's kind or a held wrapper is
+    added here.
   - **How it was checked.** A differential of generated decorator stacks, of up to two
     layers in full and a fixed-seed sample of three, over a function, a function with no
     defaults and a method, each as the tool, a bound method and a `functools.partial`:
     each was run through the gate's own before hook and then as CrewAI runs a tool, with
     0.2.2 beside `recusal` 0.15.1 (`git archive`) and with this gate beside 0.17.2, and
-    once without the gate. Nothing 0.2.2 refused is read; every stack read that does not
-    run as judged is one of the open shapes above, or one whose call CrewAI fails with a
-    `TypeError`; every stack newly refused that runs correctly is of a kind the page lists.
+    once without the gate. Nothing 0.2.2 refused is read. Every stack read that does not
+    run as judged either makes CrewAI's call raise a `TypeError` before the function
+    under its decorators runs, or holds a plain wrapper with a parameter of its own that
+    names nothing as `__wrapped__` (held directly or under a `functools.lru_cache`), or
+    drops a bound argument (a method's object, or a positional argument a
+    `functools.partial` binds) in a wrapper's `*args` or under the name the function has
+    for that place, where the place it leaves has a default. No layer of the generator
+    names the function's parameters and passes them on itself, the shape the review found
+    above. Every stack newly refused that runs
+    correctly is of a kind the page lists.
     The script is not in the repository, so no count is stated here.
 - **`recusal-pydantic-ai` 0.2.2: the package requires `recusal` 0.17.1, and the reasons
   it gives after the kernel's words no longer assume the kernel's advice.** Prepared

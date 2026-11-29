@@ -4849,6 +4849,117 @@ class TestKernel0172:
             )
             assert seen == [{"limit": 5}] and ran == [] and "table" in told, told
 
+    @staticmethod
+    def transfer_tool(example, decorate, ran):
+        """A ``BaseTool`` whose ``_run(self, account: str, amount: int = 7)`` wears
+        ``decorate``, with the schema of those two parameters."""
+        from pydantic import BaseModel
+
+        class Args(BaseModel):
+            account: str
+            amount: int = 7
+
+        def _run(self, account: str, amount: int = 7) -> str:
+            ran.append(
+                ("transfer", "OBJ" if isinstance(self, example.BaseTool) else self, account, amount)
+            )
+            return "recorded"
+
+        namespace = {
+            "__module__": __name__,
+            "__annotations__": {"name": str, "description": str, "args_schema": type},
+            "name": "t",
+            "description": "Record a transfer.",
+            "args_schema": Args,
+            "_run": decorate(_run),
+        }
+        return type("TransferTool", (example.BaseTool,), namespace)()
+
+    @pytest.mark.parametrize("native", [True, False], ids=["native", "text"])
+    def test_open_a_method_decorator_on_run_that_names_the_parameters_and_drops_self(
+        self, example, native
+    ):
+        """Open (the kernel's walk reads parameters, and nothing in them tells this wrapper
+        from one that hands the object on): a decorator on a ``BaseTool``'s ``_run`` that
+        restates the parameters and passes them on by position without ``self``
+        (``def w(self, account, amount=7): return f(account, amount)`` under
+        ``functools.wraps(f)``), the same with keyword-only parameters
+        (``def w(self, *, account, amount=7)``), and the first held by a pass-through
+        ``outer(*a, **k)``. Judged ``{'account': 'ACCT', 'amount': 55}``, each ran
+        ``self='ACCT'``, ``account=55``, ``amount=7``: CrewAI calls by keyword, and the
+        wrapper's own body moves each value one place. Gated, and run shifted."""
+        import functools
+
+        ran: list = []
+
+        def named(f):
+            @functools.wraps(f)
+            def w(self, account, amount=7):
+                return f(account, amount)
+
+            return w
+
+        def keyword_only(f):
+            @functools.wraps(f)
+            def w(self, *, account, amount=7):
+                return f(account, amount)
+
+            return w
+
+        def held(f):
+            inner = named(f)
+
+            @functools.wraps(f)
+            def outer(*a, **k):
+                return inner(*a, **k)
+
+            return outer
+
+        args = {"account": "ACCT", "amount": 55}
+        for decorate in (named, keyword_only, held):
+            del ran[:]
+            told, seen = self.crew(
+                example, self.transfer_tool(example, decorate, ran), args, native=native
+            )
+            assert "Recusal refused" not in told, told
+            assert seen == [args], (decorate.__name__, told)
+            assert ran == [("transfer", "ACCT", 55, 7)], (decorate.__name__, ran)
+
+    @pytest.mark.parametrize("native", [True, False], ids=["native", "text"])
+    def test_a_callable_whose_own_code_raises_while_it_is_read_is_refused_with_a_reason(
+        self, example, native
+    ):
+        """This package's own walk passed on what a callable's code raised while it was read
+        beyond a ``TypeError`` or a ``ValueError`` (a ``__wrapped__`` that raises
+        ``RuntimeError``, the ``ReferenceError`` of a ``weakref.proxy`` whose object is
+        gone): the gate's hook blocked the call, and CrewAI answered with its own line and
+        no reason. It is refused now with ``_UNINSPECTABLE``."""
+        import weakref
+
+        gate = _adapter()
+        ran: list = []
+        fn = _k172_fetch(ran)
+
+        class Raising:
+            @property
+            def __wrapped__(self):
+                raise RuntimeError("no connection")
+
+            def __call__(self, *args, **kwargs):
+                return fn(*args, **kwargs)
+
+        def gone(url: str, timeout: int = 5) -> str:
+            return "x"
+
+        dead = weakref.proxy(gone)
+        del gone
+        url, args = "url: str, timeout: int = 5", {"url": "u", "timeout": 9}
+        for func in (Raising(), dead):
+            assert gate._unsupported_tool(self.tool(example, func, url).to_structured_tool()) == (
+                gate._UNINSPECTABLE
+            )
+            self.refused(example, func, url, args, gate._UNINSPECTABLE, ran, native=native)
+
 
 def _k172_note_target(message: str) -> str:
     return message

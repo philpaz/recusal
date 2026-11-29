@@ -684,9 +684,14 @@ before the fifth are in one commit. All are in the changelog entry for 0.2.1.
   decorator that holds a plain inner function with a parameter of its own, which names
   nothing as `__wrapped__`, plain or under a `functools.lru_cache` (that parameter runs at
   its default, unjudged), and a decorator that drops a method's object over a function
-  whose first parameter has a default (that parameter runs at its default, unjudged; with
-  no default, CrewAI's call raises `TypeError`). The kernel's entries for 0.16.0 and
-  0.17.2 state these as read.
+  whose first parameter has a default (that parameter runs at its default, unjudged;
+  with no default, a wrapper that passes the rest on as it received them makes CrewAI's
+  call raise `TypeError`). The kernel's entries for 0.16.0 and 0.17.2 state these as
+  read. Found by the review at `d642634`, and stated too: a decorator on a `BaseTool`'s
+  `_run` that restates the parameters and passes them on by position without `self`
+  (`def w(self, account, amount=7): return f(account, amount)`), keyword-only or held
+  by a pass-through `outer(*a, **k)`, runs each value one place off (judged
+  `{'account': 'ACCT', 'amount': 55}`, it ran `self='ACCT'`, `account=55`, `amount=7`).
 - An MCP tool with an `enum` parameter is refused on every call, because CrewAI builds
   the parameter as a `Literal`. The README says so.
 
