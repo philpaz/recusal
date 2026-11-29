@@ -50,8 +50,7 @@ def make_tenant_http_policy(active_id, hosts_by_tenant, http_tools=("WebFetch",)
         raise TypeError("hosts_by_tenant must map tenant IDs to host collections")
     tools = frozenset(_name_collection(http_tools, "http_tools"))
     hosts_by_tenant = {
-        tenant: _name_collection(hosts, "tenant hosts")
-        for tenant, hosts in hosts_by_tenant.items()
+        tenant: _name_collection(hosts, "tenant hosts") for tenant, hosts in hosts_by_tenant.items()
     }
     bound = isinstance(active_id, str) and bool(active_id.strip())
     hosts = hosts_by_tenant.get(active_id, ()) if bound else ()
