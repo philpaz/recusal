@@ -124,7 +124,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   - The adapter tests that pinned the old words, or the module's list of exception
     classes, are updated for the new words and the four new classes, and no adapter
     changes: `tests/test_google_adk_gate.py`, `tests/test_openai_responses_gate.py`,
-    `tests/test_openai_agents_gate.py` and `tests/test_pydantic_ai_gate.py`.
+    `tests/test_openai_agents_gate.py`, `tests/test_pydantic_ai_gate.py` and
+    `tests/test_crewai_gate.py`.
 
 ### Security
 

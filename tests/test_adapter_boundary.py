@@ -393,7 +393,7 @@ FRAMEWORK: list = [
         "_prepared",
         ".default",
         "a pydantic FieldInfo of the tool's args_schema (FieldInfo.default)",
-        "4e5f8232fda8895f5b02aaaa4b5d396458da3ed1c18c528509cfcd924e381798",
+        "57e7f0d6b99c743a89ee06b3df89e1a246bedcdf1f07fc7c30250ad902193c85",
     ),
     (
         "adapters/crewai/src/recusal_crewai/_gate.py",
@@ -493,10 +493,17 @@ FRAMEWORK: list = [
 #: the completion of values; ``0.19.0``, the later MINOR of decision D7, for the
 #: dispatch, proxy, partialmethod and walk duplicates.
 TRANSITIONS: list = [
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "<module>._DECLARED", "'__code__'", "0.18.0"),
     (
         "adapters/crewai/src/recusal_crewai/_gate.py",
-        "_kernel_refusal",
-        "getattr(invocation)",
+        "<module>._DECLARED",
+        "'__signature__'",
+        "0.18.0",
+    ),
+    (
+        "adapters/crewai/src/recusal_crewai/_gate.py",
+        "<module>._DECLARED",
+        "'__text_signature__'",
         "0.18.0",
     ),
     ("adapters/crewai/src/recusal_crewai/_gate.py", "_next_callables", "'__wrapped__'", "0.19.0"),

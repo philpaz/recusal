@@ -4166,20 +4166,29 @@ class TestKernel0172:
 
     def test_every_exception_class_of_the_walk_has_a_reason_of_its_own(self, example):
         """The classes the gate gives reasons for are every exception class
-        ``recusal.invocation`` defines, none is passed on as its name alone, every reason
-        ends by saying a plain function's body is not read, and the advice to call the
-        function from a plain function and give the tool that is gone."""
+        ``recusal.invocation`` defines that its walk raises, none is passed on as its name
+        alone, every reason ends by saying a plain function's body is not read, and the
+        advice to call the function from a plain function and give the tool that is gone.
+        Since ``recusal`` 0.18.0 the module also defines four classes only ``judge_tool``
+        raises, which this gate does not call: they are left out here."""
         import inspect
 
         from recusal import invocation
 
         gate = _adapter()
+        judge_tool_alone = {
+            invocation.HeldObjectDropped,
+            invocation.KindDiffers,
+            invocation.ObjectDropped,
+            invocation.UnjudgedParameter,
+        }
         defined = {
             value
             for value in vars(invocation).values()
             if isinstance(value, type)
             and issubclass(value, BaseException)
             and value.__module__ == invocation.__name__
+            and value not in judge_tool_alone
         }
         covered = {
             kind for kind in defined if any(issubclass(kind, base) for base in gate._WALK_REFUSALS)
@@ -4558,7 +4567,9 @@ class TestKernel0172:
         )
         assert reason.startswith("a wrapper on the way to the function this tool runs is handed")
         assert gate._KERNEL_ADVICE in reason
-        assert "have it take the argument under the name that function has for it" in reason
+        # since ``recusal`` 0.18.0 the advice says "have the wrapper take the argument
+        # under the name that function has for it", and where that removes the cause
+        assert "take the argument under the name that function has for it" in reason
         assert reason.index(gate._KERNEL_ADVICE) < reason.index("The kernel's walk reports:")
 
         class Followed:
