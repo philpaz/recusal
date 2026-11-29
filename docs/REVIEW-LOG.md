@@ -52,9 +52,9 @@ found by the design work for the next minor release, was merged from the pull re
 [#342](https://github.com/philpaz/recusal/pull/342) and is released in `recusal` 0.17.2
 (tag `v0.17.2`, 2026-11-28). The first part of that minor release, which gives every
 adapter one reading of a tool in the kernel (`judge_tool`, `judged_parameters`,
-`refusal_reason`), is in progress on its own pull request as `recusal` 0.18.0, not
-merged and not released, and no adapter uses it yet; it is the last entry under the
-rounds.
+`refusal_reason`), is in progress on the pull request
+[#345](https://github.com/philpaz/recusal/pull/345) as `recusal` 0.18.0, not merged and
+not released, and no adapter uses it yet; it is the last entry under the rounds.
 
 The part of the kernel under review is `recusal.invocation`
 ([source](../recusal/invocation.py)), which adapters use to read the parameters of a

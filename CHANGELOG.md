@@ -13,7 +13,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 - **Kernel: one reading of a tool for every adapter, in `recusal.invocation`.** Work in
   progress for `recusal` 0.18.0, a MINOR release under `STABILITY.md`, on the pull request
-  that opens the move (PR 1 of it: the kernel only); not merged and not released. No
+  [#345](https://github.com/philpaz/recusal/pull/345), which opens the move (PR 1 of it:
+  the kernel only); not merged and not released. No
   adapter uses it yet: each moves to it in a pull request of its own, which raises its
   floor to `recusal>=0.18.0`. Until now each adapter asked of a tool, beside the kernel's
   walk, rules of its own copy (a bound object past a wrapper, a wrapper's kinds, a held
