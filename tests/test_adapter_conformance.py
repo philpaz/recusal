@@ -135,6 +135,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
 
+#: The two call styles of ``recusal.invocation`` (0.18.0), by value: this registry names
+#: them before any adapter passes one.
+KEYWORD, POSITION = "keyword", "position"
+
 SELECT = "SELECT * FROM audit_log"
 DELETE = "DELETE FROM audit_log"
 Call = tuple[str, dict, str]  # (tool name, arguments, call id)
@@ -172,6 +176,12 @@ class Adapter:
     omitted_parameter: dict[
         str, Callable[[Any, list[Call], Any, bool], tuple[dict[str, Outcome], Executed]]
     ] = field(default_factory=dict)
+    #: route -> how the framework passes the judged values to the tool, by keyword or by
+    #: position (``recusal.invocation.KEYWORD``, ``POSITION``): the call style the route
+    #: hands ``judge_tool`` once the adapter moves to it. Nothing reads it before then.
+    #: The arguments a route passes ahead of the judged ones follow the tool (a run
+    #: context: Pydantic AI's ``takes_ctx``, the Agents SDK's ``takes_context``).
+    call_style: dict[str, str] = field(default_factory=dict)
 
 
 def _refused(text: str) -> bool:
@@ -489,6 +499,8 @@ ADAPTERS: dict[str, Adapter] = {
         transforming={"sync": _langgraph_transforming_sync, "async": _langgraph_transforming_async},
         omitted_default={"sync": _langgraph_charge_sync, "async": _langgraph_charge_async},
         omitted_parameter={"sync": _langgraph_narrow_sync, "async": _langgraph_narrow_async},
+        # a single-input ``Tool`` is called with its one value by position
+        call_style={"sync": KEYWORD, "async": KEYWORD},
     ),
     "langchain": Adapter(
         "langchain_agent_gate.py",
@@ -502,6 +514,7 @@ ADAPTERS: dict[str, Adapter] = {
         },
         omitted_default={"sync": _langchain_charge_sync, "async": _langchain_charge_async},
         omitted_parameter={"sync": _langchain_narrow_sync, "async": _langchain_narrow_async},
+        call_style={"sync": KEYWORD, "async": KEYWORD},
     ),
     "openai_agents": Adapter(
         "openai_agents_gate.py",
@@ -517,6 +530,7 @@ ADAPTERS: dict[str, Adapter] = {
             "run": _openai_agents_charge(False),
             "streamed": _openai_agents_charge(True),
         },
+        call_style={"run": POSITION, "streamed": POSITION},
     ),
     "openai_agents_mcp": Adapter(
         "openai_agents_mcp_gate.py",
@@ -524,6 +538,9 @@ ADAPTERS: dict[str, Adapter] = {
         (3, 10),
         {"local_server": _openai_agents_mcp},
         {"local_server"},
+        # an MCP tool runs no Python function; the agent's function tools go through the
+        # Agents SDK gate, by position
+        call_style={"local_server": POSITION},
     ),
     "openai_responses": Adapter(
         "openai_responses_gate.py",
@@ -535,6 +552,7 @@ ADAPTERS: dict[str, Adapter] = {
             "responses": _standard_charge(_openai_responses),
             "chat": _standard_charge(_openai_chat),
         },
+        call_style={"responses": KEYWORD, "chat": KEYWORD},
     ),
     "google_adk": Adapter(
         "google_adk_gate.py",
@@ -550,6 +568,7 @@ ADAPTERS: dict[str, Adapter] = {
             "callback": _google_adk_later_transform(False),
             "plugin": _google_adk_later_transform(True),
         },
+        call_style={"callback": KEYWORD, "plugin": KEYWORD},
     ),
     "crewai": Adapter(
         "crewai_gate.py",
@@ -560,6 +579,7 @@ ADAPTERS: dict[str, Adapter] = {
         transforming={"hooks": _crewai_transforming},
         omitted_default={"hooks": _standard_charge(_crewai)},
         omitted_parameter={"hooks": _crewai_narrow},
+        call_style={"hooks": KEYWORD},
     ),
     "pydantic_ai": Adapter(
         "pydantic_ai_gate.py",
@@ -567,6 +587,7 @@ ADAPTERS: dict[str, Adapter] = {
         (3, 11),
         {"capability": _pydantic_ai(False), "hooks": _pydantic_ai(True)},
         {"capability", "hooks"},
+        call_style={"capability": KEYWORD, "hooks": KEYWORD},
     ),
 }
 
@@ -921,6 +942,17 @@ def test_every_tested_gate_example_is_registered_here():
     )
     for adapter in ADAPTERS.values():
         assert (EXAMPLES / adapter.example).is_file(), adapter.example
+
+
+def test_every_route_names_the_call_style_its_framework_uses():
+    """Inert until an adapter moves to ``judge_tool``: the registry says, for each route,
+    how its framework passes the judged values, in the kernel's own terms."""
+    from recusal import invocation
+
+    assert (KEYWORD, POSITION) == (invocation.KEYWORD, invocation.POSITION)
+    for name, adapter in ADAPTERS.items():
+        assert set(adapter.call_style) == set(adapter.routes), name
+        assert set(adapter.call_style.values()) <= {KEYWORD, POSITION}, name
 
 
 def test_this_file_runs_in_every_runtime_lane():

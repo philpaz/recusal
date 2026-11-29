@@ -39,6 +39,22 @@ PACKAGES = {
 #: audit module the README documents.
 KERNEL_IMPORTS = {"recusal", "recusal.audit", "recusal.invocation"}
 
+#: The public names ``recusal.invocation`` 0.18.0 adds. A name of the kernel is public for
+#: an adapter where this document or the changelog calls it public (STABILITY.md "Adapter
+#: packages"): each of these is named in the changelog, under the heading of the release
+#: that adds it.
+INVOCATION_0_18_0 = {
+    "KEYWORD",
+    "POSITION",
+    "ObjectDropped",
+    "KindDiffers",
+    "HeldObjectDropped",
+    "UnjudgedParameter",
+    "judge_tool",
+    "judged_parameters",
+    "refusal_reason",
+}
+
 #: Names an adapter may take from a kernel module that is otherwise off limits.
 #: ``identity_getter`` is public from 0.14.0 (CHANGELOG.md) and lives beside the Claude
 #: Code hook, whose other names an adapter has no business importing.
@@ -189,6 +205,31 @@ def test_the_adapter_takes_only_the_named_public_names_from_a_guarded_kernel_mod
                 taken = {alias.name for alias in node.names}
                 extra = sorted(taken - KERNEL_NAMES[node.module])
                 assert not extra, f"{path.name} takes {extra} from {node.module}"
+
+
+def test_the_names_the_invocation_module_adds_in_0_18_0_are_defined_and_in_the_changelog():
+    from recusal import invocation
+
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    for name in sorted(INVOCATION_0_18_0):
+        assert hasattr(invocation, name), name
+        assert f"`{name}`" in changelog or f"`{name}(" in changelog, name
+
+
+@pytest.mark.parametrize("directory", sorted(PACKAGES))
+def test_the_adapter_takes_only_public_names_of_the_invocation_module(directory):
+    """A name an adapter takes from ``recusal.invocation`` is one the module defines
+    without a leading underscore, and the changelog names it."""
+    from recusal import invocation
+
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    for path in _sources(directory):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and node.module == "recusal.invocation":
+                for alias in node.names:
+                    assert not alias.name.startswith("_"), (path.name, alias.name)
+                    assert hasattr(invocation, alias.name), (path.name, alias.name)
+                    assert f"`{alias.name}" in changelog, (path.name, alias.name)
 
 
 @pytest.mark.parametrize("directory", sorted(PACKAGES))

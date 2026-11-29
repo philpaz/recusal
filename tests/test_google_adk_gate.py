@@ -2492,18 +2492,28 @@ class TestKernelRefusals:
 
     def test_every_class_the_walk_refuses_with_has_a_reason(self, example):
         """The denominator is the kernel's own: every exception class ``recusal.invocation``
-        defines. Each is one the gate gives a reason for, and each reason class above is
-        raised by a real tool of its shape."""
+        defines that its walk raises. Each is one the gate gives a reason for, and each
+        reason class above is raised by a real tool of its shape. Since ``recusal`` 0.18.0
+        the module also defines four classes only ``judge_tool`` raises, which this gate
+        does not call: they are named here, and left out of the walk's."""
         from recusal import invocation
 
         adapter = _adapter()
-        defined = sorted(
+        judge_tool_alone = [
+            "HeldObjectDropped",
+            "KindDiffers",
+            "ObjectDropped",
+            "UnjudgedParameter",
+        ]
+        every = sorted(
             name
             for name, value in vars(invocation).items()
             if isinstance(value, type)
             and issubclass(value, BaseException)
             and value.__module__ == invocation.__name__
         )
+        assert set(judge_tool_alone) <= set(every)
+        defined = [name for name in every if name not in judge_tool_alone]
         assert defined == [
             "BoundArgumentKept",
             "DeclaredSignature",
@@ -2770,9 +2780,13 @@ class TestReasonAdvice:
 
         kind, text = _kernel_text(_method(drops_in_args(as_this(run))))
         assert kind is invocation.BoundArgumentKept
+        # since ``recusal`` 0.18.0 the kernel's advice says itself where it removes the
+        # cause, and what such a call does where it does not
+        assert "take the argument under the name that function has for it" in text
         assert text.endswith(
-            "have it take the argument under the name that function has for it and hand it "
-            "on by position"
+            "which no signature shows: where one does, the call raises a TypeError when it "
+            "is made by keyword and runs every judged value one place off when it is made by "
+            "position"
         )
         tool = _method(drops_in_args(as_self(run)))
         response, seen, raised = _gated_run(example, tool, {"sql": "S", "force": True})

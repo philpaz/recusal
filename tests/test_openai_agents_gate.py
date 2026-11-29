@@ -6847,9 +6847,12 @@ class TestReasonAdvice:
         tool = type("Tools", (), {"run_sql": drops_in_args(as_this(run))})().run_sql
         reason = TestStatedLimits.kernel_reason(tool)
         assert reason.startswith(BOUND_REASON[: BOUND_REASON.index("{")])
+        # since ``recusal`` 0.18.0 the kernel's advice says itself where it removes the
+        # cause, and what such a call does where it does not
+        assert "take the argument under the name that function has for it" in reason
         assert KERNEL_ADVICE in reason and reason.endswith(
-            "have it take the argument under the name that function has for it and hand "
-            "it on by position."
+            "where one does, the call raises a TypeError when it is made by keyword and runs "
+            "every judged value one place off when it is made by position."
         )
         self.refused(example, tool, reason)
 

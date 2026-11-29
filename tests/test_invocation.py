@@ -4744,7 +4744,9 @@ def test_c_a_bound_argument_a_wrapper_takes_under_another_name_is_refused():
             and "`query`, the last they would fill" in text
         )
         assert "Register the function the wrapper calls itself" in text
-        assert "*" not in text.replace("`*", "")
+        # no value of the call (``query='*'``) outside the code the message quotes
+        # (since 0.18.0 the advice quotes ``def wrapper(self, *args, **kwargs)``)
+        assert "*" not in "".join(text.split("`")[::2])
         assert issubclass(invocation.BoundArgumentKept, ValueError)
     with pytest.raises(invocation.BoundArgumentKept) as refused:
         reached_parameters(method)

@@ -3366,18 +3366,27 @@ class TestKernel0171:
 
     def test_every_exception_class_of_the_walk_has_a_reason_of_its_own(self, example):
         """The classes the gate gives reasons for are every exception class
-        ``recusal.invocation`` defines, and none is passed on as its name alone."""
+        ``recusal.invocation`` defines that its walk raises, and none is passed on as its
+        name alone. Since ``recusal`` 0.18.0 the module also defines four classes only
+        ``judge_tool`` raises, which this gate does not call: they are left out here."""
         import inspect
 
         from recusal import invocation
 
         gate = self.gate()
+        judge_tool_alone = {
+            invocation.HeldObjectDropped,
+            invocation.KindDiffers,
+            invocation.ObjectDropped,
+            invocation.UnjudgedParameter,
+        }
         defined = {
             value
             for value in vars(invocation).values()
             if isinstance(value, type)
             and issubclass(value, BaseException)
             and value.__module__ == invocation.__name__
+            and value not in judge_tool_alone
         }
         covered = {
             kind for kind in defined if any(issubclass(kind, base) for base in gate._WALK_REFUSALS)
@@ -3714,10 +3723,13 @@ class TestKernel0171:
                 invocation.reached_parameters(refused)
             reason = gate._walk_reason(raised.value)
             self.refused(example, refused, reason)
+            # since ``recusal`` 0.18.0 the advice for a bound argument says itself where
+            # it removes the cause (the held wrapper's text is as it was)
             assert str(raised.value).endswith(
                 (
                     "hand the argument on by position, or register the function itself, with every parameter it takes",
-                    "and hand it on by position",
+                    "where one does, the call raises a TypeError when it is made by keyword and "
+                    "runs every judged value one place off when it is made by position",
                 )
             )
             assert gate._KERNEL_ADVICE in reason

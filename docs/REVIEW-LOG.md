@@ -48,9 +48,13 @@ pull request [#329](https://github.com/philpaz/recusal/pull/329) and is released
 reviews found in 0.17.0 was merged from the pull request
 [#336](https://github.com/philpaz/recusal/pull/336) and is released in `recusal` 0.17.1
 (tag `v0.17.1`, 2026-11-27). A change that closes a way past the held rule of 0.17.1,
-found by the design work for the next minor release, is in progress on the pull request
-[#342](https://github.com/philpaz/recusal/pull/342) as `recusal` 0.17.2, not merged
-and not released; it is the last entry under the rounds.
+found by the design work for the next minor release, was merged from the pull request
+[#342](https://github.com/philpaz/recusal/pull/342) and is released in `recusal` 0.17.2
+(tag `v0.17.2`, 2026-11-28). The first part of that minor release, which gives every
+adapter one reading of a tool in the kernel (`judge_tool`, `judged_parameters`,
+`refusal_reason`), is in progress on its own pull request as `recusal` 0.18.0, not
+merged and not released, and no adapter uses it yet; it is the last entry under the
+rounds.
 
 The part of the kernel under review is `recusal.invocation`
 ([source](../recusal/invocation.py)), which adapters use to read the parameters of a
@@ -588,6 +592,24 @@ decorated tool. `recusal-crewai` still carries its own copy.
     called in place of the function with the function and the tool's arguments
     (`inner(fn, *a, **k)`) is refused although it runs correctly; and a held wrapper
     that names nothing misruns with no cache over it too.
+- **0.18.0, the kernel part, in progress** (not merged, not released, and not reviewed
+  yet). The rules each adapter asked of a tool in a copy of its own, beside the walk (a
+  bound object past a wrapper, a positional `functools.partial` over a wrapper, a
+  receiver's place under another name, a wrapper's kinds, order and defaults, a held
+  `functools.wraps` wrapper that takes a bound argument's place), are asked once, as
+  their union, by `judge_tool`, at the call style a framework passes the judged values
+  in; `judged_parameters` gives the values a judged call runs with, and
+  `refusal_reason` the reason for every refusal. The existing functions keep their
+  verdicts and classes; one text of their messages changes, the advice of a
+  `BoundArgumentKept`, which now says where taking the argument under the function's
+  name removes the cause. Checked by a differential of generated decorator stacks
+  against 0.17.2, and by each of the four adapters that carry such rules today
+  (`recusal-pydantic-ai`, `recusal-google-adk`, `recusal-openai`,
+  `recusal-openai-agents`) run beside `judge_tool` on the same stacks and on its own
+  test file; the scripts are not in the repository, so no count is stated here. The
+  shared table of shapes is
+  [`tests/conformance/shapes.py`](../tests/conformance/shapes.py); the scan of adapter
+  sources is [`tests/test_adapter_boundary.py`](../tests/test_adapter_boundary.py).
 
 **Where you can help.**
 

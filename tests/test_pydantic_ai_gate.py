@@ -6497,10 +6497,13 @@ class TestPydanticAiGate:
             ran.clear()
             seen, answer = self._run_tool(example, tool, dict(sent), name="q")
             assert seen == [] and ran == [] and answer[0] == "failed", (tool, seen, ran)
+            # since ``recusal`` 0.18.0 the kernel's advice says itself where it removes
+            # the cause, and no longer holds the words this gate adds its note after
             assert answer[1] == (
                 "Recusal refused `q`: the function this tool runs cannot be read: "
-                f"{kept.value}. {adapter._RENAME_NOTE} {adapter._KERNEL_REMEDY}"
+                f"{kept.value}. {adapter._KERNEL_REMEDY}"
             )
+            assert adapter._RENAME_NOTE not in answer[1]
             assert f"is taken by a wrapper as `{taken}`" in answer[1]
             assert f"`{filled}`, the last they would fill, has no default" in answer[1]
             assert invocation._RENAMED_REMEDY in answer[1]
@@ -6656,8 +6659,12 @@ class TestPydanticAiGate:
         assert invocation._RENAMED_REMEDY in str(kept.value)
         seen, answer = self._run_tool(example, service.before, dict(sent), name="q")
         assert seen == [] and ran == [] and answer[0] == "failed"
-        assert adapter._RENAME_NOTE in answer[1]
-        assert answer[1].endswith(f"{adapter._RENAME_NOTE} {adapter._KERNEL_REMEDY}")
+        # since ``recusal`` 0.18.0 the kernel's own advice says where it removes the cause
+        # and what the call then does, and this gate adds no note of its own after it
+        qualified = "removes the cause only where no other wrapper on the way takes the object"
+        assert qualified in answer[1]
+        assert adapter._RENAME_NOTE not in answer[1]
+        assert answer[1].endswith(adapter._KERNEL_REMEDY)
 
         # the advice followed as written: read, and the call raises out of the run
         seen = []
@@ -6688,7 +6695,9 @@ class TestPydanticAiGate:
 
         # a held wrapper's rename advice gets the same note
         assert any(advice in invocation._HELD_RENAMED for advice in adapter._RENAME_ADVICE)
-        assert any(advice in invocation._RENAMED_REMEDY for advice in adapter._RENAME_ADVICE)
+        # since ``recusal`` 0.18.0 the advice for a bound argument says itself where it
+        # removes the cause, in other words than the ones this gate adds its note after
+        assert not any(advice in invocation._RENAMED_REMEDY for advice in adapter._RENAME_ADVICE)
 
         readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
         flat = " ".join(readme.split())

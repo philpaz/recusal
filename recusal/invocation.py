@@ -1687,13 +1687,22 @@ def _argument_of_its_own(
     or ``**kwargs``) that another level takes too is kept by the wrapper, and the function
     runs with its own default. With ``judged`` (indexes into ``levels``), only a finding
     that involves one of those levels counts."""
+    found = _argument_found(levels, declared, skip, judged)
+    return None if found is None else found[1]
+
+
+def _argument_found(
+    levels: List[Any], declared: Any, skip: Any, judged: Optional[Any] = None
+) -> Optional[Tuple[str, str]]:
+    """:func:`_argument_of_its_own`, with the name of the parameter found beside the
+    reason (:func:`judge_tool` refuses with it)."""
     for index, (named, _) in enumerate(levels):
         if judged is not None and index not in judged:
             continue
         for name in named:
             if name in skip or name in declared:
                 continue
-            return (
+            return name, (
                 f"`{name}` is a parameter of a function the call reaches that the tool does "
                 "not declare, so it would run with a value no policy judged"
             )
@@ -1708,7 +1717,7 @@ def _argument_of_its_own(
                 if other == index or name not in names:
                     continue
                 if judged is None or index in judged or other in judged:
-                    return (
+                    return name, (
                         f"`{name}` is taken by a wrapper and by the function it wraps, which "
                         "can then run with a value no policy judged"
                     )
@@ -2934,10 +2943,11 @@ class BoundArgumentKept(ValueError):
     the argument on, and a facade that passes a value of its own in its place (``def
     search(self, *args, **kwargs): return search(self.tenant, *args, **kwargs)`` under
     ``functools.wraps(search)``, where ``tenant`` has a default). What to do: register
-    the function the wrapper calls itself, with every parameter it takes; or, where the
-    wrapper is to hand
-    the argument on, have it take the argument under the name the function has for it
-    and hand it on by position. A plain function that names every parameter the tool
+    the function the wrapper calls itself, with every parameter it takes; or have the
+    wrapper take the argument under the name the function has for it and pass it on as
+    the first positional argument, which removes the cause only where no other wrapper
+    on the way takes the object and does not pass it on (since 0.18.0 the message says
+    so, and what such a call then does). A plain function that names every parameter the tool
     takes and calls the facade is not a remedy: the gate reads its parameters and never
     its body, so the facade it calls runs unjudged. :func:`_rebound` says exactly what
     is refused and what is not. The message names the parameters and what to do, and no
@@ -2968,12 +2978,29 @@ _SHIFTED = (
     "although it runs correctly. {remedy}"
 )
 
+#: What a call made after the advice below does where another wrapper on the way keeps
+#: the object, by the way the framework makes the call (:data:`KEYWORD`,
+#: :data:`POSITION`), and None where that is not known: what each way of calling does.
+_CONSEQUENCE = {
+    "keyword": "raises a TypeError",
+    "position": "runs every judged value one place off",
+    None: (
+        "raises a TypeError when it is made by keyword and runs every judged value one "
+        "place off when it is made by position"
+    ),
+}
+
 #: What to do about a bound argument a wrapper takes under another name than the
-#: function it reaches has for it (:data:`_UNHANDED`, :data:`_SHIFTED`).
+#: function it reaches has for it (:data:`_UNHANDED`, :data:`_SHIFTED`). Since 0.18.0 it
+#: says where taking the argument under the function's name removes the cause and where
+#: it does not; 0.17.2 advised it without that qualification.
 _RENAMED_REMEDY = (
-    "Register the function the wrapper calls itself, with every parameter it takes, or, "
-    "where the wrapper is to hand the argument on, have it take the argument under the "
-    "name that function has for it and hand it on by position"
+    "Register the function the wrapper calls itself, with every parameter it takes. Or "
+    "have the wrapper take the argument under the name that function has for it and pass "
+    "it on as the first positional argument; that removes the cause only where no other "
+    "wrapper on the way takes the object and does not pass it on (a method decorator "
+    "written `def wrapper(self, *args, **kwargs)` must call `fn(self, *args, **kwargs)`), "
+    "which no signature shows: where one does, the call " + _CONSEQUENCE[None]
 )
 
 _UNPLACED = (
@@ -3177,8 +3204,9 @@ def _rebound(outer: Any, inner: Any, walk: Any, outside: Optional[int] = 0) -> A
     hands its receiver on to a function that names it otherwise, each where the tool
     declares a parameter an argument passed by position can fill. The remedy for every
     one of them: register the function the wrapper calls itself, with every parameter it
-    takes; or, where the wrapper is to hand the argument on, have it take it under the
-    name that function has for it and hand it on by position, which is read. A plain
+    takes; or have the wrapper take it under the name that function has for it and pass
+    it on as the first positional argument, which is read, and which removes the cause
+    only where no other wrapper on the way takes the object and does not pass it on. A plain
     function that names every parameter the tool takes and calls the facade is read to
     the end and is no remedy: its body, which calls the facade, is not read.
 
@@ -3504,23 +3532,31 @@ def _reached(
     declared: Any,
     proxied: Optional[List[str]] = None,
     stood: Optional[List[Any]] = None,
+    judged: Any = None,
 ) -> List[Any]:
     """:func:`reached_parameters`, for a caller that has read what ``func`` declares.
     With ``proxied``, a proxy on the way is noted there, by its reason, and the levels
     are returned, for a caller that judges them first and refuses the proxy after
     (:func:`unsupported_signature`); without it, :class:`ProxiedCallable` is raised.
     With ``stood``, each callable a level is read from is added to it, in the order of
-    the levels (:func:`reached_callables`)."""
+    the levels (:func:`reached_callables`). With ``judged`` (:func:`judge_tool`, since
+    0.18.0), a namespace: the walk is put on it as ``walk``, and each refusal noted in
+    ``proxied`` by its reason is added to its ``refusals`` as the exception itself.
+    Without it the walk is what it was in 0.17.2."""
     walk = _walk(func, declared)
+    if judged is not None:
+        judged.walk = walk
     try:
-        return _walked(func, skip, walk, proxied, stood)
+        return _walked(func, skip, walk, proxied, stood, judged)
     except (DeclaredSignature, TypeError, ValueError):
         raise
     except Exception as raised:  # noqa: BLE001, the code of a callable on the way raised
         raise _refusal_of(raised, [func, *walk.stood]) from raised
 
 
-def _walked(func: Any, skip: Any, walk: Any, proxied: Any, stood: Any) -> List[Any]:
+def _walked(
+    func: Any, skip: Any, walk: Any, proxied: Any, stood: Any, judged: Any = None
+) -> List[Any]:
     """:func:`_reached`, before what the code of a callable on the way raises is turned
     into a refusal (:func:`_refusal_of`)."""
     found = walk.found
@@ -3546,6 +3582,8 @@ def _walked(func: Any, skip: Any, walk: Any, proxied: Any, stood: Any) -> List[A
                 if proxied is None:
                     raise walk.proxied
                 proxied.append(str(walk.proxied))
+                if judged is not None:
+                    judged.refusals.append(walk.proxied)
             # what 0.17.1 refuses that 0.17.0 read, last of all: a bound argument a wrapper
             # may keep, which a call by position would run shifted (:func:`_rebound`,
             # :func:`_held_renamed`); and after it what 0.17.2 refuses that 0.17.1 read: a
@@ -3555,6 +3593,8 @@ def _walked(func: Any, skip: Any, walk: Any, proxied: Any, stood: Any) -> List[A
                 if proxied is None:
                     raise walk.late[0]
                 proxied.append(str(walk.late[0]))
+                if judged is not None:
+                    judged.refusals.append(walk.late[0])
             return found
         current = pending.pop()
         found.append(own_parameters(current))
@@ -3562,6 +3602,1279 @@ def _walked(func: Any, skip: Any, walk: Any, proxied: Any, stood: Any) -> List[A
             stood.append(current)
         pending.extend(_next_callables(current, walk))
     raise ValueError("too many wrappers to inspect")
+
+
+# --- 0.18.0: one reading of a tool, for every gate ------------------------------------------
+#
+# What follows is :func:`judge_tool` and what it asks beyond the walk. Each framework gate
+# used to ask some of it in a copy of its own (a bound object past a wrapper, a wrapper's
+# kinds, a held wrapper that names an object's place), and the copies drifted. The rules
+# are the union of those copies: a tool any of them refused is refused here. Nothing below
+# runs where :func:`judge_tool` is not called: the walk the existing functions make is the
+# walk of 0.17.2, and their verdicts are its verdicts.
+
+#: A framework passes each judged value by keyword: every parameter a keyword can fill
+#: goes by keyword, except a positional-only one and, where the function takes ``*args``,
+#: every parameter before it, which go by position. That is the least Python allows.
+KEYWORD: str = "keyword"
+
+#: A framework passes each judged value by position: every parameter before the first
+#: ``*args``, keyword-only parameter or ``**kwargs``, in the order the signature shows,
+#: and the rest by keyword.
+POSITION: str = "position"
+
+
+class ObjectDropped(BoundArgumentKept):
+    """A value bound by position on the way to the code that runs (the object of a
+    method, a positional argument of a ``functools.partial``) goes to a wrapper whose
+    signature cannot show whether it hands the value on, where a wrapper that keeps it
+    would make the call run with a value no policy judged, or with each value one
+    parameter off. Raised by :func:`judge_tool` alone (rules R1 to R5b there), never by
+    the walk. A subclass of :class:`BoundArgumentKept`, so a gate that refuses that one
+    refuses this.
+
+    ``place`` is the name the function has for the place the bound value fills,
+    ``names`` the parameters a call can pass on by position after it, ``filled`` the
+    parameter a wrapper that keeps the value leaves to a default; each None or empty
+    where it does not apply. Names only, never a value. Refused although it runs
+    correctly: a wrapper of the same signature that hands the value on."""
+
+    #: The name the function has for the place the bound value fills, or None.
+    place: Optional[str] = None
+    #: The parameters a call can pass on by position after the bound value.
+    names: Tuple[str, ...] = ()
+    #: The parameter a wrapper that keeps the value leaves to its default, or None.
+    filled: Optional[str] = None
+
+    def __init__(
+        self,
+        *args: Any,
+        place: Optional[str] = None,
+        names: Any = (),
+        filled: Optional[str] = None,
+    ) -> None:
+        super().__init__(*args)
+        self.place, self.names, self.filled = place, tuple(names), filled
+
+
+class KindDiffers(ValueError):
+    """A wrapper on the way to the function a tool runs takes a parameter of that
+    function under another kind, order or default than the function's, takes one the
+    function does not have, or leaves one out, so a call can bind otherwise at the
+    wrapper than at the function, and whether its body puts each value back cannot be
+    read. Raised by :func:`judge_tool` alone (rule K there). ``parameter`` names the
+    parameter found, or is None. Refused although it runs correctly: such a wrapper
+    whose body hands each value on in the function's place for it."""
+
+    #: The parameter the wrapper takes otherwise than the function, or None.
+    parameter: Optional[str] = None
+
+    def __init__(self, *args: Any, parameter: Optional[str] = None) -> None:
+        super().__init__(*args)
+        self.parameter = parameter
+
+
+class HeldObjectDropped(HiddenWrapper):
+    """A callable on the way holds a ``functools.wraps`` wrapper (one that names what it
+    wraps as ``__wrapped__`` in its own dictionary, whatever it names) whose leading
+    places take the names the function has for an argument bound on the way (the object
+    of a method, the positional arguments of a ``functools.partial``, the arguments a
+    framework passes ahead of the judged ones), and that names a parameter after them.
+    Whether it hands the bound argument on, or passes the values it names on without it,
+    cannot be read from its signature. Raised by :func:`judge_tool` alone (rule H
+    there). A subclass of :class:`HiddenWrapper`. Refused although it runs correctly:
+    such a held wrapper that hands the argument on, and a decorator whose body only names
+    one."""
+
+
+class UnjudgedParameter(ValueError):
+    """A parameter of the tool itself cannot be judged by name: it is variadic, it is
+    positional-only, it is not annotated with a supported data type, or its default is
+    outside the JSON domain. The message is what :func:`unsupported_signature` says of
+    it. Raised by :func:`judge_tool` with ``by_name``. ``parameter`` names it."""
+
+    #: The parameter of the tool that cannot be judged by name, or None.
+    parameter: Optional[str] = None
+
+    def __init__(self, *args: Any, parameter: Optional[str] = None) -> None:
+        super().__init__(*args)
+        self.parameter = parameter
+
+
+#: How every reason :func:`refusal_reason` gives ends: why calling the refused function
+#: from a plain function does not remove the cause.
+_BODY_NOT_READ = (
+    "A plain function that calls the refused one does not remove the cause: " + _PLAIN_BODY + "."
+)
+
+_CALL_STYLE = "the call style is not KEYWORD, POSITION or None"
+
+_LEADING = "the count of leading arguments is not an integer of 0 or more"
+
+_NO_LEADING_PLACE = (
+    "the tool shows fewer positional parameters than the arguments a framework passes "
+    "ahead of the judged ones"
+)
+
+_CHECKS_OFF = (
+    "the walk's checks are off in this process (`functools.partial` or the "
+    "`functools.lru_cache` wrapper was not the standard library's own at the first "
+    "walk), so what a callable on the way holds is not read, and a held wrapper that "
+    "takes an argument bound on the way cannot be found; every tool is refused while the "
+    "checks are off"
+)
+
+_UNINSPECTABLE_TOOL = "its signature cannot be inspected"
+
+_PARTIAL_HINTS = (
+    "the tool is a `functools.partial`, and the types of its parameters cannot be read from one"
+)
+
+#: How many callables :func:`_steps_of` lists before the tool is refused as it stands:
+#: far more than the walk reads (32 levels, each a method, its function, a partial and
+#: what they wrap at most).
+_STEPS = 256
+
+
+def _positional(parameter: Any) -> bool:
+    """Whether an argument passed by position can fill ``parameter``."""
+    return parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+
+
+def _variadic(parameter: Any) -> bool:
+    """Whether ``parameter`` is ``*args`` or ``**kwargs``."""
+    return parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD)
+
+
+def judge_tool(
+    func: Any,
+    skip: Tuple[str, ...] = (),
+    *,
+    call_style: Optional[str] = None,
+    leading: int = 0,
+    by_name: bool = False,
+) -> Optional[Tuple[Exception, str]]:
+    """None where a gate can judge a call to ``func``; otherwise ``(refusal, reason)``:
+    the refusal as an instance of its class (one of the walk's, one of
+    :class:`ObjectDropped`, :class:`KindDiffers`, :class:`HeldObjectDropped` and
+    :class:`UnjudgedParameter`, or the plain ``ValueError`` or ``TypeError`` the walk
+    raises for a descriptor, a stack too deep or a callable whose code raised), and the
+    full reason, :func:`refusal_reason` of it at ``call_style``.
+
+    ``skip`` names the parameters the framework injects itself, as for
+    :func:`unsupported_signature`. ``call_style`` is how the framework passes the judged
+    values: :data:`KEYWORD`, :data:`POSITION`, or None where either can be, which asks
+    the rules of both and states the consequence of each. ``leading`` counts the
+    arguments the framework passes by position ahead of the judged ones (a run context).
+    ``by_name`` asks first what :func:`unsupported_signature` asks of the tool, in its
+    order: a parameter of the tool's own that is variadic, positional-only, not annotated
+    with a supported data type or with a default outside the JSON domain
+    (:class:`UnjudgedParameter`; the ``leading`` ones are not asked), and a parameter of
+    a wrapper the walk reads that the tool does not declare, or that a forwarding wrapper
+    takes beside the function (:class:`KindDiffers`).
+
+    One walk of the tool (:func:`reached_parameters`, whose refusals come first, with the
+    class and the reason they have there), and then the rules below, in this order, for
+    each callable a call passes through (:func:`_steps_of`). For each bound method ``M``
+    among them and among the callables the walk reads: ``U`` is the walk of
+    ``M.__func__`` with the object unbound, ``F`` its innermost level, ``later`` the
+    positional parameters of ``F`` after its first; ``N`` is the most named parameters
+    (any kind but ``*args`` and ``**kwargs``) of any level but the innermost of the
+    tool's walk, and of the walk under each ``functools.partial`` with keywords read
+    without it, leaving out the level of a cache that calls the function it names;
+    ``B`` is the values every callable on the way binds by position (one for a method,
+    the positional arguments of a partial); ``R = max(N, leading) + B - 1``.
+
+    - R0: ``U`` raises: refused with that refusal.
+    - Where some level of ``U`` but ``F`` (a cache's included) has a positional
+      parameter: R1, ``F``'s first parameter is not positional or has a default; R2, a
+      parameter of ``F`` after its first is ``*args`` or positional-only.
+    - Where some level of ``U`` but ``F`` and but a cache that calls what it names has a
+      positional parameter: R3, ``r = min(R, len(later))`` is more than 0 and
+      ``later[r - 1]`` has a default; R4, ``R`` is more than ``len(later)`` and a
+      keyword-only parameter of ``F`` has a default; and such a level takes a parameter
+      of ``F`` under another kind (:class:`KindDiffers`).
+    - R5a, every call style, for a ``functools.partial`` that binds by position: it
+      carries a ``__wrapped__``; a level under it, down to the function, names a
+      parameter (only ``(*args, **kwargs)`` wrappers and further partials may stand
+      there); it binds a positional-only parameter of a function that takes
+      ``**kwargs``.
+    - R5b, :data:`POSITION` and None only: a method or a positional partial over a
+      wrapper (it names ``__wrapped__``) whose shown signature has, in a bound place, a
+      name other than ``self`` or ``cls``.
+    - K (:class:`KindDiffers`), every wrapper of the tool's walk, and of the walk under
+      each partial with keywords, held to the innermost function with the first
+      ``leading`` positional parameters of each level read as the function's for that
+      place: a name the function does not have, a default not the function's own, a
+      fixed signature that leaves a parameter of the function out or takes them in
+      another order or kind, a forwarding wrapper that names a parameter with a default
+      or over a function that takes ``*args`` or a positional-only parameter, or that
+      forwards ``*args`` naming fewer positional places than a wrapper above it; a
+      keyword a partial binds that names a positional-only parameter; and a level that
+      names a parameter and is not, name for name and kind for kind, the signature the
+      tool shows (less ``skip``).
+    - H (:class:`HeldObjectDropped`): what every callable the walk stands on or steps
+      through holds (:func:`_refuse_held_dropping`), where a held ``functools.wraps``
+      wrapper takes in its leading places the names the function has for an argument
+      bound on the way, and names a parameter after them.
+
+    Where the walk's checks are off (:func:`_prepare`), the tool is refused with a
+    :class:`HiddenWrapper`: the held reading H relies on cannot be made. Reads
+    signatures and what callables hold, and runs nothing of the tool. Raises nothing but
+    what is not an ``Exception``."""
+    try:
+        _judge_tool(func, tuple(skip), call_style, leading, by_name)
+    except Exception as refused:  # noqa: BLE001, every refusal is returned, not raised
+        return refused, refusal_reason(refused, call_style=call_style)
+    return None
+
+
+def judged_parameters(
+    func: Any,
+    skip: Tuple[str, ...] = (),
+    *,
+    call_style: Optional[str] = None,
+    leading: int = 0,
+) -> Tuple[Any, ...]:
+    """The parameters a judged call of ``func`` fills, in the order
+    ``inspect.signature`` shows them, less ``skip`` and the ``leading`` ones, each with
+    the default the call runs with where the call leaves it out: the default the
+    signature shows, which rule K of :func:`judge_tool` holds every level to (a wrapper
+    whose default differs is refused). A gate completes the judged arguments from these
+    alone. Raises the refusal :func:`judge_tool` would return."""
+    found = judge_tool(func, skip, call_style=call_style, leading=leading)
+    if found is not None:
+        raise found[0]
+    shown = list(inspect.signature(func).parameters.values())
+    return tuple(parameter for parameter in shown[leading:] if parameter.name not in skip)
+
+
+def _judge_tool(func: Any, skip: Any, call_style: Any, leading: Any, by_name: bool) -> None:
+    """:func:`judge_tool`, raising its refusal."""
+    if call_style is not None and not (
+        type(call_style) is str and call_style in (KEYWORD, POSITION)
+    ):
+        raise ValueError(_CALL_STYLE)
+    if type(leading) is not int or leading < 0:
+        raise ValueError(_LEADING)
+    stood: List[Any] = []
+    judged = types.SimpleNamespace(walk=None, refusals=[])
+    if by_name:
+        _refuse_by_name(func, skip, leading, stood, judged)
+    else:
+        _reached(func, skip, None, None, stood, judged)
+    walk = judged.walk
+    if not walk.checked:
+        raise HiddenWrapper(_CHECKS_OFF)
+    declared = _declared(walk)
+    if declared is None:
+        raise TypeError(_UNINSPECTABLE_TOOL)
+    shown = list(declared.values())
+    if len(shown) < leading or not all(_positional(each) for each in shown[:leading]):
+        raise TypeError(_NO_LEADING_PLACE)
+    try:
+        _refuse_by_the_rule(func, skip, call_style, leading, walk, stood, declared)
+    except (DeclaredSignature, TypeError, ValueError):
+        raise
+    except Exception as raised:  # noqa: BLE001, the code of a callable on the way raised
+        # as the walk turns it into a refusal (:func:`_refusal_of`)
+        raise _refusal_of(raised, [func, *walk.stood]) from raised
+
+
+def _refuse_by_name(func: Any, skip: Any, leading: int, stood: Any, judged: Any) -> None:
+    """What :func:`unsupported_signature` refuses, raised as a refusal in its order."""
+    try:
+        parameters = inspect.signature(func).parameters
+        hints = typing.get_type_hints(func, include_extras=True)
+    except Exception as raised:  # noqa: BLE001, an uninspectable callable cannot be judged
+        try:
+            own_parameters(func)
+        except PartialMethodSignature:
+            raise
+        except Exception as other:  # noqa: BLE001, uninspectable either way
+            if _a_descriptor(other):
+                raise
+        if isinstance(func, functools.partial):
+            raise TypeError(_PARTIAL_HINTS) from raised
+        raise TypeError(_UNINSPECTABLE_TOOL) from raised
+    failed: Optional[Exception] = None
+    proxied: List[str] = []
+    reached: List[Any] = []
+    try:
+        reached = _reached(func, skip, parameters, proxied, stood, judged)
+    except PartialMethodSignature:
+        raise
+    except Exception as raised:  # noqa: BLE001, raised below, after the parameters
+        failed = raised
+    for index, (name, parameter) in enumerate(parameters.items()):
+        if name in skip or index < leading:
+            continue
+        annotation = hints.get(name, parameter.empty)
+        if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
+            raise UnjudgedParameter(
+                f"`{name}` is variadic; every argument the tool receives must be judged by name",
+                parameter=name,
+            )
+        if parameter.kind is parameter.POSITIONAL_ONLY:
+            raise UnjudgedParameter(
+                f"`{name}` is positional-only and cannot be judged by name", parameter=name
+            )
+        if not supported_annotation(annotation):
+            raise UnjudgedParameter(
+                f"`{name}` is not annotated with a supported data type", parameter=name
+            )
+        if parameter.default is not parameter.empty and not json_data(parameter.default):
+            raise UnjudgedParameter(
+                f"`{name}` has a default outside the JSON domain", parameter=name
+            )
+    if failed is not None:
+        raise failed
+    found = _argument_found([_read_level(level) for level in reached], parameters, skip)
+    if found is not None:
+        raise KindDiffers(found[1], parameter=found[0])
+    if judged.refusals:
+        raise judged.refusals[0]
+
+
+def _steps_of(function: Any) -> List[Any]:
+    """Every callable a call to ``function`` passes through, by each link the walk
+    follows: a method's function, a partial's function, the ``__wrapped__`` a partial
+    carries in its own dictionary, the ``__call__`` of a subclass of
+    ``functools.partial``, ``__wrapped__``, what a ``functools.lru_cache`` wrapper calls
+    where that is not what it names, and a callable object's ``__call__`` bound to the
+    object. A callable the walk reads and the function of each method and partial it
+    binds through are among them. Raises ``ValueError`` past :data:`_STEPS` callables,
+    and what :func:`_cache_target` raises."""
+    found: List[Any] = []
+    pending = [function]
+    while pending:
+        if len(found) >= _STEPS:
+            raise ValueError("too many callables to read")
+        step = pending.pop()
+        found.append(step)
+        if inspect.ismethod(step):
+            pending.append(step.__func__)
+        elif isinstance(step, functools.partial):
+            pending.append(step.func)
+            own = getattr(step, "__dict__", None)
+            carried = _entry(own, "__wrapped__") if type(own) is dict else _MISSING
+            if carried is not _MISSING and carried is not None:
+                pending.append(carried)
+            call = inspect.getattr_static(type(step), "__call__", None)
+            if inspect.isfunction(call):
+                pending.append(types.MethodType(call, step))
+        else:
+            wrapped = getattr(step, "__wrapped__", None)
+            if wrapped is not None:
+                pending.append(wrapped)
+            if type(step) is _PASS_THROUGH[0]:
+                called = _cache_target(step)
+                if called is not wrapped:
+                    pending.append(called)
+            if not (inspect.isfunction(step) or inspect.isbuiltin(step) or isinstance(step, type)):
+                call = inspect.getattr_static(type(step), "__call__", None)
+                if inspect.isfunction(call):
+                    pending.append(types.MethodType(call, step))
+    return found
+
+
+def _view(function: Any) -> Tuple[List[Any], List[Any]]:
+    """The levels of the walk of ``function`` read on its own, and beside each the
+    callable it is the level of. Raises what the walk raises."""
+    stood: List[Any] = []
+    levels = _reached(function, (), None, None, stood)
+    return levels, stood
+
+
+def _cache_copy(callable_: Any) -> bool:
+    """Whether the level of ``callable_`` is a copy of the one under it: a
+    ``functools.lru_cache`` wrapper that calls the function it names, bound to an object
+    or not. One whose function cannot be told counts as a wrapper."""
+    for _ in range(_DEPTH):
+        if not inspect.ismethod(callable_):
+            break
+        callable_ = callable_.__func__
+    if not isinstance(callable_, _PASS_THROUGH):
+        return False
+    try:
+        return bool(_cache_target(callable_) is getattr(callable_, "__wrapped__", None))
+    except Exception:  # noqa: BLE001, a cache that cannot be told counts as a wrapper
+        return False
+
+
+def _written(levels: List[Any], callables: List[Any]) -> List[Any]:
+    """The levels of the callables with parameters of their own: a cache's level that
+    copies the one under it is left out (:func:`_cache_copy`)."""
+    return [level for level, each in zip(levels, callables) if not _cache_copy(each)]
+
+
+def _binds(step: Any) -> int:
+    """How many values ``step`` hands in by position: the positional arguments of a
+    ``functools.partial``, the object of a bound method."""
+    if isinstance(step, functools.partial):
+        return len(step.args)
+    return 1 if inspect.ismethod(step) else 0
+
+
+def _refuse_by_the_rule(
+    func: Any, skip: Any, call_style: Any, leading: int, walk: Any, stood: Any, declared: Any
+) -> None:
+    """The rules :func:`judge_tool` asks after the walk, in its order."""
+    found = walk.found
+    steps = _steps_of(func)
+    keyword_views = {
+        index: _view(step.func)
+        for index, step in enumerate(steps)
+        if isinstance(step, functools.partial) and step.keywords
+    }
+    most = max(
+        (
+            sum(not _variadic(parameter) for parameter in level.values())
+            for levels, callables in ((found, stood), *keyword_views.values())
+            for level in _written(levels, callables)[:-1]
+        ),
+        default=0,
+    )
+    reach = max(most, leading) + sum(map(_binds, steps)) - 1
+    asked: List[Any] = []
+    for index, step in enumerate(steps):
+        if isinstance(step, functools.partial) and step.args:
+            _refuse_bound_over_a_wrapper(step)
+        if inspect.ismethod(step) and not any(step.__func__ is each for each in asked):
+            asked.append(step.__func__)
+            _refuse_object_dropped(step, reach)
+        if call_style != KEYWORD:
+            _refuse_kept_receiver(step)
+        if index in keyword_views:
+            under = keyword_views[index][0]
+            _refuse_keyword_past_a_parameter(step, under)
+            _refuse_opaque(under, leading)
+    for callable_ in stood:
+        if inspect.ismethod(callable_) and not any(callable_.__func__ is each for each in asked):
+            asked.append(callable_.__func__)
+            _refuse_object_dropped(callable_, reach)
+        if call_style != KEYWORD:
+            _refuse_kept_receiver(callable_)
+    _refuse_opaque(found, leading)
+    _refuse_another_level(found, declared, skip)
+    _refuse_held_dropping(func, steps, stood, walk, leading)
+
+
+_UNDER_A_METHOD = (
+    "a decorator on the method this tool runs names a positional parameter of its own, "
+    "past which the method's object goes by position into the place of `{place}`"
+)
+
+_OBJECT_REMEDY = (
+    "Write the decorator's wrapper with `*args` and `**kwargs` after the object and hand "
+    "them on with it (`def wrapper(self, *args, **kwargs): return fn(self, *args, "
+    "**kwargs)`), or register the method without that decorator"
+)
+
+_OBJECT_UNPLACED = (
+    _UNDER_A_METHOD + ", and the method's function {how}, so whether the object reaches "
+    "`{place}` or the function runs on another value there depends on the wrapper's "
+    "body, which cannot be read. " + _OBJECT_REMEDY
+)
+
+_OBJECT_PAST_A_WRAPPER = (
+    _UNDER_A_METHOD + ", and a call can pass values on by position after it ({names}). "
+    "Whether the wrapper hands the object on, or passes those values on by position "
+    "without it, cannot be read from its signature: in the second case each value runs "
+    "one parameter off (the first as `{place}`), and `{filled}`, {left}, a value no "
+    "policy judged. So the tool is refused, whichever the wrapper does; a wrapper that "
+    "hands the object on is refused too, although it runs correctly. " + _OBJECT_REMEDY
+)
+
+_KIND_UNDER_A_METHOD = (
+    "a wrapper on the way to a method takes `{name}` as a {theirs} parameter where the "
+    "method's function takes it as a {kind} one, so the wrapper can be handed it by name "
+    "and pass it on by position, into another place than the one it was judged for, and "
+    "whether it does depends on the wrapper's body, which cannot be read. Give the "
+    "wrapper the function's parameters with the function's own kinds, or only `*args` and "
+    "`**kwargs`"
+)
+
+
+def _quoted(names: Any) -> str:
+    return ", ".join(f"`{name}`" for name in names)
+
+
+def _refuse_object_dropped(method: Any, reach: int) -> None:
+    """Rules R0 to R4 of :func:`judge_tool`, and the kinds of the levels that can keep
+    the object, for one bound method on the way."""
+    under, callables = _view(method.__func__)  # R0: what this raises refuses the tool
+    if not under:
+        return
+    inner = list(under[-1].values())
+    if inner and any(_positional(each) for level in under[:-1] for each in level.values()):
+        first = inner[0]
+        if not _positional(first) or first.default is not first.empty:
+            how = "takes it with a default, or not by position"
+            raise ObjectDropped(
+                _OBJECT_UNPLACED.format(place=first.name, how=how), place=first.name
+            )
+        for parameter in inner[1:]:
+            if parameter.kind in (parameter.VAR_POSITIONAL, parameter.POSITIONAL_ONLY):
+                how = f"takes `{parameter.name}` by position after it as well"
+                raise ObjectDropped(
+                    _OBJECT_UNPLACED.format(place=first.name, how=how),
+                    place=first.name,
+                    names=(parameter.name,),
+                )
+    keepers = _written(under, callables)[:-1]
+    if not any(_positional(each) for level in keepers for each in level.values()):
+        return
+    if not inner:
+        return
+    place = inner[0].name
+    later = [parameter for parameter in inner[1:] if _positional(parameter)]
+    shifted = min(reach, len(later))
+    if shifted > 0 and later[shifted - 1].default is not inspect.Parameter.empty:
+        names = [parameter.name for parameter in later[:shifted]]
+        filled = later[shifted - 1].name
+        raise ObjectDropped(
+            _OBJECT_PAST_A_WRAPPER.format(
+                place=place,
+                names=_quoted(names),
+                filled=filled,
+                left="which has a default, runs at it",
+            ),
+            place=place,
+            names=names,
+            filled=filled,
+        )
+    if reach > len(later):
+        for parameter in inner[1:]:
+            if (
+                parameter.kind is parameter.KEYWORD_ONLY
+                and parameter.default is not parameter.empty
+            ):
+                names = [each.name for each in later]
+                left = "a keyword-only parameter with a default, runs at its default"
+                raise ObjectDropped(
+                    _OBJECT_PAST_A_WRAPPER.format(
+                        place=place,
+                        names=_quoted(names) or "none",
+                        filled=parameter.name,
+                        left=left,
+                    ),
+                    place=place,
+                    names=names,
+                    filled=parameter.name,
+                )
+    theirs = {parameter.name: parameter for parameter in inner}
+    for level in keepers:
+        for parameter in level.values():
+            other = theirs.get(parameter.name)
+            if other is None or _variadic(parameter) or parameter.kind is other.kind:
+                continue
+            raise KindDiffers(
+                _KIND_UNDER_A_METHOD.format(
+                    name=parameter.name,
+                    theirs=parameter.kind.description,
+                    kind=other.kind.description,
+                ),
+                parameter=parameter.name,
+            )
+
+
+_PARTIAL_NAMED = (
+    "a `functools.partial` that binds a value by position was named with "
+    "`functools.update_wrapper` or `functools.wraps`, which makes `inspect.signature` read "
+    "past the partial to the function under it: the value the partial binds is not in the "
+    "signature a framework reads the tool's parameters from; set `__name__` and "
+    "`__qualname__` on the partial in place of naming it"
+)
+
+_PARTIAL_PAST_A_WRAPPER = (
+    "a `functools.partial` binds a value by position past a wrapper that names a "
+    "parameter (`{name}`): the partial's signature drops the leading parameter of every "
+    "callable under it, so which parameter the value fills, and what each wrapper then "
+    "keeps, cannot be read; bind the value by keyword, or put the partial over the "
+    "function itself"
+)
+
+_PARTIAL_OVER_POSITIONAL_ONLY = (
+    "a `functools.partial` binds the positional-only parameter `{name}` of a function that "
+    "also takes `**kwargs`: an argument sent under that name is not refused as a "
+    "duplicate, it lands in `**kwargs` while the function runs the bound value; make the "
+    "parameter an ordinary one, or bind the value by keyword"
+)
+
+
+def _refuse_bound_over_a_wrapper(step: Any) -> None:
+    """Rule R5a of :func:`judge_tool`, for a ``functools.partial`` that binds by
+    position."""
+    if inspect.getattr_static(step, "__wrapped__", None) is not None:
+        raise ObjectDropped(_PARTIAL_NAMED)
+    levels = _view(step.func)[0]
+    for level in levels[:-1]:
+        for parameter in level.values():
+            if not _variadic(parameter):
+                raise ObjectDropped(
+                    _PARTIAL_PAST_A_WRAPPER.format(name=parameter.name), place=parameter.name
+                )
+    inner = list(levels[-1].values()) if levels else []
+    takes_keywords = any(parameter.kind is parameter.VAR_KEYWORD for parameter in inner)
+    # positional-only parameters come first, so the first says whether one is bound
+    if inner and inner[0].kind is inspect.Parameter.POSITIONAL_ONLY and takes_keywords:
+        raise ObjectDropped(
+            _PARTIAL_OVER_POSITIONAL_ONLY.format(name=inner[0].name), place=inner[0].name
+        )
+
+
+#: The names the first parameter of a method's function goes by, which mark it as the
+#: object's place (rule R5b).
+_RECEIVER_NAMES = ("self", "cls")
+
+_KEPT_RECEIVER = (
+    "a wrapper on the way to the function this tool runs (it names `__wrapped__`) is "
+    "handed an argument bound on the way (the object of a method, or a positional "
+    "argument of a `functools.partial`) in the place of `{name}`, a parameter of the "
+    "function it wraps that is not named as an object's (`self` or `cls`). Whether the "
+    "wrapper hands that argument on, or drops it so that the values it is given fill the "
+    "function's parameters from `{name}` on, cannot be read from its signature, so the "
+    "tool is refused, whichever it does: a call that passes the judged values by "
+    "position to a wrapper that drops it runs every value one parameter off (the first "
+    "as `{name}`). Register the function itself, not the method or the partial that wraps "
+    "it; or, where `{name}` is the object's place of a method of your own under another "
+    "name, name it `self`"
+)
+
+
+def _refuse_kept_receiver(link: Any) -> None:
+    """Rule R5b of :func:`judge_tool`, for one callable on the way."""
+    if inspect.ismethod(link):
+        function, bound = link.__func__, 1
+    elif isinstance(link, functools.partial) and link.args:
+        function, bound = link.func, len(link.args)
+    else:
+        return
+    if getattr(function, "__wrapped__", None) is None:
+        return  # not a wrapper: Python binds the arguments to its own parameters
+    for parameter in list(inspect.signature(function).parameters.values())[:bound]:
+        if not _positional(parameter):
+            break
+        if parameter.name not in _RECEIVER_NAMES:
+            raise ObjectDropped(_KEPT_RECEIVER.format(name=parameter.name), place=parameter.name)
+
+
+def _as_bound(levels: List[Any], leading: int) -> List[List[Any]]:
+    """Each level's parameters, with the first ``leading`` positional ones read under the
+    innermost function's names for those places: the framework passes them by position
+    and first, so a wrapper's leading positional parameter is that argument whatever the
+    wrapper calls it, unless it carries the name of another parameter of the function
+    (a wrapper above can hand that one by keyword), or the wrapper has another parameter
+    under the function's name for the place (then the first is a parameter of its own)."""
+    rows = [list(level.values()) for level in levels]
+    if not rows:
+        return rows
+    inner = rows[-1]
+    if not (leading and len(inner) >= leading and all(map(_positional, inner[:leading]))):
+        return rows
+    keyword = inspect.Parameter.POSITIONAL_OR_KEYWORD
+    others = {parameter.name for parameter in inner[leading:]}
+    for row in rows:
+        for place in range(min(leading, len(row))):
+            if not _positional(row[place]) or row[place].name in others:
+                continue
+            rest = row[:place] + row[place + 1 :]
+            if all(parameter.name != inner[place].name for parameter in rest):
+                row[place] = row[place].replace(name=inner[place].name, kind=keyword)
+    return rows
+
+
+def _shape(parameters: List[Any]) -> List[Tuple[str, Any]]:
+    return [(parameter.name, parameter.kind) for parameter in parameters]
+
+
+def _same_value(left: Any, right: Any) -> bool:
+    if left is right:
+        return True
+    try:
+        return type(left) is type(right) and bool(left == right)
+    except Exception:  # noqa: BLE001, a comparison that raises is not a match
+        return False
+
+
+def _kind_differs(parameter: Any, other: Any) -> str:
+    return (
+        f"takes `{parameter.name}` as a {parameter.kind.description} parameter where the "
+        f"function takes it as a {other.kind.description} one, so the two can bind the same "
+        "call differently"
+    )
+
+
+def _opaque(
+    level: List[Any], inner: List[Any], most: int, own: Optional[str] = None
+) -> Optional[Tuple[str, str]]:
+    """What keeps a wrapper from being transparent, as the parameter and the words that
+    follow "a wrapper around the function this tool runs", or None. ``level`` is the
+    wrapper's parameters and ``inner`` the innermost function's (:func:`_as_bound`);
+    ``most`` the most positional parameters a wrapper above this one names; ``own`` the
+    wrapper's own name for its first parameter where that was read as the leading
+    argument's. Transparent: a wrapper that takes only ``*args`` and ``**kwargs``; one
+    that restates the function's named parameters (names, kinds and order, each with no
+    default or the function's own), with a fixed signature, or restating its ``**extra``
+    too over a function that takes no ``*args`` and no positional-only parameter; one
+    that forwards and names parameters only where binding by name and by position cannot
+    differ and a parameter it does not hand on fails the call."""
+    named = [parameter for parameter in level if not _variadic(parameter)]
+    if not named:
+        return None
+
+    def called(parameter: Any) -> str:
+        return own if own is not None and parameter is level[0] else str(parameter.name)
+
+    theirs = [parameter for parameter in inner if not _variadic(parameter)]
+    function = {parameter.name: parameter for parameter in theirs}
+    for parameter in named:
+        if parameter.name not in function:
+            return parameter.name, (
+                f"takes `{parameter.name}`, which is not a named parameter of the function: "
+                "nothing reads the value it takes, and what the function then runs with "
+                "depends on the wrapper's body, which cannot be read"
+            )
+    empty = inspect.Parameter.empty
+    forwards = len(named) != len(level)
+    by_position = any(
+        parameter.kind in (parameter.VAR_POSITIONAL, parameter.POSITIONAL_ONLY)
+        for parameter in inner
+    )
+    if forwards:
+        restates = _shape(level) == _shape(inner) and not by_position
+    else:
+        restates = _shape(named) == _shape(theirs)
+    if restates:
+        for parameter in named:
+            if parameter.default is not empty and not _same_value(
+                parameter.default, function[parameter.name].default
+            ):
+                return parameter.name, (
+                    f"gives `{called(parameter)}` a default that is not the function's own, "
+                    "so the wrapper has a value to fall back on that nothing reads"
+                )
+        return None
+    if not forwards:
+        taken = {parameter.name for parameter in named}
+        for parameter in theirs:
+            if parameter.name not in taken:
+                return parameter.name, (
+                    "has a fixed signature that leaves out the function's parameter "
+                    f"`{parameter.name}`, so the function cannot be handed the value the "
+                    "policy judged for it"
+                )
+        for parameter, other in zip(named, theirs):
+            if parameter.name != other.name:
+                return parameter.name, (
+                    "has a fixed signature that takes the function's parameters in another "
+                    f"order (`{called(parameter)}` where the function has `{other.name}`), so "
+                    "a value passed on by position reaches another parameter"
+                )
+        differs = next((p for p in named if p.kind is not function[p.name].kind), named[0])
+        return differs.name, _kind_differs(differs, function[differs.name])
+    variadic = next((p for p in level if p.kind is p.VAR_POSITIONAL), None)
+    if by_position:
+        first = called(named[0])
+        return named[0].name, (
+            f"names `{first}` and also forwards, over a function that takes `*args` or a "
+            "positional-only parameter: the values of such a function before its `*args`, "
+            f"and its positional-only ones, are passed by position, so `{first}` can be "
+            "handed another parameter's value"
+        )
+    for parameter in named:
+        other = function[parameter.name]
+        if parameter.kind is not other.kind:
+            return parameter.name, _kind_differs(parameter, other)
+        if parameter.default is not empty or other.default is not empty:
+            first = called(parameter)
+            return parameter.name, (
+                f"names `{first}` and also forwards, and `{first}` has a default (the "
+                "wrapper's or the function's): the wrapper may keep the value it is given "
+                "while the function under it runs on a default of its own"
+            )
+    positional = [p for p in named if p.kind is p.POSITIONAL_OR_KEYWORD]
+    ours = [p.name for p in positional]
+    if variadic is not None and 0 < len(ours) < most:
+        first = called(positional[0])
+        return positional[0].name, (
+            f"names `{first}` and also forwards positional arguments (`*{variadic.name}`), "
+            "and another wrapper names more positional parameters above it: what that one "
+            f"passes on by position moves into the place of `{first}` if this one does not "
+            "hand it on, and the function runs with a value under another name than the "
+            "policy read it under"
+        )
+    leading = [p.name for p in theirs if p.kind is p.POSITIONAL_OR_KEYWORD]
+    for name, other_name in zip(ours, leading):
+        if name != other_name:
+            return name, (
+                f"names `{name}` and also forwards, and `{name}` is not where the function "
+                f"has it (the function has `{other_name}` there): handed on by position it "
+                "reaches another parameter"
+            )
+    return None
+
+
+_OPAQUE = (
+    "a wrapper around the function this tool runs {cause}. The tool is refused whatever "
+    "the wrapper's body does; one that does hand each value on in the function's place "
+    "for it is refused too, although it runs correctly. Give the wrapper the function's "
+    "own parameters, with the function's kinds, order and defaults, or only `*args` and "
+    "`**kwargs`"
+)
+
+
+def _refuse_opaque(levels: List[Any], leading: int) -> None:
+    """Rule K of :func:`judge_tool` for the wrappers among ``levels`` (the outermost
+    first, the function last): each held against the innermost function and against the
+    wrappers above it."""
+    if not levels:
+        return
+    *wrappers, function_row = _as_bound(levels, leading)
+    above = 0
+    for written, level in zip(levels, wrappers):
+        own = next((str(parameter.name) for parameter in written.values()), None)
+        if not level or own == level[0].name:
+            own = None
+        found = _opaque(level, function_row, above, own)
+        if found is not None:
+            raise KindDiffers(_OPAQUE.format(cause=found[1]), parameter=found[0])
+        above = max(above, sum(map(_positional, level)))
+
+
+def _refuse_keyword_past_a_parameter(step: Any, levels: List[Any]) -> None:
+    """Rule K of :func:`judge_tool` for a keyword a ``functools.partial`` binds:
+    ``levels`` is every callable under the partial, read without it. A keyword that
+    names a positional-only parameter does not reach it: the call fails, or a
+    ``**kwargs`` takes the value and the parameter keeps its own default."""
+    for level in levels:
+        for key in step.keywords:
+            parameter = level.get(key)
+            if parameter is not None and parameter.kind not in (
+                parameter.POSITIONAL_OR_KEYWORD,
+                parameter.KEYWORD_ONLY,
+            ):
+                whose = (
+                    "the function this tool runs"
+                    if level is levels[-1]
+                    else "a wrapper around the function this tool runs"
+                )
+                raise KindDiffers(
+                    f"a `functools.partial` binds `{key}` by keyword, and {whose} takes "
+                    f"`{key}` as a {parameter.kind.description} parameter, which a keyword "
+                    "does not reach, so the value that parameter runs with cannot be read "
+                    "through the partial; make that parameter positional-or-keyword or "
+                    "keyword-only",
+                    parameter=key,
+                )
+
+
+_ANOTHER_LEVEL = (
+    "a function the call reaches takes `{name}` in a way the tool does not show (a wrapper "
+    "that adds a parameter of its own, or takes or reorders the function's), so it could "
+    "run with a value no policy judged; a wrapper must take only `*args` and `**kwargs`, "
+    "or the very parameters the tool shows, in its order and with its kinds"
+)
+
+
+def _refuse_another_level(levels: List[Any], declared: Any, skip: Any) -> None:
+    """Rule K of :func:`judge_tool` for every level of the walk: one that names a
+    parameter must be, name for name and kind for kind, the signature the tool shows,
+    the names in ``skip`` left out of both."""
+    shown = [(name, each.kind) for name, each in declared.items() if name not in skip]
+    known = {name for name, _ in shown}
+    for level in levels:
+        own = [(name, each.kind) for name, each in level.items() if name not in skip]
+        named = [name for name, each in level.items() if name not in skip and not _variadic(each)]
+        if named and own != shown:
+            name = next((each for each in named if each not in known), named[0])
+            raise KindDiffers(_ANOTHER_LEVEL.format(name=name), parameter=name)
+
+
+_HELD_NAMING = (
+    "a callable on the way holds a second wrapper (in its closure, a global its code "
+    "names or an attribute of an object) that names what it wraps as `__wrapped__`, takes "
+    "in its leading places {places}, the function's own names for the arguments bound on "
+    "the way (the object of a method, the positional arguments of a `functools.partial`, "
+    "the arguments a framework passes ahead of the judged ones), and names parameters "
+    "after them itself ({names}). Whether that wrapper hands the bound arguments on, or "
+    "passes those values on without them, so that each runs one parameter off, cannot be "
+    "read from its signature, so the tool is refused, whichever it does; one that hands "
+    "them on is refused too, although it runs correctly, and so is a decorator whose body "
+    "only names such a wrapper. Give the held wrapper `*args` and `**kwargs` alone, the "
+    "bound arguments taken in `*args` with the rest and handed on (`def inner(*args, "
+    "**kwargs): return fn(*args, **kwargs)`), or register the function without that "
+    "decorator"
+)
+
+
+def _first_names(function: Any, count: int) -> Optional[Tuple[str, ...]]:
+    """The names of the first ``count`` parameters ``inspect.signature`` shows for
+    ``function`` (through ``__wrapped__``), or None where it shows fewer or none."""
+    try:
+        parameters = list(inspect.signature(function).parameters.values())
+    except Exception:  # noqa: BLE001, no place to name
+        return None
+    names = tuple(str(parameter.name) for parameter in parameters[:count])
+    return names if len(names) == count else None
+
+
+def _code_parameters(function: Any, bound: int) -> List[Tuple[str, Any]]:
+    """The parameters of a plain function as its code object binds them, as names and
+    kinds in the order ``inspect.signature`` shows them, after the ``bound`` leading
+    positional ones. Read from the code object; nothing is called."""
+    code = _function_code(function)
+    names, count = code.co_varnames, code.co_argcount
+    only, keywords = code.co_posonlyargcount, code.co_kwonlyargcount
+    kinds = inspect.Parameter
+    found: List[Tuple[str, Any]] = [
+        (names[index], kinds.POSITIONAL_ONLY if index < only else kinds.POSITIONAL_OR_KEYWORD)
+        for index in range(min(bound, count), count)
+    ]
+    at = count + keywords
+    if code.co_flags & inspect.CO_VARARGS:
+        found.append((names[at], kinds.VAR_POSITIONAL))
+        at += 1
+    found.extend((names[index], kinds.KEYWORD_ONLY) for index in range(count, count + keywords))
+    if code.co_flags & inspect.CO_VARKEYWORDS:
+        found.append((names[at], kinds.VAR_KEYWORD))
+    return found
+
+
+def _function_readings(function: Any, bound: int) -> List[List[Tuple[str, Any]]]:
+    """How a held plain function can be read: its code object, and a signature declared
+    in its own dictionary, which ``inspect.signature`` reads in its place."""
+    readings = [_code_parameters(function, bound)]
+    declared = _own(function, "__signature__")
+    if type(declared) is inspect.Signature:
+        shown = [(str(each.name), each.kind) for each in _listed(declared.parameters.values)]
+        positional = [each for each in shown if each[1] in _POSITIONAL_KINDS]
+        readings.append(positional[bound:] + [each for each in shown if each not in positional])
+    return readings
+
+
+_POSITIONAL_KINDS = (
+    inspect.Parameter.POSITIONAL_ONLY,
+    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+)
+
+
+def _held_node(value: Any, bound: int = 0, depth: int = 0) -> Any:
+    """What rule H reads of a held ``value``, or None for a value the search does not
+    stand on: whether it names what it wraps in its own dictionary, the ways its
+    parameters read (after ``bound`` positional ones), and what it holds and names, which
+    is searched in turn. Read by exact type and through what the type defines in C, as
+    :func:`_held_steps` reads; nothing is called."""
+    kind = type(value)
+    if depth > _DEPTH or any(kind is proxy for proxy in _PROXIES):
+        return None
+    if kind is types.FunctionType:
+        wrapped = _own(value, "__wrapped__")
+        names = wrapped is not _MISSING and wrapped is not None
+        inside = _cells(value) + _named_globals(value) + ([wrapped] if names else [])
+        return names, _function_readings(value, bound), inside
+    if kind is types.MethodType or kind is classmethod or kind is staticmethod:
+        if kind is types.MethodType:
+            function, more = _method_function(value), 1
+        elif kind is classmethod:
+            function, more = _class_function(value), 1
+        else:
+            function, more = _static_function(value), 0
+        found = _held_node(function, bound + more, depth + 1)
+        if found is None:
+            return None
+        names, readings, inside = found
+        link = _wrapped_link(value)
+        if link is not _MISSING and link is not None and not names:
+            names, inside = True, inside + [link]
+        return names, readings, inside
+    if kind is _CACHE_WRAPPER:
+        wrapped = _own(value, "__wrapped__")
+        names = wrapped is not _MISSING and wrapped is not None
+        called = _cache_calls(value, wrapped if names else None)
+        inside = _held(value, wrapped if names else None) + ([wrapped] if names else [])
+        if called is not _MISSING and called is not None and called is not wrapped:
+            inside.append(called)
+        return names, [], inside
+    if kind is _PARTIAL:
+        wrapped = _entry(_instance_attributes(value), "__wrapped__")
+        names = wrapped is not _MISSING and wrapped is not None
+        args = _partial_args(value)
+        own = len(args) if type(args) is tuple else 0
+        function = _partial_function(value)
+        bound_readings: List[Any] = []
+        if type(function) is types.FunctionType:
+            bound_readings = _function_readings(function, bound + own)
+        elif type(function) is types.MethodType:
+            under = _method_function(function)
+            if type(under) is types.FunctionType:
+                bound_readings = _function_readings(under, bound + own + 1)
+        inside = _held(value, wrapped if names else None) + ([wrapped] if names else [])
+        return names, bound_readings, inside + [function]
+    if id(kind) in _NEVER_FOLLOWED:
+        return None
+    call = _python_call(kind)
+    if call is None:
+        return None
+    wrapped = _entry(_instance_attributes(value), "__wrapped__")
+    names = wrapped is not _MISSING and wrapped is not None
+    inside = _held(value, wrapped if names else None) + ([wrapped] if names else [])
+    return names, _function_readings(call, bound + 1), inside
+
+
+def _takes_the_places(parameters: List[Tuple[str, Any]], places: List[Any]) -> Any:
+    """The place and the named parameters after it, where ``parameters`` take in their
+    leading places the names of one of ``places`` and name a parameter after them; or
+    None."""
+    for place in places:
+        lead = parameters[: len(place)]
+        if len(lead) != len(place):
+            continue
+        if any(
+            kind not in _POSITIONAL_KINDS or name != want for (name, kind), want in zip(lead, place)
+        ):
+            continue
+        after = [
+            name
+            for name, kind in parameters[len(place) :]
+            if kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        ]
+        if after:
+            return place, after
+    return None
+
+
+def _refuse_held_dropping(func: Any, steps: Any, stood: Any, walk: Any, leading: int) -> None:
+    """Rule H of :func:`judge_tool`.
+
+    The places: for each bound method on the way, the name the shown signature of its
+    function gives its first parameter; for each ``functools.partial`` that binds ``k``
+    values by position, the first ``k`` names the shown signature of its function gives;
+    for ``leading`` arguments, the first ``leading`` names the tool's shown signature
+    gives. Where there is none, nothing is asked.
+
+    The seeds: every callable the walk stands on or steps through, the innermost
+    included, and what each holds (:func:`_held`: the closure cells and the module
+    globals its code names for a plain function, the function of a method; the instance
+    attributes, and the cells and named globals of its class's plain ``__call__``, of
+    any other callable). Passed over, and not searched: what the walk stands on or steps
+    through, the function of a method, what each names as ``__wrapped__``, what a cache
+    calls.
+
+    A held value counts where it is callable and names ``__wrapped__`` in its own
+    dictionary, whatever it wraps (:func:`_held_node`); what it holds and names is
+    searched in turn. It is refused (:class:`HeldObjectDropped`) where its leading places
+    take the names of a place and it names a parameter after them. Bounds, failing
+    closed with :class:`HiddenWrapper`: at most :data:`_HELD_NODES` callables in all,
+    each seed and each value counted once by ``id()``, and 32 links from a seed. Names
+    that were not read (:data:`_UNREAD_NAMES`) refuse as the held search refuses them."""
+    seeds: List[Any] = []
+    for each in [*walk.stood, *steps, *stood]:
+        if not any(each is seed for seed in seeds):
+            seeds.append(each)
+    places: List[Tuple[str, ...]] = []
+    for seed in seeds:
+        found: Optional[Tuple[str, ...]] = None
+        if inspect.ismethod(seed):
+            found = _first_names(seed.__func__, 1)
+        elif isinstance(seed, functools.partial):
+            count = _bound_count(seed)
+            if count:
+                found = _first_names(seed.func, count)
+        if found is not None and found not in places:
+            places.append(found)
+    if leading:
+        found = _first_names(func, leading)
+        if found is not None and found not in places:
+            places.append(found)
+    if not places:
+        return
+    passed: Set[int] = set()
+    pending: List[Tuple[Any, int]] = []
+    for seed in seeds:
+        holder = _method_function(seed) if type(seed) is types.MethodType else seed
+        passed.update((id(seed), id(holder)))
+        link = _wrapped_link(holder)
+        named = None if link is _MISSING else link
+        if named is not None:
+            passed.add(id(named))
+        if type(holder) is _CACHE_WRAPPER:
+            called = _cache_calls(holder, named)
+            if called is not _MISSING and called is not None:
+                passed.add(id(called))
+        pending.extend((value, 1) for value in _held(holder, named))
+    seen: Set[int] = {id(seed) for seed in seeds}
+    kept: List[Any] = list(seeds)  # every value stays referred to while its ``id()`` is kept
+    while pending:
+        value, depth = pending.pop()
+        if value is _UNREAD_NAMES:
+            raise HiddenWrapper(_HIDDEN_WRAPPER)  # what those names hold is not known
+        if id(type(value)) in _NEVER_FOLLOWED or id(value) in seen:
+            continue
+        node = _held_node(value)
+        if node is None:
+            continue
+        seen.add(id(value))
+        kept.append(value)
+        if len(seen) > _HELD_NODES:
+            raise HiddenWrapper(_HIDDEN_WRAPPER)  # still going: what it holds is not known
+        names, readings, inside = node
+        if not names or id(value) in passed:
+            continue
+        for parameters in readings:
+            taken = _takes_the_places(parameters, places)
+            if taken is not None:
+                place, after = taken
+                raise HeldObjectDropped(
+                    _HELD_NAMING.format(places=_quoted(place), names=_quoted(after))
+                )
+        if inside and depth >= _DEPTH:
+            raise HiddenWrapper(_HIDDEN_WRAPPER)  # still going: what it reaches is not known
+        pending.extend((each, depth + 1) for each in inside)
+
+
+# --- the reasons ----------------------------------------------------------------------------
+
+#: The advice a refusal of each class ends with, before :data:`_BODY_NOT_READ`, where its
+#: own message names none. Subclasses before their bases.
+_HELD_REMEDY = (
+    "Remove the cause from the wrapper the decorator holds: give it no parameter of its "
+    "own (pass such a value explicitly in its body, and take the object of a method in "
+    "`*args` with the rest), give it the tool's parameters in the tool's order or as "
+    "keyword-only ones, and hold no single-dispatch function, weak proxy or cache named "
+    "again on its way to the function; or register the function itself as the tool, "
+    "without the decorator."
+)
+
+_DISPATCH_REMEDY = (
+    "Register one function as the tool, with the code of each implementation in its "
+    "own body under a branch on the type of the argument (`if isinstance(...)`), and no "
+    "single-dispatch function."
+)
+
+_CACHE_REMEDY = (
+    "Register the function itself as the tool, without the cache and without the "
+    "decorator that applies it."
+)
+
+_UNDECLARE = {
+    "__signature__": "Delete the `__signature__`",
+    "__text_signature__": "Delete the `__text_signature__`",
+    "__code__": (
+        "Give the object a `__wrapped__` that names the function it calls "
+        "(`functools.update_wrapper(self, fn)` in its `__init__`)"
+    ),
+}
+
+_UNREAD_REMEDY = (
+    "Register the function itself as the tool, with annotations `typing.get_type_hints` "
+    "resolves, and without the callable that could not be read on the way to it; for a "
+    "callable object, a function with the code of its `__call__` in its own body."
+)
+
+_TOO_DEEP_REMEDY = (
+    "Take wrappers off the function until the walk reads them all, or register the "
+    "function itself as the tool."
+)
+
+_PARTIAL_REMEDY = (
+    "Register a function as the tool, with the parameters the partial leaves, "
+    "annotated, and the values the partial binds as constants in its own body, doing the "
+    "work of the function the partial is of in that body."
+)
+
+_PARAMETER_REMEDY = (
+    (
+        "is variadic",
+        "Declare each parameter by name, annotated with a supported data type.",
+    ),
+    (
+        "is positional-only",
+        "Make it a parameter a keyword can fill (no `/` before it).",
+    ),
+    (
+        "supported data type",
+        "Annotate it with `str`, `int`, `float`, `bool`, `Optional` of one, `list[T]` or "
+        "`dict[str, T]` of one, and resolve any other type inside the tool body.",
+    ),
+    (
+        "outside the JSON domain",
+        "Give it a JSON default (None, a string, a finite number, a boolean, or a list or "
+        "a dict of them) and build any other value inside the tool body.",
+    ),
+)
+
+#: Said after the kernel's text where it advises a held wrapper to take a bound argument
+#: under the function's name and hand it on by position (:data:`_HELD_RENAMED`).
+_HELD_RENAME_NOTE = (
+    "Taking the argument under the name the function has for it and passing it on by "
+    "position removes the cause only where no other wrapper on the way takes the object "
+    "and does not pass it on (a method decorator written `def wrapper(self, *args, "
+    "**kwargs)` must call `fn(self, *args, **kwargs)`), which no signature shows: where "
+    "one does, the call {consequence}."
+)
+
+
+def _sentence(text: str) -> str:
+    """``text`` as a sentence that ends with a full stop."""
+    text = text.rstrip()
+    return text if text.endswith(".") else text + "."
+
+
+def refusal_reason(refused: Any, *, call_style: Optional[str] = None) -> str:
+    """The reason a gate gives for ``refused``, a refusal the walk or :func:`judge_tool`
+    raises: the kernel's own words (the cause, and the advice its message gives), then,
+    where the message names none, the advice that removes the cause for its class, and
+    last why a plain function that calls the refused one is no remedy. Where the advice
+    depends on how the framework passes the judged values, ``call_style``
+    (:data:`KEYWORD`, :data:`POSITION`, or None for both) says what such a call does.
+    The one class-to-reason mapping, for every gate; it names parameters and never a
+    value. Raises nothing but what is not an ``Exception``."""
+    style = call_style if type(call_style) is str and call_style in (KEYWORD, POSITION) else None
+    consequence = _CONSEQUENCE[style]
+    try:
+        cause = str(refused)
+    except Exception:  # noqa: BLE001, a refusal whose text cannot be read is still one
+        cause = type(refused).__name__
+    if style is not None:
+        cause = cause.replace(_CONSEQUENCE[None], consequence)
+    parts = [_sentence(cause) if cause else ""]
+    if isinstance(refused, (ObjectDropped, BoundArgumentKept, KindDiffers, HeldObjectDropped)):
+        pass  # the message gives its advice
+    elif isinstance(refused, UnreadCache):
+        parts.append(_CACHE_REMEDY)
+    elif isinstance(refused, HiddenWrapper):
+        if cause == _CHECKS_OFF:
+            pass
+        elif "and hand the argument on by position" in cause:
+            parts.append(_HELD_RENAME_NOTE.format(consequence=consequence))
+        else:
+            parts.append(_HELD_REMEDY)
+    elif isinstance(refused, DeclaredSignature):
+        undo = _UNDECLARE.get(refused.declared or "", "Remove the declaration")
+        parts.append(
+            f"{undo}, so that the parameters Python binds are what is read. A tool refused "
+            "for this may run correctly."
+        )
+    elif isinstance(refused, DispatchedAtCallTime):
+        parts.append(_DISPATCH_REMEDY)
+    elif isinstance(refused, (OpenDispatch, PartialMethodSignature, ProxiedCallable)):
+        pass  # the message gives its advice
+    elif isinstance(refused, UnjudgedParameter):
+        parts.extend(advice for found, advice in _PARAMETER_REMEDY if found in cause)
+    elif cause in (_CALL_STYLE, _LEADING, _NO_LEADING_PLACE):
+        pass
+    elif _a_descriptor(refused):
+        pass  # the message gives its advice
+    elif cause == "too many wrappers to inspect":
+        parts.append(_TOO_DEEP_REMEDY)
+    elif cause == _PARTIAL_HINTS:
+        parts.append(_PARTIAL_REMEDY)
+    else:
+        parts.append(_UNREAD_REMEDY)
+    parts.append(_BODY_NOT_READ)
+    return " ".join(part for part in parts if part)
 
 
 def detached(value: Any, ancestors: Tuple[int, ...] = ()) -> Any:
