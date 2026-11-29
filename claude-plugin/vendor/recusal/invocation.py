@@ -3482,7 +3482,16 @@ def reached_parameters(func: Any, skip: Tuple[str, ...] = ()) -> List[Any]:
     to stop the process. The consequence: any ``Exception`` raised while the walk
     reads, one from a fault of this module's own included, is reported as a
     ``ValueError`` refusal whose message names the callable's hooks, with the original
-    as its ``__cause__``.
+    as its ``__cause__``; but for a ``ValueError`` or ``TypeError``, which keeps its
+    class. Since 0.18.0 a plain one (``inspect.signature``'s, or the callable's code's)
+    is raised again in words of the kernel's own, which hold no value, with the original
+    as its ``__cause__`` (:func:`_value_free`). Not converted: one of a SUBCLASS of
+    either, which only the callable's own code raises (a ``__wrapped__`` property that
+    raises a class of its own): it is passed on with its own words, a value among them,
+    because another class would change what this function raises. :func:`judge_tool`
+    and :func:`refusal_reason` convert that one too: a gate that shows the walk's words
+    to anyone takes them from those, and never formats a ``__cause__`` into what it
+    shows.
 
     The levels are returned in the order of each callable's own parameters, and the
     walk does not judge that order: a caller that passes arguments by position holds
@@ -3795,7 +3804,10 @@ def _value_free(raised: Any) -> Any:
     arguments its function does not take repeat the partial's representation, and with
     it the values bound and the address of the function; other words can hold anything.
     A refusal of a class of this module's own is passed through: its words are the
-    kernel's, and name parameters, never a value."""
+    kernel's, and name parameters, never a value. So is a ``ValueError`` or
+    ``TypeError`` of another subclass, which only a callable's own code raises: another
+    class would change what the walk raises (:func:`reached_parameters` says so);
+    :func:`_as_refusal` converts it for :func:`judge_tool` and :func:`refusal_reason`."""
     if type(raised) is not ValueError and type(raised) is not TypeError:
         return raised
     words = raised.args[0] if len(raised.args) == 1 and type(raised.args[0]) is str else None

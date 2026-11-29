@@ -117,20 +117,28 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Changed
 
-- **Kernel: the words of an error the kernel did not write are not passed on.** Found
-  by the review of the 0.18.0 pull request. Where `inspect.signature`, or a callable's
-  own code, raises a plain `ValueError` or `TypeError` while the walk reads a callable,
+- **Kernel: the words of an error the kernel did not write are not passed on.** Found by
+  the review of the 0.18.0 pull request. Where `inspect.signature`, or a callable's own
+  code, raises a plain `ValueError` or `TypeError` while the walk reads a callable,
   `own_parameters`, `reached_parameters` and `reached_callables` raised it with its own
   words, and those can hold a value: for a `functools.partial` that binds an argument
   its function does not take (`functools.partial(fetch, token=...)`), Python's words
-  repeat the partial, with every value it binds and the address of the function. Such
-  an error is now raised as one of the same class in words of the kernel's own, which
-  name the cause and no value ("a `functools.partial` on the way binds arguments its
-  function does not take ...; bind only arguments the function takes", or that a
-  callable on the way cannot be read), with the original as its `__cause__`. The
-  verdict and the class are those of 0.17.2, and so is every message the kernel itself
-  writes; `unsupported_signature` already gave "its signature cannot be inspected" for
-  it. `judge_tool` and `refusal_reason` forward no such words either. Held by
+  repeat the partial, with every value it binds and the address of the function. Such an
+  error is now raised as one of the same class in words of the kernel's own, which name
+  the cause and no value ("a `functools.partial` on the way binds arguments its function
+  does not take ...; bind only arguments the function takes", or that a callable on the
+  way cannot be read), with the original as its `__cause__`. Not converted, and stated:
+  a `ValueError` or `TypeError` of a SUBCLASS of either, which only a callable's own
+  code raises (a `__wrapped__` property that raises one of its own classes, say), still
+  reaches the caller of `reached_parameters`, `reached_callables` and `own_parameters`
+  with its own words, a value among them, because another class would change what those
+  functions raise; `judge_tool` and `refusal_reason` convert it too. A gate that shows
+  the walk's words to anyone should take them from `judge_tool` or `refusal_reason`. The
+  original exception stays reachable as the `__cause__`, for diagnosis: a gate must not
+  format the cause into what it shows. The verdict and the class are those of 0.17.2,
+  and so is every message the kernel itself writes; `unsupported_signature` already gave
+  "its signature cannot be inspected" for it. `judge_tool` and `refusal_reason` forward
+  no such words either. Held by
   `test_no_refusal_holds_a_value_or_the_callables_representation` in
   `tests/test_reading_conformance.py`, which binds a synthetic secret at every value
   site of every shape of the table.
