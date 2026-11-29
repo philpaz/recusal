@@ -353,8 +353,10 @@ before anything runs. Each was run through this gate, and so was each remedy bel
     `def logged(self, *args, **kwargs)`, where `audit_note = functools.wraps(note)(...)`
     takes `(self, note)`), though it never calls it: the look at what a wrapper holds
     counts every held `functools.wraps` wrapper that takes the object's name, whatever it
-    wraps. Name the helper's first parameter otherwise (`def audit_note(obj, note)`), or
-    keep it out of the decorator's body.
+    wraps. Keep the helper out of the decorator's body. (Beside `recusal` 0.17.0 and
+    0.17.1, naming the helper's first parameter otherwise, `def audit_note(obj, note)`,
+    was read too; beside 0.17.2 the kernel refuses that as well, for the helper's own
+    parameter `note`.)
   - A method decorator that holds, or whose code names, more than 512 callables: the
     look at what it holds stops there, and a tool it could not read to the end is
     refused, whatever it holds. Keep the decorator's own code to the wrappers it calls.
