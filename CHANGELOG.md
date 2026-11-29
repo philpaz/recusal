@@ -538,6 +538,107 @@ adapter is a separate distribution on PyPI under its own version and tag.
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
 
+## [0.17.2] - 2026-11-28
+
+A PATCH release of the kernel under `STABILITY.md`, from the pull request
+[#342](https://github.com/philpaz/recusal/pull/342): it adds no public name and changes
+no class or base; it refuses tools 0.17.1 read (a security fix, under Security). Under
+`recusal/` nothing but `recusal.invocation` and the version string changed, and the
+plugin's vendored copy of it is regenerated. No adapter changes with it.
+
+### Security
+
+- **Kernel: a wrapper a decorator holds is judged whatever it names as `__wrapped__`.**
+  Found by the design work for the next minor release, and reproduced on 0.17.1 without
+  any framework. The held rule judged a held value only where what it passes the call on
+  to reached, by identity, a callable the walk read. A decorator that holds `inner`,
+  made with `functools.wraps(Other().fetch)` with a `dry_run=False` of its own, and calls
+  it in place of the function (`@functools.wraps(fn) def outer(*a, **k): return inner(*a,
+  **k)`, where `inner` calls `fn`), was read: the walk never reads `Other().fetch`, so
+  `unsupported_signature` returned None, and a call ran `dry_run=False` with nothing
+  judged. The same held wrapper named for the decorated function itself, or for a
+  `functools.partial` of it, was refused. `recusal-google-adk` 0.2.2 found the same
+  condition in its own look at what a decorator holds and dropped it (its entry under
+  the heading Unreleased). Pinned by the tests named `test_z_` in
+  `tests/test_invocation.py`; each fails on the code of 0.17.1 but
+  `test_z_ordinary_stacked_decorators_are_read_as_before`, which pins what did not
+  change, and the two that pin what is still read fail there only on the sentence of the
+  docstring that states it.
+  - *The rule.* A held value the search stands on that names what it wraps in its own
+    dictionary (a `__wrapped__` that is not None: a `functools.wraps` function, a
+    class-based decorator built with `functools.update_wrapper`, a `functools.partial`
+    named for something, a `functools.lru_cache`) is now a wrapper on the way whatever
+    its `__wrapped__` reaches. It is judged by the rule and the code that judge one that
+    reaches a callable the walk read: a parameter of its own, a leading parameter in the
+    place of a bound argument, the order of its parameters, the name of a bound place,
+    a single-dispatch function, a cache whose function cannot be told. What it holds is
+    searched in turn, so a wrapper held by one named for something else is found too.
+    What the function it names passes the call on to is not judged for that: the
+    function it names need never run. A callable the walk itself stands on or steps
+    through (the function a wrapper decorates, in its closure; what a cache keeps in its
+    own dictionary; the function a class-based decorator keeps as an attribute) is passed
+    over, as before, and judged where the walk reads it, so ordinary stacked decorators
+    are read as they were.
+  - *The same condition elsewhere in the held search, looked at.* It also decided
+    whether a single-dispatch function or a cache whose function cannot be told is
+    refused, and whether what a held wrapper holds is searched in turn: each now follows
+    the rule above. The names the code of a wrapper refers to were read 32 functions
+    deep and the rest skipped, so a global named only below was never searched: the held
+    search now refuses there, as every other bound of it refuses. The bounds (a step 32
+    links from the held value, 32 held wrappers deep, 16,384 callables in one search or
+    held values in one walk) refuse past them for what the rule above finds too; none
+    stops and reads.
+  - *Reported last*, by `reached_parameters` and by `unsupported_signature`, after every
+    refusal 0.17.1 makes, those it makes at the end of the walk among them: a tool 0.17.1
+    refused is refused with the class and the reason it had. A gate that reads the
+    levels with `reached_parameters` and judges them itself now gets this `HiddenWrapper`
+    for a tool whose levels it refused for a parameter of a wrapper the walk reads, where
+    such a held wrapper stands under it too: refused either way, with the kernel's reason
+    in place of the gate's.
+  - **Refused although it runs correctly**, and read by 0.17.1. This is the whole list.
+    Nothing in a signature tells these from a held wrapper the decorator calls in place
+    of the function, and no way of writing the decorator that the walk reads is offered
+    here: each such way is one of the shapes still read below.
+    - A decorator whose wrapper names, in its closure or as a module global, a
+      `functools.wraps` function with a parameter of its own that the tool does not
+      declare, or one that passes the call on and takes a name the tool declares, and
+      calls it only with values of its own (a logging or auditing helper that is itself
+      decorated, `@functools.wraps(target) def audit_note(message, level="info")`).
+    - A decorator whose wrapper names a single-dispatch function, whatever is registered
+      on it, and calls it with values of its own (a serializer built with
+      `functools.singledispatch`); and one whose class-based decorator keeps such a
+      function as an attribute.
+    - The same where the code reads the name only as an attribute (`self.note(...)`) and
+      the module has a global of that name of either kind: the code object does not tell
+      the two apart.
+    - A chain of held `functools.wraps` wrappers 32 deep, each named for something else
+      and holding the next, and a walk whose held wrappers named for something else hold
+      more than 16,384 values; and a wrapper with a function nested more than 32 deep in
+      its code, whatever it names there.
+
+    A decorator whose wrapper calls a helper through a `functools.lru_cache` of a plain
+    function (`@functools.lru_cache def settings(env="prod")`) is read: the cache names
+    what it calls, passes the call on, and has no parameter of its own.
+  - *Still read, by design.* A held wrapper that names nothing as `__wrapped__` (a plain
+    inner function, a lambda, a helper written without `functools.wraps`) is not found,
+    as in 0.17.1, and neither is one held under a `functools.lru_cache`: the cache names
+    the wrapper, as every cache names what it calls, and that says nothing of what the
+    wrapper wraps. Its parameter of its own runs at its default. Refusing it would refuse
+    every decorator that calls a cached helper with a parameter. Nor is what such a
+    wrapper holds searched: a held `functools.wraps` wrapper with a parameter of its own
+    that the decorator reaches only through a plain helper (`def helper(*a, **k): return
+    inner(*a, **k)`) is read, and its parameter runs at its default, as in 0.17.1. The
+    other shapes the 0.17.1 entry lists as still read are still read.
+  - *How it was checked.* A differential of generated decorator stacks, each read by
+    0.17.1 (`git archive v0.17.1 recusal`) and by this change in separate processes, and
+    each called by position and by keyword: nothing 0.17.1 refuses is read; no tool both
+    refuse changes its class or reason, by `reached_parameters` or by
+    `unsupported_signature`; every stack read runs as judged, by position and by keyword,
+    but for the stated limits (a receiver kept in `*args` or under its own name, and a
+    held wrapper that names nothing under a cache); and every stack newly refused holds
+    a wrapper of the hole above or names an unrelated helper of the kinds listed above.
+    The script is not in the repository, so no count is stated here.
+
 ## [0.17.1] - 2026-11-27
 
 A PATCH release of the kernel under `STABILITY.md`, from the pull request

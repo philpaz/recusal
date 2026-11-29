@@ -45,9 +45,12 @@ kept on the branches `review-history/kernel-299-pre-rebuild` (`293f22f`) and
 answers what two adapter reviews found open in the walk of 0.16.0, was merged from the
 pull request [#329](https://github.com/philpaz/recusal/pull/329) and is released in
 `recusal` 0.17.0 (tag `v0.17.0`, 2026-11-27). A change that answers what two adapter
-reviews found in 0.17.0 is in progress on the pull request
-[#336](https://github.com/philpaz/recusal/pull/336), not merged; it is the last entry
-under the rounds.
+reviews found in 0.17.0 was merged from the pull request
+[#336](https://github.com/philpaz/recusal/pull/336) and is released in `recusal` 0.17.1
+(tag `v0.17.1`, 2026-11-27). A change that closes a way past the held rule of 0.17.1,
+found by the design work for the next minor release, is in progress on the pull request
+[#342](https://github.com/philpaz/recusal/pull/342) as `recusal` 0.17.2, not merged
+and not released; it is the last entry under the rounds.
 
 The part of the kernel under review is `recusal.invocation`
 ([source](../recusal/invocation.py)), which adapters use to read the parameters of a
@@ -491,9 +494,9 @@ decorated tool. `recusal-crewai` still carries its own copy.
     class attribute or as an argument a `functools.partial` binds; a second wrapper
     that names nothing as `__wrapped__`; a wrapper built on first use; and the
     `__call__` of a held callable object that names nothing.
-- **After 0.17.0: what two adapter reviews found in its walk and its messages** (in
-  progress on the pull request [#336](https://github.com/philpaz/recusal/pull/336), not
-  merged and not released). The review of
+- **After 0.17.0: what two adapter reviews found in its walk and its messages** (merged
+  from the pull request [#336](https://github.com/philpaz/recusal/pull/336) and released
+  in `recusal` 0.17.1). The review of
   `recusal-openai-agents` 0.2.3 and that of `recusal-pydantic-ai` 0.2.1, each beside
   `recusal` 0.17.0, reproduced each of these on 0.17.0; the pull request reduces each to
   a test without any framework:
@@ -522,8 +525,7 @@ decorated tool. `recusal-crewai` still carries its own copy.
     rewrites every piece of advice to a remedy that removes the cause, each built and
     checked by a test.
   - Pinned by the tests named `test_x_` in
-    [`tests/test_invocation.py`](../tests/test_invocation.py) on the pull request's
-    branch.
+    [`tests/test_invocation.py`](../tests/test_invocation.py).
   - **One review of the change itself**, at commit `278aa47`, again a review by the
     project and not one from outside it. It found nothing 0.17.0 refuses that the change
     reads, and no class changed for a tool both refuse. It found three ways through,
@@ -535,6 +537,38 @@ decorated tool. `recusal-crewai` still carries its own copy.
     written without `functools.wraps` and a method decorator that forgets to pass `self`
     on, and for the advice to stop suggesting a `functools.partial`, which
     `unsupported_signature` refuses. Each is in the changelog entry.
+- **After 0.17.1: a held wrapper named for what the walk does not read** (in progress on
+  the pull request [#342](https://github.com/philpaz/recusal/pull/342) as `recusal`
+  0.17.2, not merged and not released). The design work for the next minor release
+  found it, and reproduced it on 0.17.1 without any framework:
+  - The held rule judged a held value only where it led, by identity, to a callable the
+    walk read. A decorator that calls a held `functools.wraps(Other().fetch)` wrapper with
+    a `dry_run=False` of its own, in place of the function, was read, and a call ran
+    `dry_run=False` with nothing judged. `recusal-google-adk` 0.2.2 had found and dropped
+    the same condition in its own copy of the look.
+  - The change judges a held value that names a `__wrapped__` whatever that names, and
+    passes over what the walk itself stands on or steps through, so ordinary stacked
+    decorators are read as before. The same condition decided whether a held
+    single-dispatch function and a held cache whose function cannot be told are refused,
+    and whether what a held wrapper holds is searched in turn; each now follows the new
+    rule. The names a wrapper's code refers to were read 32 functions deep and the rest
+    skipped; the held search now refuses there. What only the new rule refuses is raised
+    after every refusal 0.17.1 makes, so a tool 0.17.1 refused keeps its class and
+    reason.
+  - Refused although they run correctly, listed in the changelog: a decorator that
+    names an unrelated `functools.wraps` helper with a parameter of its own, or a
+    single-dispatch function, and only calls it with values of its own. Still read, and
+    stated: a held wrapper that names nothing as `__wrapped__`, also under a
+    `functools.lru_cache`.
+  - Checked by a differential of generated decorator stacks against 0.17.1, in separate
+    processes, each called by position and by keyword; the script is not in the
+    repository, so no count is stated here. Four tests of
+    [`tests/test_invocation.py`](../tests/test_invocation.py) that pinned a held shape as
+    read now pin it as refused, each where the new verdict is the rule's: a held wrapper
+    of an equal but other callable, a dispatcher merely held, a wrapper and a dispatcher
+    of another function named as globals, and a class-based decorator whose `__call__`
+    names a wrapper of another function. Pinned by the tests named `test_z_` on the pull
+    request's branch. No review of the change itself has been made yet.
 
 **Where you can help.**
 
@@ -547,6 +581,8 @@ decorated tool. `recusal-crewai` still carries its own copy.
 - Read the "Not found, by design" lists in the changelog entries for 0.16.0, and "Still
   not found, by design" in the kernel entry for 0.17.0, and say which of those
   shapes exist in real code you know.
+- Read "Refused although it runs correctly" in the entry for 0.17.2 and tell us whether
+  a decorator you use names a decorated helper or a single-dispatch function that way.
 
 ## `recusal-crewai`
 

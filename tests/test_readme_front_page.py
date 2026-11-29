@@ -66,11 +66,7 @@ def test_each_thing_the_note_calls_new_is_in_the_repository():
     flat = " ".join(line.lstrip("> ") for line in note.splitlines())
     for claim, evidence in (
         (
-            "no longer settles a doubt that holds only for a call by keyword",
-            ROOT / "recusal" / "invocation.py",
-        ),
-        (
-            "The advice in every refusal message removes the cause",
+            "judges a wrapper a decorator holds whatever it names as `__wrapped__`",
             ROOT / "recusal" / "invocation.py",
         ),
         ("This release is stricter", ROOT / "CHANGELOG.md"),
@@ -81,29 +77,30 @@ def test_each_thing_the_note_calls_new_is_in_the_repository():
 
     from recusal import invocation
 
-    # the first thing the note names is refused: a method facade that drops its object,
-    # whose judged values a call by position runs one parameter off
-    def execute(database: str, sql: str = "SELECT 1", note: str = "") -> str:
+    # the first thing the note names is refused: a decorator that calls a held
+    # ``functools.wraps`` wrapper named for another object's method, with a parameter
+    # of its own, in place of the function
+    def fetch(sql: str = "", limit: int = 10) -> str:
         return sql
 
-    def as_method(fn):
-        @functools.wraps(fn)
-        def method(self, *args, **kwargs):
+    class Other:
+        def fetch(self, sql: str = "", limit: int = 10) -> str:
+            return sql
+
+    def deco(fn):
+        @functools.wraps(Other().fetch)
+        def inner(*args, dry_run=False, **kwargs):
             return fn(*args, **kwargs)
 
-        return method
+        @functools.wraps(fn)
+        def outer(*args, **kwargs):
+            return inner(*args, **kwargs)
 
-    class Warehouse:
-        run_sql = as_method(execute)
+        return outer
 
-    with pytest.raises(invocation.BoundArgumentKept):
-        invocation.reached_parameters(Warehouse().run_sql)
-    # no refusal message of the module tells the user to call the refused tool from a
-    # plain function and register that
-    for name in dir(invocation):
-        value = getattr(invocation, name)
-        if isinstance(value, str):
-            assert "register a plain function that calls it" not in value, name
+    with pytest.raises(invocation.HiddenWrapper, match="`dry_run` is a parameter"):
+        invocation.reached_parameters(deco(fetch))
+    assert "`dry_run` is a parameter" in invocation.unsupported_signature(deco(fetch))
     # what the note says the changelog lists is there, in the section it links
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     section = changelog.split(f"## [{_version()}]", 1)[1].split("\n## [", 1)[0]

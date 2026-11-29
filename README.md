@@ -53,25 +53,23 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.17.1**
+> **New with 0.17.2**
 >
-> - **The kernel no longer settles a doubt that holds only for a call by keyword.** A
->   framework that passes the judged values on by position (the OpenAI Agents SDK does)
->   ran them one parameter off behind a method facade that drops its object, and the
->   walk of 0.17.0 read that facade. Such a facade is refused now, and so are held
->   wrappers that take a bound argument under another name:
->   [the entry](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0171---2026-11-27).
-> - **The advice in every refusal message removes the cause.** Advice to call the refused
->   function from a plain function gave a tool a gate allowed with the cause still inside
->   it, since a gate reads a plain function's parameters and never its body.
-> - **This release is stricter.** Some tools 0.17.0 read are refused now, a few of them
->   although they run correctly, and some shapes are stated and not closed:
->   [what is refused, and what is still read](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#security).
+> - **The kernel judges a wrapper a decorator holds whatever it names as `__wrapped__`.**
+>   A decorator that called a held `functools.wraps` wrapper with a parameter of its own,
+>   named for another object's method, ran that parameter with nothing judged: the walk
+>   of 0.17.1 judged a held wrapper only where it led to a function the walk reads, and
+>   read the tool. Such a wrapper is refused now:
+>   [the entry](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0172---2026-11-28).
+> - **This release is stricter.** Some tools 0.17.1 read are refused now, a few of them
+>   although they run correctly (a decorator that calls an unrelated decorated helper),
+>   and a tool 0.17.1 refused keeps its reason; what is still read is stated:
+>   [what is refused, and what is still read](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0172---2026-11-28).
 >
-> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.17.1
-> differs from 0.17.0 in `recusal.invocation` and the version string; the adapters are
+> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.17.2
+> differs from 0.17.1 in `recusal.invocation` and the version string; the adapters are
 > not part of its wheel. The full list is in the
-> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0171---2026-11-27).
+> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0172---2026-11-28).
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -832,7 +830,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.17.1   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.17.2   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl
