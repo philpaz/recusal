@@ -11,6 +11,122 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Security
 
+- **`recusal-crewai` 0.2.3: the package requires `recusal` 0.17.2, every refusal the
+  kernel's walk raises refuses the call with a reason of its own that says how to remove
+  the cause, and the package page states what is refused although it runs correctly and
+  what is open.** Reproduced on `crewai==1.15.44` and Python 3.11.1, each shape with a
+  real tool run through a real `Crew` with `install_recusal_hooks`, on the native and the
+  text route: this gate beside `recusal` 0.17.2, 0.2.2 beside 0.17.2 and beside 0.15.1,
+  and the code on main at `f0dce1e` beside 0.17.2.
+  - **A refusal of the kernel's walk let the call through on main.** After 0.2.2, and not
+    released, the gate asked the kernel's walk and gave reasons for four of its classes
+    (`BoundArgumentKept`, `UnreadCache`, `HiddenWrapper`, `DispatchedAtCallTime`); for any
+    other exception of the walk, `except Exception: return None` ("this package's own walk
+    has read the callable") let the call through. Beside 0.17.2 two such tools ran a value
+    no policy judged: a `weakref.proxy` of a `functools.lru_cache` named again for the
+    function over a wrapper with a `skip_review=True` of its own, and a function whose
+    `__text_signature__` showed `(url, timeout=5)` over a `skip_review=True`. Judged
+    `{'url': 'u', 'timeout': 9}`, each ran `skip_review=True`. Every exception the walk
+    raises now refuses the call (`_kernel_refusal`). Held by
+    `test_the_code_on_main_after_0_2_2_let_two_of_these_run_unjudged` and
+    `test_the_kernels_walk_is_asked_and_every_refusal_of_it_refuses` in
+    `tests/test_crewai_gate.py`, which also refuses a walk that raises anything else.
+  - **The floor is `recusal>=0.17.2`** (0.2.2: `>=0.14.0`). 0.2.2 asks no walk of the
+    kernel's. Beside 0.17.2 it gated a tool of each refusal class of the walk, and most
+    of them ran a value no policy judged: a decorator that holds a second wrapper with a
+    `skip_review=True` of its own in its closure, and one that holds a wrapper with a
+    `dry_run=False` of its own named for another object's method (0.17.2's rule); a cache
+    named again whose function cannot be told; a single-dispatch function whose
+    registered implementation ran its own `skip_review=True`; a `functools.partialmethod`
+    over a class-based decorator, under which `force=True` ran; a weak proxy and a
+    `__getattr__` forwarder over a cache named again; a `__text_signature__`; and a method
+    that keeps its object from a free function whose first parameter has a default (it
+    ran `url='*'`). Each is refused now, before the policy is asked, on both routes:
+    `test_each_refusal_of_the_kernels_walk_through_a_real_crew`, which also runs each shape
+    without the gate and holds what it ran. The package asks the kernel's version at
+    import and imports the refusal classes, so beside an older kernel it raises
+    `ImportError` naming the floor (`test_the_package_does_not_import_beside_an_older_kernel`);
+    the stand-in for a kernel without those classes (`_NotInThisKernel`, `_walk_refusal`)
+    is gone. The gate's own walk raises the kernel's `DeclaredSignature` (for a
+    `__signature__`) and `PartialMethodSignature` in place of classes of its own, so one
+    cause has one reason whichever walk finds it.
+  - **How CrewAI calls a tool.** By keyword. On the text route `CrewStructuredTool.invoke`
+    calls `self.func(**parsed_args, **kwargs)` (`crewai/tools/structured_tool.py`); on the
+    native routes `AgentExecutor._execute_single_native_tool_call` and
+    `crewai.utilities.agent_utils.execute_single_native_tool_call` call
+    `tool_func(**args_dict)`, the original tool's `run`, which calls `self._run(*args,
+    **kwargs)`, or for a `Tool` `self.func(*args, **kwargs)`, with `args` empty
+    (`crewai/tools/base_tool.py`). Only the object of a bound method goes in by position.
+    So where the kernel's walk refuses a bound argument because a call by keyword would
+    fail and one by position would run each value one place off, CrewAI's call fails with
+    a `TypeError` and nothing runs shifted. `test_crewai_calls_a_tool_by_keyword` holds it
+    on both routes.
+  - **A reason of its own for each refusal.** `HiddenWrapper`, `UnreadCache`,
+    `DispatchedAtCallTime`, `OpenDispatch`, `PartialMethodSignature`, `WeakProxy`,
+    `ProxiedCallable`, `BoundArgumentKept`, `DeclaredSignature` (naming `.declared`), the
+    walk's `ValueError` for a class-based decorator that is a descriptor, a stack it stops
+    reading and anything else it raises each have a reason that says what was found, why
+    it is refused and what to write instead, ending "The gate reads a plain function's
+    parameters and never its body, so a plain function that calls the refused one is
+    gated with the cause still inside it." The reasons for a `HiddenWrapper` and a
+    `DispatchedAtCallTime` on main, the reason for a `functools.partialmethod` and the
+    package page advised calling the function from a plain function and giving the tool
+    that: the gate reads a plain function's parameters and never its body, so the held
+    wrapper's parameter or a registered implementation would run inside it unjudged. That
+    advice is gone everywhere. A declared `__signature__` was "its callable declares a
+    signature that is not its own", with no advice. The reason for a forwarding wrapper
+    that names a parameter the function takes too advised "pass it on by name"; a wrapper
+    that does is refused as well, so it now advises dropping the name or making the
+    function itself the tool. `test_every_exception_class_of_the_walk_has_a_reason_of_its_own`
+    holds the classes to every exception class `recusal.invocation` defines.
+  - **Every reason's advice, followed literally.**
+    `test_the_advice_of_every_reason_followed_literally` writes the tool each reason says
+    to write and runs it through a real Crew on both routes: each is gated and runs as
+    judged, or, where a second cause stood behind the first (a proxy or a `__getattr__`
+    forwarder over a wrapper with a parameter of its own, a deleted `__text_signature__`
+    over a parameter the schema omits), is refused for that one. The reasons for a
+    `HiddenWrapper` and a `BoundArgumentKept` end with the kernel's text, which can advise
+    taking the argument under the name the function has for that place and handing it on
+    by position. Followed where a second decorator drops the object from `*args`, the tool
+    so written is gated and CrewAI's call raises `TypeError`, so both reasons say, before
+    the kernel's text, that this advice removes the cause only where no other wrapper on
+    the way keeps the object
+    (`test_the_kernels_rename_advice_where_another_wrapper_keeps_the_object`, which also
+    runs the gate's own advice there: gated, and as judged).
+  - **Refused although it runs correctly**, new in 0.2.3 because the kernel's walk refuses
+    it, each gated by 0.2.2 and run as judged without the gate: a `weakref.proxy` of a
+    plain function, and a decorator that holds a proxy of a callable the walk does not
+    otherwise read; a single-dispatch function with nothing registered, behind a wrapper
+    that passes its first argument by position; a class-based decorator that hands every
+    attribute on with `__getattr__`, over a `functools.wraps` wrapper or a cache, or over
+    a plain function, whose `__code__` it then shows; a `__text_signature__` that matches
+    the parameters; a method decorator that takes the object under another name and hands
+    it on, and one that hands it on to a function with another name for that place; a
+    decorator whose wrapper names a module-level `functools.wraps` helper with a parameter
+    of its own and calls it with values of its own; and a callable the kernel's walk
+    cannot inspect where this package's walk could (a `functools.partial` of the
+    partial-helper idiom over a cache). The package page lists each with what to write
+    instead, and `test_refused_although_correct_beside_the_kernel_of_0_17_2` holds each
+    item and its remedy.
+  - **Stated as open on the package page**, each held by a test named `test_open_`: a
+    decorator that holds a plain inner function with a parameter of its own, which names
+    nothing as `__wrapped__`, and the same function held under a `functools.lru_cache`
+    (judged `{'url': 'u', 'timeout': 9}`, each ran `dry_run=False`); and a decorator that
+    drops a method's object from `*args`, or under the name the function has for that
+    place, over a function whose first parameter has a default (CrewAI's schema leaves it
+    out as the object's place; judged `{'limit': 5}`, it ran `table='audit'`), where a
+    parameter without a default makes CrewAI's call raise `TypeError`. The kernel's entries
+    for 0.16.0 and 0.17.2 state these as read. No rule of another adapter's for a dropped
+    object, a parameter's kind or a held wrapper is added here.
+  - **How it was checked.** A differential of generated decorator stacks, of up to two
+    layers in full and a fixed-seed sample of three, over a function, a function with no
+    defaults and a method, each as the tool, a bound method and a `functools.partial`:
+    each was run through the gate's own before hook and then as CrewAI runs a tool, with
+    0.2.2 beside `recusal` 0.15.1 (`git archive`) and with this gate beside 0.17.2, and
+    once without the gate. Nothing 0.2.2 refused is read; every stack read that does not
+    run as judged is one of the open shapes above, or one whose call CrewAI fails with a
+    `TypeError`; every stack newly refused that runs correctly is of a kind the page lists.
+    The script is not in the repository, so no count is stated here.
 - **`recusal-pydantic-ai` 0.2.2: the package requires `recusal` 0.17.1, and the reasons
   it gives after the kernel's words no longer assume the kernel's advice.** Prepared
   beside `recusal` 0.17.1 (tag `v0.17.1`) and checked on `pydantic-ai-slim` 2.67.0 and
