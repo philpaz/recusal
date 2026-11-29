@@ -52,9 +52,9 @@ found by the design work for the next minor release, was merged from the pull re
 [#342](https://github.com/philpaz/recusal/pull/342) and is released in `recusal` 0.17.2
 (tag `v0.17.2`, 2026-11-28). The first part of that minor release, which gives every
 adapter one reading of a tool in the kernel (`judge_tool`, `judged_parameters`,
-`refusal_reason`), is in progress on the pull request
-[#345](https://github.com/philpaz/recusal/pull/345) as `recusal` 0.18.0, not merged and
-not released, and no adapter uses it yet; it is the last entry under the rounds.
+`refusal_reason`), was merged from the pull request
+[#345](https://github.com/philpaz/recusal/pull/345) and is released in `recusal` 0.18.0 (tag `v0.18.0`, 2026-11-28); no
+adapter uses it yet. It is the last entry under the rounds.
 
 The part of the kernel under review is `recusal.invocation`
 ([source](../recusal/invocation.py)), which adapters use to read the parameters of a
@@ -541,9 +541,9 @@ decorated tool. `recusal-crewai` still carries its own copy.
     written without `functools.wraps` and a method decorator that forgets to pass `self`
     on, and for the advice to stop suggesting a `functools.partial`, which
     `unsupported_signature` refuses. Each is in the changelog entry.
-- **After 0.17.1: a held wrapper named for what the walk does not read** (in progress on
-  the pull request [#342](https://github.com/philpaz/recusal/pull/342) as `recusal`
-  0.17.2, not merged and not released). The design work for the next minor release
+- **After 0.17.1: a held wrapper named for what the walk does not read** (merged from
+  the pull request [#342](https://github.com/philpaz/recusal/pull/342), released in
+  `recusal` 0.17.2). The design work for the next minor release
   found it, and reproduced it on 0.17.1 without any framework:
   - The held rule judged a held value only where it led, by identity, to a callable the
     walk read. A decorator that calls a held `functools.wraps(Other().fetch)` wrapper with
@@ -578,7 +578,7 @@ decorated tool. `recusal-crewai` still carries its own copy.
     [`tests/test_google_adk_gate.py`](../tests/test_google_adk_gate.py), since the kernel
     now refuses one of the two remedies the `recusal-google-adk` 0.2.2 page gives for
     that row (the page is not changed by this release). Pinned by the tests named
-    `test_z_` on the pull request's branch.
+    `test_z_` in [`tests/test_invocation.py`](../tests/test_invocation.py).
   - **One review of the change itself**, at commit `9e4dcc6`, again a review by the
     project and not one from outside it. It found the way closed, nothing 0.17.1
     refuses read, every bound refusing, and ordinary decorators read. It asked for one
@@ -592,8 +592,8 @@ decorated tool. `recusal-crewai` still carries its own copy.
     called in place of the function with the function and the tool's arguments
     (`inner(fn, *a, **k)`) is refused although it runs correctly; and a held wrapper
     that names nothing misruns with no cache over it too.
-- **0.18.0, the kernel part, in progress** (not merged, not released, and not reviewed
-  yet). The rules each adapter asked of a tool in a copy of its own, beside the walk (a
+- **0.18.0, the kernel part** (merged from the pull request
+  [#345](https://github.com/philpaz/recusal/pull/345), released in `recusal` 0.18.0). The rules each adapter asked of a tool in a copy of its own, beside the walk (a
   bound object past a wrapper, a positional `functools.partial` over a wrapper, a
   receiver's place under another name, a wrapper's kinds, order and defaults, a held
   `functools.wraps` wrapper that takes a bound argument's place), are asked once, as
@@ -620,8 +620,11 @@ decorated tool. `recusal-crewai` still carries its own copy.
     did; Python's words for a `functools.partial` that binds what its function does not
     take, with the values it binds, passed on in a refusal by the walk and by
     `judge_tool`; and `judged_parameters` judging otherwise than `judge_tool` and
-    reading the signature a second time. Each is closed on the pull request's branch and
-    held by a test there.
+    reading the signature a second time. Each is closed in 0.18.0 and held by a test.
+    A second review by the project, of the change as closed, stated one residual: a
+    `ValueError` or `TypeError` of a subclass that a callable's own code raises keeps its
+    words through the existing functions, and `judge_tool` and `refusal_reason` convert
+    it; the changelog entry says so.
 
 **Where you can help.**
 

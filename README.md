@@ -53,23 +53,26 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.17.2**
+> **New with 0.18.0**
 >
-> - **The kernel judges a wrapper a decorator holds whatever it names as `__wrapped__`.**
->   A decorator that called a held `functools.wraps` wrapper with a parameter of its own,
->   named for another object's method, ran that parameter with nothing judged: the walk
->   of 0.17.1 judged a held wrapper only where it led to a function the walk reads, and
->   read the tool. Such a wrapper is refused now:
->   [the entry](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0172---2026-11-28).
-> - **This release is stricter.** Some tools 0.17.1 read are refused now, a few of them
->   although they run correctly (a decorator that calls an unrelated decorated helper),
->   and a tool 0.17.1 refused keeps its reason; what is still read is stated:
->   [what is refused, and what is still read](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0172---2026-11-28).
+> - **One reading of a tool for every adapter.** `recusal.invocation` adds `judge_tool`,
+>   which asks of a tool, at the call style a framework passes the judged values in, the
+>   union of the reading rules each adapter kept in a copy of its own, with
+>   `judged_parameters` (the values a judged call runs with) and `refusal_reason` (one
+>   reason for every refusal) beside it. No adapter uses them yet; each moves to them in a
+>   release of its own: [the entry](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0180---2026-11-28).
+> - **No refusal's words hold a value.** Where `inspect.signature`, or a callable's own
+>   code, raises while the walk reads a tool, the error is raised again in words of the
+>   kernel's own, which name the cause and no value; one kind is still passed on, and
+>   stated.
+> - **The existing functions keep their verdicts and classes.** Two kinds of text in
+>   their messages change: the advice for a bound argument says where it removes the
+>   cause, and the words of an error the kernel did not write.
 >
-> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.17.2
-> differs from 0.17.1 in `recusal.invocation` and the version string; the adapters are
+> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.18.0
+> differs from 0.17.2 in `recusal.invocation` and the version string; the adapters are
 > not part of its wheel. The full list is in the
-> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0172---2026-11-28).
+> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0180---2026-11-28).
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -830,7 +833,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.17.2   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.18.0   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl

@@ -98,4 +98,4 @@ __all__ = [
     "DEFAULT_TAXONOMY",
 ]
 
-__version__ = "0.17.2"
+__version__ = "0.18.0"

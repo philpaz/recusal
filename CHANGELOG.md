@@ -9,165 +9,6 @@ All notable changes to this project are documented here. The format follows
 The adapter entries under this heading are not part of the `recusal` wheel: each
 adapter is a separate distribution on PyPI under its own version and tag.
 
-### Added
-
-- **Kernel: one reading of a tool for every adapter, in `recusal.invocation`.** Work in
-  progress for `recusal` 0.18.0, a MINOR release under `STABILITY.md`, on the pull request
-  [#345](https://github.com/philpaz/recusal/pull/345), which opens the move (PR 1 of it:
-  the kernel only); not merged and not released. No
-  adapter uses it yet: each moves to it in a pull request of its own, which raises its
-  floor to `recusal>=0.18.0`. Until now each adapter asked of a tool, beside the kernel's
-  walk, rules of its own copy (a bound object past a wrapper, a wrapper's kinds, a held
-  wrapper that names an object's place), and the copies drifted. These names, each public
-  from 0.18.0 by being named here (`STABILITY.md`, "Adapter packages"), hold the union of
-  those rules in the kernel:
-  - `judge_tool(func, skip=(), *, call_style=None, leading=0, by_name=False)`: None where
-    a gate can judge a call to `func`, otherwise `(refusal, reason)`, the refusal as an
-    instance of its class and the reason `refusal_reason` gives for it. It makes one walk
-    (`reached_parameters`, whose refusals come first, with the class they have there) and
-    then asks, of every callable a call passes through: for a bound method, the walk of
-    its function with the object unbound (refused where that walk refuses), and where a
-    wrapper under the method names a positional parameter, whether a wrapper that keeps
-    the object would leave a parameter with a default, or a keyword-only one, to run at
-    its default, or would take the function's parameters under another kind; for a
-    `functools.partial` that binds by position, under every call style, whether it
-    carries a `__wrapped__`, whether a wrapper under it names a parameter, and whether it
-    binds a positional-only parameter of a function that takes `**kwargs`; for a call by
-    position, whether a method or a partial over a `functools.wraps` wrapper puts its
-    bound value in a place not named `self` or `cls`; of every wrapper, whether it takes
-    the function's parameters under another name, kind, order or default, or leaves one
-    out, and whether a level that names a parameter is, name for name and kind for kind,
-    the signature the tool shows (the names in `skip` left out of both, the places of
-    the arguments passed ahead of the judged ones kept in both, so that a decorator that
-    names a run context and forwards the rest is refused, as `recusal-openai-agents`
-    0.2.4 refuses it today); and of what every callable on the way holds, whether a held
-    `functools.wraps` wrapper takes in its leading places the names the function has for
-    an argument bound on the way (the object of a method, a partial's positional
-    arguments, a run context) and names a parameter after them. A held wrapper whose
-    parameters cannot be read from a code object (a `__call__` that is not a plain
-    function) is refused, never passed over, and past 512 held callables in one walk,
-    the bound `recusal-google-adk` 0.2.2 gives its own look, the tool is refused as it
-    stands. Where the walk's checks are off (`functools` not the standard library's own
-    at the first walk) it refuses.
-    `call_style` is how the framework passes the judged values (`KEYWORD`, `POSITION`, or
-    None for both); `leading` counts the arguments it passes by position ahead of them (a
-    run context); `by_name` asks first what `unsupported_signature` asks of the tool's own
-    parameters. It raises nothing but what is not an `Exception`.
-  - `judged_parameters(func, skip=(), *, call_style=None, leading=0, by_name=False)`:
-    the parameters a judged call fills, as `(name, default)` pairs in the order
-    `inspect.signature` shows them, less `skip` and the `leading` ones, the default the
-    call runs with where the call leaves the parameter out (`inspect.Parameter.empty`
-    where it has none), so that a gate completes the judged arguments without reading a
-    signature or a `.default` itself. It takes the arguments `judge_tool` takes and makes
-    the same one judgement: it returns where `judge_tool` reads the tool, from the
-    signature the walk validated and not from a second reading, and raises the very
-    refusal `judge_tool` returns where it refuses.
-  - `refusal_reason(refused, *, call_style=None)`: the one class-to-reason mapping for a
-    refusal of the walk or of `judge_tool`: the kernel's own words, the advice that
-    removes the cause for its class where the words give none, what such a call does at
-    the call style where that is what the advice turns on, and why a plain function that
-    calls the refused one is no remedy.
-  - `KEYWORD` and `POSITION`, the two call styles.
-  - `ObjectDropped` (a `BoundArgumentKept`, with `place`, `names` and `filled`),
-    `KindDiffers` (a `ValueError`, with `parameter`), `HeldObjectDropped` (a
-    `HiddenWrapper`) and `UnjudgedParameter` (a `ValueError`, with `parameter`): raised by
-    `judge_tool` alone, never by the walk. Each names parameters and no value.
-  - *The existing functions are unchanged* in what they read and refuse:
-    `reached_parameters`, `reached_callables`, `own_parameters`,
-    `unsupported_signature` and `cache_target` give the verdict and the class 0.17.2
-    gives, with the texts of their messages under Changed below. Checked by a
-    differential of generated decorator stacks against 0.17.2, in separate processes;
-    the script is not in the repository, so no count is stated here.
-  - *Refused by `judge_tool` although it runs correctly*, because a signature cannot tell
-    it from the shape that misruns: a method decorator that restates the method's
-    parameters and hands the object on; a held `functools.wraps` wrapper that takes the
-    object under the method's own name and hands it on, and a decorator whose body only
-    names such a module-level function (one that takes a run context's name first
-    included); a `functools.partial` that binds by position and is named with
-    `functools.wraps`; a wrapper that takes a parameter of the function under another
-    kind and puts it back in its place; and a decorator that names the run context and
-    forwards the rest (`def wrapper(ctx, *args, **kwargs)`), which one adapter's own
-    rule refused already.
-  - *Read, and stated, as before*: a method decorator that forgets to pass the object
-    on (`def wrapper(self, *a, **k): return fn(*a, **k)`, or `fn(*a[1:], **k)`): called
-    by keyword it raises a `TypeError`, called by position it runs each value one place
-    off; a wrapper that restates the function's parameters and swaps them in its body; a
-    held wrapper written without `functools.wraps`; and what the held rule of 0.17.2
-    states it does not find.
-  - Held by `tests/test_reading_conformance.py` over the shared table of decorator
-    shapes in `tests/conformance/shapes.py` (the verdict and class at each call style,
-    what `judged_parameters` gives, and what each shape runs called ungated), and by
-    `tests/test_adapter_boundary.py`, which scans the syntax tree of every module of every
-    adapter package (`adapters/*/src/**/*.py`) for a fixed list of constructs: the
-    attributes `__wrapped__`, `__code__`, `__closure__`, `__globals__`, `__func__`,
-    `__defaults__`, `__kwdefaults__`, `__signature__`, `__text_signature__`,
-    `cell_contents`, `co_*` and `default`, read as an attribute or named in a string; a
-    `getattr`, `hasattr`, `inspect.getattr_static` or `operator.attrgetter` with a name
-    that is not a literal; calls of `inspect.signature`, `inspect.Signature`,
-    `getfullargspec`, `getcallargs`, `getclosurevars`, `unwrap`, `ismethod`,
-    `typing.get_type_hints`, `.bind` and `.bind_partial`, also through a name imported or
-    assigned for one, through `getattr` on its module, or held without a call; any read of
-    `.kind` and the names of the parameter kinds; and a name with a leading underscore of
-    `recusal.invocation`, imported or read as an attribute, and `getattr` on that module.
-    What it does not find is code that reaches those through anything else (a call
-    through `eval`, a module of its own between). Each function that holds one is allowed
-    only by an entry of its own, every entry pinned by a hash of the function's syntax
-    tree: a function that reads the framework's object, or today's inventory of what
-    moves into the kernel, each with the release that moves it.
-
-### Changed
-
-- **Kernel: the words of an error the kernel did not write are not passed on.** Found by
-  the review of the 0.18.0 pull request. Where `inspect.signature`, or a callable's own
-  code, raises a plain `ValueError` or `TypeError` while the walk reads a callable,
-  `own_parameters`, `reached_parameters` and `reached_callables` raised it with its own
-  words, and those can hold a value: for a `functools.partial` that binds an argument
-  its function does not take (`functools.partial(fetch, token=...)`), Python's words
-  repeat the partial, with every value it binds and the address of the function. Such an
-  error is now raised as one of the same class in words of the kernel's own, which name
-  the cause and no value ("a `functools.partial` on the way binds arguments its function
-  does not take ...; bind only arguments the function takes", or that a callable on the
-  way cannot be read), with the original as its `__cause__`. Not converted, and stated:
-  a `ValueError` or `TypeError` of a SUBCLASS of either, which only a callable's own
-  code raises (a `__wrapped__` property that raises one of its own classes, say), still
-  reaches the caller of `reached_parameters`, `reached_callables` and `own_parameters`
-  with its own words, a value among them, because another class would change what those
-  functions raise; `judge_tool` and `refusal_reason` convert it too. A gate that shows
-  the walk's words to anyone should take them from `judge_tool` or `refusal_reason`. The
-  original exception stays reachable as the `__cause__`, for diagnosis: a gate must not
-  format the cause into what it shows. The verdict and the class are those of 0.17.2,
-  and so is every message the kernel itself writes; `unsupported_signature` already gave
-  "its signature cannot be inspected" for it. `judge_tool` and `refusal_reason` forward
-  no such words either. Held by
-  `test_no_refusal_holds_a_value_or_the_callables_representation` in
-  `tests/test_reading_conformance.py`, which binds a synthetic secret at every value
-  site of every shape of the table.
-- **Kernel: the advice of a `BoundArgumentKept` to take the bound argument under the
-  function's name says where that removes the cause.** Found by the design work for
-  0.18.0. The advice, "have it take the argument under the name that function has for it
-  and hand it on by position", followed where another wrapper on the way keeps the object
-  (a method decorator written `def wrapper(self, *args, **kwargs)` that calls `fn(*args,
-  **kwargs)`), gives a tool the walk reads and that does not run as judged. The message
-  now says: "Register the function the wrapper calls itself, with every parameter it
-  takes. Or have the wrapper take the argument under the name that function has for it
-  and pass it on as the first positional argument; that removes the cause only where no
-  other wrapper on the way takes the object and does not pass it on (a method decorator
-  written `def wrapper(self, *args, **kwargs)` must call `fn(self, *args, **kwargs)`),
-  which no signature shows: where one does, the call raises a TypeError when it is made
-  by keyword and runs every judged value one place off when it is made by position". Its
-  verdicts and its class are unchanged; messages are outside the frozen list.
-  - Released `recusal-pydantic-ai` 0.2.2 adds a note of its own after the kernel's words
-    where they hold "and hand it on by position"; the new words do not, so beside 0.18.0
-    it adds no note after this advice (the held wrapper's advice is unchanged and keeps
-    its note). Released `recusal-google-adk` 0.2.2, `recusal-openai` 0.2.3 and
-    `recusal-openai-agents` 0.2.4 put their note before the kernel's words whatever they
-    say, so beside 0.18.0 they state that qualification twice.
-  - The adapter tests that pinned the old words, or the module's list of exception
-    classes, are updated for the new words and the four new classes, and no adapter
-    changes: `tests/test_google_adk_gate.py`, `tests/test_openai_responses_gate.py`,
-    `tests/test_openai_agents_gate.py`, `tests/test_pydantic_ai_gate.py` and
-    `tests/test_crewai_gate.py`.
-
 ### Security
 
 - **`recusal-crewai` 0.2.3: the package requires `recusal` 0.17.2, every refusal the
@@ -836,6 +677,176 @@ adapter is a separate distribution on PyPI under its own version and tag.
   - **The review tooling.** Three mutations of `tools/review/openai/mutate.py` named text
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
+
+## [0.18.0] - 2026-11-28
+
+A MINOR release of the kernel under `STABILITY.md`, from the pull request [#345](https://github.com/philpaz/recusal/pull/345): the
+first part of the move that gives every adapter one reading of a tool. `recusal.invocation`
+adds `judge_tool`, `judged_parameters` and `refusal_reason`, the call styles `KEYWORD` and
+`POSITION`, and four classes only `judge_tool` raises (`ObjectDropped`, `KindDiffers`,
+`HeldObjectDropped`, `UnjudgedParameter`). The existing functions keep the verdict and the
+class 0.17.2 gives; two kinds of text in their messages change, under Changed: the advice
+of a `BoundArgumentKept` to take the bound argument under the function's name, and the
+words of an error the kernel did not write. No adapter uses the new names yet, and no
+adapter changes with it. Under `recusal/` nothing but `recusal.invocation` and the version
+string changed, and the plugin's vendored copy of it is regenerated.
+
+### Added
+
+- **Kernel: one reading of a tool for every adapter, in `recusal.invocation`.** From the
+  pull request [#345](https://github.com/philpaz/recusal/pull/345), which opens the move (PR 1 of it: the kernel only). No
+  adapter uses it yet: each moves to it in a pull request of its own, which raises its
+  floor to `recusal>=0.18.0`. Until now each adapter asked of a tool, beside the kernel's
+  walk, rules of its own copy (a bound object past a wrapper, a wrapper's kinds, a held
+  wrapper that names an object's place), and the copies drifted. These names, each public
+  from 0.18.0 by being named here (`STABILITY.md`, "Adapter packages"), hold the union of
+  those rules in the kernel:
+  - `judge_tool(func, skip=(), *, call_style=None, leading=0, by_name=False)`: None where
+    a gate can judge a call to `func`, otherwise `(refusal, reason)`, the refusal as an
+    instance of its class and the reason `refusal_reason` gives for it. It makes one walk
+    (`reached_parameters`, whose refusals come first, with the class they have there) and
+    then asks, of every callable a call passes through: for a bound method, the walk of
+    its function with the object unbound (refused where that walk refuses), and where a
+    wrapper under the method names a positional parameter, whether a wrapper that keeps
+    the object would leave a parameter with a default, or a keyword-only one, to run at
+    its default, or would take the function's parameters under another kind; for a
+    `functools.partial` that binds by position, under every call style, whether it
+    carries a `__wrapped__`, whether a wrapper under it names a parameter, and whether it
+    binds a positional-only parameter of a function that takes `**kwargs`; for a call by
+    position, whether a method or a partial over a `functools.wraps` wrapper puts its
+    bound value in a place not named `self` or `cls`; of every wrapper, whether it takes
+    the function's parameters under another name, kind, order or default, or leaves one
+    out, and whether a level that names a parameter is, name for name and kind for kind,
+    the signature the tool shows (the names in `skip` left out of both, the places of
+    the arguments passed ahead of the judged ones kept in both, so that a decorator that
+    names a run context and forwards the rest is refused, as `recusal-openai-agents`
+    0.2.4 refuses it today); and of what every callable on the way holds, whether a held
+    `functools.wraps` wrapper takes in its leading places the names the function has for
+    an argument bound on the way (the object of a method, a partial's positional
+    arguments, a run context) and names a parameter after them. A held wrapper whose
+    parameters cannot be read from a code object (a `__call__` that is not a plain
+    function) is refused, never passed over, and past 512 held callables in one walk,
+    the bound `recusal-google-adk` 0.2.2 gives its own look, the tool is refused as it
+    stands. Where the walk's checks are off (`functools` not the standard library's own
+    at the first walk) it refuses.
+    `call_style` is how the framework passes the judged values (`KEYWORD`, `POSITION`, or
+    None for both); `leading` counts the arguments it passes by position ahead of them (a
+    run context); `by_name` asks first what `unsupported_signature` asks of the tool's own
+    parameters. It raises nothing but what is not an `Exception`.
+  - `judged_parameters(func, skip=(), *, call_style=None, leading=0, by_name=False)`:
+    the parameters a judged call fills, as `(name, default)` pairs in the order
+    `inspect.signature` shows them, less `skip` and the `leading` ones, the default the
+    call runs with where the call leaves the parameter out (`inspect.Parameter.empty`
+    where it has none), so that a gate completes the judged arguments without reading a
+    signature or a `.default` itself. It takes the arguments `judge_tool` takes and makes
+    the same one judgement: it returns where `judge_tool` reads the tool, from the
+    signature the walk validated and not from a second reading, and raises the very
+    refusal `judge_tool` returns where it refuses.
+  - `refusal_reason(refused, *, call_style=None)`: the one class-to-reason mapping for a
+    refusal of the walk or of `judge_tool`: the kernel's own words, the advice that
+    removes the cause for its class where the words give none, what such a call does at
+    the call style where that is what the advice turns on, and why a plain function that
+    calls the refused one is no remedy.
+  - `KEYWORD` and `POSITION`, the two call styles.
+  - `ObjectDropped` (a `BoundArgumentKept`, with `place`, `names` and `filled`),
+    `KindDiffers` (a `ValueError`, with `parameter`), `HeldObjectDropped` (a
+    `HiddenWrapper`) and `UnjudgedParameter` (a `ValueError`, with `parameter`): raised by
+    `judge_tool` alone, never by the walk. Each names parameters and no value.
+  - *The existing functions are unchanged* in what they read and refuse:
+    `reached_parameters`, `reached_callables`, `own_parameters`,
+    `unsupported_signature` and `cache_target` give the verdict and the class 0.17.2
+    gives, with the texts of their messages under Changed below. Checked by a
+    differential of generated decorator stacks against 0.17.2, in separate processes;
+    the script is not in the repository, so no count is stated here.
+  - *Refused by `judge_tool` although it runs correctly*, because a signature cannot tell
+    it from the shape that misruns: a method decorator that restates the method's
+    parameters and hands the object on; a held `functools.wraps` wrapper that takes the
+    object under the method's own name and hands it on, and a decorator whose body only
+    names such a module-level function (one that takes a run context's name first
+    included); a `functools.partial` that binds by position and is named with
+    `functools.wraps`; a wrapper that takes a parameter of the function under another
+    kind and puts it back in its place; and a decorator that names the run context and
+    forwards the rest (`def wrapper(ctx, *args, **kwargs)`), which one adapter's own
+    rule refused already.
+  - *Read, and stated, as before*: a method decorator that forgets to pass the object
+    on (`def wrapper(self, *a, **k): return fn(*a, **k)`, or `fn(*a[1:], **k)`): called
+    by keyword it raises a `TypeError`, called by position it runs each value one place
+    off; a wrapper that restates the function's parameters and swaps them in its body; a
+    held wrapper written without `functools.wraps`; and what the held rule of 0.17.2
+    states it does not find.
+  - Held by `tests/test_reading_conformance.py` over the shared table of decorator
+    shapes in `tests/conformance/shapes.py` (the verdict and class at each call style,
+    what `judged_parameters` gives, and what each shape runs called ungated), and by
+    `tests/test_adapter_boundary.py`, which scans the syntax tree of every module of every
+    adapter package (`adapters/*/src/**/*.py`) for a fixed list of constructs: the
+    attributes `__wrapped__`, `__code__`, `__closure__`, `__globals__`, `__func__`,
+    `__defaults__`, `__kwdefaults__`, `__signature__`, `__text_signature__`,
+    `cell_contents`, `co_*` and `default`, read as an attribute or named in a string; a
+    `getattr`, `hasattr`, `inspect.getattr_static` or `operator.attrgetter` with a name
+    that is not a literal; calls of `inspect.signature`, `inspect.Signature`,
+    `getfullargspec`, `getcallargs`, `getclosurevars`, `unwrap`, `ismethod`,
+    `typing.get_type_hints`, `.bind` and `.bind_partial`, also through a name imported or
+    assigned for one, through `getattr` on its module, or held without a call; any read of
+    `.kind` and the names of the parameter kinds; and a name with a leading underscore of
+    `recusal.invocation`, imported or read as an attribute, and `getattr` on that module.
+    What it does not find is code that reaches those through anything else (a call
+    through `eval`, a module of its own between). Each function that holds one is allowed
+    only by an entry of its own, every entry pinned by a hash of the function's syntax
+    tree: a function that reads the framework's object, or today's inventory of what
+    moves into the kernel, each with the release that moves it.
+
+### Changed
+
+- **Kernel: the words of an error the kernel did not write are not passed on.** Found by
+  the review of the 0.18.0 pull request. Where `inspect.signature`, or a callable's own
+  code, raises a plain `ValueError` or `TypeError` while the walk reads a callable,
+  `own_parameters`, `reached_parameters` and `reached_callables` raised it with its own
+  words, and those can hold a value: for a `functools.partial` that binds an argument
+  its function does not take (`functools.partial(fetch, token=...)`), Python's words
+  repeat the partial, with every value it binds and the address of the function. Such an
+  error is now raised as one of the same class in words of the kernel's own, which name
+  the cause and no value ("a `functools.partial` on the way binds arguments its function
+  does not take ...; bind only arguments the function takes", or that a callable on the
+  way cannot be read), with the original as its `__cause__`. Not converted, and stated:
+  a `ValueError` or `TypeError` of a SUBCLASS of either, which only a callable's own
+  code raises (a `__wrapped__` property that raises one of its own classes, say), still
+  reaches the caller of `reached_parameters`, `reached_callables` and `own_parameters`
+  with its own words, a value among them, because another class would change what those
+  functions raise; `judge_tool` and `refusal_reason` convert it too. A gate that shows
+  the walk's words to anyone should take them from `judge_tool` or `refusal_reason`. The
+  original exception stays reachable as the `__cause__`, for diagnosis: a gate must not
+  format the cause into what it shows. The verdict and the class are those of 0.17.2,
+  and so is every message the kernel itself writes; `unsupported_signature` already gave
+  "its signature cannot be inspected" for it. `judge_tool` and `refusal_reason` forward
+  no such words either. Held by
+  `test_no_refusal_holds_a_value_or_the_callables_representation` in
+  `tests/test_reading_conformance.py`, which binds a synthetic secret at every value
+  site of every shape of the table.
+- **Kernel: the advice of a `BoundArgumentKept` to take the bound argument under the
+  function's name says where that removes the cause.** Found by the design work for
+  0.18.0. The advice, "have it take the argument under the name that function has for it
+  and hand it on by position", followed where another wrapper on the way keeps the object
+  (a method decorator written `def wrapper(self, *args, **kwargs)` that calls `fn(*args,
+  **kwargs)`), gives a tool the walk reads and that does not run as judged. The message
+  now says: "Register the function the wrapper calls itself, with every parameter it
+  takes. Or have the wrapper take the argument under the name that function has for it
+  and pass it on as the first positional argument; that removes the cause only where no
+  other wrapper on the way takes the object and does not pass it on (a method decorator
+  written `def wrapper(self, *args, **kwargs)` must call `fn(self, *args, **kwargs)`),
+  which no signature shows: where one does, the call raises a TypeError when it is made
+  by keyword and runs every judged value one place off when it is made by position". Its
+  verdicts and its class are unchanged; messages are outside the frozen list.
+  - Released `recusal-pydantic-ai` 0.2.2 adds a note of its own after the kernel's words
+    where they hold "and hand it on by position"; the new words do not, so beside 0.18.0
+    it adds no note after this advice (the held wrapper's advice is unchanged and keeps
+    its note). Released `recusal-google-adk` 0.2.2, `recusal-openai` 0.2.3 and
+    `recusal-openai-agents` 0.2.4 put their note before the kernel's words whatever they
+    say, so beside 0.18.0 they state that qualification twice.
+  - The adapter tests that pinned the old words, or the module's list of exception
+    classes, are updated for the new words and the four new classes, and no adapter
+    changes: `tests/test_google_adk_gate.py`, `tests/test_openai_responses_gate.py`,
+    `tests/test_openai_agents_gate.py`, `tests/test_pydantic_ai_gate.py` and
+    `tests/test_crewai_gate.py`.
 
 ## [0.17.2] - 2026-11-28
 

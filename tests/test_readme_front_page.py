@@ -7,10 +7,9 @@ packaged version says otherwise, or when a page stops saying the adapters are on
 PyPI. The links in it are followed by ``tests/test_markdown_links.py``.
 """
 
+import inspect
 import re
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -65,11 +64,9 @@ def test_each_thing_the_note_calls_new_is_in_the_repository():
     note = _callout()
     flat = " ".join(line.lstrip("> ") for line in note.splitlines())
     for claim, evidence in (
-        (
-            "judges a wrapper a decorator holds whatever it names as `__wrapped__`",
-            ROOT / "recusal" / "invocation.py",
-        ),
-        ("This release is stricter", ROOT / "CHANGELOG.md"),
+        ("One reading of a tool for every adapter", ROOT / "recusal" / "invocation.py"),
+        ("No refusal's words hold a value", ROOT / "recusal" / "invocation.py"),
+        ("The existing functions keep their verdicts and classes", ROOT / "CHANGELOG.md"),
     ):
         assert claim in flat, claim
         assert evidence.is_file(), evidence
@@ -77,35 +74,44 @@ def test_each_thing_the_note_calls_new_is_in_the_repository():
 
     from recusal import invocation
 
-    # the first thing the note names is refused: a decorator that calls a held
-    # ``functools.wraps`` wrapper named for another object's method, with a parameter
-    # of its own, in place of the function
-    def fetch(sql: str = "", limit: int = 10) -> str:
+    # the first thing the note names: judge_tool, judged_parameters and refusal_reason,
+    # and the union of the adapters' rules (a method decorator that names the method's
+    # parameters and passes them on without the object is refused)
+    def drops(fn):
+        @functools.wraps(fn)
+        def wrapper(self, table, limit=10):
+            return fn(table, limit)
+
+        return wrapper
+
+    class Tools:
+        @drops
+        def purge(self, table: str, limit: int = 10) -> str:
+            return table
+
+    refused, reason = invocation.judge_tool(Tools().purge, call_style=invocation.KEYWORD)
+    assert type(refused) is invocation.ObjectDropped
+    assert reason == invocation.refusal_reason(refused, call_style=invocation.KEYWORD)
+
+    def fetch(sql: str, limit: int = 10) -> str:
         return sql
 
-    class Other:
-        def fetch(self, sql: str = "", limit: int = 10) -> str:
-            return sql
-
-    def deco(fn):
-        @functools.wraps(Other().fetch)
-        def inner(*args, dry_run=False, **kwargs):
-            return fn(*args, **kwargs)
-
-        @functools.wraps(fn)
-        def outer(*args, **kwargs):
-            return inner(*args, **kwargs)
-
-        return outer
-
-    with pytest.raises(invocation.HiddenWrapper, match="`dry_run` is a parameter"):
-        invocation.reached_parameters(deco(fetch))
-    assert "`dry_run` is a parameter" in invocation.unsupported_signature(deco(fetch))
+    assert invocation.judged_parameters(fetch) == (
+        ("sql", inspect.Parameter.empty),
+        ("limit", 10),
+    )
+    # the second: no value in a refusal's words
+    secret = "sk-NOTE-SECRET"
+    found = invocation.judge_tool(functools.partial(fetch, token=secret))
+    assert found is not None and secret not in found[1] and secret not in str(found[0])
     # what the note says the changelog lists is there, in the section it links
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     section = changelog.split(f"## [{_version()}]", 1)[1].split("\n## [", 1)[0]
-    assert "refused although it runs correctly" in " ".join(section.lower().split())
-    assert "Still read" in section
+    flat_section = " ".join(section.split())
+    assert "A MINOR release" in flat_section
+    assert "### Added" in section and "### Changed" in section
+    assert "refused by `judge_tool` although it runs correctly" in flat_section.lower()
+    assert "Not converted, and stated" in flat_section
     # what the note says of the kernel diff is what the kernel diff is
     assert "in `recusal.invocation` and the version string" in flat
 
