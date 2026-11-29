@@ -164,6 +164,19 @@ def test_every_reason_ends_with_why_a_plain_function_is_no_remedy():
                 assert advice not in reason, (row.name, advice)
 
 
+def test_past_the_held_bound_the_reason_says_so_and_its_advice_can_be_followed():
+    """600 parameter-free ``functools.wraps`` helpers a decorator names: the reason is the
+    bound's own, not that of a held wrapper with a parameter of its own, whose advice
+    (give it no parameter of its own) such helpers already follow."""
+    (row,) = [r for r in ROWS if r.name == "held-600-callables"]
+    for style in (*STYLES, None):
+        refused, reason = invocation.judge_tool(row.build(), call_style=style)
+        assert type(refused) is invocation.HiddenWrapper
+        assert str(refused) == invocation._HELD_PAST_THE_BOUND
+        assert reason == f"{invocation._HELD_PAST_THE_BOUND}. {invocation._BODY_NOT_READ}"
+        assert "no parameter of its own" not in reason
+
+
 def test_the_rename_advice_states_what_the_call_does_at_each_style():
     """D6: the advice to take a bound argument under the function's name says where it
     removes the cause and what such a call does, and avoids the words a released adapter

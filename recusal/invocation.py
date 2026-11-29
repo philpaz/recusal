@@ -4595,6 +4595,15 @@ _HELD_UNREAD_CALL = (
     "told"
 )
 
+#: Where rule H stops at :data:`_HELD_CALLABLES` with more still to look at. A reason of
+#: its own: the held callables need have no parameter of their own, and the only advice
+#: that removes the cause is to leave the decorator off.
+_HELD_PAST_THE_BOUND = (
+    "a callable on the way holds, or its code names, more callables than the kernel reads "
+    "in one walk (512), so what a call to it runs cannot be told; register the function "
+    "itself, without that decorator"
+)
+
 _PASSES_ON = [
     ("args", inspect.Parameter.VAR_POSITIONAL),
     ("kwargs", inspect.Parameter.VAR_KEYWORD),
@@ -4765,7 +4774,7 @@ def _refuse_held_dropping(func: Any, steps: Any, stood: Any, walk: Any, leading:
     while pending:
         if len(seen) >= _HELD_CALLABLES:
             # more to look at past the bound: what it holds is not known
-            raise HiddenWrapper(_HIDDEN_WRAPPER)
+            raise HiddenWrapper(_HELD_PAST_THE_BOUND)
         value, depth = pending.pop()
         if value is _UNREAD_NAMES:
             raise HiddenWrapper(_HIDDEN_WRAPPER)  # what those names hold is not known
@@ -4904,8 +4913,8 @@ def refusal_reason(refused: Any, *, call_style: Optional[str] = None) -> str:
     elif isinstance(refused, UnreadCache):
         parts.append(_CACHE_REMEDY)
     elif isinstance(refused, HiddenWrapper):
-        if cause == _CHECKS_OFF:
-            pass
+        if cause in (_CHECKS_OFF, _HELD_PAST_THE_BOUND):
+            pass  # the message says all there is to do
         elif "and hand the argument on by position" in cause:
             parts.append(_HELD_RENAME_NOTE.format(consequence=consequence))
         else:

@@ -94,10 +94,23 @@ adapter is a separate distribution on PyPI under its own version and tag.
   - Held by `tests/test_reading_conformance.py` over the shared table of decorator
     shapes in `tests/conformance/shapes.py` (the verdict and class at each call style,
     what `judged_parameters` gives, and what each shape runs called ungated), and by
-    `tests/test_adapter_boundary.py`, which scans every adapter's source for the
-    constructs that read a tool and allows each only by an entry of its own: a function
-    that reads the framework's object, pinned by a hash of its syntax tree, or today's
-    inventory of what moves into the kernel, each with the release that moves it.
+    `tests/test_adapter_boundary.py`, which scans the syntax tree of every module of every
+    adapter package (`adapters/*/src/**/*.py`) for a fixed list of constructs: the
+    attributes `__wrapped__`, `__code__`, `__closure__`, `__globals__`, `__func__`,
+    `__defaults__`, `__kwdefaults__`, `__signature__`, `__text_signature__`,
+    `cell_contents`, `co_*` and `default`, read as an attribute or named in a string; a
+    `getattr`, `hasattr`, `inspect.getattr_static` or `operator.attrgetter` with a name
+    that is not a literal; calls of `inspect.signature`, `inspect.Signature`,
+    `getfullargspec`, `getcallargs`, `getclosurevars`, `unwrap`, `ismethod`,
+    `typing.get_type_hints`, `.bind` and `.bind_partial`, also through a name imported or
+    assigned for one, through `getattr` on its module, or held without a call; any read of
+    `.kind` and the names of the parameter kinds; and a name with a leading underscore of
+    `recusal.invocation`, imported or read as an attribute, and `getattr` on that module.
+    What it does not find is code that reaches those through anything else (a call
+    through `eval`, a module of its own between). Each function that holds one is allowed
+    only by an entry of its own, every entry pinned by a hash of the function's syntax
+    tree: a function that reads the framework's object, or today's inventory of what
+    moves into the kernel, each with the release that moves it.
 
 ### Changed
 

@@ -609,7 +609,11 @@ decorated tool. `recusal-crewai` still carries its own copy.
   test file; the scripts are not in the repository, so no count is stated here. The
   shared table of shapes is
   [`tests/conformance/shapes.py`](../tests/conformance/shapes.py); the scan of adapter
-  sources is [`tests/test_adapter_boundary.py`](../tests/test_adapter_boundary.py).
+  sources is [`tests/test_adapter_boundary.py`](../tests/test_adapter_boundary.py). Not
+  in this part: the adapter layer of the conformance suite, which drives the rows that
+  are read through each route's real entry point and so checks the call style and the
+  leading arguments each route passes; it must land with the first adapter's move to
+  `judge_tool`. Until then the registry's call styles are read by nothing.
 
 **Where you can help.**
 

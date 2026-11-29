@@ -190,6 +190,10 @@ class Adapter:
     #: route passes ``True`` too, or a plain ``def run(self, *args)`` is read. Nothing
     #: reads it before then.
     by_name: dict[str, bool] = field(default_factory=dict)
+    #: route -> the call style of a single-input ``Tool`` on that route (LangGraph and
+    #: LangChain): it is called with its one value by position, where a structured tool
+    #: (:attr:`call_style`) is called by keyword. Nothing reads it before the adapter moves.
+    single_input_call_style: dict[str, str] = field(default_factory=dict)
 
 
 def _refused(text: str) -> bool:
@@ -507,8 +511,8 @@ ADAPTERS: dict[str, Adapter] = {
         transforming={"sync": _langgraph_transforming_sync, "async": _langgraph_transforming_async},
         omitted_default={"sync": _langgraph_charge_sync, "async": _langgraph_charge_async},
         omitted_parameter={"sync": _langgraph_narrow_sync, "async": _langgraph_narrow_async},
-        # a single-input ``Tool`` is called with its one value by position
         call_style={"sync": KEYWORD, "async": KEYWORD},
+        single_input_call_style={"sync": POSITION, "async": POSITION},
     ),
     "langchain": Adapter(
         "langchain_agent_gate.py",
@@ -523,6 +527,7 @@ ADAPTERS: dict[str, Adapter] = {
         omitted_default={"sync": _langchain_charge_sync, "async": _langchain_charge_async},
         omitted_parameter={"sync": _langchain_narrow_sync, "async": _langchain_narrow_async},
         call_style={"sync": KEYWORD, "async": KEYWORD},
+        single_input_call_style={"sync": POSITION, "async": POSITION},
     ),
     "openai_agents": Adapter(
         "openai_agents_gate.py",
@@ -969,6 +974,10 @@ def test_every_route_names_the_call_style_its_framework_uses():
     for name in ("openai_agents", "openai_responses", "google_adk", "pydantic_ai"):
         assert set(ADAPTERS[name].by_name) == set(ADAPTERS[name].routes), name
     assert all(ADAPTERS["openai_agents"].by_name.values())
+    for name in ("langgraph", "langchain"):
+        assert ADAPTERS[name].single_input_call_style == dict.fromkeys(
+            ADAPTERS[name].routes, POSITION
+        ), name
 
 
 def test_this_file_runs_in_every_runtime_lane():
