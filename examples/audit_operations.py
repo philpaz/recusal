@@ -65,12 +65,16 @@ def framing_example(directory):
     except AuditFramingError as error:
         refusal = str(error)
         offset = error.offset
+        expected_end = error.offset + error.length
     else:
         raise AssertionError("incomplete record unexpectedly accepted")
     assert path.read_bytes() == damaged
 
     backup = _backup(path)  # preserve evidence BEFORE changing the local log
     with path.open("r+b") as stream:
+        stream.seek(0, os.SEEK_END)
+        if stream.tell() != expected_end:
+            raise RuntimeError("audit log length changed since the framing refusal; do not truncate")
         stream.truncate(offset)
     _verified(path)  # a framing repair does not imply that the earlier chain is intact
     resumed = AuditLog(str(path), verify_on_open=True)
