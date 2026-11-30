@@ -6,8 +6,9 @@ it: each row is driven through one route's real entry point, the framework's own
 path with nothing standing in for it, under a policy that allows every call and records
 what it was asked to judge. One file per adapter imports its framework and calls
 :func:`check` for each row and route (``tests/test_reading_conformance_google_adk.py``
-is the first); this module imports no framework, so a framework that is not installed
-stops no other adapter's rows.
+is the first, ``tests/test_reading_conformance_openai.py`` the second); this module
+imports no framework, so a framework that is not installed stops no other adapter's
+rows.
 
 What a route hands the kernel is wiring the adapter owns: the call style, the count of
 leading arguments and ``by_name``. The registry of ``tests/test_adapter_conformance.py``

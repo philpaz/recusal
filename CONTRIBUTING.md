@@ -78,6 +78,8 @@ They are the same for every contribution, large or small:
 | `LangGraph example (Python 3.12)` | the pinned LangGraph adapter works on the current cross-platform smoke Python |
 | `OpenAI Agents example (Python 3.10)` | the pinned OpenAI Agents SDK adapter works on its minimum supported Python |
 | `OpenAI Agents example (Python 3.12)` | the pinned OpenAI Agents SDK adapter works on the current cross-platform smoke Python |
+| `OpenAI API example (Python 3.10)` | the pinned OpenAI API adapter (Responses and Chat Completions) works on its minimum supported Python, in a lane that installs the OpenAI SDK and no other framework |
+| `OpenAI API example (Python 3.12)` | the pinned OpenAI API adapter works on the current cross-platform smoke Python |
 | `Google ADK example (Python 3.11)` | the pinned Google ADK adapter works on its minimum supported Python |
 | `Google ADK example (Python 3.12)` | the pinned Google ADK adapter works on the current cross-platform smoke Python |
 | `CrewAI example (Python 3.11)` | the pinned CrewAI adapter works on its minimum supported Python |

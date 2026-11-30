@@ -202,8 +202,8 @@ def test_pinned_versions_are_explicit_in_example_docs_and_ci():
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     # both are roots of the hash-locked files the pull request lanes install: the two
     # example jobs and the recusal-openai-agents wheel job install one, the
-    # recusal-openai-agents-mcp wheel job another, and the recusal-openai wheel job's
-    # carries the SDK alone
+    # recusal-openai-agents-mcp wheel job another, and the one the recusal-openai wheel
+    # job and the two OpenAI API example jobs install carries the SDK alone
     for lock, pins in (
         ("adapter-openai-agents", expected),
         ("adapter-openai-agents-mcp", expected),
@@ -214,7 +214,7 @@ def test_pinned_versions_are_explicit_in_example_docs_and_ci():
             assert pin in roots.split(), (lock, pin)
     assert ci.count("requirements/adapter-openai-agents.txt") == 4
     assert ci.count("requirements/adapter-openai-agents-mcp.txt") == 2
-    assert ci.count("requirements/adapter-openai.txt") == 2
+    assert ci.count("requirements/adapter-openai.txt") == 4
 
 
 @pytest.mark.skipif(

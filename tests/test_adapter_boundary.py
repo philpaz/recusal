@@ -729,7 +729,8 @@ FRAMEWORK: list = [
 
 #: Today's inventory of what moves into the kernel: ``(path, function, construct,
 #: moves_in)``. ``0.18.0`` for the copies of rules R0 to R5b, K and H, their reasons and
-#: the completion of values; ``0.19.0``, the later MINOR of decision D7, for the
+#: the completion of values (``recusal-google-adk`` and ``recusal-openai`` have none
+#: left); ``0.19.0``, the later MINOR of decision D7, for the
 #: dispatch, proxy, partialmethod and walk duplicates.
 TRANSITIONS: list = [
     ("adapters/crewai/src/recusal_crewai/_gate.py", "<module>._DECLARED", "'__code__'", "0.18.0"),
@@ -971,72 +972,11 @@ TRANSITIONS: list = [
         ".signature",
         "0.18.0",
     ),
-    ("adapters/openai/src/recusal_openai/_gate.py", "<module>._DECLARED", "'__code__'", "0.18.0"),
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "<module>._DECLARED",
-        "'__signature__'",
-        "0.18.0",
-    ),
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "<module>._DECLARED",
-        "'__text_signature__'",
-        "0.18.0",
-    ),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_a_named_cache", "'__wrapped__'", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_a_named_cache", ".__func__", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_a_named_cache", "ismethod()", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_binds", "ismethod()", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_bound_past_a_wrapper", ".__func__", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_bound_past_a_wrapper", ".default", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_bound_past_a_wrapper", ".kind", "0.18.0"),
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "_bound_past_a_wrapper",
-        "KEYWORD_ONLY",
-        "0.18.0",
-    ),
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "_bound_past_a_wrapper",
-        "POSITIONAL_ONLY",
-        "0.18.0",
-    ),
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "_bound_past_a_wrapper",
-        "VAR_POSITIONAL",
-        "0.18.0",
-    ),
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "_bound_past_a_wrapper",
-        "ismethod()",
-        "0.18.0",
-    ),
     ("adapters/openai/src/recusal_openai/_gate.py", "_cached", ".__func__", "0.19.0"),
     ("adapters/openai/src/recusal_openai/_gate.py", "_cached", "ismethod()", "0.19.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_declared", ".__func__", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_declared", ".__wrapped__", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_declared", "ismethod()", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_judge", "bind()", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_judge", "signature()", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_positional", ".kind", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_positional", "POSITIONAL_ONLY", "0.18.0"),
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "_positional",
-        "POSITIONAL_OR_KEYWORD",
-        "0.18.0",
-    ),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_steps", "'__wrapped__'", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_steps", ".__func__", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_steps", "ismethod()", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_unbound", ".default", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_variadic", ".kind", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_variadic", "VAR_KEYWORD", "0.18.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_variadic", "VAR_POSITIONAL", "0.18.0"),
+    ("adapters/openai/src/recusal_openai/_gate.py", "_declared", ".__func__", "0.19.0"),
+    ("adapters/openai/src/recusal_openai/_gate.py", "_declared", ".__wrapped__", "0.19.0"),
+    ("adapters/openai/src/recusal_openai/_gate.py", "_declared", "ismethod()", "0.19.0"),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "<module>._DECLARED",
@@ -1457,48 +1397,12 @@ TRANSITION_HASHES: dict = {
     ): "1d8d6ed4deaf6fa9ba8f554db1a9e00465d4471182e708b64a06a74d5c9751d0",
     (
         "adapters/openai/src/recusal_openai/_gate.py",
-        "<module>._DECLARED",
-    ): "8f3f3913891c6294f79f5c982126c2a6f6521bf56cdd7b7bf91ec08698e626f1",
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "_a_named_cache",
-    ): "b2cb4672f4b42d8786bda45c93832a5f28549389e9f0f58b6a50327dc49f2aaf",
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "_binds",
-    ): "deebbc21e03393dfbce430c872c1c878c9328c7e62fe397f57ebd05881e2adab",
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "_bound_past_a_wrapper",
-    ): "145948347367739e17361a6bc655b4777d3f5c0d96ae3485265962dc8e7a8410",
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
         "_cached",
     ): "cf5da5e3d7d05150bfba17a44b3d62b5d390bb20f7e15a53e540885897f19952",
     (
         "adapters/openai/src/recusal_openai/_gate.py",
         "_declared",
     ): "552c777c932f00cf414ed684636f66c01314ebdc6a9d102d96e097fed462279e",
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "_judge",
-    ): "5e81b3e8e246b8015d565ef336a9408794d00bedd6bd7aab48d9ef6a4d6cd215",
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "_positional",
-    ): "e128f3871b7980e3e04fde44b73d1941a5e7bca1343a3647f0b15bacebdb915d",
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "_steps",
-    ): "2f660b7881e865cd2835cb224b15123bd55194c42e55bc5642f734ef777d2146",
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "_unbound",
-    ): "07082339bfc76c451cb6fdeb25f55592b108403d77ae177858728fe52a024d35",
-    (
-        "adapters/openai/src/recusal_openai/_gate.py",
-        "_variadic",
-    ): "2223a99a843e79e2cdad67fd98277f2a4a36064ff04d196d10aef895361e1713",
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "<module>._DECLARED",
@@ -1692,6 +1596,45 @@ def test_the_adapter_that_moved_first_reads_no_tool():
         ("_always_validated", ".signature"),
         ("_unstock_function_tool", "getattr(a name that is not a literal)"),
     }
+
+
+def test_the_second_adapter_to_move_reads_a_tool_only_for_how_it_is_declared():
+    """``recusal-openai`` requires ``recusal`` 0.18.0 and asks ``judged_parameters`` and
+    ``refusal_reason``. It reads no framework object's signature, so it has no framework
+    entry, and every transition entry dated 0.18.0 is gone with the code it allowed.
+    What is left of its inventory is two functions, neither edited since it was
+    inventoried, which read how the tool is DECLARED and nothing of what a call to it
+    runs with: ``_declared``, for the refusal of an ``async def`` tool and of a generator
+    function (this gate calls tools synchronously, and calling either would run none of
+    its body), and ``_cached``, for the refusal of a list or an object handed to a
+    ``functools.lru_cache``. Both look through a bound method and the wrappers that only
+    pass a call on, a walk of the kind decision D7 leaves to the later MINOR, and the
+    kernel of 0.18.0 answers neither question. ``_declared`` was inventoried under
+    0.18.0 and is dated 0.19.0 here, with ``_cached``: neither is a copy of rules R0 to
+    R5b, K or H, a reason text or a completion of values, which is what 0.18.0 moved."""
+    directory = "adapters/openai/"
+    assert _floor(ADAPTERS / "openai") >= (0, 18, 0)
+    assert [entry for entry in FRAMEWORK if entry[0].startswith(directory)] == []
+    left = {entry for entry in TRANSITIONS if entry[0].startswith(directory)}
+    gate = "adapters/openai/src/recusal_openai/_gate.py"
+    assert left == {
+        (gate, "_cached", ".__func__", "0.19.0"),
+        (gate, "_cached", "ismethod()", "0.19.0"),
+        (gate, "_declared", ".__func__", "0.19.0"),
+        (gate, "_declared", ".__wrapped__", "0.19.0"),
+        (gate, "_declared", "ismethod()", "0.19.0"),
+    }
+    assert {key for key in TRANSITION_HASHES if key[0].startswith(directory)} == {
+        (gate, "_cached"),
+        (gate, "_declared"),
+    }
+    found = {
+        (path, function, construct)
+        for (path, function), constructs in inventory().items()
+        if path.startswith(directory)
+        for construct in constructs
+    }
+    assert found == {(p, f, c) for p, f, c, _m in left}
 
 
 def test_negative_control_a_signature_an_object_keeps_is_found():

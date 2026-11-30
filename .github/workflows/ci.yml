@@ -286,7 +286,7 @@ jobs:
           python -m pip install --require-hashes -r requirements/adapter-openai-agents.txt
           python -m pip install --no-deps -e .
       - name: Test OpenAI Agents SDK example and its surface probe
-        run: pytest -q tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_openai_responses_gate.py tests/test_openai_responses_audit.py tests/test_review_tooling_openai.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py
+        run: pytest -q tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py
 
   openai-agents-example-py312:
     name: OpenAI Agents example (Python 3.12)
@@ -303,7 +303,55 @@ jobs:
           python -m pip install --require-hashes -r requirements/adapter-openai-agents.txt
           python -m pip install --no-deps -e .
       - name: Test OpenAI Agents SDK example and its surface probe
-        run: pytest -q tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_openai_responses_gate.py tests/test_openai_responses_audit.py tests/test_review_tooling_openai.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py
+        run: pytest -q tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py
+
+  # The Responses and Chat Completions gate, in a lane of its own: it installs the
+  # OpenAI SDK and no other framework, so no other framework's import can stop it.
+  openai-example-py310:
+    name: OpenAI API example (Python 3.10)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # every tag: tests/test_differential_openai.py reads the released gate out of
+          # git at recusal-openai-v0.2.3 and compares this one with it. A fork whose tags
+          # are older than that one fails this job in its own Actions until the tags are
+          # fetched from this repository and pushed to the fork
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Install Recusal and pinned OpenAI SDK example dependencies
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-openai.txt
+          python -m pip install --no-deps -e .
+      - name: Test OpenAI API example and its surface probe
+        run: pytest -q tests/test_openai_responses_gate.py tests/test_openai_responses_audit.py tests/test_review_tooling_openai.py tests/test_compat_openai_api.py tests/test_adapter_conformance.py tests/test_reading_conformance_openai.py tests/test_differential_openai.py
+
+  # The Responses and Chat Completions gate, in a lane of its own: it installs the
+  # OpenAI SDK and no other framework, so no other framework's import can stop it.
+  openai-example-py312:
+    name: OpenAI API example (Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # every tag: tests/test_differential_openai.py reads the released gate out of
+          # git at recusal-openai-v0.2.3 and compares this one with it. A fork whose tags
+          # are older than that one fails this job in its own Actions until the tags are
+          # fetched from this repository and pushed to the fork
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install Recusal and pinned OpenAI SDK example dependencies
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-openai.txt
+          python -m pip install --no-deps -e .
+      - name: Test OpenAI API example and its surface probe
+        run: pytest -q tests/test_openai_responses_gate.py tests/test_openai_responses_audit.py tests/test_review_tooling_openai.py tests/test_compat_openai_api.py tests/test_adapter_conformance.py tests/test_reading_conformance_openai.py tests/test_differential_openai.py
 
   google-adk-example-py311:
     name: Google ADK example (Python 3.11)

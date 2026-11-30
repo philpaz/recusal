@@ -46,9 +46,13 @@ What a finding is. Each of these is counted, and any one makes the exit status 1
 - ``text``: the answer texts differ between the loops by more than the wording the two
   are documented to differ in (see ``_same_text``);
 - ``raised_after_run``: a turn the gate refused by raising, after a tool body had run;
-- ``long_answer`` and ``long_entry``: an answer of more than 400 characters, or the
+- ``long_answer`` and ``long_entry``: an answer of more than 600 characters, or the
   entries of one turn of more than 4,000, when every tool in the corpus answers ``ok``
-  (so a long answer or entry would be the model's own text coming back);
+  (so a long answer or entry would be the model's own text coming back). The longest
+  answer the corpus's own tools give is the kernel's reason for a parameter that is not
+  annotated, 404 characters in the audited loop: fixed text, which names the parameter
+  and quotes nothing the model sent. Before 0.2.4 the reasons were this package's own
+  and shorter, and the bound was 400;
 - ``marker``: the text a tool or a policy raised with appears in an answer or an entry.
 
 What it does not show. Zero findings means these cases agree on these checks, with
@@ -76,7 +80,7 @@ import _openai_fixtures as fixtures  # noqa: E402
 TOOL = "tools/review/openai/corpus.py"
 SETS = ("forms", "grid")
 MARKER = "REVIEW-MARKER-7f3a"  # the text the corpus's raising tool and policy raise with
-LONG_ANSWER = 400
+LONG_ANSWER = 600
 LONG_ENTRIES = 4000
 KINDS = (
     "divergence",

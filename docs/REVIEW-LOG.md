@@ -968,12 +968,97 @@ in the changelog entry for 0.2.0.
 ## `recusal-openai`
 
 **Where it stands.** `recusal-openai` 0.2.2 is released (tag `recusal-openai-v0.2.2`,
-2026-11-22). 0.2.3 is prepared and requires `recusal` 0.17.1; it is not released until
-its tag says so. It is not a review round: it gives every refusal of the kernel's walk a
+2026-11-22). 0.2.3 is released (tag `recusal-openai-v0.2.3`, 2026-11-28) and requires
+`recusal` 0.17.1. It was not a review round: it gives every refusal of the kernel's walk a
 reason of its own, refuses a method decorator that passes the method's parameters on
 without the object by a rule of the gate's own, and its package page states what that
 walk refuses, what it refuses that runs correctly and what it still reads (the changelog
 entry for 0.2.3, under Unreleased). [Package](../adapters/openai/README.md).
+
+**0.2.4, prepared.** `recusal-openai` 0.2.4 requires `recusal` 0.18.0 and is the second
+adapter moved to the kernel's one reading of a tool (`judged_parameters`,
+`refusal_reason`); it is not released until its tag says so. It is not a review round.
+The change as first prepared (commit `f618089`) had one review, which found no tool
+that 0.2.3 refused read, no value run that the policy did not see outside the stated
+limits, and no leak, and found: three sentences of the page that said more than was
+so, each for shapes the differential's grids did not generate (a count of held
+callables over a plain function, a partial that a pass-through holds or that is of a
+bound method, and a held wrapper its decorator keeps outside its closure, which is
+read and runs one place off as under 0.2.3); a tool whose own code raises while the
+gate asks how it is declared, which raised for the whole turn instead of refusing the
+one call, in 0.2.3 too; and a count of the tests' newly refused calls that did not
+say which the tests force. A second review, of the change with those
+answered (commit `f461bfb`), found the fix for such a tool to hold and every number to
+reproduce, and found: the named-partial sentence still taking in partials the kernel's
+rule does not ask about (it keys on `__wrapped__`), one question about the tool asked
+outside the guard, and the held count worded more widely than what the kernel counts.
+Each is answered in the changelog entry for 0.2.4, under Unreleased; the change as it
+stands has not been reviewed. It was prepared with what the four reviews of
+`recusal-google-adk` 0.2.3 found in mind (above): each of them found a newly refused
+shape the page did not list, so this page states what is newly refused as five families
+of decorators, and the differential generates each family in full and fails on a member
+that is not as the page says, and on a call newly refused for a cause the page does not
+list. What was checked while it was prepared is in the changelog entry for 0.2.4, under
+Unreleased: the adapter layer of the reading conformance suite
+([`tests/test_reading_conformance_openai.py`](../tests/test_reading_conformance_openai.py))
+and a differential against the released 0.2.3
+([`tools/differential/openai.py`](../tools/differential/openai.py)).
+
+Left for the kernel, and not done; nothing of the kernel is changed with 0.2.4:
+
+- The kernel of 0.18.0 does not say how a tool is declared (`async def`, a generator
+  function) or whether it is a `functools.lru_cache`, so this gate keeps two readings of
+  its own for its synchronous call, `_declared` and `_cached`, each through a bound
+  method and the wrappers that only pass a call on. They are transition entries of
+  [`tests/test_adapter_boundary.py`](../tests/test_adapter_boundary.py) dated 0.19.0.
+  `_declared` was inventoried under 0.18.0, and its date was corrected with this change:
+  whoever plans the later MINOR should confirm that it moves both.
+- The kernel's rule for a wrapper's default refuses a default that is not the function's
+  own and reads a wrapper that restates a parameter with no default at all, and it holds
+  no default of a held wrapper to the function's (recorded for `recusal-google-adk`
+  0.2.3 above). This gate passes every judged default into the call, as 0.2.3 did, so
+  neither changes what runs under it.
+- A held wrapper that is not named with `functools.wraps`, names the method's parameters
+  and drops the object is read (the row `held-without-wraps` of the shared table), and
+  under a gate that calls by keyword it runs every judged value one place off. The same
+  wrapper named with `functools.wraps` is refused. The page states it under Open.
+- A held class-based wrapper whose `__call__` is a `staticmethod` or another callable
+  object, with a parameter of its own, is refused where an argument is bound on the way
+  and read over a plain function with no class-based decorator in the stack, where that
+  parameter runs at its default (recorded for `recusal-google-adk` 0.2.3 above for the
+  `staticmethod`). The page states it under Open.
+- A held `functools.wraps` wrapper is found only in a closure cell or a module global
+  the code names. Kept in an attribute of an object, a dict, a tuple, a function's or a
+  module's attribute, or behind a `functools.partial` in the closure, one that names
+  the method's parameters and drops the object is read and runs every judged value
+  one place off. The page states it under Open.
+- A `functools.partial` that a pass-through holds in its closure and does not name is
+  read whatever it binds, and a value it binds for a helper's own parameter runs
+  unjudged. The page states it under Open.
+- The rule for a `functools.partial` asks about one that carries `__wrapped__`. A
+  partial given annotations by hand, and one that a wrapper carrying the function's
+  annotations points its `__wrapped__` at, are read by the signature the partial
+  shows: a value bound by position runs unjudged, and a helper that names the
+  function's parameters can hand them on in other places. The page states it under
+  Open.
+- The look at what the callables on the way hold, and its bound of about 512, apply
+  only where an argument is bound on the way: over a plain function a decorator whose
+  code names 2,000 callables is read. The page states it in the held-count family.
+- A named partial that binds a parameter of the tool by keyword
+  (`functools.wraps(f)(functools.partial(f, limit=7))`) is refused for the parameter's
+  kind ("takes `limit` as a keyword-only parameter where the function takes it as a
+  positional or keyword one"), which is true of the signature the partial shows and
+  says nothing of the partial; a reason of its own would be clearer.
+
+Worded by the adapter, and disclosed: seven refusals for a tool are this gate's own texts
+and not `refusal_reason`'s, since each is about this gate's own call or about the model's
+arguments and not about what a call reaches: that the tool is declared async, that it is
+a generator function, that it is cached and was handed a list or an object, that the
+arguments do not bind to it (naming a required parameter that is missing and counting
+the arguments it does not take), that the invocation cannot be copied as JSON data for
+the policy, that the tool is unknown, and that how it is declared cannot be read
+because the tool's own code raised while it was asked. The package page lists the
+seven.
 
 **The rounds.** Four rounds. This is the one package whose review scripts are in the
 repository, so its rounds, its numbers and the commands that reproduce them are in

@@ -42,11 +42,19 @@ jobs:
           - runtime: openai_agents
             python-version: "3.10"
             packages: "openai-agents openai"
-            tests: "tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_openai_responses_gate.py tests/test_openai_responses_audit.py tests/test_review_tooling_openai.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py"
+            tests: "tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py"
           - runtime: openai_agents
             python-version: "3.12"
             packages: "openai-agents openai"
-            tests: "tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_openai_responses_gate.py tests/test_openai_responses_audit.py tests/test_review_tooling_openai.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py"
+            tests: "tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py"
+          - runtime: openai_api
+            python-version: "3.10"
+            packages: "openai"
+            tests: "tests/test_openai_responses_gate.py tests/test_openai_responses_audit.py tests/test_review_tooling_openai.py tests/test_compat_openai_api.py tests/test_adapter_conformance.py tests/test_reading_conformance_openai.py tests/test_differential_openai.py"
+          - runtime: openai_api
+            python-version: "3.12"
+            packages: "openai"
+            tests: "tests/test_openai_responses_gate.py tests/test_openai_responses_audit.py tests/test_review_tooling_openai.py tests/test_compat_openai_api.py tests/test_adapter_conformance.py tests/test_reading_conformance_openai.py tests/test_differential_openai.py"
           - runtime: google_adk
             python-version: "3.11"
             packages: "google-adk google-genai"
@@ -75,7 +83,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # every tag: the google_adk rows run tests/test_differential_google_adk.py, which
-          # reads the released gate out of git at recusal-google-adk-v0.2.2
+          # reads the released gate out of git at recusal-google-adk-v0.2.2, and the
+          # openai_api rows tests/test_differential_openai.py, which reads it at
+          # recusal-openai-v0.2.3
           fetch-depth: 0
           persist-credentials: false  # no job here pushes; the default keeps a live token in .git
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

@@ -323,17 +323,20 @@ runs. `audit=None` passed explicitly is the plain gate, with which `surface`, `a
 surface, a control that is not a dict) raises `ValueError` naming the keyword before any
 call is looked at. The gate keeps no state between turns and has no helper for streaming:
 it takes a complete response.
-Whether a tool's signature can be judged is the kernel's answer, which is why the package
-requires `recusal>=0.17.1`, whose walk reads the wrappers of a decorated tool and refuses
-what it cannot follow to the end: any reason the kernel gives, and any error it raises,
-refuses the call before the policy runs, and each refusal the walk makes by a class of
-its own has a reason of the gate's. The gate calls a tool by keyword, and refuses by a
-rule of its own a method decorator that names the method's parameters and passes them on
-without the object, where a body that kept the object could run without failing. Not
-seen: a wrapper that restates the function's parameters and does not pass one on in its
-body, or passes them on in other places, which no signature shows; a held wrapper the
-kernel's walk does not find; a held method wrapper that names the method's parameters
-and drops the object, under a pass-through, which runs each value one place off; and a
+Whether a call to a tool can be judged is the kernel's answer, all of it since 0.2.4,
+which is why the package requires `recusal>=0.18.0`: the gate asks
+`recusal.invocation.judged_parameters` the way it calls a tool itself (every judged
+value by keyword, nothing by position), completes the call from the parameters and
+defaults that gives, and passes on the kernel's reason for a refusal (`refusal_reason`),
+before the policy runs. It holds no rule and no reason of its own for a decorated tool;
+the package page states the decorators the kernel's rules refuse as five families. Not
+seen: a wrapper that restates the function's parameters exactly and does not pass one on
+in its body, or passes them on in other places, which no signature shows; a held wrapper
+the kernel does not find; a held wrapper that names nothing as `__wrapped__`, or that its decorator keeps
+anywhere else than its closure or a module global its code names, and that names the
+method's parameters and drops the object, which runs each value one place off; a
+`functools.partial` that a pass-through holds and does not name, whose bound values
+run unjudged; and a
 method decorator that drops its object where the place the object leaves has a default,
 which then runs at that default. A method decorator that forgets to pass its object on is gated, and the call
 raises `TypeError`.

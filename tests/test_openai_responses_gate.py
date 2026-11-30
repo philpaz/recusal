@@ -22,6 +22,20 @@ SELECT = "SELECT * FROM audit_log"
 DELETE = "DELETE FROM audit_log"
 
 
+def _kernel_reason(tool):
+    """The kernel's reason for refusing ``tool``, asked the way this gate calls a tool
+    (every value by keyword, nothing ahead of them, each parameter of the tool's own asked
+    by name first): what a refusal of the gate's carries after its frame, whole and
+    alone. Fails where the kernel reads the tool."""
+    from recusal import invocation
+
+    found = invocation.judge_tool(tool, call_style=invocation.KEYWORD, leading=0, by_name=True)
+    assert found is not None, "the kernel reads this tool"
+    refused, reason = found
+    assert reason == invocation.refusal_reason(refused, call_style=invocation.KEYWORD)
+    return reason
+
+
 def test_python_version_refusal_is_clear_on_every_python():
     code = (
         "import runpy, sys; "
@@ -556,10 +570,10 @@ class TestOpenAIResponsesGate:
         assert not any("declared async" in answer for answer in answers.values())
         assert answers["a"] == "plain x" and answers["d"] == "method x"
         assert answers["e"] == "plain x"
-        # a callable object is refused, as before 0.2.0, for its signature and not as async
-        module = importlib.import_module("recusal_openai._gate")
-        assert answers["c"] == f"Recusal refused `c`: {module._UNINSPECTABLE}"
-        assert "a callable object whose class does not annotate" in answers["c"]
+        # a callable object is refused, as before 0.2.0, for its signature and not as async:
+        # with the kernel's reason, whole and alone
+        assert answers["c"] == f"Recusal refused `c`: {_kernel_reason(tools['c'])}"
+        assert "its signature cannot be inspected" in answers["c"]
 
     @pytest.mark.parametrize("shape", ["responses", "chat"])
     @pytest.mark.parametrize("answer_tool_errors", [False, True])
@@ -1274,10 +1288,9 @@ class TestBoundInvocation:
             out = ex.judge_and_run(
                 "t", json.dumps({"sql": "x"}), {"t": func}, lambda n, a: seen.append(a) or []
             )
-            assert (
-                out.startswith("Recusal refused `t`: its signature cannot be judged")
-                and fragment in out
-            ), out
+            # the kernel's reason for the parameter, whole and alone
+            assert out == f"Recusal refused `t`: {_kernel_reason(func)}", out
+            assert fragment in out, out
         assert seen == []
 
     def test_supported_shapes_bind_and_run(self, ex):
@@ -1336,27 +1349,27 @@ UNSHOWN_NAMES = {
 
 
 def test_the_package_requires_the_kernel_that_walks_every_callable():
-    """The check of a decorated tool's wrappers lives in the kernel (``recusal.invocation``).
+    """The reading of a decorated tool lives in the kernel (``recusal.invocation``).
     Installed with an older kernel, recusal-openai would lack what that kernel does not
     refuse (review round three: 26 such calls on 0.14.x; beside 0.15.1, 0.2.2 gated
-    decorated tools that ran a value no policy judged). The floor is 0.17.1 since 0.2.3:
-    the first kernel whose walk refuses a bound argument a wrapper may keep where only a
-    call by keyword would fail, a held wrapper that takes a bound argument under another
-    name, and a held chain of ``__wrapped__`` that comes back on itself. It is stated in the
-    package and in its README, no older floor is, and the kernel in this tree is at or past
-    it."""
+    decorated tools that ran a value no policy judged). The floor is 0.18.0 since 0.2.4:
+    the first kernel that owns the whole reading (``judged_parameters``, which says
+    whether a call can be judged and gives the parameters and defaults a judged call
+    fills, and ``refusal_reason``), which this gate asks for and holds no copy of. It is
+    stated in the package and in its README, no older floor is, and the kernel in this
+    tree is at or past it."""
     import recusal
     from recusal import invocation
 
-    floor = "0.17.1"
+    floor = "0.18.0"
     pyproject = (ROOT / "adapters" / "openai" / "pyproject.toml").read_text(encoding="utf-8")
     readme = (ROOT / "adapters" / "openai" / "README.md").read_text(encoding="utf-8")
     assert f'"recusal>={floor},<1"' in pyproject
     assert f"`recusal>={floor}`" in readme
-    for older in ("recusal>=0.14", "recusal>=0.15", "recusal>=0.16", "recusal>=0.17.0"):
+    for older in ("recusal>=0.14", "recusal>=0.15", "recusal>=0.16", "recusal>=0.17"):
         assert older not in pyproject and older not in readme, older
     assert "or later" not in readme
-    for name in ("reached_parameters", "BoundArgumentKept", "OpenDispatch", "WeakProxy"):
+    for name in ("judged_parameters", "refusal_reason", "judge_tool", "KEYWORD"):
         assert hasattr(invocation, name), name
 
     def parts(version):
@@ -1369,18 +1382,20 @@ def test_the_package_requires_the_kernel_that_walks_every_callable():
 @pytest.mark.parametrize(
     "prepare",
     [
-        "import recusal; recusal.__version__ = '0.17.0'; ",
-        "import recusal; recusal.__version__ = '0.17.1rc1'; ",
-        "import recusal.invocation as kernel; del kernel.BoundArgumentKept; ",
-        "import recusal.invocation as kernel; del kernel.reached_callables; ",
+        "import recusal; recusal.__version__ = '0.17.2'; ",
+        "import recusal; recusal.__version__ = '0.18.0rc1'; ",
+        "import recusal.invocation as kernel; del kernel.judged_parameters; ",
+        "import recusal.invocation as kernel; del kernel.refusal_reason; ",
+        "import recusal.invocation as kernel; del kernel.KEYWORD; ",
     ],
-    ids=["0.17.0", "a pre-release", "no BoundArgumentKept", "no reached_callables"],
+    ids=["0.17.2", "a pre-release", "no judged_parameters", "no refusal_reason", "no KEYWORD"],
 )
 def test_the_package_does_not_import_beside_a_kernel_without_the_walk(prepare):
     """An installer told to ignore the declared dependency can still pair the package with
     an older kernel. It then fails at import, naming the floor, instead of gating without
-    what the walk of 0.17.1 refuses: by the kernel's version, and by a name the gate
-    imports that the kernel lacks (``recusal`` 0.15.1 has none of the refusal classes)."""
+    the reading it asks the kernel for: by the kernel's version, and by a name the gate
+    imports that the kernel lacks (``recusal`` 0.17.2 has neither ``judged_parameters``
+    nor ``refusal_reason``)."""
     pytest.importorskip("openai", reason="the openai package is not installed")
     paths = [str(ROOT), str(ROOT / "adapters" / "openai" / "src")]
     for before, imports in ((prepare, False), ("", True)):
@@ -1392,8 +1407,8 @@ def test_the_package_does_not_import_beside_a_kernel_without_the_walk(prepare):
         if imports:
             continue
         if "__version__" in prepare:
-            assert "ImportError: recusal-openai requires recusal>=0.17.1" in result.stderr
-        else:  # a kernel that says it is 0.17.1 and lacks a name the gate imports
+            assert "ImportError: recusal-openai requires recusal>=0.18.0" in result.stderr
+        else:  # a kernel that says it is 0.18.0 and lacks a name the gate imports
             name = prepare.split("del kernel.")[1].split(";")[0]
             assert f"ImportError: cannot import name '{name}'" in result.stderr
 
@@ -1405,9 +1420,11 @@ def test_the_release_numbers_of_a_kernel_version(monkeypatch):
 
     monkeypatch.syspath_prepend(str(ROOT / "adapters" / "openai" / "src"))
     module = importlib.import_module("recusal_openai._gate")
-    assert module._release("0.17.1") == (0, 17, 1) >= module._FLOOR
+    assert module._FLOOR == (0, 18, 0)
+    assert "recusal>=0.18.0" in module._TOO_OLD
+    assert module._release("0.18.0") == (0, 18, 0) >= module._FLOOR
     assert module._release("1.0.0") > module._FLOOR
-    for older in ("0.17.0", "0.17.1rc1", "0.17", "", "x.17.1", "0.9.9"):
+    for older in ("0.17.2", "0.17.1", "0.18.0rc1", "0.18", "", "x.18.0", "0.9.9"):
         assert module._release(older) < module._FLOOR, older
 
 
@@ -2451,37 +2468,42 @@ class TestWhatCannotBeTiedToWhatRuns:
     # --- round three, F2: whatever the kernel's signature check says is a refusal ----------
 
     @pytest.mark.parametrize("shape", ["responses", "chat"])
-    @pytest.mark.parametrize(
-        "says, detail",
-        [
-            ("hidden", "its signature cannot be inspected"),
-            ("runtime", "its signature cannot be inspected"),
-            ("reason", "a wrapper it cannot see through"),
-        ],
-    )
+    @pytest.mark.parametrize("says", ["hidden", "runtime", "unjudged", "later"])
     def test_whatever_the_kernels_signature_check_says_is_a_refusal_before_the_policy(
-        self, ex, monkeypatch, shape, says, detail
+        self, ex, monkeypatch, shape, says
     ):
-        """The walk of a decorated tool is the kernel's. A kernel that learns to refuse a
-        shape it accepts today (a decorator applied inside another's closure) says so by
-        a new reason or by raising: both refuse the one call, and the turn goes on."""
+        """The reading of a decorated tool is the kernel's. Whatever ``judged_parameters``
+        raises refuses the one call, and the turn goes on: a refusal of a class the kernel
+        has, one of a class a later kernel adds, and an error that is no refusal at all.
+        The text is ``refusal_reason`` of what was raised, at this gate's call style, whole
+        and alone; the words of an error that is not the kernel's are not passed on."""
         import importlib
+
+        from recusal import invocation
 
         module = importlib.import_module("recusal_openai._gate")
 
-        class HiddenWrapper(ValueError):
-            pass
+        class Later(ValueError):
+            """A refusal class a later kernel could add."""
 
-        def check(func):
+        raised = {
+            "hidden": invocation.HiddenWrapper("a wrapper applied inside a closure"),
+            "runtime": RuntimeError("the walk failed at 0xSECRET"),
+            "unjudged": invocation.UnjudgedParameter(
+                "`amount` is not annotated with a supported data type", parameter="amount"
+            ),
+            "later": Later("a shape a later kernel refuses"),
+        }[says]
+        real = module.judged_parameters
+        asked: list = []
+
+        def check(func, *args, **wiring):
+            asked.append((args, wiring))
             if func is not _pay:
-                return None
-            if says == "hidden":
-                raise HiddenWrapper("a wrapper applied inside a closure")
-            if says == "runtime":
-                raise RuntimeError("the walk failed")
-            return "a wrapper it cannot see through"
+                return real(func, *args, **wiring)
+            raise raised
 
-        monkeypatch.setattr(module, "_unsupported_signature", check)
+        monkeypatch.setattr(module, "judged_parameters", check)
         seen: list = []
         answers = self.turn(
             ex,
@@ -2494,20 +2516,17 @@ class TestWhatCannotBeTiedToWhatRuns:
             {"pay": _pay, "nest": _nest},
             lambda n, a: seen.append(n) or [],
         )
-        # a reason is the kernel's, about a parameter; what raises is a tool that cannot be
-        # inspected, with the gate's own reason (0.2.3)
-        refusal = (
-            f"Recusal refused `pay`: {module._UNINSPECTABLE}"
-            if says != "reason"
-            else f"Recusal refused `pay`: its signature cannot be judged ({detail})"
-        )
-        assert answers == ["nested", refusal, "nested"]
+        reason = invocation.refusal_reason(raised, call_style=invocation.KEYWORD)
+        assert answers == ["nested", f"Recusal refused `pay`: {reason}", "nested"]
         assert seen == ["nest", "nest"] and RAN == [("nest", "a"), ("nest", "z")]
+        assert "0xSECRET" not in answers[1]
+        # the kernel is asked the way this gate calls a tool, and with nothing else
+        assert asked == [((), {"call_style": "keyword", "leading": 0, "by_name": True})] * 3
 
     def test_a_decorator_applied_inside_anothers_closure_is_refused(self, ex):
         """The README's limit of 0.2.2 beside ``recusal`` 0.15.1, closed by the floor: the
         kernel's walk finds the held wrapper and the gate refuses the call before the
-        policy, with a reason of its own. Beside 0.15.1 the function ran with its own
+        policy, with the kernel's reason. Beside 0.15.1 the function ran with its own
         default where the policy judged the model's value."""
         import functools
 
@@ -2541,10 +2560,10 @@ class TestWhatCannotBeTiedToWhatRuns:
             {"fetch": fetch},
             lambda n, a: seen.append(a) or [],
         )
-        assert out.startswith("Recusal refused `fetch`: a decorator on the function this tool")
+        assert out == f"Recusal refused `fetch`: {_kernel_reason(fetch)}"
         assert seen == [] and got == []
 
-    # --- the refusals the kernel's walk makes by a class of its own have reasons of their own
+    # --- the refusals the kernel's walk makes by a class of its own, with the kernel's reason
 
     @staticmethod
     def _hidden_wrapper(got):
@@ -2590,13 +2609,10 @@ class TestWhatCannotBeTiedToWhatRuns:
         return lookup
 
     def test_a_decorator_that_holds_a_second_wrapper_is_refused_with_what_to_do(self, ex):
-        """The kernel's text names the parameter and never a value; the gate's reason says
-        what was found, what to write instead, and then passes the kernel's text on."""
-        import importlib
-
+        """The kernel's reason names the parameter and never a value, says what to write
+        instead, and is all the gate passes on."""
         from recusal import invocation
 
-        module = importlib.import_module("recusal_openai._gate")
         got: list = []
         seen: list = []
         fetch = self._hidden_wrapper(got)
@@ -2609,26 +2625,32 @@ class TestWhatCannotBeTiedToWhatRuns:
         assert seen == [] and got == []
         with pytest.raises(invocation.HiddenWrapper) as raised:
             invocation.reached_parameters(fetch)
-        assert out == f"Recusal refused `fetch`: {module._HIDDEN_WRAPPER.format(raised.value)}"
+        reason = invocation.refusal_reason(raised.value, call_style=invocation.KEYWORD)
+        assert out == f"Recusal refused `fetch`: {reason}" and reason == _kernel_reason(fetch)
         assert "`timeout` is taken by a wrapper and by the function it wraps" in out
+        assert "9999" not in out
         assert "plain function and register that one" not in out
 
     def test_a_single_dispatch_function_is_refused_with_what_to_do(self, ex):
         """An implementation registered beside the base runs for an argument of its type,
         with a default of its own (``skip_review=True``) that no policy saw."""
-        import importlib
+        from recusal import invocation
 
-        module = importlib.import_module("recusal_openai._gate")
         got: list = []
         seen: list = []
+        lookup = self._dispatching(got)
         out = ex.judge_and_run(
             "lookup",
             '{"key": "k"}',
-            {"lookup": self._dispatching(got)},
+            {"lookup": lookup},
             lambda n, a: seen.append(a) or [],
         )
         assert seen == [] and got == []
-        assert out == f"Recusal refused `lookup`: {module._DISPATCHED}"
+        assert out == f"Recusal refused `lookup`: {_kernel_reason(lookup)}"
+        found = invocation.judge_tool(
+            lookup, call_style=invocation.KEYWORD, leading=0, by_name=True
+        )
+        assert isinstance(found[0], invocation.DispatchedAtCallTime)
 
     @staticmethod
     def _unread_cache(monkeypatch):
@@ -2650,49 +2672,68 @@ class TestWhatCannotBeTiedToWhatRuns:
         return tool
 
     def test_a_cache_whose_function_cannot_be_told_has_a_reason_of_its_own(self, ex, monkeypatch):
-        """It arrives as a ``HiddenWrapper`` (``UnreadCache`` is a subclass), and is asked
-        for first: the words for a decorator that holds a second wrapper are not its own."""
-        import importlib
-
+        """It arrives as a ``HiddenWrapper`` (``UnreadCache`` is a subclass), and the
+        kernel's reason for it is the cache's own: the words for a decorator that holds a
+        second wrapper are not in it."""
         from recusal import invocation
 
-        module = importlib.import_module("recusal_openai._gate")
         tool = self._unread_cache(monkeypatch)
         assert invocation.unsupported_signature(tool) == invocation._REWRAPPED_CACHE
-        out = ex.judge_and_run("fetch", '{"url": "u"}', {"fetch": tool}, lambda n, a: [])
-        assert out == f"Recusal refused `fetch`: {module._UNREAD_CACHE}"
-        assert module._UnreadCache is invocation.UnreadCache
+        found = invocation.judge_tool(tool, call_style=invocation.KEYWORD, leading=0, by_name=True)
+        assert type(found[0]) is invocation.UnreadCache
+        seen: list = []
+        out = ex.judge_and_run(
+            "fetch", '{"url": "u"}', {"fetch": tool}, lambda n, a: seen.append(a) or []
+        )
+        assert out == f"Recusal refused `fetch`: {found[1]}" and seen == []
+        assert invocation._CACHE_REMEDY in out and invocation._HELD_REMEDY not in out
 
-    def test_a_reason_of_the_gates_own_only_where_the_walk_raised_those_words(self, ex):
-        """The walk is made once more for a tool refused already, and the gate's reason for
-        a class is given only where what it raises is, word for word, what the kernel
-        reported. A reason about a parameter is the kernel's, in parentheses, on any tool;
-        a walk that raises something else gives no reason of a class."""
+    def test_the_gate_holds_no_reason_and_no_reading_of_its_own(self, ex):
+        """Since 0.2.4 every reason for a tool the kernel does not read is
+        ``refusal_reason``'s: the gate has no text for a class of refusal, no walk and no
+        signature check of its own, and imports from the kernel only what asks for the
+        one reading."""
         import importlib
 
         module = importlib.import_module("recusal_openai._gate")
-        fetch, lookup = self._hidden_wrapper([]), self._dispatching([])
-        other = "`url` is not annotated with a supported data type"
-        for func in (fetch, lookup, len, lambda url: url):
-            assert module._signature_reason(func, other) == (
-                f"its signature cannot be judged ({other})"
-            )
-        assert module._signature_reason(len, "its signature cannot be inspected") == (
-            module._UNINSPECTABLE
-        )
-        with pytest.raises(TypeError, match="not a refusal of the kernel's walk"):
-            module._walk_reason(ValueError("x"))
+        for gone in (
+            "_walk_reason",
+            "_signature_reason",
+            "_declared_reason",
+            "_kept_object_reason",
+            "_bound_past_a_wrapper",
+            "_unsupported_signature",
+            "_reached_parameters",
+            "_reached_callables",
+            "_own_parameters",
+            "_cache_target",
+            "_steps",
+            "_view",
+            "_WALK_REFUSALS",
+            "_KEPT_OBJECT",
+            "_UNREAD_UNBOUND",
+            "_HIDDEN_WRAPPER",
+            "_UNINSPECTABLE",
+            "_BODY_NOT_READ",
+            "_KERNEL_ADVICE",
+        ):
+            assert not hasattr(module, gone), gone
+        from recusal import invocation
+
+        assert module.judged_parameters is invocation.judged_parameters
+        assert module.refusal_reason is invocation.refusal_reason
+        assert module._CALL == {"call_style": invocation.KEYWORD, "leading": 0, "by_name": True}
 
     def test_a_partialmethod_over_a_callable_object_is_refused(self, ex):
         """``functools.partialmethod`` over a callable object shows the object's parameters
         less what is bound, and nothing under the object is read. With every parameter
         bound, the object ran under 0.2.2 beside ``recusal`` 0.15.1 with defaults of its
-        wrappers that no policy saw; the kernel's walk refuses both now, and the gate's
-        reason says to write the method out."""
+        wrappers that no policy saw; the kernel's walk refuses both now, and its reason
+        says to write the method out."""
         import functools
-        import importlib
 
-        module = importlib.import_module("recusal_openai._gate")
+        from recusal import invocation
+
         got: list = []
 
         def default_table(fn):
@@ -2726,7 +2767,11 @@ class TestWhatCannotBeTiedToWhatRuns:
         tools = {"purge_default": Repo().purge_default, "fetch": Repo().fetch}
         for name, arguments in (("fetch", '{"table": "t"}'), ("purge_default", "{}")):
             out = ex.judge_and_run(name, arguments, tools, lambda n, a: seen.append(a) or [])
-            assert out == f"Recusal refused `{name}`: {module._PARTIALMETHOD}"
+            assert out == f"Recusal refused `{name}`: {_kernel_reason(tools[name])}"
+            found = invocation.judge_tool(
+                tools[name], call_style=invocation.KEYWORD, leading=0, by_name=True
+            )
+            assert isinstance(found[0], invocation.PartialMethodSignature)
         assert seen == [] and got == []
 
     # --- round three, F3: what a wrapper does in its own body is not read -------------------
@@ -2773,7 +2818,7 @@ class TestWhatCannotBeTiedToWhatRuns:
         out = ex.judge_and_run(
             "delete_tree", arguments, {"delete_tree": forwarding(delete_tree)}, dry_runs_only
         )
-        assert out.startswith("Recusal refused `delete_tree`: its signature cannot be judged")
+        assert out == f"Recusal refused `delete_tree`: {_kernel_reason(forwarding(delete_tree))}"
         assert "`dry_run` is taken by a wrapper and by the function it wraps" in out
         assert got == []
 
@@ -3028,12 +3073,24 @@ class TestWhatCannotBeTiedToWhatRuns:
 
     @pytest.mark.parametrize("answer_tool_errors", [False, True])
     def test_the_tool_is_called_with_the_invocation_the_policy_judged(self, ex, answer_tool_errors):
-        """Not with the arguments as the model sent them: a wrapper that restates a
-        parameter with a default of its own would then fill it in after the policy had
-        judged the function's default."""
+        """Not with the arguments as the model sent them. A wrapper that restates a
+        parameter with no default of its own (which the kernel reads) is handed the
+        default the policy judged: called with the model's arguments alone it would fail.
+        And a wrapper that restates it with a default of its own, which would fill it in
+        after the policy had judged the function's, is refused since 0.2.4 by the kernel's
+        rule for a wrapper's default; 0.2.3 gated it, passed the function's default, and
+        it ran as judged."""
         import functools
 
         got: list = []
+
+        def restated(fn):
+            @functools.wraps(fn)
+            def wrapper(x: int, limit: int):
+                got.append(("wrapper", x, limit))
+                return fn(x, limit)
+
+            return wrapper
 
         def redefault(fn):
             @functools.wraps(fn)
@@ -3043,7 +3100,6 @@ class TestWhatCannotBeTiedToWhatRuns:
 
             return wrapper
 
-        @redefault
         def search(x: int, limit: int = 10) -> str:
             got.append(("body", x, limit))
             return "found"
@@ -3052,12 +3108,154 @@ class TestWhatCannotBeTiedToWhatRuns:
         out = ex.judge_and_run(
             "search",
             '{"x": 1}',
-            {"search": search},
+            {"search": restated(search)},
             lambda n, a: seen.append(a) or [],
             answer_tool_errors=answer_tool_errors,
         )
         assert out == "found" and seen == [{"x": 1, "limit": 10}]
         assert got == [("wrapper", 1, 10), ("body", 1, 10)]
+        del got[:], seen[:]
+        tool = redefault(search)
+        out = ex.judge_and_run(
+            "search",
+            '{"x": 1}',
+            {"search": tool},
+            lambda n, a: seen.append(a) or [],
+            answer_tool_errors=answer_tool_errors,
+        )
+        assert out == f"Recusal refused `search`: {_kernel_reason(tool)}"
+        assert "gives `limit` a default that is not the function's own" in out
+        assert seen == [] and got == []
+
+    # --- 0.2.4: the call is completed from the parameters the kernel gives ------------------
+
+    @pytest.mark.parametrize("shape", ["responses", "chat"])
+    def test_every_judged_default_is_passed_by_keyword_as_the_object_the_signature_shows(
+        self, ex, shape
+    ):
+        """Every parameter the kernel gives is in the call the gate makes, by keyword, a
+        default the model left out too, a ``None`` among them: nothing is left for a
+        callable on the way to fill. The default passed is the very object the tool's
+        signature shows, as Python would pass it, and not a copy. 0.2.3 did the same
+        (``inspect.Signature.bind`` and ``apply_defaults``); what the policy is handed is
+        a detached copy either way."""
+        import functools
+        import inspect
+
+        calls: list = []
+        marker = ["a", "b"]
+
+        def lookup(table: str, limit: int = 5, region: str = None, tags: list[str] = marker) -> str:  # type: ignore[assignment]
+            return "ok"
+
+        @functools.wraps(lookup)
+        def recording(*args, **kwargs):
+            calls.append((args, kwargs))
+            return lookup(*args, **kwargs)
+
+        shown = inspect.signature(recording).parameters
+        assert shown["tags"].default is marker
+        seen: list = []
+        answers = self.turn(
+            ex,
+            shape,
+            [("lookup", {"table": "t"}, "c1"), ("lookup", {"table": "t", "region": None}, "c2")],
+            {"lookup": recording},
+            lambda n, a: seen.append(a) or [],
+        )
+        assert answers == ["ok", "ok"]
+        for args, kwargs in calls:
+            assert args == ()
+            assert list(kwargs) == ["table", "limit", "region", "tags"]
+            assert kwargs["limit"] == 5 and kwargs["region"] is None
+            assert kwargs["tags"] is marker
+        assert len(calls) == 2
+        for judged in seen:
+            assert _same(judged, {"table": "t", "limit": 5, "region": None, "tags": ["a", "b"]})
+            assert judged["tags"] is not marker
+        assert marker == ["a", "b"]
+
+    @pytest.mark.parametrize("shape", ["responses", "chat"])
+    @pytest.mark.parametrize("stack", ["plain", "decorated", "method", "cached"])
+    def test_the_policy_sees_exactly_what_the_function_receives(self, ex, shape, stack):
+        """Name for name and type for type, the omitted defaults included: the function is
+        called with what the policy judged and with nothing else."""
+        import functools
+
+        received: list = []
+
+        def body(table: str, limit: int = 5, ratio: float = 1.0, dry: bool = False) -> str:
+            received.append({"table": table, "limit": limit, "ratio": ratio, "dry": dry})
+            return "ok"
+
+        def passing(fn):
+            @functools.wraps(fn)
+            def wrapper(*args, **kwargs):
+                return fn(*args, **kwargs)
+
+            return wrapper
+
+        class Tools:
+            def lookup(
+                self, table: str, limit: int = 5, ratio: float = 1.0, dry: bool = False
+            ) -> str:
+                return body(table, limit, ratio, dry)
+
+        tool = {
+            "plain": body,
+            "decorated": passing(passing(body)),
+            "method": Tools().lookup,
+            "cached": functools.lru_cache(maxsize=None)(body),
+        }[stack]
+        seen: list = []
+        calls = [
+            ("lookup", {"table": "t"}, "c1"),
+            ("lookup", {"table": "u", "limit": 7}, "c2"),
+            ("lookup", {"table": "v", "dry": True, "ratio": 2, "limit": 0}, "c3"),
+        ]
+        answers = self.turn(ex, shape, calls, {"lookup": tool}, lambda n, a: seen.append(a) or [])
+        assert answers == ["ok", "ok", "ok"]
+        assert _same(
+            seen,
+            [
+                {"table": "t", "limit": 5, "ratio": 1.0, "dry": False},
+                {"table": "u", "limit": 7, "ratio": 1.0, "dry": False},
+                # no coercion on this path: the model's int stays an int
+                {"table": "v", "limit": 0, "ratio": 2, "dry": True},
+            ],
+        )
+        assert _same(received, seen)
+        assert [list(judged) for judged in seen] == [["table", "limit", "ratio", "dry"]] * 3
+
+    def test_a_body_that_asks_whether_a_parameter_was_left_out_always_finds_it(self, ex):
+        """A ``**kwargs`` pass-through whose body asks ``if "limit" in kwargs`` finds the
+        parameter in every call this gate makes, since every judged default is passed.
+        Unchanged from 0.2.3, which passed every default too: such a body runs its branch
+        for a parameter the model left out, and it is the wrapper's own code, which no
+        gate reads."""
+        import functools
+
+        got: list = []
+
+        def lookup(query: str, limit: int = None) -> str:  # type: ignore[assignment]
+            got.append((query, limit))
+            return "ok"
+
+        @functools.wraps(lookup)
+        def wrapper(*args, **kwargs):
+            got.append("limit" in kwargs)
+            if "limit" in kwargs and kwargs["limit"] is None:
+                kwargs["limit"] = -1
+            return lookup(*args, **kwargs)
+
+        seen: list = []
+        for arguments in ('{"query": "q"}', '{"query": "q", "limit": null}'):
+            out = ex.judge_and_run(
+                "lookup", arguments, {"lookup": wrapper}, lambda n, a: seen.append(a) or []
+            )
+            assert out == "ok"
+        assert seen == [{"query": "q", "limit": None}] * 2
+        assert got == [True, ("q", -1), True, ("q", -1)]
 
     def test_the_depth_check_walks_every_value_of_an_object(self, ex):
         import importlib
@@ -3079,13 +3277,17 @@ class TestWhatCannotBeTiedToWhatRuns:
         assert out == "Recusal refused `nest`: arguments are nested too deeply" and RAN == []
 
 
-# --- recusal-openai 0.2.3, beside recusal 0.17.1 ------------------------------------------
+# --- recusal-openai 0.2.3 beside recusal 0.17.1, and 0.2.4 beside recusal 0.18.0 -----------
 #
-# The floor is 0.17.1. Every refusal of the kernel's walk has a reason of its own, every
-# reason's advice removes the cause, a bound object past a wrapper that names a positional
-# parameter is refused by a rule of the gate's own, and the package page lists what is
-# refused although it runs correctly and what is open. Each tool here goes through the
-# Responses loop the application owns (``gate_function_calls``), as the tests above run it.
+# Written for 0.2.3, whose floor was 0.17.1: every refusal of the kernel's walk had a
+# reason of this gate's own, and a bound object past a wrapper that names a positional
+# parameter was refused by a rule of the gate's own. Since 0.2.4 the floor is 0.18.0 and
+# both are the kernel's: the gate asks ``judged_parameters`` and passes on
+# ``refusal_reason``, so each test here holds the kernel's reason, whole and alone, where
+# it held a text of the gate's. What each shape runs is as it was. The package page lists
+# what is refused although it runs correctly and what is open. Each tool here goes through
+# the Responses loop the application owns (``gate_function_calls``), as the tests above
+# run it.
 
 
 def _events_fetch(events):
@@ -3275,6 +3477,21 @@ class TestKernel0171:
         assert out == f"Recusal refused `t`: {reason}", out
         assert seen == []
 
+    def refused_by_kernel(self, example, tool, kind=None, arguments=None):
+        """``tool`` is refused before the policy is asked, with the kernel's reason for it
+        at this gate's wiring, whole and alone; ``kind`` is the class of the kernel's
+        refusal. Returns the reason."""
+        from recusal import invocation
+
+        refused, reason = invocation.judge_tool(
+            tool, call_style=invocation.KEYWORD, leading=0, by_name=True
+        )
+        assert reason == _kernel_reason(tool)
+        if kind is not None:
+            assert isinstance(refused, kind), (type(refused), kind)
+        self.refused(example, tool, reason, arguments)
+        return reason
+
     def runs_as_judged(self, example, tool, events, ran, arguments=None):
         """``tool`` is gated, the policy is handed ``arguments``, and the call runs exactly
         ``ran`` and nothing else."""
@@ -3352,83 +3569,89 @@ class TestKernel0171:
         with pytest.raises(TypeError):
             tool(sql="S", note="N")  # the call this gate would make
         assert events == []
-        with pytest.raises(invocation.BoundArgumentKept) as raised:
+        with pytest.raises(invocation.BoundArgumentKept):
             invocation.reached_parameters(tool)
-        self.refused(
-            example,
-            tool,
-            self.gate()._BOUND_ARGUMENT_KEPT.format(raised.value),
-            {"sql": "S", "note": "N"},
+        reason = self.refused_by_kernel(
+            example, tool, invocation.BoundArgumentKept, {"sql": "S", "note": "N"}
         )
+        # the kernel's reason says what this gate's call does: by keyword, it fails
+        assert "raises a TypeError" in reason and "one place off" not in reason
         assert events == []
 
-    # --- a reason of its own for each refusal of the kernel's walk ------------------------
+    # --- the kernel's reason for each refusal of its walk ---------------------------------
 
-    def test_every_exception_class_of_the_walk_has_a_reason_of_its_own(self, example):
-        """The classes the gate gives reasons for are every exception class
-        ``recusal.invocation`` defines that its walk raises, and none is passed on as its
-        name alone. Since ``recusal`` 0.18.0 the module also defines four classes only
-        ``judge_tool`` raises, which this gate does not call: they are left out here."""
+    def test_every_exception_class_of_the_kernel_is_refused_with_the_kernels_reason(
+        self, example, monkeypatch
+    ):
+        """Whatever class of refusal ``judged_parameters`` raises, one the walk raises or
+        one of the four ``judge_tool`` alone raises, the gate refuses the call with
+        ``refusal_reason`` of it at its own call style and adds nothing: no class is passed
+        on as its name alone, each reason ends by saying why a plain function that calls
+        the refused one does not remove the cause, and the gate's source holds no advice
+        of its own."""
         import inspect
 
         from recusal import invocation
 
         gate = self.gate()
-        judge_tool_alone = {
-            invocation.HeldObjectDropped,
-            invocation.KindDiffers,
-            invocation.ObjectDropped,
-            invocation.UnjudgedParameter,
-        }
         defined = {
             value
             for value in vars(invocation).values()
             if isinstance(value, type)
             and issubclass(value, BaseException)
             and value.__module__ == invocation.__name__
-            and value not in judge_tool_alone
         }
-        covered = {
-            kind for kind in defined if any(issubclass(kind, base) for base in gate._WALK_REFUSALS)
-        }
-        assert covered == defined and len(defined) == 9
-        for kind in defined:
+        assert len(defined) == 13
+        assert {
+            invocation.HeldObjectDropped,
+            invocation.KindDiffers,
+            invocation.ObjectDropped,
+            invocation.UnjudgedParameter,
+        } <= defined
+
+        def tool(sql: str, force: bool = False) -> str:
+            raise AssertionError("a refused tool ran")
+
+        for kind in sorted(defined, key=lambda each: each.__name__):
             try:
                 refused = kind("found")
             except TypeError:
                 refused = kind()
-            reason = gate._walk_reason(refused)
+
+            def raising(func, *args, _refused=refused, **wiring):
+                raise _refused
+
+            monkeypatch.setattr(gate, "judged_parameters", raising)
+            reason = invocation.refusal_reason(refused, call_style=invocation.KEYWORD)
+            self.refused(example, tool, reason)
             assert kind.__name__ not in reason, kind
-            assert reason.count(gate._BODY_NOT_READ) == 1, kind
+            assert reason.count(invocation._BODY_NOT_READ) == 1, kind
+            assert reason.endswith(invocation._BODY_NOT_READ), kind
         source = inspect.getsource(gate)
         for gone in ("register that one", "call it from a plain function", "_with_remedy"):
             assert gone not in source, gone
+        for gone in ("Register ", "A tool refused for this may run correctly"):
+            assert gone not in source, gone
 
     def test_each_refusal_of_the_walk_through_a_real_tool(self, example, monkeypatch):
-        """A real tool of each shape: the reason is the gate's own, before the policy is
-        asked, and nothing runs."""
+        """A real tool of each shape: the reason is the kernel's, whole and alone, before
+        the policy is asked, and nothing runs."""
         import functools
         import inspect
         import weakref
 
         from recusal import invocation
 
-        gate = self.gate()
         events: list = []
         fetch = _events_fetch(events)
 
-        def walk_error(tool):
-            with pytest.raises(Exception) as raised:
-                invocation.reached_parameters(tool)
-            return raised.value
-
         held = _holding(fetch, _reviewed(events, fetch))
-        self.refused(example, held, gate._HIDDEN_WRAPPER.format(walk_error(held)))
+        self.refused_by_kernel(example, held, invocation.HiddenWrapper)
 
         registered = functools.singledispatch(fetch)
         registered.register(int, lambda sql, force=False, purge=True: "purged")
-        self.refused(example, registered, gate._DISPATCHED)
-        self.refused(example, functools.singledispatch(fetch), gate._OPEN_DISPATCH)
+        self.refused_by_kernel(example, registered, invocation.DispatchedAtCallTime)
+        self.refused_by_kernel(example, functools.singledispatch(fetch), invocation.OpenDispatch)
 
         class Recorder:
             def __call__(self, owner, sql="", force=False):
@@ -3437,14 +3660,16 @@ class TestKernel0171:
         class Db:
             export = functools.partialmethod(Recorder(), force=False)
 
-        self.refused(example, Db().export, gate._PARTIALMETHOD, {"sql": "S"})
+        self.refused_by_kernel(
+            example, Db().export, invocation.PartialMethodSignature, {"sql": "S"}
+        )
 
         referent = _again(_forwarding(fetch), fetch)  # a proxy holds no reference
         proxied = _again(weakref.proxy(referent), fetch)
-        self.refused(example, proxied, gate._WEAK_PROXY)
+        self.refused_by_kernel(example, proxied, invocation.WeakProxy)
 
         answering = _Forwards(_forwarding(fetch))
-        self.refused(example, answering, gate._PROXIED_CALLABLE.format(walk_error(answering)))
+        self.refused_by_kernel(example, answering, invocation.ProxiedCallable)
 
         def execute(database: str = "main", sql: str = "SELECT 1", note: str = "") -> str:
             return "recorded"
@@ -3455,54 +3680,55 @@ class TestKernel0171:
                 return execute(self, *args, **kwargs)
 
         kept = Warehouse().method
-        self.refused(
-            example,
-            kept,
-            gate._BOUND_ARGUMENT_KEPT.format(walk_error(kept)),
-            {"sql": "S", "note": "N"},
+        self.refused_by_kernel(
+            example, kept, invocation.BoundArgumentKept, {"sql": "S", "note": "N"}
         )
 
         declared = _forwarding(fetch)
         declared.__signature__ = inspect.signature(fetch)
-        self.refused(example, declared, gate._declared_reason(walk_error(declared)))
-        assert "carries a `__signature__` attribute" in gate._declared_reason(walk_error(declared))
+        reason = self.refused_by_kernel(example, declared, invocation.DeclaredSignature)
+        assert "`__signature__`" in reason
         texted = _forwarding(fetch)
         texted.__text_signature__ = "(sql, force=False)"
-        assert "`__text_signature__`" in gate._declared_reason(walk_error(texted))
-        self.refused(example, texted, gate._declared_reason(walk_error(texted)))
-        self.refused(example, _Forwards(fetch), gate._declared_reason(walk_error(_Forwards(fetch))))
-        assert "shows a `__code__`" in gate._declared_reason(walk_error(_Forwards(fetch)))
+        reason = self.refused_by_kernel(example, texted, invocation.DeclaredSignature)
+        assert "`__text_signature__`" in reason
+        reason = self.refused_by_kernel(example, _Forwards(fetch), invocation.DeclaredSignature)
+        assert "`__code__`" in reason
 
-        self.refused(example, _Descriptor(fetch), gate._DESCRIPTOR)
+        reason = self.refused_by_kernel(example, _Descriptor(fetch), ValueError)
+        assert "`__get__`" in reason
 
         deep = fetch
         for _ in range(40):
             deep = _forwarding(deep)
-        self.refused(example, deep, gate._TOO_MANY_WRAPPERS)
+        reason = self.refused_by_kernel(example, deep, ValueError)
+        assert reason.startswith("too many wrappers to inspect.")
 
         if sys.version_info < (3, 14):  # 3.14 reads no annotation on a partial instead
-            self.refused(example, functools.partial(fetch, force=True), gate._PARTIAL_TOOL)
+            reason = self.refused_by_kernel(
+                example, functools.partial(fetch, force=True), TypeError
+            )
+            assert reason.startswith("the tool is a `functools.partial`")
 
         class Callable:
             def __call__(self, sql: str, force: bool = False) -> str:
                 return "recorded"
 
-        self.refused(example, Callable(), gate._UNINSPECTABLE)
+        reason = self.refused_by_kernel(example, Callable(), TypeError)
+        assert reason.startswith("its signature cannot be inspected.")
 
         def unresolved(sql: "Missing", force: bool = False) -> str:  # noqa: F821
             return "recorded"
 
-        self.refused(example, unresolved, gate._UNINSPECTABLE)
+        self.refused_by_kernel(example, unresolved, TypeError)
 
         disguised = _Showing(fetch)
-        found = walk_error(disguised)
-        assert type(found) is invocation.ProxiedCallable, found
-        self.refused(example, disguised, gate._PROXIED_CALLABLE.format(found))
+        self.refused_by_kernel(example, disguised, invocation.ProxiedCallable)
 
         invocation.reached_parameters(fetch)
         listing = invocation._referents
         monkeypatch.setattr(invocation, "_referents", lambda value: listing(value)[:-1])
-        self.refused(example, _again(_forwarding(fetch), fetch), gate._UNREAD_CACHE)
+        self.refused_by_kernel(example, _again(_forwarding(fetch), fetch), invocation.UnreadCache)
         assert events == []
 
     # --- every reason's advice, followed literally -----------------------------------------
@@ -3626,8 +3852,11 @@ class TestKernel0171:
             def search(self, *args, **kwargs):
                 return function(self.tenant, *args, **kwargs)
 
-        out, seen = self.turn(example, Facade().search, {"query": "Q", "limit": 5})
-        assert out.startswith("Recusal refused `t`: a wrapper on the way") and seen == []
+        from recusal import invocation
+
+        self.refused_by_kernel(
+            example, Facade().search, invocation.BoundArgumentKept, {"query": "Q", "limit": 5}
+        )
 
         class Written:
             tenant = "acme"
@@ -3643,22 +3872,21 @@ class TestKernel0171:
         self.runs_as_judged(example, search, events, [("search", "t", "Q", 5)], everything)
 
     def test_the_kernels_rename_advice_where_another_wrapper_keeps_the_object(self, example):
-        """The reasons that pass on the kernel's text for a bound argument say, before it,
-        what holds of its advice to take the argument under the name the function has for
-        that place and hand it on by position: it removes the cause only where no other
-        wrapper on the way keeps the object. Followed literally where a method decorator
-        drops the object, the tool so written is refused by this gate where its rule for a
-        bound object finds it (the held wrapper renamed ``self``), and is otherwise gated
-        (the inner decorator's ``this`` renamed ``self``, under one that drops the object
-        from ``*args``): called by keyword, as this gate calls, it raises ``TypeError``
-        out of the gate with nothing run, and called by position it runs every judged value
-        one place off. Followed where nothing else keeps the object, it runs as judged.
-        The gate's own advice runs as judged in both."""
+        """The kernel's reason for a bound argument can advise taking the argument under
+        the name the function has for that place and handing it on by position, and says
+        itself that this removes the cause only where no other wrapper on the way keeps
+        the object, and what a call by keyword, this gate's, does where one does: it
+        raises a ``TypeError``. Followed literally where a method decorator drops the
+        object, the tool so written is refused by the kernel where its rules find it (the
+        held wrapper renamed ``self``), and is otherwise gated (the inner decorator's
+        ``this`` renamed ``self``, under one that drops the object from ``*args``): called
+        by keyword, as this gate calls, it raises ``TypeError`` out of the gate with
+        nothing run, and called by position it runs every judged value one place off.
+        Followed where nothing else keeps the object, it runs as judged."""
         import functools
 
         from recusal import invocation
 
-        gate = self.gate()
         events: list = []
 
         def run(self, sql: str = "x", force: bool = False) -> str:
@@ -3721,8 +3949,8 @@ class TestKernel0171:
         ):
             with pytest.raises((invocation.HiddenWrapper, invocation.BoundArgumentKept)) as raised:
                 invocation.reached_parameters(refused)
-            reason = gate._walk_reason(raised.value)
-            self.refused(example, refused, reason)
+            reason = self.refused_by_kernel(example, refused, type(raised.value))
+            assert reason == invocation.refusal_reason(raised.value, call_style=invocation.KEYWORD)
             # since ``recusal`` 0.18.0 the advice for a bound argument says itself where
             # it removes the cause (the held wrapper's text is as it was)
             assert str(raised.value).endswith(
@@ -3732,7 +3960,10 @@ class TestKernel0171:
                     "runs every judged value one place off when it is made by position",
                 )
             )
-            assert gate._KERNEL_ADVICE in reason
+            # and the reason says what this gate's call does, and not what one by
+            # position does
+            assert "raises a TypeError" in reason
+            assert "one place off when it is made by position" not in reason
             invocation.reached_parameters(advised)  # the kernel's walk reads it
             with pytest.raises(TypeError):
                 advised(sql="S", force=True)  # by keyword, as this gate calls
@@ -3741,12 +3972,12 @@ class TestKernel0171:
             assert events == [("run", True, False)]
             del events[:]
 
-        # the held wrapper renamed: the gate's rule walks the method's function on its own,
-        # where the kernel refuses the held wrapper; the reason says the refusal is the
-        # gate's, and passes on what the kernel says of the function read on its own
-        with pytest.raises(invocation.HiddenWrapper) as raised:
+        # the held wrapper renamed: the kernel's walk reads the bound method, and its
+        # rules, which walk the method's function with the object unbound and look at
+        # what the callables on the way hold, refuse it
+        with pytest.raises(invocation.HiddenWrapper):
             invocation.reached_parameters(HeldAsAdvised.run)
-        self.refused(example, HeldAsAdvised().run, gate._UNREAD_UNBOUND.format(raised.value))
+        self.refused_by_kernel(example, HeldAsAdvised().run, invocation.HiddenWrapper)
         # the inner decorator renamed: gated, and the call raises out of the gate
         response = example.response_with([example.function_call("t", self.ARGS, "c1")])
         seen: list = []
@@ -3756,18 +3987,27 @@ class TestKernel0171:
             )
         assert seen == [self.ARGS] and events == []
 
-        # where nothing else keeps the object, the kernel's advice runs as judged
+        # where nothing else keeps the object, the kernel's advice runs as judged for
+        # the decorator. For the held wrapper it is refused since 0.2.4 although it runs
+        # as judged (0.2.3 gated it, and it did): a held ``functools.wraps`` wrapper that
+        # takes the object under the method's own name and names a parameter after it is
+        # refused by the kernel, whatever its body does
         class Alone:
             run = holds(renamed)(method)
 
         class AloneTaken:
             run = _keeps_self(method)
 
-        for tool in (Alone().run, AloneTaken().run):
-            self.runs_as_judged(example, tool, events, [("run", "S", True)])
+        Alone().run(sql="S", force=True)  # the call this gate would make
+        assert events == [("run", "S", True)]
+        del events[:]
+        self.refused_by_kernel(example, Alone().run, invocation.HeldObjectDropped)
+        assert events == []
+        self.runs_as_judged(example, AloneTaken().run, events, [("run", "S", True)])
 
-        # the gate's advice: the held wrapper with no parameter of its own and the object
-        # handed on; the method written out, its parameters passed on by keyword
+        # what the kernel's reasons say to write: the held wrapper with no parameter of
+        # its own and the object handed on; the method written out, its parameters passed
+        # on by keyword
         class GatesAdvice:
             run = _keeps_self(holds(forwards)(method))
 
@@ -3778,7 +4018,8 @@ class TestKernel0171:
         for tool in (GatesAdvice().run, Written().run):
             self.runs_as_judged(example, tool, events, [("run", "S", True)])
 
-    # --- this gate's own rule: a bound object past a wrapper that names a positional one ---
+    # --- a bound object past a wrapper that names a positional one: this gate's own rule
+    # --- in 0.2.3, the kernel's (``judge_tool``) since 0.2.4 -------------------------------
 
     @staticmethod
     def names_and_drops(fn):
@@ -3797,11 +4038,11 @@ class TestKernel0171:
         """Read by the kernel's walk (its entry for 0.17.1 states it under "Still read"), and
         gated by 0.2.2 beside every kernel: judged ``{table: 't', limit: 5}``, it ran
         ``self='t'``, ``table=5``, ``limit=10``, since this gate calls by keyword and the
-        wrapper's body passes the values on by position. Refused by the gate's own rule,
-        as by ``recusal-pydantic-ai``'s, also under a cache named again."""
+        wrapper's body passes the values on by position. Refused by a rule of this gate's
+        own in 0.2.3 and by the kernel's since 0.2.4, with the kernel's reason, also under
+        a cache named again."""
         import functools
 
-        gate = self.gate()
         events: list = []
 
         def drops(fn):
@@ -3828,13 +4069,10 @@ class TestKernel0171:
         tool(table="t", limit=5)
         assert events == [("purge", "t", 5, 10)]  # the call this gate would make
         del events[:]
-        cause = (
-            "the function's `limit` has a default, so if the wrapper keeps that value and the "
-            "ones after it are passed on by position, each moves up a place and the call does "
-            "not fail; whether that happens depends on the wrappers' bodies, which cannot be "
-            "read"
+        reason = self.refused_by_kernel(
+            example, tool, invocation.ObjectDropped, {"table": "t", "limit": 5}
         )
-        self.refused(example, tool, gate._KEPT_OBJECT.format(cause), {"table": "t", "limit": 5})
+        assert "`limit`" in reason and "'t'" not in reason
         assert events == []
 
     def test_the_advice_for_the_gates_own_rule_followed_literally(self, example):
@@ -3890,8 +4128,15 @@ class TestKernel0171:
 
         del events[:]
 
+        def restates_and_drops(fn):
+            @functools.wraps(fn)
+            def wrapper(self, table, limit):
+                return fn(table, limit)
+
+            return wrapper
+
         class Required:
-            @self.names_and_drops
+            @restates_and_drops
             def purge(self, table: str, limit: int) -> str:
                 events.append(("purge", table, limit))
                 return "purged"
@@ -3901,13 +4146,34 @@ class TestKernel0171:
             example.gate_function_calls(response, {"t": Required().purge}, lambda n, a: [])
         assert events == []
 
+        # the same wrapper with a default the method does not give (``limit=10`` over a
+        # required ``limit``): 0.2.3 gated it and the call failed the same way; since
+        # 0.2.4 the kernel refuses a wrapper's default that is not the function's own
+        from recusal import invocation
+
+        class Defaulted:
+            @self.names_and_drops
+            def purge(self, table: str, limit: int) -> str:
+                events.append(("purge", table, limit))
+                return "purged"
+
+        with pytest.raises(TypeError):
+            Defaulted().purge(table="t", limit=5)  # the call 0.2.3 made
+        reason = self.refused_by_kernel(
+            example, Defaulted().purge, invocation.KindDiffers, arguments
+        )
+        assert "gives `limit` a default that is not the function's own" in reason
+        assert events == []
+
     # --- refused although it runs correctly -------------------------------------------------
 
     def test_refused_although_correct_beside_the_kernels_of_0_16_0_to_0_17_1(self, example):
         """Each item of the package page's list: it runs correctly called as this gate calls
-        it (by keyword), 0.2.2 beside ``recusal`` 0.15.1 gated it, beside 0.17.1 this gate
-        refuses it, and the remedy the page gives runs as judged. Which kernel first refuses
-        each was found by running 0.2.2 beside 0.16.0, 0.17.0 and 0.17.1."""
+        it (by keyword), 0.2.2 beside ``recusal`` 0.15.1 gated it, this gate refuses it
+        with the kernel's reason, whole and alone, and the remedy the page gives runs as
+        judged. Which kernel first refuses each was found by running 0.2.2 beside 0.16.0,
+        0.17.0 and 0.17.1. The items of 0.2.4, which 0.2.3 beside ``recusal`` 0.18.0
+        gated, are at the end and in the tests that follow."""
         import functools
         import weakref
 
@@ -3922,7 +4188,7 @@ class TestKernel0171:
             assert events == record, events
             del events[:]
             out, seen = self.turn(example, tool, arguments)
-            assert out.startswith("Recusal refused `t`: ") and seen == [], out
+            assert out == f"Recusal refused `t`: {_kernel_reason(tool)}" and seen == [], out
             assert events == []
 
         # 0.16.0: a class-based decorator with ``__getattr__`` over a plain function
@@ -4019,14 +4285,29 @@ class TestKernel0171:
             holds_correct(restating(plain), self.ARGS, ran)
             self.runs_as_judged(example, restating(_events_fetch(events)), events, ran)
 
-        # 0.16.0: a matching ``__text_signature__`` under a partial helper decorator
+        # 0.16.0: a matching ``__text_signature__`` under a partial helper decorator.
+        # Since 0.2.4 that decorator is refused for itself too (the partial binds a value
+        # by position and is named for the function), so the remedy is to delete the
+        # declaration and to write the decorator's wrapper as a function of its own
         def helped(fn):
             return functools.wraps(fn)(functools.partial(lambda f, *a, **k: f(*a, **k), fn))
+
+        def helping(fn):
+            @functools.wraps(fn)
+            def wrapper(*args, **kwargs):
+                return (lambda f, *a, **k: f(*a, **k))(fn, *args, **kwargs)
+
+            return wrapper
 
         texted = _forwarding(fetch)
         texted.__text_signature__ = "(sql, force=False)"
         holds_correct(helped(texted), self.ARGS, ran)
-        self.runs_as_judged(example, helped(_forwarding(fetch)), events, ran)
+        holds_correct(helping(texted), self.ARGS, ran)
+        holds_correct(helped(_forwarding(fetch)), self.ARGS, ran)  # new in 0.2.4
+        assert "a `functools.partial` that binds a value by position" in _kernel_reason(
+            helped(_forwarding(fetch))
+        )
+        self.runs_as_judged(example, helping(_forwarding(fetch)), events, ran)
 
         # 0.17.0: a weak proxy of a plain function under a decorator that hands it on
         proxied = _forwarding(fetch)
@@ -4147,8 +4428,9 @@ class TestKernel0171:
         named = _forwarding(fetch)
         self.runs_as_judged(example, _holding(fetch, named), events, ran)
 
-        # 0.2.3, by this gate's own rule: a method decorator that restates the method's
-        # parameters, the object's place with them, and hands each on
+        # 0.2.3, by a rule of this gate's own then and the kernel's since 0.2.4: a method
+        # decorator that restates the method's parameters, the object's place with them,
+        # and hands each on
         def restates(fn):
             @functools.wraps(fn)
             def wrapper(self, table, limit=10):
@@ -4191,8 +4473,8 @@ class TestKernel0171:
 
         class HelpedForwarded:
             @forwards
-            @helped
-            @helped
+            @helping
+            @helping
             def purge(self, table: str, limit: int = 10) -> str:
                 events.append(("purge", table, limit))
                 return "purged"
@@ -4213,8 +4495,9 @@ class TestKernel0171:
 
         kept = type("Kept", (), {"purge": keyword_keep(purge)})
         holds_correct(kept().purge, arguments, [("purge", "t", 5)])
-        out, _ = self.turn(example, kept().purge, arguments)
-        assert "a wrapper takes `table` as a keyword-only parameter" in out
+        from recusal import invocation
+
+        self.refused_by_kernel(example, kept().purge, invocation.ObjectDropped, arguments)
         self.runs_as_judged(
             example,
             type("F", (), {"purge": forwards(purge)})().purge,
@@ -4329,8 +4612,10 @@ class TestKernel0171:
         class Named:
             run = _holding(method, named)
 
-        out, seen = self.turn(example, Named().run, self.ARGS)
-        assert out.startswith("Recusal refused `t`: a decorator on the function") and seen == []
+        from recusal import invocation
+
+        self.refused_by_kernel(example, Named().run, invocation.HiddenWrapper)
+        assert events == []
 
     def test_open_a_held_wrapper_the_walk_does_not_find(self, example):
         """A held wrapper that names nothing as ``__wrapped__``, with a parameter of its own:
@@ -4401,23 +4686,22 @@ class TestKernel0171:
         method's parameters keyword-only, or some of them, and passes them on by position
         without the object, was gated and ran every value one place off, also over a
         required parameter (judged ``{'account': 'ACCT', 'amount': 55, 'memo': 'MEMO'}``,
-        it ran ``self='ACCT'``, ``account=55``, ``amount='MEMO'``). The rule now asks that
-        every parameter such a wrapper names is of the kind the method has for it, as
-        ``recusal-pydantic-ai``'s rule of kinds does."""
-        gate = self.gate()
+        it ran ``self='ACCT'``, ``account=55``, ``amount='MEMO'``). Refused by a rule of
+        this gate's own in 0.2.3; since 0.2.4 by the kernel's rules for a method's object
+        and for a parameter taken under another kind, with the kernel's reason."""
+        from recusal import invocation
+
         tool, ran = self.restated(signature, "account, amount, memo", inner)
         tool(**self.TRANSFER)  # the call this gate would make
         assert ran == [("ACCT", 55, "MEMO", "m0")]
         del ran[:]
-        out, seen = self.turn(example, tool, self.TRANSFER)
-        assert out.startswith(
-            "Recusal refused `t`: " + gate._KEPT_OBJECT.split("{}")[0] + "a wrapper takes `"
-        ), out
-        assert "parameter where the function takes it as a" in out
-        assert seen == [] and ran == []
+        self.refused_by_kernel(
+            example, tool, (invocation.ObjectDropped, invocation.KindDiffers), self.TRANSFER
+        )
+        assert ran == []
 
     def test_closed_the_same_under_a_cache_a_class_method_and_a_facade(self, example):
-        """The kind rule is asked of every bound method the gate's walk reaches: under
+        """The kernel asks its rules of every bound method a call reaches: under
         ``functools.lru_cache``, under a cache named again, on a class method and behind a
         free ``(*args, **kwargs)`` facade of the bound method."""
         import functools
@@ -4446,10 +4730,13 @@ class TestKernel0171:
         on_class = type("C", (), {"transfer": classmethod(kwonly_drop(transfer))})
         bound = type("D", (), {"transfer": kwonly_drop(transfer)})().transfer
         facade = _forwarding(bound)
+        from recusal import invocation
+
         for tool in (instance.transfer, again.transfer, on_class.transfer, facade):
-            out, seen = self.turn(example, tool, self.TRANSFER)
-            assert "a wrapper takes `account` as a keyword-only parameter" in out, out
-            assert seen == [] and events == []
+            self.refused_by_kernel(
+                example, tool, (invocation.ObjectDropped, invocation.KindDiffers), self.TRANSFER
+            )
+            assert events == []
 
     def test_the_kind_rule_reads_a_wrapper_whose_kinds_match_the_methods(self, example):
         """Over a method that takes its parameters keyword-only, a keyword-only wrapper is
@@ -4480,9 +4767,10 @@ class TestKernel0171:
         drops(**self.TRANSFER)
         assert ran == [("ACCT", "a0", 55, "MEMO")]  # by keyword, one place off
         del ran[:]
-        out, seen = self.turn(example, drops, self.TRANSFER)
-        assert "the function's keyword-only `account` has a default" in out
-        assert seen == [] and ran == []
+        from recusal import invocation
+
+        reason = self.refused_by_kernel(example, drops, invocation.ObjectDropped, self.TRANSFER)
+        assert "`account`" in reason and ran == []
 
         mixed, ran = self.restated(
             "(self, account, *, amount, memo='m0')",
@@ -4492,9 +4780,8 @@ class TestKernel0171:
         mixed(**self.TRANSFER)
         assert ran == [("ACCT", "MEMO", 55, "m0")]  # memo moved into account's place
         del ran[:]
-        out, seen = self.turn(example, mixed, self.TRANSFER)
-        assert "the function's keyword-only `memo` has a default" in out
-        assert seen == [] and ran == []
+        reason = self.refused_by_kernel(example, mixed, invocation.ObjectDropped, self.TRANSFER)
+        assert "`memo`" in reason and ran == []
 
     @pytest.mark.parametrize("on_class", [False, True], ids=["method", "classmethod"])
     def test_refused_although_correct_a_held_method_relay_with_a_reason_that_is_true(
@@ -4503,16 +4790,16 @@ class TestKernel0171:
         """Found by the review of 0.2.3 at ``a2cfa95``: a method decorator that holds a second
         method wrapper and hands the object on to it (``outer(self, *args, **kwargs)``
         holding ``inner(self, *args, **kwargs)``, or a keyword-only relay that keeps the
-        object) runs correctly, and the kernel's walk reads it. The gate's rule for a bound
-        object reads the method's function on its own, where the kernel's walk refuses the
-        held wrapper. The reason said "The kernel's walk reports" as if the kernel had
-        refused the tool; it now says the refusal is this gate's, and the remedy (the held
-        wrapper takes the object in ``*args``) runs as judged."""
+        object) runs correctly, and the kernel's walk reads it. 0.2.3 refused it by its
+        own rule for a bound object, which read the method's function on its own, where
+        the kernel's walk refuses the held wrapper. Since 0.2.4 the refusal is the
+        kernel's (``judge_tool`` walks the method's function with the object unbound and
+        looks at what the callables on the way hold), with the kernel's reason, and the
+        remedy (the held wrapper takes the object in ``*args``) runs as judged."""
         import functools
 
         from recusal import invocation
 
-        gate = self.gate()
         events: list = []
 
         def run(self, sql: str, force: bool = False) -> str:
@@ -4550,24 +4837,29 @@ class TestKernel0171:
         invocation.reached_parameters(tool)  # the kernel reads the tool
         tool(**self.ARGS)
         assert events == [("fetch", "S", True)]
-        with pytest.raises(invocation.HiddenWrapper) as raised:
+        with pytest.raises(invocation.HiddenWrapper):
             invocation.reached_parameters(tool.__func__)
-        out, seen = self.turn(example, tool, self.ARGS)
-        assert out == f"Recusal refused `t`: {gate._UNREAD_UNBOUND.format(raised.value)}"
-        assert "This refusal is this gate's, not the kernel's." in out
-        assert seen == []
+        del events[:]
+        self.refused_by_kernel(example, tool, invocation.HiddenWrapper)
+        assert events == []
         self.runs_as_judged(example, owner(held(True)(run)), events, [("fetch", "S", True)])
 
-    def test_open_a_held_method_wrapper_that_drops_the_object_under_a_pass_through(self, example):
-        """Stated as open: a decorator whose wrapper passes everything on (``outer(*args,
-        **kwargs)``) and holds a method wrapper that names the method's parameters and
-        passes them on without the object. The kernel's walk reads it (the held wrapper
-        takes the object as ``self``, the method's own name for it), and the gate's rule
-        reads only the callables of the walk's levels, not what a wrapper holds: gated, it
-        runs every judged value one place off, judged ``{'account': 'ACCT', 'amount': 55,
-        'memo': 'MEMO'}``, ran ``self='ACCT'``, ``account=55``, ``amount='MEMO'``. Pass the
-        object on in the held wrapper, or give it only ``*args`` and ``**kwargs``."""
+    def test_closed_a_held_method_wrapper_that_drops_the_object_under_a_pass_through(self, example):
+        """Stated as open by 0.2.3, closed by 0.2.4: a decorator whose wrapper passes
+        everything on (``outer(*args, **kwargs)``) and holds a method wrapper that names
+        the method's parameters and passes them on without the object. The kernel's walk
+        reads it (the held wrapper takes the object as ``self``, the method's own name for
+        it), and 0.2.3's own rule read only the callables of the walk's levels, not what a
+        wrapper holds: gated, it ran every judged value one place off, judged
+        ``{'account': 'ACCT', 'amount': 55, 'memo': 'MEMO'}``, ran ``self='ACCT'``,
+        ``account=55``, ``amount='MEMO'``. The kernel's rule for what the callables on the
+        way hold (``judge_tool``) refuses a held ``functools.wraps`` wrapper that takes the
+        object under the method's own name and names a parameter after it. The same held
+        wrapper that hands the object on is refused too, although it runs as judged; one
+        that takes only ``*args`` and ``**kwargs`` is read."""
         import functools
+
+        from recusal import invocation
 
         ran: list = []
 
@@ -4586,19 +4878,53 @@ class TestKernel0171:
 
             return outer
 
+        def held_named_handon(f):
+            @functools.wraps(f)
+            def inner(self, account, amount=7, memo="m0"):
+                return f(self, account, amount, memo)
+
+            @functools.wraps(f)
+            def outer(*a, **k):
+                return inner(*a, **k)
+
+            return outer
+
+        def held_forwarding(f):
+            @functools.wraps(f)
+            def inner(*a, **k):
+                return f(*a, **k)
+
+            @functools.wraps(f)
+            def outer(*a, **k):
+                return inner(*a, **k)
+
+            return outer
+
         tool = type("Bank", (), {"transfer": held_named_drop(transfer)})().transfer
-        out, seen = self.turn(example, tool, self.TRANSFER)
-        assert out == "recorded" and seen == [self.TRANSFER]
+        tool(**self.TRANSFER)  # the call this gate would make, and 0.2.3 made
         assert ran == [("ACCT", 55, "MEMO", "m0")]
+        del ran[:]
+        self.refused_by_kernel(example, tool, invocation.HeldObjectDropped, self.TRANSFER)
+        assert ran == []
+        bank = type("Bank", (), {"transfer": held_named_handon(transfer)})()
+        bank.transfer(**self.TRANSFER)
+        assert ran == [(bank, "ACCT", 55, "MEMO")]  # runs as judged
+        del ran[:]
+        self.refused_by_kernel(example, bank.transfer, invocation.HeldObjectDropped, self.TRANSFER)
+        assert ran == []
+        bank = type("Bank", (), {"transfer": held_forwarding(transfer)})()
+        out, seen = self.turn(example, bank.transfer, self.TRANSFER)
+        assert out == "recorded" and seen == [self.TRANSFER]
+        assert ran == [(bank, "ACCT", 55, "MEMO")]
 
     def test_the_advice_for_a_bound_argument_where_the_function_is_decorated(self, example):
         """Found by the review of 0.2.3 at ``a2cfa95``: the second piece of advice for a
         bound argument, followed over a function that carries a wrapper with a parameter of
         its own (``dry_run``), was gated and ran ``dry_run=False`` unjudged: the method
-        written out called the decorated function. The advice now says to pass the values on
-        to a function this gate accepts when it is registered on its own, to check that by
-        registering it alone first, and otherwise to call the undecorated function, never
-        a decorated one. Followed so, the check refuses the decorated function, and the
+        written out called the decorated function. 0.2.3's own reason then said to check
+        the function by registering it alone first. Since 0.2.4 the reason is the kernel's,
+        which advises no plain function that calls the refused one and says why that does
+        not remove the cause. Registered alone, the decorated function is refused, and the
         method that calls the undecorated one runs as judged."""
         import functools
 
@@ -4620,13 +4946,14 @@ class TestKernel0171:
             def search(self, *args, **kwargs):
                 return decorated("acme", *args, **kwargs)
 
-        out, _ = self.turn(example, Facade().search, {"sql": "S", "limit": 5})
-        assert out.startswith("Recusal refused `t`: a wrapper on the way")
-        assert "register that function alone as a tool first" in out
-        assert "never a decorated one" in out
+        from recusal import invocation
+
+        reason = self.refused_by_kernel(example, Facade().search, None, {"sql": "S", "limit": 5})
+        assert reason.endswith(invocation._BODY_NOT_READ)
         everything = {"tenant": "t", "sql": "S", "limit": 5}
-        out, seen = self.turn(example, search, everything)  # the check the advice names
-        assert out.startswith("Recusal refused `t`:") and "`dry_run`" in out and seen == []
+        reason = self.refused_by_kernel(example, search, None, everything)
+        assert "`dry_run`" in reason
+        assert events == []
 
         class Written:
             def search(self, sql: str = "", limit: int = 10) -> str:
@@ -4644,11 +4971,13 @@ class TestKernel0171:
         """A class-based decorator that binds as a method (its class defines ``__get__``),
         under ``functools.wraps(f)(functools.partial(helper, f))`` applied to it: 0.2.2
         beside ``recusal`` 0.15.1 read it and it ran as judged; the walk of 0.16.0 refuses
-        the descriptor it now reaches through the name the partial carries. Give its class
-        no ``__get__``."""
+        the descriptor it now reaches through the name the partial carries. Since 0.2.4
+        the decorator is refused for itself too (a ``functools.partial`` that binds a value
+        by position and is named for what it wraps), also over a class with no
+        ``__get__``, which 0.2.3 read and which ran as judged. Give the class no
+        ``__get__`` and write the decorator's wrapper as a function of its own."""
         import functools
 
-        gate = self.gate()
         events: list = []
         fetch = _events_fetch(events)
 
@@ -4662,8 +4991,121 @@ class TestKernel0171:
 
             return functools.wraps(f)(functools.partial(helper, f))
 
+        def helping(f):
+            def helper(fn, *a, **k):
+                return fn(*a, **k)
+
+            @functools.wraps(f)
+            def wrapper(*args, **kwargs):
+                return helper(f, *args, **kwargs)
+
+            return wrapper
+
         tool = helped(Binding(fetch))
         tool(**self.ARGS)
         assert events == [("fetch", "S", True)]
-        self.refused(example, tool, gate._DESCRIPTOR)
-        self.runs_as_judged(example, helped(_Plain(fetch)), events, [("fetch", "S", True)])
+        del events[:]
+        self.refused_by_kernel(example, tool)
+        reason = self.refused_by_kernel(example, helping(Binding(fetch)), ValueError)
+        assert "`__get__`" in reason
+        plain = helped(_Plain(fetch))
+        plain(**self.ARGS)
+        assert events == [("fetch", "S", True)]  # runs as judged, as under 0.2.3
+        del events[:]
+        reason = self.refused_by_kernel(example, plain, ValueError)
+        assert "a `functools.partial` that binds a value by position" in reason
+        assert events == []
+        self.runs_as_judged(example, helping(_Plain(fetch)), events, [("fetch", "S", True)])
+
+
+# --- a tool whose own code raises while the gate reads how it is declared -------------------
+
+
+class _RaisedByTheTool(Exception):
+    """An exception class of the application's own."""
+
+
+def _asking_tool(kind, at, raised, ran):
+    """A callable object whose own code is asked a question whenever something reads an
+    attribute it does not have (``kind`` "getattr") or its class (``kind`` "class", a
+    ``__class__`` that is a property), and raises on question number ``at``, with the
+    application's words."""
+    counter = [0]
+
+    def ask(name):
+        counter[0] += 1
+        if counter[0] == at:
+            raise raised(f"{name} sk-SYNTHETIC-HOOK-TEXT")
+
+    if kind == "getattr":
+
+        class Tool:
+            sql: str
+
+            def __call__(self, sql: str) -> str:
+                ran.append(sql)
+                return "ran"
+
+            def __getattr__(self, name):
+                ask(name)
+                raise AttributeError(name)
+
+        return Tool()
+
+    class Shown:
+        sql: str
+
+        def __call__(self, sql: str) -> str:
+            ran.append(sql)
+            return "ran"
+
+        @property
+        def __class__(self):
+            ask("__class__")
+            return Shown
+
+    return Shown()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 10), reason="the OpenAI SDK requires Python 3.10+")
+@pytest.mark.parametrize("kind", ["getattr", "class"])
+@pytest.mark.parametrize("raised", [RuntimeError, KeyError, _RaisedByTheTool])
+def test_a_tool_whose_own_code_raises_at_any_question_refuses_that_one_call(
+    monkeypatch, kind, raised
+):
+    """Found by the reviews of f618089 and f461bfb. The gate asks a tool how it is
+    declared (async, a generator function, a ``functools.lru_cache``), and a callable
+    object can answer such a question with code of its own, which can raise. Whichever
+    question the raise falls on, the first or a late one, the call is refused before
+    the policy is asked, or it runs: nothing leaves ``judge_and_run``, the answer holds
+    no word of what was raised and not its class, and a refused call runs nothing. The
+    three questions of the gate's own are asked together, under one guard, before the
+    kernel reads the tool (whose own reading refuses what raises there), and the tool is
+    not asked again before it is called. In 0.2.3 a raise at the gate's questions left
+    the gate with the application's words."""
+    pytest.importorskip("openai", reason="the openai package is not installed")
+    import importlib
+
+    monkeypatch.syspath_prepend(str(ROOT / "adapters" / "openai" / "src"))
+    gate = importlib.import_module("recusal_openai._gate")
+    outcomes = set()
+    for at in range(1, 200):
+        ran: list = []
+        asked: list = []
+
+        def policy(name, judged):
+            asked.append(dict(judged))
+            return []
+
+        tool = _asking_tool(kind, at, raised, ran)
+        out = gate.judge_and_run("t", json.dumps({"sql": "a"}), {"t": tool}, policy)
+        assert "sk-SYNTHETIC-HOOK-TEXT" not in out and raised.__name__ not in out, (at, out)
+        if out == "ran":
+            assert ran == ["a"] and asked == [{"sql": "a"}], at
+            outcomes.add("ran")
+        else:
+            assert out.startswith("Recusal refused `t`: "), (at, out)
+            assert ran == [] and asked == [], (at, out)
+            outcomes.add("guard" if out.endswith(gate._UNREAD_DECLARATION) else "kernel")
+    # the raise fell on the gate's own questions, on the kernel's, and past the last one
+    assert outcomes == {"guard", "kernel", "ran"}, outcomes

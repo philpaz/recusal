@@ -157,7 +157,7 @@ MUTATIONS = [
         '_RECORD_KEYWORDS = frozenset({"audit", "surface", "actor", "control", "allow_on_pass"})',
         '_RECORD_KEYWORDS = frozenset({"audit", "surface", "actor", "control", "allow_on_pass", "safe_errors"})',
     ),
-    Mutation(GATE, "F8c generator check off", "    if _is_generator(func):", "    if False:"),
+    Mutation(GATE, "F8c generator check off", "    if declared_generator:", "    if False:"),
     Mutation(
         GATE,
         "F8c generator __call__ not read",
@@ -178,16 +178,16 @@ MUTATIONS = [
     ),
     Mutation(
         GATE,
-        "F5 bind refusal quotes the TypeError",
-        "    except TypeError:  # its text can quote a key the model chose, so it is not used\n        detail = _unbound(signature.parameters, args)",
-        '    except TypeError as exc:\n        detail = f"arguments do not bind to the tool ({exc})"',
+        "F5 a call that does not bind is not refused",
+        "    if unbound is not None:\n        return _unjudgeable(shown,",
+        "    if False:\n        return _unjudgeable(shown,",
     ),
     Mutation(GATE, "F5 _unbound counts no extras", "    if extra:", "    if False:"),
     Mutation(GATE, "F5 _unbound names no missing", "    if missing:", "    if False:"),
     Mutation(
         GATE,
         "F5 _unbound names defaulted parameters as missing",
-        "        if name not in args and parameter.default is parameter.empty",
+        "        if name not in args and default is inspect.Parameter.empty",
         "        if name not in args",
     ),
     Mutation(GATE, "F5 _unbound always plural", "{'s' if extra != 1 else ''}", "s"),
@@ -457,8 +457,24 @@ MUTATIONS = [
         "        else:\n            break\n    return target",
         '        elif getattr(target, "__wrapped__", None) is not None:\n            target = target.__wrapped__\n        else:\n            break\n    return target',
     ),
+    Mutation(GATE, "R2 F4 cached check off", "    if cached and any(", "    if False and any("),
     Mutation(
-        GATE, "R2 F4 cached check off", "    if _cached(func) and any(", "    if False and any("
+        GATE,
+        "R3 the declaration guard catches AttributeError alone",
+        "    except Exception:  # noqa: BLE001, the tool's own code raised while it was asked",
+        "    except AttributeError:  # noqa: BLE001, the tool's own code raised while it was asked",
+    ),
+    Mutation(
+        GATE,
+        "R3 the declaration guard raises again",
+        "        detail = _UNREAD_DECLARATION\n",
+        "        raise\n",
+    ),
+    Mutation(
+        GATE,
+        "R3 the cache is asked again after the kernel, outside the guard",
+        "    if cached and any(",
+        "    if _cached(func) and any(",
     ),
     Mutation(
         GATE,
@@ -602,7 +618,13 @@ MUTATIONS = [
     ),
     # round three
     Mutation(
-        PYPROJECT, "R3 F1 the floor is 0.15.0 again", '"recusal>=0.17.1,<1"', '"recusal>=0.15.0,<1"'
+        PYPROJECT, "R3 F1 the floor is 0.17.1 again", '"recusal>=0.18.0,<1"', '"recusal>=0.17.1,<1"'
+    ),
+    Mutation(
+        GATE,
+        "0.2.4 the gate's own floor is 0.17.1 again",
+        "_FLOOR = (0, 18, 0)",
+        "_FLOOR = (0, 17, 1)",
     ),
     Mutation(
         GATE,
@@ -612,21 +634,69 @@ MUTATIONS = [
     ),
     Mutation(
         GATE,
-        "R3 F2 an error from the signature check leaves the gate",
-        "    except Exception:  # noqa: BLE001, a signature the kernel cannot read",
-        "    except ZeroDivisionError:  # noqa: BLE001, a signature the kernel cannot read",
+        "R3 F2 an error from the kernel's reading leaves the gate",
+        "    except Exception as refused:  # noqa: BLE001, every refusal of the kernel's",
+        "    except ZeroDivisionError as refused:  # noqa: BLE001, every refusal of the kernel's",
     ),
     Mutation(
         GATE,
-        "R3 F2 only a ValueError from the signature check is a refusal",
-        "    except Exception:  # noqa: BLE001, a signature the kernel cannot read",
-        "    except ValueError:  # noqa: BLE001, a signature the kernel cannot read",
+        "R3 F2 only a ValueError from the kernel's reading is a refusal",
+        "    except Exception as refused:  # noqa: BLE001, every refusal of the kernel's",
+        "    except ValueError as refused:  # noqa: BLE001, every refusal of the kernel's",
     ),
     Mutation(
         GATE,
-        "R3 F2 a new reason from the signature check is ignored",
-        "    unread = _signature_reason(func, why) if why is not None else _kept_object_reason(func)",
-        '    unread = _signature_reason(func, why) if why is not None and why.startswith("`") else _kept_object_reason(func)',
+        "0.2.4 a tool the kernel refuses is called with the model's arguments",
+        '        return _unjudgeable(shown, f"Recusal refused `{shown}`: {unread}", unread, args, record)\n',
+        "        parameters = tuple((key, inspect.Parameter.empty) for key in args)\n",
+    ),
+    Mutation(
+        GATE,
+        "0.2.4 the kernel's reason is replaced by a text of the gate's",
+        '        unread = refusal_reason(refused, call_style=_CALL["call_style"])',
+        '        unread = "its signature cannot be judged"',
+    ),
+    Mutation(
+        GATE,
+        "0.2.4 the kernel's reason is asked for no call style",
+        '        unread = refusal_reason(refused, call_style=_CALL["call_style"])',
+        "        unread = refusal_reason(refused)",
+    ),
+    Mutation(
+        GATE,
+        "0.2.4 the kernel is not asked about each parameter by name",
+        '"leading": 0, "by_name": True}',
+        '"leading": 0, "by_name": False}',
+    ),
+    Mutation(
+        GATE,
+        "0.2.4 the kernel is asked as for a call by position",
+        '_CALL: dict[str, Any] = {"call_style": KEYWORD,',
+        '_CALL: dict[str, Any] = {"call_style": "position",',
+    ),
+    Mutation(
+        GATE,
+        "0.2.4 the kernel is told one argument leads the judged ones",
+        '"leading": 0, "by_name": True}',
+        '"leading": 1, "by_name": True}',
+    ),
+    Mutation(
+        GATE,
+        "0.2.4 a default the model left out is left out of the call",
+        "        parameter: args[parameter] if parameter in args else default\n        for parameter, default in parameters\n    }",
+        "        parameter: args[parameter]\n        for parameter, default in parameters\n        if parameter in args\n    }",
+    ),
+    Mutation(
+        GATE,
+        "0.2.4 a None default the model left out is left out of the call",
+        "        for parameter, default in parameters\n    }",
+        "        for parameter, default in parameters\n        if parameter in args or default is not None\n    }",
+    ),
+    Mutation(
+        GATE,
+        "0.2.4 a default is passed as a copy, not as the object the signature shows",
+        "        parameter: args[parameter] if parameter in args else default\n",
+        "        parameter: args[parameter] if parameter in args else _detached(default)\n",
     ),
     Mutation(
         GATE,

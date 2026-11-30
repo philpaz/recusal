@@ -182,15 +182,16 @@ class Adapter:
     #: from then on the adapter's file of the reading conformance suite asks the kernel
     #: with it and drives every row through the route's real entry point
     #: (``tests/conformance/adapter_layer.py``; ``recusal-google-adk`` moved first,
-    #: ``tests/test_reading_conformance_google_adk.py``).
+    #: ``tests/test_reading_conformance_google_adk.py``, and ``recusal-openai`` second,
+    #: ``tests/test_reading_conformance_openai.py``).
     #: The arguments a route passes ahead of the judged ones follow the tool (a run
     #: context: Pydantic AI's ``takes_ctx``, the Agents SDK's ``takes_context``).
     call_style: dict[str, str] = field(default_factory=dict)
     #: route -> whether the route hands ``judge_tool`` ``by_name=True`` once its adapter
     #: moves (what ``unsupported_signature`` asks of the tool's own parameters first).
-    #: Named for the routes whose adapter refuses today what only that asks: the Responses
-    #: and Chat loops call ``unsupported_signature``, as the Google ADK gate did before
-    #: it moved, and the OpenAI Agents SDK refuses a variadic parameter of the tool
+    #: Named for the routes whose adapter refuses what only that asks: the Responses and
+    #: Chat loops and the Google ADK gate called ``unsupported_signature`` before they
+    #: moved, and the OpenAI Agents SDK refuses a variadic parameter of the tool
     #: (``_judged_names``), so that route passes ``True`` too, or a plain ``def run(self,
     #: *args)`` is read. Nothing reads it before then.
     by_name: dict[str, bool] = field(default_factory=dict)

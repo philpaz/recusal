@@ -394,7 +394,10 @@ class TestOpenAIResponsesAudit:
             "bad_json": ("arguments are not valid JSON", {"input": "{not json MARKER-raw"}),
             "not_object": ("arguments are not a JSON object", {"input": ["MARKER-list"]}),
             "unknown": ("unknown tool", {"name": "MARKER-prod"}),
-            "signature": ("its signature cannot be judged", {"x": "MARKER-variadic"}),
+            "signature": (
+                "`args` is variadic; every argument the tool receives must be judged by name",
+                {"x": "MARKER-variadic"},
+            ),
             "unbound": (
                 "arguments do not bind to the tool (1 argument the tool does not take)",
                 {"sql": SELECT, "MARKER-key": "MARKER-extra"},
@@ -1098,21 +1101,27 @@ class TestOpenAIResponsesAudit:
     # --- round three: the kernel's signature check, optional logs, recording values ---------
 
     @SHAPES
-    @pytest.mark.parametrize("says", ["raises", "reason"])
+    @pytest.mark.parametrize("says", ["refusal", "error"])
     def test_whatever_the_kernels_signature_check_says_is_one_recorded_deny(
         self, example, gate, log, monkeypatch, chat, says
     ):
+        """Whatever ``judged_parameters`` raises, a refusal of the kernel's or an error
+        that is none, is one recorded deny whose reason is ``refusal_reason`` of it at
+        this gate's call style, whole and alone."""
+        from recusal import invocation
+
         module = importlib.import_module("recusal_openai._gate")
+        raised = (
+            invocation.HiddenWrapper("a wrapper applied inside a closure")
+            if says == "refusal"
+            else RuntimeError("the walk failed")
+        )
 
-        class HiddenWrapper(ValueError):
-            pass
+        def check(func, *args, **wiring):
+            assert wiring == {"call_style": "keyword", "leading": 0, "by_name": True}
+            raise raised
 
-        def check(func):
-            if says == "raises":
-                raise HiddenWrapper("a wrapper applied inside a closure")
-            return "a wrapper it cannot see through"
-
-        monkeypatch.setattr(module, "_unsupported_signature", check)
+        monkeypatch.setattr(module, "judged_parameters", check)
         judged: list = []
         answers, executed = example.run_calls(
             [("echo", {"text": "x"}, "c1")],
@@ -1120,11 +1129,8 @@ class TestOpenAIResponsesAudit:
             policy=lambda n, a: judged.append(n) or [],
             chat=chat,
         )
-        detail = (
-            module._UNINSPECTABLE
-            if says == "raises"
-            else "its signature cannot be judged (a wrapper it cannot see through)"
-        )
+        detail = invocation.refusal_reason(raised, call_style=invocation.KEYWORD)
+        assert "the walk failed" not in detail
         assert answers["c1"] == f"Recusal refused `echo` [FAIL]: {detail}"
         assert executed == [] and judged == [] and len(log.entries) == 1
         entry = self.by_id(log)["c1"]

@@ -11,7 +11,7 @@ stands under. The adapter layer (each route's real entry point over the same row
 with each adapter's move to ``judge_tool``: ``tests/conformance/adapter_layer.py`` says
 what it holds, and each adapter that has moved has a file of its own for it, which runs
 in that adapter's pinned lane (``tests/test_reading_conformance_google_adk.py`` is the
-first).
+first, ``tests/test_reading_conformance_openai.py`` the second).
 """
 
 import functools

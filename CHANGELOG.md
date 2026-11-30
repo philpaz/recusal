@@ -11,6 +11,193 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Security
 
+- **`recusal-openai` 0.2.4: the package requires `recusal` 0.18.0 and reads a decorated
+  tool through the kernel alone (`judged_parameters`, `refusal_reason`). Its own rule,
+  its own binding of the arguments and its own reasons are gone; more decorated tools
+  are refused, stated as five families, one shape 0.2.3 stated as open among them
+  where its decorator holds the wrapper in its closure or a module global; and
+  the words of every refusal for a decorated tool are the kernel's.** The second
+  adapter moved to the one reading of 0.18.0, after `recusal-google-adk` 0.2.3. Prepared
+  on `openai` 3.49.0, each shape with a real tool through `gate_function_calls` and
+  `gate_tool_calls` over objects the SDK validated. Run locally on Python 3.12 and 3.11;
+  the lane's CI jobs run Python 3.10 and 3.12, and 3.10 was not run locally. Not
+  released until its tag says so. Two reviews, of the change as first
+  prepared (commit `f618089`) and of it with the first review answered (commit
+  `f461bfb`), found what is marked so below; the change as it stands has not been
+  reviewed.
+  - **The floor is `recusal>=0.18.0`** (0.2.3: `>=0.17.1`). The gate imports
+    `judged_parameters`, `refusal_reason` and `KEYWORD` (besides `detached` and
+    `json_data`), and asks the kernel's version first, so beside an older kernel it
+    fails at import with an error that names the floor.
+  - **What the gate hands the kernel, and why.** The call style is `KEYWORD`, no
+    argument leads the judged ones (`leading=0`), no name is left out, and
+    `by_name=True`, since 0.2.3 asked `unsupported_signature` of the tool's parameters
+    first. On this path the SDK runs nothing: in `openai` 3.49.0 a function call reaches
+    the loop as data, its arguments one JSON text
+    (`ResponseFunctionToolCall.arguments: str`,
+    `openai/types/responses/response_function_tool_call.py`; `Function.arguments: str`,
+    `openai/types/chat/chat_completion_message_function_tool_call.py`). The gate decodes
+    the text and calls the tool itself, `func(**invocation)` in `_judge`, the one call
+    of a tool in the package. `test_the_gate_calls_a_tool_by_keyword_and_passes_nothing_by_position`
+    (`tests/test_reading_conformance_openai.py`) holds it through both entry points:
+    nothing by position but the object of a method, every judged value by keyword. The
+    SDK's own runner of registered functions (`openai/lib/responses_tool_runner.py`,
+    which calls `execute` with one dict) is another path, which this gate is not on; the
+    page says so and `tests/test_compat_openai_api.py` pins it.
+  - **Removed from the package**, each now the kernel's: the rule for a method's object
+    past a wrapper that names a positional parameter (`_kept_object_reason`,
+    `_bound_past_a_wrapper`, with `_steps`, `_view`, `_written`, `_a_named_cache`,
+    `_binds`, `_positional`, `_variadic` and `_UnreadUnbound`), the binding of the
+    arguments to the tool's signature (`inspect.signature(...).bind` and
+    `apply_defaults` in `_judge`), and every reason text for a refusal of the walk
+    (`_walk_reason`, `_signature_reason`, `_declared_reason` and the texts they chose
+    from). `_gate.py` is 1,062 lines, from 1,629. `tests/test_adapter_boundary.py` drops
+    this package's 26 transition entries dated 0.18.0 and 9 pinned functions.
+  - **Kept, and dated honestly.** Two functions still read a tool, for how it is
+    declared and not for what a call to it runs with, both for this gate's own
+    synchronous call: `_declared` (an `async def` tool and a generator function are
+    refused before the policy runs) and `_cached` (a list or an object handed to a
+    `functools.lru_cache` is). Neither is edited. The kernel of 0.18.0 answers neither
+    question, so both stay as transition entries of the boundary test, dated 0.19.0.
+    `_declared` was inventoried under 0.18.0; it is no copy of a rule, a reason or a
+    completion of values, which is what 0.18.0 moved, and its date is corrected to
+    `_cached`'s (`test_the_second_adapter_to_move_reads_a_tool_only_for_how_it_is_declared`).
+  - **How a default reaches the tool is unchanged.** 0.2.3 passed every default into
+    the call (`apply_defaults`), a `None` too, and so does 0.2.4, from the defaults the
+    kernel gives: the default object itself, as Python would pass it, by keyword. What
+    the policy saw is, name for name and type for type, what the function receives
+    (`test_the_policy_sees_what_the_function_receives_omitted_defaults_included`,
+    `test_a_default_reaches_the_function_as_the_object_it_declares`). What that costs
+    is unchanged too, and is now stated on the page: a wrapper whose body asks whether a
+    parameter was left out always finds it, and a function behind
+    `pydantic.validate_call` that declares `region: str = None` is passed the `None` and
+    raises a `ValidationError` after the policy allowed the call
+    (`test_a_function_that_validates_what_it_is_passed_is_passed_its_default`). No
+    other callable receives the arguments.
+  - **Worded by the gate, and disclosed.** Seven refusals for a tool are this gate's own
+    texts and not `refusal_reason`'s, each about the gate's own call or the model's
+    arguments and not about what a call reaches: the two for a tool declared async or
+    as a generator, the one for a cached tool handed a list or an object, "arguments do
+    not bind to the tool (...)", "the invocation cannot be copied as JSON data for the
+    policy", "unknown tool", and the one for a tool whose own code raises while the gate
+    asks how it is declared (below). The page lists them.
+  - **A tool whose own code raises while it is read refuses one call, not the turn.**
+    Found by the review of `f618089`. The gate asks how a tool is declared before it
+    asks the kernel, and Python's check asks the tool for an attribute, which a
+    callable object can answer with a `__getattr__` of its own. Where that raised
+    anything but `AttributeError`, the exception left `gate_function_calls` and
+    `gate_tool_calls` with the application's own words and took the whole turn with
+    it, in 0.2.3 too, though the page said that an error raised while a tool is read
+    refuses that one call. It failed closed, and the text went only to the
+    application. Now that call is refused before the policy is asked, with a fixed
+    reason that holds no word of what was raised and not its class, the calls beside
+    it are judged and run, and the audit entry holds none of it
+    (`test_a_tool_whose_own_code_raises_while_it_is_read_refuses_that_one_call`).
+    The review of `f461bfb` found one question left outside that guard: whether the
+    tool is a cache was asked again after the kernel's reading, so a tool that shows
+    its class through a property which raises on a late question still raised out of
+    the gate. The three questions are now asked together, under the one guard, before
+    the kernel reads the tool, and the tool is not asked again before it is called
+    (`test_a_tool_whose_own_code_raises_at_any_question_refuses_that_one_call`, which
+    raises on each question in turn). The reason names a cache with the other two.
+  - **Newly refused, stated as five families.** The reviews of `recusal-google-adk`
+    0.2.3 found, round after round, a newly refused shape its page did not list. So the
+    page states what the kernel's rules add as families, each in one sentence, and
+    `tools/differential/openai.py` generates each family in full and fails on a member
+    that is not as its sentence says (`family_not_as_stated`), and on a call newly
+    refused for a cause the page does not list. A restating wrapper (a `functools.wraps`
+    wrapper with a signature of its own and no `*args` or `**kwargs`) is read only
+    where it takes every parameter of the function in the function's order and kind
+    and gives none a default the function does not give it, and, over a method, only
+    where besides the method gives no parameter a default. A held wrapper that names
+    the method as `__wrapped__`, takes the object by name and is held in its decorator's
+    closure or in a module global the code names is refused whatever else it takes,
+    whether it hands the object on or drops it. A held object named with
+    `functools.update_wrapper` whose `__call__` is not a plain method is refused where
+    an argument is bound on the way. A held count: a decorator whose code names more
+    callables than the kernel reads in one walk (about 512) is refused where an
+    argument is bound on the way, and read over a plain function. A named partial (one
+    that carries `__wrapped__`, and is the tool or what a wrapper names as what it wraps)
+    is read, where it binds nothing, as what it is of is read (generated here: a plain
+    function and a bound method), and refused where it binds a value: the decorator
+    written `functools.wraps(f)(functools.partial(helper, f))`, which 0.2.3 read to the end, is
+    refused. The page lists the members of each family that run correctly, with what
+    to write instead. The review of `f618089` found three of these sentences to say
+    more than was so, each for shapes the grids did not generate: "more than 512
+    callables" is untrue of a plain function with nothing bound on the way; "every
+    partial that is not named" and "every partial of a method" are untrue of a partial
+    a pass-through holds in its closure and of a partial of a bound method; and a held
+    wrapper "not named with `functools.wraps`" is refused where `__wrapped__` is set by
+    hand. The sentences are corrected, and the grids now generate a held count (over a
+    function, a method and under a class-based decorator), a held wrapper named by hand
+    and one kept in an attribute of an object, a partial of a bound method and a partial held by a pass-through. The review of
+    `f461bfb` found the named-partial sentence still to take in partials the rule does
+    not ask about, since the kernel's rule keys on `__wrapped__`: a partial given the
+    function's annotations by hand, and one that a wrapper carrying those annotations
+    points its `__wrapped__` at, are read, under 0.2.3 as under 0.2.4, a value they
+    bind by position run and not judged, and a helper that names the function's
+    parameters free to hand them on in other places. The sentence is scoped to a
+    partial that carries `__wrapped__`; a partial as it stands is said to be refused
+    for showing no annotations; both shapes are generated with the family, stated
+    under Open and recorded as a kernel follow-up. And the held count is worded as
+    what the kernel counts: closure cells and the names in the code.
+  - **One shape 0.2.3 stated as open is closed, where the kernel finds the held
+    wrapper**: a held `functools.wraps` wrapper that takes the object as `self`, names
+    the method's parameters and drops the object, under a pass-through, which 0.2.3
+    gated and which ran every judged value one place off, is refused where its
+    decorator holds it in its closure or in a module global its code names. Found by
+    the review of `f618089`, which the first wording did not say: kept anywhere else (an
+    attribute of an object, a dict, a tuple, a function's or a module's attribute, a
+    `functools.partial` in the closure) it is read as under 0.2.3 and runs the same one
+    place off, and so does the same held wrapper that names nothing as `__wrapped__`
+    (`held-without-wraps` in the kernel's shared table). The page says both under Open,
+    with a third limit the review found: a `functools.partial` that a pass-through
+    holds and does not name is read whatever it binds, and a value it binds for a
+    helper's own parameter runs unjudged, as under 0.2.3.
+  - **The adapter layer of the reading conformance suite** for this package:
+    `tests/test_reading_conformance_openai.py` drives each of the 55 rows of the shared
+    table through both entry points: 41 are refused with the kernel's reason, word for
+    word, 9 run with exactly what the policy saw, 3 raise a `TypeError` with nothing
+    run, and 2 are stated limits of the table. No row is one the SDK raises for first.
+    The thirteen ways to bind a synthetic secret move to `tests/conformance/bindings.py`,
+    one table for every adapter, and are driven through the audited loops: no reason,
+    no text the model reads and no audit entry holds the secret.
+  - **Measured against 0.2.3.** `python tools/differential/openai.py --summary` compares
+    the released gate (read out of git at the tag `recusal-openai-v0.2.3`) with this
+    one, on the kernel of this checkout, through `gate_function_calls` and
+    `gate_tool_calls`, each call on a fresh tool with what the tool then ran: the 55
+    rows of the shared table, 210,600 calls of generated stacks (36 decorators over 9
+    functions), 3,580 calls of the five families, and the calls the adapter's own test
+    files make to the gate. Every number here is from one run of that command. Refused
+    by 0.2.3 and read by 0.2.4: 0 in every set, through both entry points. Read by both
+    and judged otherwise, run otherwise than before, or called otherwise than judged: 0.
+    Newly refused: 10 rows of the table (6 ran as judged, 1 raised and 3 ran a value no
+    policy judged under 0.2.3), 7,720 of the generated calls (1,832 ran as judged, 3,194
+    raised and 2,694 ran a value no policy judged), 776 of the calls of the families
+    (374 ran as judged, 324 raised and 78 ran a value no policy judged), and 58 of the
+    2,550 calls the adapter's own test files make to the gate, in 45 tests; 28 of those
+    calls, in 16 tests, are refusals the tests force, by replacing what the gate asks
+    the kernel with or what it copies the invocation with, of tools the gate reads,
+    which leaves 30 calls of decorators that are newly refused as they stand. 1,206 more
+    calls are not compared: 1,194 are of a tool that counts the questions it is asked
+    and raises on one of them, about which no second gate can be asked, and for the
+    other 12 the released gate raises (a tool whose own code raises while it is read).
+    Every count is the same through both entry points. The SDK has no setting that
+    changes how arguments reach a tool on this path, so none is measured both ways.
+    `tests/test_differential_openai.py` runs the short form in CI.
+  - **A lane of its own.** The package's tests ran in the OpenAI Agents jobs. They now
+    run in two jobs of their own, `OpenAI API example (Python 3.10)` and `(Python
+    3.12)`, which install the OpenAI SDK and no other framework
+    (`requirements/adapter-openai.txt`) and fetch every tag for the differential, and
+    in two rows of the weekly `compat.yml`. `tests/test_compat_openai_api.py` is the
+    lane's surface probe. CONTRIBUTING's table of required checks lists both, and the ruleset gains both
+    contexts when this lands.
+  - **The review scripts follow.** `tools/review/openai/mutate.py` drops the mutations
+    of the code that is gone and adds ones for the new lines, the guard on the questions
+    about how a tool is declared among them: 160 mutations, all caught.
+  - Kernel follow-ups are recorded in `docs/REVIEW-LOG.md` as not done; nothing of the
+    kernel changes here.
+
 - **`recusal-google-adk` 0.2.3: the package requires `recusal` 0.18.0 and reads a
   decorated tool through the kernel alone (`judged_parameters`, `refusal_reason`). Its
   own rules, its own reading of defaults and its own reasons are gone; every judged

@@ -139,7 +139,7 @@ recording keywords (`audit`, `surface`, `actor`, `control`, `allow_on_pass`,
 |---|---|---|---|
 | Corpus, both loops | 44,148 cases: 258 single forms and a grid of 43,890 | no finding | `python tools/review/openai/corpus.py --summary` |
 | Keyword matrix | 35,280 combinations: 7,560 for each of the two loops and 20,160 for `judge_and_run` | no finding | `python tools/review/openai/keyword_matrix.py --summary` |
-| Mutation testing | 148 mutations: 141 in `_gate.py`, 6 in `_audit.py`, 1 in the package's `pyproject.toml` | all caught | `python tools/review/openai/mutate.py --summary` |
+| Mutation testing | 160 mutations: 153 in `_gate.py`, 6 in `_audit.py`, 1 in the package's `pyproject.toml` | all caught | `python tools/review/openai/mutate.py --summary` |
 
 The counts are of the cases the scripts define, and
 [`tests/test_review_tooling_openai.py`](../tests/test_review_tooling_openai.py) holds
@@ -178,7 +178,7 @@ returned an answer and a tool did not run; with a log, the entries are not one p
 call; the two loops treat the same keywords differently. The matrix does not say which
 combinations should raise. The README states that, and the package's tests pin it.
 
-**Mutation testing** ([`mutate.py`](../tools/review/openai/mutate.py)). The 148
+**Mutation testing** ([`mutate.py`](../tools/review/openai/mutate.py)). The 160
 mutations are listed in the script, each as the exact text it replaces.
 `python tools/review/openai/mutate.py --list` prints them, and `--count` checks that
 each one still applies to the source. The run copies the checkout to a temporary
