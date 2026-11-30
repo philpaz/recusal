@@ -46,7 +46,11 @@ def _verified(path, expected_head=None):
 
 def _backup(path):
     backup = path.with_suffix(".damaged")
-    # Never replace earlier evidence or follow an existing backup symlink.
+    # Never replace earlier evidence or follow an existing backup symlink. Exclusive
+    # create refuses an existing file, but on Windows it follows a dangling symlink,
+    # so any existing name, a dangling link included, is refused first.
+    if os.path.lexists(backup):
+        raise FileExistsError(f"backup already exists: {backup}")
     with backup.open("xb") as destination, path.open("rb") as source:
         shutil.copyfileobj(source, destination)
     return backup
