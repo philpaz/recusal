@@ -54,7 +54,34 @@ found by the design work for the next minor release, was merged from the pull re
 adapter one reading of a tool in the kernel (`judge_tool`, `judged_parameters`,
 `refusal_reason`), was merged from the pull request
 [#345](https://github.com/philpaz/recusal/pull/345) and is released in `recusal` 0.18.0 (tag `v0.18.0`, 2026-11-28); no
-adapter uses it yet. It is the last entry under the rounds.
+adapter uses it yet. It is the last entry under the rounds. `recusal` 0.18.1 is
+prepared on the branch `kernel-0.18.1`, not merged and not released: it changes
+nothing in `recusal.invocation` (every reader of a JSON file an operator supplies
+now refuses input nested too deeply to parse, where it raised `RecursionError`; the
+[changelog](../CHANGELOG.md) has it). Two reviews of it, each by the project and not
+from outside it. The first, of commit `47016b2`, found three things. `recusal init`
+and its launcher repair still ended in a traceback for a `settings.json` the parser
+reads and the encoder cannot write back: closed. A gate that records to an audit log
+holding such a line now skips the line where 0.18.0 stopped: stated in the entry. And
+it asked for the `RecursionError` handler of `DecisionReceipt.from_json` to be
+narrowed to the parse and the freezing walk; narrowed so, a body of nested objects
+500 deep raised from the checks after the walk, so the handler was split in two, each
+with its own words, and the second review judged that safe and truly stated. The same
+commit failed this project's CI on Python 3.14 and 3.15 on Linux, where the depth its
+tests called too deep is read; the tests now find the depth on the interpreter they
+run on. The second review, of commit `cd8ee08`, found no defect in what the code
+answers. It found the repair's handler around the encoder held by no test (the tests'
+settings registered no `PreToolUse` hooks, so the repair returned before it wrote),
+one refusal the crash made and the README note did not count (`recusal mcp pin
+--update` over a manifest nested too deeply), a level count in the changelog that
+differed from the test's, and a skip that could hide the tests on a runner that reads
+every depth; each is closed, and after it `init` and the repair were given a bound of
+1,000 levels on the settings they write back. A third, of commit `6d2ba22`, read
+that bound and its tests, found nothing to change in either, and found one statement
+false: the changelog, two comments and three notes in the tests said the encoder
+stopped near 1,000 levels up to Python 3.13, where it does so only up to 3.12, so on
+3.13 the bound refuses settings 0.18.0 wrote (200 MB for 9,990 levels). Each now says
+so. The text as corrected has not been reviewed.
 
 The part of the kernel under review is `recusal.invocation`
 ([source](../recusal/invocation.py)), which adapters use to read the parameters of a

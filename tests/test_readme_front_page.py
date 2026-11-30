@@ -7,9 +7,13 @@ packaged version says otherwise, or when a page stops saying the adapters are on
 PyPI. The links in it are followed by ``tests/test_markdown_links.py``.
 """
 
-import inspect
+import io
+import json
 import re
 from pathlib import Path
+
+import nesting
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -60,60 +64,95 @@ def test_the_opening_counts_the_adapters_that_exist():
     assert f"[{WORDS[len(adapters)].lower()} adapter packages]" in opening
 
 
-def test_each_thing_the_note_calls_new_is_in_the_repository():
+def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path):
     note = _callout()
     flat = " ".join(line.lstrip("> ") for line in note.splitlines())
     for claim, evidence in (
-        ("One reading of a tool for every adapter", ROOT / "recusal" / "invocation.py"),
-        ("No refusal's words hold a value", ROOT / "recusal" / "invocation.py"),
-        ("The existing functions keep their verdicts and classes", ROOT / "CHANGELOG.md"),
+        ("JSON nested too deeply to parse fails closed", ROOT / "recusal" / "__main__.py"),
+        (
+            "`recusal audit verify` reports such a line as a broken log",
+            ROOT / "recusal" / "audit.py",
+        ),
+        ("No command passed such a file before", ROOT / "CHANGELOG.md"),
     ):
         assert claim in flat, claim
         assert evidence.is_file(), evidence
-    import functools
 
-    from recusal import invocation
+    from recusal.__main__ import audit_verify_command, verdict_command
+    from recusal.audit import load, verify_file
+    from recusal.authorization import DecisionReceipt
+    from recusal.mcp import load_manifest, manifest_policy
 
-    # the first thing the note names: judge_tool, judged_parameters and refusal_reason,
-    # and the union of the adapters' rules (a method decorator that names the method's
-    # parameters and passes them on without the object is refused)
-    def drops(fn):
-        @functools.wraps(fn)
-        def wrapper(self, table, limit=10):
-            return fn(table, limit)
-
-        return wrapper
-
-    class Tools:
-        @drops
-        def purge(self, table: str, limit: int = 10) -> str:
-            return table
-
-    refused, reason = invocation.judge_tool(Tools().purge, call_style=invocation.KEYWORD)
-    assert type(refused) is invocation.ObjectDropped
-    assert reason == invocation.refusal_reason(refused, call_style=invocation.KEYWORD)
-
-    def fetch(sql: str, limit: int = 10) -> str:
-        return sql
-
-    assert invocation.judged_parameters(fetch) == (
-        ("sql", inspect.Parameter.empty),
-        ("limit", 10),
+    # a depth the parser refuses on this interpreter and this stack: none is too deep
+    # for every one of them
+    if nesting.too_deep() is None:
+        pytest.skip(nesting.SKIP_REASON)
+    deep = "[" * nesting.too_deep()
+    # the first thing the note names: exit 2 and a FAIL (failed closed) line
+    out = io.StringIO()
+    assert verdict_command("-", stdin=io.StringIO(deep), stdout=out) == 2
+    assert out.getvalue() == "FAIL (failed closed) - findings are nested too deeply to parse\n"
+    out = io.StringIO()
+    assert verdict_command("-", as_json=True, stdin=io.StringIO(deep), stdout=out) == 2
+    assert json.loads(out.getvalue())["failed_closed"] is True
+    # the second: exit 1 with the line named, and each reader the note lists by name
+    log = tmp_path / "audit.jsonl"
+    log.write_text(deep + "\n", encoding="utf-8")
+    named = (
+        "1 nonblank line(s) are nested too deeply to parse (line 1) - "
+        "a line this verifier cannot read is not a verified entry"
     )
-    # the second: no value in a refusal's words
-    secret = "sk-NOTE-SECRET"
-    found = invocation.judge_tool(functools.partial(fetch, token=secret))
-    assert found is not None and secret not in found[1] and secret not in str(found[0])
+    out = io.StringIO()
+    assert audit_verify_command(str(log), stdout=out) == 1
+    assert out.getvalue() == f"BROKEN - 0 entries\n  {named}\n"
+    assert verify_file(str(log)) == (False, [named])
+    assert load(str(log)) == []
+    for reader in (load_manifest, DecisionReceipt.from_json):
+        argument = str(log) if reader is load_manifest else deep
+        try:
+            reader(argument)
+        except ValueError as refused:
+            assert "nested too deeply to parse" in str(refused)
+        else:
+            raise AssertionError(reader)
+    findings = manifest_policy(str(log))("mcp__server__tool", {})
+    assert [finding.check for finding in findings] == ["mcp_manifest_unavailable"]
+    for name in ("verify_file", "load", "load_manifest", "DecisionReceipt.from_json"):
+        assert f"`{name}`" in flat, name
+    assert "`manifest_policy`" in flat
     # what the note says the changelog lists is there, in the section it links
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     section = changelog.split(f"## [{_version()}]", 1)[1].split("\n## [", 1)[0]
     flat_section = " ".join(section.split())
-    assert "A MINOR release" in flat_section
-    assert "### Added" in section and "### Changed" in section
-    assert "refused by `judge_tool` although it runs correctly" in flat_section.lower()
-    assert "Not converted, and stated" in flat_section
-    # what the note says of the kernel diff is what the kernel diff is
-    assert "in `recusal.invocation` and the version string" in flat
+    assert "A PATCH release" in flat_section
+    assert "### Fixed" in section
+    assert "No command exited 0 on such a file: every exit was nonzero" in flat_section
+    assert "A consequence of skipping, for a gate that records to a log" in flat_section
+    for said in (
+        "from Python 3.14 the stack's",
+        "Two things the crash stopped now go on",
+        "a gate that records to an audit log",
+        "`recusal mcp pin --update` replaces an existing manifest nested too deeply",
+        "no `settings.json` nested past 1,000 levels",
+    ):
+        assert said in flat, said
+    # each of the two is in the section, and so is the bound, which is the kernel's own
+    assert "With `--update`, an existing manifest nested too deeply is replaced whole" in (
+        flat_section
+    )
+    assert "write back no `settings.json` nested past 1,000 levels" in flat_section
+    from recusal.__main__ import SETTINGS_MAX_DEPTH
+
+    assert SETTINGS_MAX_DEPTH == 1_000
+    assert "exit 1, a broken log, with the line named" in flat_section
+    assert "How deep is too deep is the interpreter's, and from Python 3.14 the stack's" in (
+        flat_section
+    )
+    # what the note says of the kernel diff is what the changelog says it is
+    assert "in the readers of JSON files and the version string" in flat
+    for module in ("__main__", "audit", "authorization", "mcp", "mcp_fetch", "_manifest_policy"):
+        assert f"`recusal.{module}`" in flat_section, module
+    assert "`recusal.invocation` is unchanged" in flat_section
 
 
 def test_every_place_says_the_adapters_are_on_pypi_and_installs_them_by_name():

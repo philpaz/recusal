@@ -995,6 +995,215 @@ adapter is a separate distribution on PyPI under its own version and tag.
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
 
+## [0.18.1] - 2026-11-30
+
+A PATCH release of the kernel under `STABILITY.md`: it adds no public name and changes no
+class or base, and no exit code or JSON shape for input the readers could already parse.
+JSON nested too deeply for the parser is now refused by every reader of a file an operator
+supplies, the way that reader already refuses a file it cannot parse (a fix, under Fixed).
+Under `recusal/` the changed modules are `recusal.__main__`, `recusal.audit`,
+`recusal.authorization`, `recusal.mcp`, `recusal.mcp_fetch` and
+`recusal._manifest_policy`, and the version string; `recusal.invocation` is unchanged. The
+plugin's vendored copy is regenerated. No adapter changes with it. Prepared on Windows, on
+Python 3.12.5 and 3.11.1, and in Linux containers on Python 3.9.25, 3.10.22, 3.13.18,
+3.14.10 and 3.15.0rc3; not released until its tag says so.
+
+### Fixed
+
+- **Kernel: JSON nested too deeply to parse fails closed, on the command line and in the
+  library's readers.** `json.loads` raises `RecursionError` on input nested past what it
+  can read, and `RecursionError` is not a `ValueError`. Every reader of a file an
+  operator supplies caught `ValueError` (or `json.JSONDecodeError`) only. Reproduced on
+  0.18.0, on Python 3.11.1 and 3.12.5, with a file of 100,000 `[`: `recusal verdict`,
+  `recusal audit verify`, `recusal mcp pin --from`, `recusal mcp pin --claude-config`
+  and `recusal mcp verify --manifest` each ended with a traceback and exit 1, with
+  nothing on standard output, under `--json` too. No command exited 0 on such a file:
+  every exit was nonzero. What was wrong is what the code means. Exit 1 is RETRY for
+  `verdict`, "needs review" for `mcp pin` and "broken" for `audit verify`, and
+  `mcp verify` documents no exit 1 at all, where each command promises exit 2 and a
+  `FAIL (failed closed)` line (with `"failed_closed": true` under `--json`) for input it
+  cannot read. The PreToolUse hook already denied such an event
+  (`malformed PreToolUse event`), and the reader of a server's messages already refused
+  one (`McpFetchError`); neither changes. One consequence for a gate that records to an
+  audit log is stated under `recusal.audit` below.
+  - *How deep is too deep is the interpreter's, and from Python 3.14 the stack's.* The
+    kernel sets no depth of its own in these readers, so "too deep" means deeper than
+    `json.loads` reads where it is called. Measured with `python -c "import json;
+    json.loads('['*N+']'*N)"`: Python 3.11.1 reads N = 990 and not 1,000, and 3.12.5
+    reads 2,900 and not 3,000 (both on Windows); in the `python:3.13-slim` image 3.13.18
+    reads 9,995. Python 3.14.10 and 3.15.0rc3 (the `python:3.14-slim` and
+    `python:3.15-rc-slim` images) read as deep as the stack of the thread allows: about
+    52,150 levels on a stack of 8 MB, 104,580 on 16 MB and 419,160 on 64 MB, and with
+    the stack unlimited they read 6,400,000 levels, the deepest tried, with no refusal.
+    So the file of 100,000 `[` above is not too deep everywhere: on the Linux runners of
+    this project's CI, Python 3.14 and 3.15 read it to its end, and `recusal verdict`
+    answered exit 2 for what it found (`findings are not valid JSON: Expecting value`
+    for the file cut off, `evidence rejected: cannot coerce list into a Finding` for the
+    one closed), as 0.18.0 does there. That is the reader's ordinary answer and this
+    release does not change it. Past its own limit each of those interpreters raises the
+    same `RecursionError`, and everything below is about input past the limit of the
+    interpreter that reads it. A file nested between two interpreters' limits is read
+    by one and refused by the other; before this release it was read by one and a
+    traceback on the other.
+  - *`recusal verdict`* (a file, or `-` for standard input): exit 2,
+    `FAIL (failed closed) - findings are nested too deeply to parse`, and under `--json`
+    the fail-closed object with that message. Before: a traceback and exit 1.
+  - *`recusal mcp pin`*: a `--from` file or a `--claude-config` file nested too deeply
+    is exit 2, `could not observe the catalog: PATH is nested too deeply to parse` or
+    `could not read the configuration: PATH is nested too deeply to parse`, and no
+    manifest is written. With `--update`, an existing manifest nested too deeply is
+    replaced whole, as an existing manifest that does not parse already was. Before: a
+    traceback and exit 1 in each case.
+  - *`recusal mcp verify`*: a manifest nested too deeply is exit 2,
+    `no usable manifest at PATH (manifest is nested too deeply to parse)`, and a `--from`
+    or `--claude-config` file nested too deeply is exit 2, `could not observe the
+    catalog`. Before: a traceback and exit 1.
+  - *`recusal audit verify`: exit 1, a broken log, with the line named.* A nonblank line
+    nested too deeply to parse is reported as `N nonblank line(s) are nested too deeply
+    to parse (line ...) - a line this verifier cannot read is not a verified entry`, in
+    `problems` under `--json`, with `"intact": false` and `"exit_code": 1`. This was
+    decided, not left to fall out. Exit 2 is this command's code for a log it could not
+    read at all (missing, permission denied, not UTF-8) or a malformed `--expect-head`.
+    Here the file was read, every other line was verified, and one line is a record the
+    verifier cannot read: that is what the command and `verify_file` already say of a
+    line that is not JSON (the command's own words: "a nonblank line that does not parse
+    as JSON counts as a break"), and the library's verifier, which the command calls,
+    has two answers, intact and not. The line is named apart from the lines that are not
+    JSON because it may be valid JSON: the message says what was found and no more. The
+    count of entries printed is of the lines that were read, as it is beside a line that
+    is not JSON. Both codes are nonzero, and the `recusal` GitHub Action stops on either.
+  - *`recusal.audit`.* `verify_file` answers `(False, problems)` with the problem above
+    and no longer raises. `load`, a log opened on a file (`AuditLog(path)`, with either
+    `resume`) and the tail read before an append skip such a line, as they skip a line
+    that is not JSON, and no longer raise; `AuditLog(path, verify_on_open=True)` raises
+    `AuditIntegrityError` with the verifier's problem. An append onto a file whose
+    unterminated final line is nested too deeply to parse raises `AuditFramingError`
+    before a byte is written: bytes that cannot be parsed cannot be shown to be a
+    complete record. That error's message calls the bytes "not valid JSON", which for
+    such a fragment means this reader could not parse them. Before: `RecursionError` from
+    each.
+  - *A consequence of skipping, for a gate that records to a log: one refusal 0.18.0
+    made by raising is gone.* A hook that opens a log (`AuditLog(path, resume="tail")`,
+    the recipe in the README and the cookbook, or `resume="full"`) raised on 0.18.0 when
+    the file held a terminated line nested too deeply, so every call through that gate
+    was refused until the file was repaired. On 0.18.1 the line is skipped, the decision
+    is recorded after it, and a call the policy passes is allowed. That is what both
+    versions do with a terminated line that is not JSON, and the reason is the one the
+    tolerant reader gives: one damaged line must not stop a gate from recording. What
+    refuses is unchanged: an unterminated final line (`AuditFramingError`, so the hook
+    denies), a log opened with `verify_on_open=True`, and `recusal audit verify`, which
+    reports the file as broken. The gates this project ships (`recusal init`, the
+    plugin) open no log. Held by
+    `test_a_gate_recording_to_a_log_treats_such_a_line_as_it_treats_one_that_is_not_json`.
+  - *`recusal.audit.verify`: an entry too deep to hash is named.* An entry the parser
+    read can still be nested too deeply to serialize for its hash, and `verify` raised
+    `RecursionError` there, through `verify_file` and `recusal audit verify` as well. It
+    now reports `entry I (seq N): nested too deeply to hash - its content cannot be
+    checked` and goes on to the next entry. Found on Python 3.11.1 by the sweep named
+    below, at a line nested 950 deep. Under the limit, which of the two problems is
+    named for the same line (too deep to hash, or a hash that does not match) depends on
+    how deep the caller already is; the answer is not intact either way.
+  - *`recusal.mcp.load_manifest` and `recusal.mcp_fetch.servers_from_claude_config`*
+    raise `ValueError` (`manifest is nested too deeply to parse`,
+    `PATH is nested too deeply to parse`), as each already does for a file that is not
+    JSON. Before: `RecursionError`.
+  - *`recusal.mcp.manifest_policy`.* The policy returns its `mcp_manifest_unavailable`
+    CRITICAL finding for a manifest nested too deeply, does not reach the wrapped
+    policy, and records no manifest digest. Before: the policy raised `RecursionError`
+    in place of returning a finding. The hook refused on that exception as on any other;
+    a caller that asks the policy directly got the exception.
+  - *`recusal.authorization.DecisionReceipt.from_json`* raises `ValueError` for a
+    document nested too deeply to parse (`not a receipt document: nested too deeply to
+    parse`), for a body the parser reads and the walk that freezes it cannot follow
+    (`malformed receipt body: nested too deeply to read`), and for a body that walk
+    follows and the checks after it cannot (`malformed receipt body: nested too deeply
+    to validate`: a body of nested objects 500 deep is one, since the checks take more
+    frames for each level than the walk does). Before: `RecursionError` from each, where
+    the docstring says `ValueError`. Not covered: a receipt built in memory with
+    `build`, `validate_receipt_body` and `DecisionReceipt.verify()` on a deep body
+    handed to them directly (each can still raise `RecursionError`), and `repr` or `==`
+    of a receipt whose findings carry deep context; none of them reads a file.
+  - *`recusal init`, `recusal init --repair-launcher` and `recusal doctor`.* A
+    `settings.json` nested too deeply to parse is `unparseable`: `init` and the repair
+    refuse to edit it (exit 1, the file untouched; `init` prints the entry to add by
+    hand, as for any file it refuses), and `doctor` reports `hook_registered` as failed
+    (exit 2). So is a `settings.json` the parser reads and the encoder cannot write
+    back: `init` and the repair rewrite the file with `json.dumps(..., indent=2)`, which
+    raised `RecursionError` on values the parser had read. Found by the review of this
+    change, of commit `47016b2`: on 3.12.5 a `settings.json` holding a key nested from
+    about 1,000 to about 3,000 levels ended `init` with a traceback and exit 1, and the
+    repair too where the file registers `PreToolUse` hooks (without them the repair
+    answers "no PreToolUse hooks registered" before it writes anything, on 0.18.0 as
+    now); not on 3.11.1, whose parser stops near 1,000 itself. Before, in each case:
+    `RecursionError`. `init` writes the gate script before it reads the settings, as it
+    does beside any settings file it then refuses; that order is not changed.
+  - *`recusal init` and the repair write back no `settings.json` nested past 1,000
+    levels.* Both rewrite the whole file with indentation, so what they write grows with
+    the square of its depth. Up to Python 3.12 the encoder stopped near 1,000 levels, at
+    the recursion limit, and nothing larger than about 2 MB could be written. On 3.13
+    it follows the parser to nearly 10,000 levels: in the `python:3.13-slim` image
+    (3.13.18), `merge_settings` of 0.18.0 wrote 8 MB for settings 2,000 levels deep,
+    50 MB for 5,000 and 200 MB for 9,990. From Python 3.14 the parser reads tens of
+    thousands of levels and the encoder follows it there too, so the same command wrote
+    gigabytes: a run of these tests that handed `init` settings nested about 52,000
+    deep on 3.14.10 used 30 GB of memory before it was stopped. That is what this item
+    changes. Settings are now measured before they are encoded, by a walk that keeps its
+    own stack and does not recurse, and a file that holds an object or an array more
+    than 1,000 levels down (`SETTINGS_MAX_DEPTH`, the outermost being level 1) is
+    `unparseable`: the existing status, exit 1, the file untouched, on every
+    interpreter. Settings people write nest a few levels. Nothing that merged on Python
+    3.12 or earlier is refused: called from a script, `merge_settings` writes settings
+    994 levels deep on 3.11.1 and 995 on 3.12.5 (2.0 MB) and not one level more, the
+    encoder refusing first. On 3.13 and later, settings nested from 1,001 levels to the
+    parser's limit merged on 0.18.0 and are refused now: on 3.13.18, 3.14.10 and
+    3.15.0rc3 this release writes 1,000 levels and refuses 1,001. The handler for the
+    encoder stays, so in the last levels under the bound the answer is still the
+    interpreter's (refused up to 3.12, written from 3.13). Held by
+    `test_settings_past_the_bound_are_refused_before_anything_is_encoded`, which makes
+    `json.dumps` fail the test if it is called past the bound and counts its calls at
+    the bound and under it, and by
+    `test_the_walk_that_measures_settings_counts_levels_and_does_not_recurse`. With the
+    bound taken out, the first fails on 3.12.5 and passes on 3.11.1, whose parser reads
+    no settings past it.
+  - *The tests.* `tests/test_deep_nesting.py` holds each reader on input the parser
+    refuses, both closed and cut off, at a depth found on the interpreter and the stack
+    it runs on (`tests/nesting.py`: twice the first of 100,000, 400,000, 1,600,000 and
+    6,400,000 levels that `json.loads` refuses, and a test that the parser does refuse
+    it). `verdict` (a file and standard input), `audit verify`, `mcp pin --from` and
+    `mcp verify --manifest` are also run as processes, so the stream a traceback is
+    written to is read. Because a step after the parse can fail where the parse did
+    not, three sweeps call the readers under the limit, with the nesting written as
+    arrays, as objects and as the two in turn: at 14 fixed depths from 100 to 30,000;
+    at each level from 40 under the parser's limit to 4 over it (every eighth level
+    where the limit is past 5,000) and at 14 shares of it from 0.2 to 1.5; and, for a
+    receipt and for settings, at the levels up to 60 past the recursion limit (a receipt
+    at every one; settings at every level from 30 under the bound of 1,000 on, and at
+    every twenty-fifth under that). The settings handed to `init` and the repair are the
+    nesting alone, the nesting under a key, and the nesting under a key beside a
+    `PreToolUse` list, the one form the repair edits. Past the bound the readers of
+    `settings.json` are called at every level of every sweep, since they refuse before
+    they encode; under it, where they write the file and are slow, the second sweep
+    calls them at the shares, at the limit and at every tenth level. Of the file's 92
+    tests, 82 fail on the code of 0.18.0 on Python 3.12.5 and 83 on 3.11.1;
+    those that pass there are the hook's two, the test that the depth is one the parser
+    refuses, and the shallowest depths of the first sweep. With the handler around
+    either `json.dumps` taken out, tests fail on 3.12.5 and none on 3.11.1, where the
+    encoder refuses nothing the parser read. Under CI the test that the depth is one
+    the parser refuses fails where no depth is refused, so the tests that need one
+    cannot all be skipped on a run that reads as passed.
+  - *The fuzz harnesses.* `fuzz/README.md` states "`verify_file` answers and never
+    raises; `load` never raises" and "`load_manifest` returns an object or raises
+    `ValueError`, nothing else". Neither held for this input, and no seed or mutation in
+    `tests/test_fuzz_harnesses.py` was deep enough to show it. A test there now feeds
+    such input to each of the four harnesses that read JSON; it fails on 0.18.0 for
+    `fuzz_audit_verify` and `fuzz_mcp_manifest`. The contracts as written are unchanged.
+  - *What is not changed, and what is not known.* The bound above is on settings only:
+    the other readers keep the interpreter's limit. `MemoryError` is not handled
+    anywhere in these readers: no test produces one. Where the stack is unlimited,
+    Python 3.14.10 refused no depth tried, so the tests that need a depth the parser
+    refuses are skipped there and say so (and fail under CI, as said above); the sweeps
+    at fixed depths still run. Windows on Python 3.14 has run none of this outside CI.
+
 ## [0.18.0] - 2026-11-28
 
 A MINOR release of the kernel under `STABILITY.md`, from the pull request [#345](https://github.com/philpaz/recusal/pull/345): the

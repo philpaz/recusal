@@ -53,26 +53,29 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.18.0**
+> **New with 0.18.1**
 >
-> - **One reading of a tool for every adapter.** `recusal.invocation` adds `judge_tool`,
->   which asks of a tool, at the call style a framework passes the judged values in, the
->   union of the reading rules each adapter kept in a copy of its own, with
->   `judged_parameters` (the values a judged call runs with) and `refusal_reason` (one
->   reason for every refusal) beside it. No adapter uses them yet; each moves to them in a
->   release of its own: [the entry](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0180---2026-11-28).
-> - **No refusal's words hold a value.** Where `inspect.signature`, or a callable's own
->   code, raises while the walk reads a tool, the error is raised again in words of the
->   kernel's own, which name the cause and no value; one kind is still passed on, and
->   stated.
-> - **The existing functions keep their verdicts and classes.** Two kinds of text in
->   their messages change: the advice for a bound argument says where it removes the
->   cause, and the words of an error the kernel did not write.
+> - **JSON nested too deeply to parse fails closed.** A findings file, a manifest, an MCP
+>   configuration or a catalog nested past what the parser reads ended `recusal verdict`
+>   and the `recusal mcp` commands with a traceback and exit 1, where each promises exit 2
+>   for input it cannot read. Each now refuses with exit 2 and a `FAIL (failed closed)`
+>   line: [the entry](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0181---2026-11-30).
+> - **`recusal audit verify` reports such a line as a broken log.** Exit 1, with the line
+>   named, as for a line that is not JSON. The library's readers (`verify_file`, `load`,
+>   `load_manifest`, `DecisionReceipt.from_json`, `manifest_policy`) no longer raise
+>   `RecursionError` for it.
+> - **No command passed such a file before.** Every exit was nonzero; what changes is the
+>   code and the words. How deep is too deep is the interpreter's limit, and from Python
+>   3.14 the stack's. Two things the crash stopped now go on: a gate that records to an
+>   audit log holding such a line skips the line, as it skips one that is not JSON, and
+>   `recusal mcp pin --update` replaces an existing manifest nested too deeply, as it
+>   replaces one that does not parse. `recusal init` and its launcher repair write back
+>   no `settings.json` nested past 1,000 levels. The entry says what each means.
 >
-> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.18.0
-> differs from 0.17.2 in `recusal.invocation` and the version string; the adapters are
-> not part of its wheel. The full list is in the
-> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0180---2026-11-28).
+> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.18.1
+> differs from 0.18.0 in the readers of JSON files and the version string; the adapters
+> are not part of its wheel. The full list is in the
+> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0181---2026-11-30).
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -833,7 +836,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.18.0   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.18.1   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl

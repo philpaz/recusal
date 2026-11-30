@@ -500,6 +500,33 @@ def _has_recusal_hook(settings: dict) -> bool:
     return bool(_recusal_hook_commands(settings))
 
 
+#: The deepest ``settings.json`` that ``init`` and the launcher repair write back. Both
+#: rewrite the whole file with indentation, so what they write grows with the square of
+#: its depth. Up to Python 3.12 the encoder stopped near 1,000 levels; on 3.13 it follows
+#: the parser to nearly 10,000 and from 3.14 to tens of thousands. Settings people write
+#: nest a few levels; a file past this is refused as one that cannot be edited, before
+#: it is encoded.
+SETTINGS_MAX_DEPTH = 1_000
+
+
+def _nests_deeper_than(value: Any, limit: int) -> bool:
+    """Whether ``value`` holds a dict or a list more than ``limit`` levels down, the
+    outermost being level 1. A walk with its own stack: no recursion, whatever the depth."""
+    pending = [(value, 1)]
+    while pending:
+        item, level = pending.pop()
+        if isinstance(item, dict):
+            children: Any = item.values()
+        elif isinstance(item, list):
+            children = item
+        else:
+            continue
+        if level > limit:
+            return True
+        pending.extend((child, level + 1) for child in children if isinstance(child, (dict, list)))
+    return False
+
+
 def merge_settings(
     existing_text: Optional[str], *, launcher: str = "auto"
 ) -> Tuple[Optional[str], str]:
@@ -509,6 +536,8 @@ def merge_settings(
     ``already-installed`` / ``unparseable`` / ``unexpected-shape``. ``new_text`` is
     ``None`` whenever the file must not be written (idempotent no-op or refusal),
     so a caller cannot accidentally clobber a file this function refused to merge.
+    Settings nested past ``SETTINGS_MAX_DEPTH`` are ``unparseable``: a file this will
+    not write back whole is one it must not edit.
     """
     entries = _hook_entries(launcher)
     if existing_text is None:
@@ -517,7 +546,8 @@ def merge_settings(
 
     try:
         settings = json.loads(existing_text)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: nested too deeply to parse, which is not a ValueError
         return None, "unparseable"
     if not isinstance(settings, dict):
         return None, "unexpected-shape"
@@ -531,7 +561,15 @@ def merge_settings(
     if not isinstance(pre, list):
         return None, "unexpected-shape"
     pre.extend(entries)
-    return json.dumps(settings, indent=2) + "\n", "merged"
+    if _nests_deeper_than(settings, SETTINGS_MAX_DEPTH):
+        return None, "unparseable"
+    try:
+        return json.dumps(settings, indent=2) + "\n", "merged"
+    except RecursionError:
+        # under the bound the encoder can still stop first (up to Python 3.12 it stops at
+        # the recursion limit, a few levels short of the bound from here): a file this
+        # cannot rewrite whole is one it must not edit, so it is refused the same way
+        return None, "unparseable"
 
 
 def _manual_snippet(launcher: str = "auto") -> str:
@@ -560,7 +598,7 @@ def repair_launcher(project_dir: str, launcher: str = "auto", stdout=None) -> in
         existing_text = f.read()
     try:
         settings = json.loads(existing_text)
-    except ValueError:
+    except (ValueError, RecursionError):
         out.write(f"REFUSING to edit {settings_path} (unparseable); fix it by hand\n")
         return 1
     if not isinstance(settings, dict):
@@ -596,7 +634,17 @@ def repair_launcher(project_dir: str, launcher: str = "auto", stdout=None) -> in
             kept_groups.append({**group, "hooks": kept_hooks} if "hooks" in group else group)
     entries = _hook_entries(launcher)
     settings.setdefault("hooks", {})["PreToolUse"] = kept_groups + entries
-    new_text = json.dumps(settings, indent=2) + "\n"
+    new_text: Optional[str] = None
+    if not _nests_deeper_than(settings, SETTINGS_MAX_DEPTH):
+        try:
+            new_text = json.dumps(settings, indent=2) + "\n"
+        except RecursionError:
+            pass  # under the bound and still too deep for this interpreter's encoder
+    if new_text is None:
+        # past the bound, or too deep for the encoder: refused as merge_settings refuses
+        # it, before anything is written
+        out.write(f"REFUSING to edit {settings_path} (unparseable); fix it by hand\n")
+        return 1
     if new_text == existing_text:
         out.write("launcher already matches this host; no change\n")
         return 0
@@ -657,7 +705,7 @@ def init(
         out.write(f"settings already register the gate, no change: {settings_path}\n")
         try:
             installed = json.loads(existing or "{}")
-        except ValueError:
+        except (ValueError, RecursionError):
             installed = {}
         if isinstance(installed, dict) and any(
             h.get("onFailure") != HOOK_ON_FAILURE for h in _recusal_hooks(installed)
@@ -772,6 +820,10 @@ def verdict_command(
         data = json.loads(text)
     except ValueError as exc:
         return _fail_closed(f"findings are not valid JSON: {exc}", as_json, out)
+    except RecursionError:
+        # the parser's error for nesting past what it can read is not a ValueError; left
+        # uncaught it ended the command with a traceback and exit 1, which is RETRY here
+        return _fail_closed("findings are nested too deeply to parse", as_json, out)
     if isinstance(data, dict):
         data = data.get("findings")
     if not isinstance(data, list):
@@ -1015,7 +1067,7 @@ def doctor_findings(project_dir: str) -> List[Finding]:
         try:
             with open(settings_path, encoding="utf-8") as fh:
                 settings = json.load(fh)
-        except ValueError:
+        except (ValueError, RecursionError):
             findings.append(
                 Finding.fail(
                     "hook_registered",
@@ -1220,7 +1272,11 @@ def _collect_catalog(
 
     if from_file:
         with open(from_file, encoding="utf-8") as fh:
-            data = json.load(fh)
+            try:
+                data = json.load(fh)
+            except RecursionError:
+                # not a ValueError, so both commands' fail-closed handlers would miss it
+                raise ValueError(f"{from_file} is nested too deeply to parse") from None
         # The MODE is chosen by --server, not by sniffing a "tools" key: with --server the
         # file is a single server's raw tools/list result; without it, a {server: tools}
         # mapping. This removes the ambiguity where a mapping with a server literally named
@@ -1624,7 +1680,7 @@ def mcp_pin_command(
         # replaced wholesale and holds no comparable scope claim.
         try:
             prior = json.loads(existing)
-        except ValueError:
+        except (ValueError, RecursionError):
             prior = None
         if isinstance(prior, dict) and prior.get("manifest_version") == MANIFEST_VERSION:
             try:

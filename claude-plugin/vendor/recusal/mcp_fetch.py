@@ -785,7 +785,11 @@ def servers_from_claude_config(
     """
     env_base = dict(os.environ) if base_env is None else dict(base_env)
     with open(path, encoding="utf-8") as fh:
-        data = json.load(fh)
+        try:
+            data = json.load(fh)
+        except RecursionError:
+            # not a ValueError, so it would pass every caller that fails closed on one
+            raise ValueError(f"{path} is nested too deeply to parse") from None
     entries = data.get("mcpServers") if isinstance(data, dict) else None
     if not isinstance(entries, dict) or not entries:
         raise ValueError(f"{path} has no mcpServers")

@@ -7,6 +7,8 @@ these same files with atheris and libFuzzer. This file needs neither. What is he
 
 - every harness holds its contract on every seed and on a few hundred deterministic
   mutations of them;
+- every harness that reads JSON holds its contract on input nested too deeply to parse,
+  which no mutation of a seed reaches;
 - every harness has seeds, and every seed folder has a harness;
 - the build is pinned and downloads nothing, and the workflow builds and runs the harnesses.
 """
@@ -16,6 +18,7 @@ import random
 import re
 from pathlib import Path
 
+import nesting
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,6 +98,34 @@ def test_the_harness_holds_its_contract_on_its_seeds_and_on_mutations_of_them(na
     for data in seeds:
         harness.TestOneInput(data)
     for data in _mutations(seeds, 400):
+        harness.TestOneInput(data)
+
+
+@pytest.mark.parametrize(
+    "name", ["fuzz_audit_verify", "fuzz_hook_event", "fuzz_mcp_manifest", "fuzz_verdict"]
+)
+def test_the_harness_holds_its_contract_on_input_nested_too_deeply_to_parse(name):
+    """The parser raises ``RecursionError`` on such input, which is not a ``ValueError``.
+    Up to 0.18.0 ``verify_file``, ``load`` and ``load_manifest`` let it through, against
+    the contract their harnesses state, and no seed or mutation here was deep enough to
+    show it. The input is built here, at a depth the parser refuses on the interpreter
+    and the stack this runs on (``nesting.too_deep``): a seed that deep would be
+    hundreds of kilobytes of brackets, and too shallow for the next interpreter."""
+    depth = nesting.too_deep()
+    if depth is None:
+        pytest.skip(nesting.SKIP_REASON)
+    harness = _load(name)
+    opened = b"[" * depth
+    closed = opened + b"]" * depth
+    seed = _seeds(name)[-1].read_bytes()
+    newline = b"\n"
+    for data in (
+        opened,
+        closed,
+        closed + newline,
+        seed + newline + closed + newline,
+        closed + seed,
+    ):
         harness.TestOneInput(data)
 
 

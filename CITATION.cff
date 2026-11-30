@@ -16,8 +16,8 @@ authors:
 license: Apache-2.0
 repository-code: "https://github.com/philpaz/recusal"
 url: "https://recusal.io"
-version: "0.18.0"
-date-released: "2026-11-28"
+version: "0.18.1"
+date-released: "2026-11-30"
 keywords:
   - ai-agents
   - agent-governance
