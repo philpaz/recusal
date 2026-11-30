@@ -9,6 +9,87 @@ All notable changes to this project are documented here. The format follows
 The adapter entries under this heading are not part of the `recusal` wheel: each
 adapter is a separate distribution on PyPI under its own version and tag.
 
+### Fixed
+
+- **`recusal-openai-agents` 0.2.5: function tools are gated beside `openai-agents` 0.26.1
+  again; 0.2.4 refused every one of them there
+  ([#358](https://github.com/philpaz/recusal/issues/358)).** A PATCH release of the
+  adapter: no rule, no reason and no requirement changes (`recusal>=0.17.1`,
+  `openai-agents>=0.24.0`). Found by the weekly run against the newest releases, the day
+  0.26.1 was published (2026-11-30). Not released until its tag says so.
+  - **What broke.** From 0.26.1, `function_tool` adds a before-validator of the SDK's own
+    (`agents._function_tool_arguments.prepare_strict_json_values`) to every parameter
+    model it generates, so the model's core schema holds its `model-fields` node under
+    one `function-before` node. The gate read the fields at
+    `__pydantic_core_schema__["schema"]["fields"]` in two places, found none, and
+    refused each function tool when the agent was built: `Recusal cannot gate '<tool>':
+    its parameter model cannot be read`. It failed closed: no tool ran unjudged, and no
+    gated agent with a function tool could be built. Where the SDK itself would not
+    prepare the arguments, the refusal also lost the parameter's name. `openai-agents`
+    0.24.0 to 0.26.0 were not affected. `recusal-openai-agents-mcp` was affected for an
+    agent that mixes MCP servers with function tools, and needs no release of its own:
+    it calls this package's gate.
+  - **The fix.** One reading of the fields, `_parameter_fields`, used in both places. It
+    reads through a `function-before` node only where its callback is a method bound to
+    that very parameter model whose function is the SDK's `prepare_strict_json_values`,
+    the test the SDK's own rule applies (`_parameter_fields` in
+    `agents/_function_tool_arguments.py`), and what is under it must be the
+    `model-fields` node. The SDK's function is looked up by name and is absent before
+    0.26.1, where no `function-before` node is read through at all.
+  - **What stays refused.** Pydantic gives any before-validator on a model the same node,
+    so the shape alone says nothing. Refused as before, each held by a test: a
+    before-validator of another function, the SDK's function bound to another model or
+    not bound, a `functools.partial` of it, a second validator under the SDK's, an after
+    or a wrap validator in its place, anything but the fields under it, and fields that
+    are not a `dict`.
+  - **Tests.** `TestTheSdksOwnDecoder` in `tests/test_openai_agents_gate.py` (20 cases)
+    holds, on whichever SDK is installed: the fields of a generated model are read; the
+    accepted shape of 0.26.1, built by hand so that the pull request lane on 0.24.0
+    holds it too; each refused shape above; a tool given a parameter model with a
+    before-validator of its own is refused by `gate_tools` and `gated_agent`; the
+    reasons for an `Enum` parameter, a tuple default, a default factory and a
+    `dict[int, str]` name the parameter; and a gated run, by `Runner.run` and
+    `Runner.run_streamed`, judges every call the SDK accepts and runs exactly the ones
+    the policy allowed, beside an ungated control that runs the refused one.
+    `tests/test_compat_openai_agents.py` pins the two shapes the gate reads, with the
+    callback's function and the model it is bound to, and that the SDK has its decoder
+    exactly from 0.26.1, so a third shape in a later release fails there first; its two
+    own readings of the fields follow the shape of the SDK installed. With the gate of
+    0.2.4, the two test files fail 405 times on 0.26.1 and 19 times on 0.24.0. Each of
+    the three parts of the check (a bound method, bound to this model, of the SDK's
+    own function) fails a test when it alone is weakened, on both; with only the
+    test of the SDK's function removed, 4 fail on 0.26.1 and 2 on 0.24.0.
+  - **What was run**, on Windows, the seven test files of the pull request lane
+    (`tests/test_openai_agents_gate.py`, `tests/test_openai_agents_audit.py`,
+    `tests/test_openai_agents_mcp_gate.py`, `tests/test_openai_agents_mcp_audit.py`,
+    the two surface probes and `tests/test_adapter_conformance.py`):
+    - `openai-agents` 0.24.0 with `openai` 3.49.0, installed from the hash lock:
+      1661 passed, 101 skipped, on Python 3.12.5 and on Python 3.10.22;
+    - `openai-agents` 0.26.1 with `openai` 3.60.0: 1661 passed, 101 skipped, on Python
+      3.12.5 and on Python 3.10.22. The same files at 0.2.4, on Python 3.12.5: 480
+      failed, 1159 passed, 101 skipped, four of the failures in the two
+      `recusal-openai-agents-mcp` files;
+    - `openai-agents` 0.25.0 and 0.26.0 with `openai` 3.60.0, on Python 3.12.5: 1661
+      passed, 101 skipped each;
+    - on Python 3.11.1, at 0.24.0 and at 0.26.1: 1657 passed, 4 failed, 101 skipped.
+      The four are the cases of
+      `test_deeply_nested_arguments_are_refused_the_same_way_with_and_without_a_log`
+      at 488 and 600 levels, a `RecursionError` inside the SDK's own
+      `_tool_invocation._normalize_value`; they fail the same way at 0.2.4 on 0.24.0,
+      and no pull request lane runs Python 3.11 for this adapter.
+
+    The 0.2.5 wheel, installed outside the checkout on Python 3.12.5 beside 0.24.0 and
+    beside 0.26.1, passes its smoke test, and so does `recusal-openai-agents-mcp` 0.2.1
+    beside it.
+  - **The adapter boundary lock has one entry more.** `_parameter_fields` reads
+    `__func__` of the validator's callback, an object of the SDK's and never the tool's,
+    so `tests/test_adapter_boundary.py` lists it under `FRAMEWORK`, pinned by the hash of
+    the function as it is.
+  - **The tested versions do not move.** Every pull request still installs exactly
+    `openai-agents==0.24.0`, which is also the minimum the package declares; 0.26.1 is
+    run by the weekly lane, and can be taken into a hash lock from 2026-12-07, when it
+    is a week old (`tools/lock.py`).
+
 ### Security
 
 - **`recusal-openai` 0.2.4: the package requires `recusal` 0.18.0 and reads a decorated

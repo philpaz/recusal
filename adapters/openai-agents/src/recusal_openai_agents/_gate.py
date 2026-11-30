@@ -105,6 +105,7 @@ from agents import (
     ToolGuardrailFunctionOutput,
     tool_input_guardrail,
 )
+from agents import _function_tool_arguments as _sdk_arguments
 from agents._function_tool_arguments import _is_data_only_schema, can_prepare_without_user_code
 from agents.agent_tool_input import AgentAsToolInput
 from agents.function_schema import FuncSchema
@@ -217,6 +218,41 @@ def _judged_names(schema: FuncSchema) -> tuple[list[str], list[str]]:
     return positional, keyword
 
 
+#: The decoder ``function_tool`` puts in front of the parameter model it generates, from
+#: openai-agents 0.26.1 on (a ``model_validator(mode="before")`` over the SDK's
+#: ``prepare_strict_json_values``); None on an SDK that has none.
+_SDK_STRICT_DECODER = getattr(_sdk_arguments, "prepare_strict_json_values", None)
+
+
+def _parameter_fields(model: Any) -> dict[str, Any]:
+    """The fields of the parameter model the SDK generated, by name, from its core schema.
+
+    Up to openai-agents 0.26.0 the model's schema is the ``model-fields`` node itself. From
+    0.26.1 ``function_tool`` wraps that node in one ``function-before`` node that runs the
+    SDK's own decoder. Exactly that one wrapper is read through, and it is known by the
+    test the SDK's own rule applies: a method bound to this very model whose function is
+    the SDK's decoder. Any other validator on the model as a whole is not read through,
+    and what is under the wrapper must be the ``model-fields`` node. Raises for anything
+    else, which the caller refuses."""
+    inner = model.__pydantic_core_schema__["schema"]
+    if type(inner) is dict and inner.get("type") == "function-before":
+        callback = inner["function"]["function"]
+        if not (
+            _SDK_STRICT_DECODER is not None
+            and type(callback) is types.MethodType
+            and callback.__self__ is model
+            and callback.__func__ is _SDK_STRICT_DECODER
+        ):
+            raise TypeError("a validator on the parameter model that is not the SDK's own")
+        inner = inner["schema"]
+    if type(inner) is not dict or inner.get("type") != "model-fields":
+        raise TypeError("the parameter model's schema is not its fields")
+    fields = inner["fields"]
+    if type(fields) is not dict:
+        raise TypeError("the parameter model's fields are not a mapping")
+    return fields
+
+
 def _unprepared_parameters(schema: FuncSchema) -> Optional[str]:
     """Why the SDK will not prepare this tool's arguments before the tool runs, or None if
     it will. The rule is the SDK's own (``can_prepare_without_user_code``): it prepares a
@@ -232,7 +268,7 @@ def _unprepared_parameters(schema: FuncSchema) -> Optional[str]:
     defaults: list[str] = []
     factories: list[str] = []
     try:
-        fields = model.__pydantic_core_schema__["schema"]["fields"]
+        fields = _parameter_fields(model)
         for name, field in fields.items():
             inner = field["schema"]
             if _is_data_only_schema(inner):
@@ -309,7 +345,7 @@ def _mapping_keys_refusal(schema: FuncSchema) -> Optional[str]:
     arguments as JSON data, whose keys are strings, so every call that gives such a mapping
     a member would be refused; the tool is refused when it is gated."""
     try:
-        fields = schema.params_pydantic_model.__pydantic_core_schema__["schema"]["fields"]
+        fields = _parameter_fields(schema.params_pydantic_model)
         names = [name for name, field in fields.items() if _other_keys(field["schema"])]
     except Exception:  # noqa: BLE001, a parameter model the gate cannot read is refused
         return "its parameter model cannot be read"

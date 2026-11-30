@@ -78,6 +78,25 @@ def _adapter():
     return module
 
 
+def _sdk_decoder():
+    """The decoder ``function_tool`` puts in front of a parameter model, or None on an SDK
+    that has none (before 0.26.1)."""
+    import agents._function_tool_arguments as arguments
+
+    return getattr(arguments, "prepare_strict_json_values", None)
+
+
+def _fields(model):
+    """The fields of a parameter model the SDK generated, at the one place this SDK keeps
+    them: the model's own schema up to 0.26.0, under the SDK's decoder from 0.26.1."""
+    inner = model.__pydantic_core_schema__["schema"]
+    if _sdk_decoder() is not None:
+        assert inner["type"] == "function-before"
+        inner = inner["schema"]
+    assert inner["type"] == "model-fields"
+    return inner["fields"]
+
+
 def _agent(oa, calls, tools, model=None):
     return oa.Agent(name="a", model=model or oa.scripted_model(calls), tools=tools)
 
@@ -291,7 +310,7 @@ def test_the_sdk_prepares_only_a_data_only_parameter_model(oa):
     assert can_prepare_without_user_code(_adapter()._sdk_schema(oa.run_sql).params_pydantic_model)
     model = _adapter()._sdk_schema(search).params_pydantic_model
     assert not can_prepare_without_user_code(model)
-    fields = model.__pydantic_core_schema__["schema"]["fields"]
+    fields = _fields(model)
     assert {name: _is_data_only_schema(field["schema"]) for name, field in fields.items()} == {
         "sql": True,
         "mode": False,
@@ -301,6 +320,69 @@ def test_the_sdk_prepares_only_a_data_only_parameter_model(oa):
         json.dumps({"sql": SELECT, "mode": "fast"}), "search"
     )
     assert (prepared.args, prepared.kwargs, prepared.unchanged) == ([], {}, False)
+
+
+def test_the_parameter_model_keeps_its_fields_in_one_of_the_two_shapes_the_gate_reads(oa):
+    """Issue #358. ``_parameter_fields`` reads the fields of the parameter model out of its
+    core schema, and reads exactly two shapes. Up to openai-agents 0.26.0 the model's
+    schema is the ``model-fields`` node. From 0.26.1 that node is under one
+    ``function-before`` node whose callback is the SDK's ``prepare_strict_json_values``
+    bound to the model itself. A third shape is refused, so it fails here first."""
+    import importlib.metadata
+    import types
+
+    release = tuple(
+        int(part) for part in importlib.metadata.version("openai-agents").split(".")[:3]
+    )
+    decoder = _sdk_decoder()
+    assert (decoder is not None) == (release >= (0, 26, 1)), release
+
+    def keyed(sql: str, names: typing.Dict[str, int], limit: int = 10) -> str:
+        """Record SQL text; contacts nothing."""
+        return "recorded"
+
+    for tool in (oa.run_sql, oa.echo, oa.function_tool(keyed, strict_mode=False)):
+        model = _adapter()._sdk_schema(tool).params_pydantic_model
+        schema = model.__pydantic_core_schema__
+        assert schema["type"] == "model" and schema["cls"] is model
+        inner = schema["schema"]
+        if decoder is None:
+            assert inner["type"] == "model-fields"
+        else:
+            assert inner["type"] == "function-before"
+            callback = inner["function"]["function"]
+            assert type(callback) is types.MethodType
+            assert callback.__self__ is model and callback.__func__ is decoder
+            inner = inner["schema"]
+            assert inner["type"] == "model-fields"
+        assert type(inner["fields"]) is dict
+        assert list(inner["fields"]) == list(model.model_fields)
+        assert _adapter()._parameter_fields(model) is inner["fields"]
+        assert _adapter()._tool_refusal(tool) is None
+
+
+def test_a_before_validator_of_another_function_has_the_shape_of_the_sdks_decoder(oa):
+    """Why the gate knows the decoder by the function and the model it is bound to, and
+    not by the shape: Pydantic gives any before-validator on a model the same node."""
+    from agents._function_tool_arguments import can_prepare_without_user_code
+    from pydantic import BaseModel, create_model, model_validator
+
+    def not_the_sdks(cls, arguments):
+        return arguments
+
+    foreign = create_model(
+        "run_sql_args",
+        __base__=BaseModel,
+        __validators__={"decode": model_validator(mode="before")(not_the_sdks)},
+        sql=(str, ...),
+    )
+    inner = foreign.__pydantic_core_schema__["schema"]
+    assert inner["type"] == "function-before" and inner["schema"]["type"] == "model-fields"
+    callback = inner["function"]["function"]
+    assert callback.__self__ is foreign and callback.__func__ is not_the_sdks
+    assert not can_prepare_without_user_code(foreign)
+    with pytest.raises(TypeError, match="not the SDK's own"):
+        _adapter()._parameter_fields(foreign)
 
 
 def test_a_wrapped_function_is_read_as_the_function_it_wraps_and_called_by_position(oa):
@@ -380,7 +462,7 @@ def test_the_sdk_accepts_a_mapping_keyed_by_int_and_converts_its_keys(oa):
     tool = oa.function_tool(keyed, strict_mode=False)
     model = _adapter()._sdk_schema(tool).params_pydantic_model
     assert can_prepare_without_user_code(model)
-    field = model.__pydantic_core_schema__["schema"]["fields"]["m"]["schema"]
+    field = _fields(model)["m"]["schema"]
     assert field["type"] == "dict" and field["keys_schema"]["type"] == "int"
     _run_route(oa, _agent(oa, [("keyed", {"m": {"1": "a"}}, "c1")], [tool]), "run")
     assert received == [{1: "a"}]

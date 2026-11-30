@@ -692,6 +692,13 @@ FRAMEWORK: list = [
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
+        "_parameter_fields",
+        ".__func__",
+        "the before-validator on the parameter model the SDK generates (its own decoder)",
+        "a6385fe061b9f66886bf96e45dc9ac332921327b4b0ac559abf9f6b197ac2b97",
+    ),
+    (
+        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_sdk_schema",
         "getclosurevars()",
         "the SDK's own argument-preparation function (its schema)",

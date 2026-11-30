@@ -7081,6 +7081,279 @@ class TestArgumentsThatAreNotText:
             assert policy.seen == [("lookup", judged)]
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 10), reason="the OpenAI Agents SDK requires Python 3.10+"
+)
+class TestTheSdksOwnDecoder:
+    """Issue #358. From openai-agents 0.26.1 ``function_tool`` puts a decoder of the SDK's
+    own in front of every parameter model it generates (a before-validator over
+    ``prepare_strict_json_values``), which moves the model's fields one node deeper in its
+    core schema. 0.2.4 read the fields at the old place, found none, and refused every
+    function tool: "its parameter model cannot be read". ``_parameter_fields`` reads
+    through that one wrapper, known as the SDK's own function bound to the very model, and
+    through no other; these tests hold both halves on whichever SDK is installed."""
+
+    example = TestJudgedIsWhatRuns.example
+    Recording = TestEffectiveArguments.Recording
+
+    FIELDS = {"type": "model-fields", "fields": {"sql": {"schema": {"type": "str"}}}}
+
+    @staticmethod
+    def decoder():
+        import agents._function_tool_arguments as arguments
+
+        return getattr(arguments, "prepare_strict_json_values", None)
+
+    @staticmethod
+    def holder(inner=None):
+        """A class with the core schema of a model whose schema is ``inner``."""
+
+        class Holder:
+            pass
+
+        Holder.__pydantic_core_schema__ = {"type": "model", "cls": Holder, "schema": inner}
+        return Holder
+
+    @staticmethod
+    def before(callback, inner):
+        return {
+            "type": "function-before",
+            "function": {"type": "no-info", "function": callback},
+            "schema": inner,
+        }
+
+    def test_the_adapter_knows_the_decoder_of_the_sdk_that_is_installed(self, example):
+        assert _adapter()._SDK_STRICT_DECODER is self.decoder()
+
+    def test_the_fields_of_a_generated_model_are_read_on_the_sdk_that_is_installed(self, example):
+        adapter = _adapter()
+        model = adapter._sdk_schema(example.run_sql).params_pydantic_model
+        assert list(adapter._parameter_fields(model)) == list(model.model_fields)
+        inner = model.__pydantic_core_schema__["schema"]
+        if self.decoder() is None:
+            assert inner["type"] == "model-fields"
+        else:
+            assert inner["type"] == "function-before" and inner["schema"]["type"] == "model-fields"
+        assert adapter._tool_refusal(example.run_sql) is None
+        assert adapter._tool_refusal(example.echo) is None
+
+    def test_the_sdks_own_decoder_bound_to_the_model_is_read_through(self, example, monkeypatch):
+        """The accepted shape of 0.26.1, built by hand so that the pinned lane holds it too."""
+        adapter = _adapter()
+
+        def decoder(cls, arguments):
+            return arguments
+
+        monkeypatch.setattr(adapter, "_SDK_STRICT_DECODER", decoder)
+        model = self.holder()
+        model.__pydantic_core_schema__["schema"] = self.before(
+            types_method(decoder, model), self.FIELDS
+        )
+        assert adapter._parameter_fields(model) is self.FIELDS["fields"]
+        # and the plain shape, of 0.24.0 to 0.26.0, beside it
+        assert adapter._parameter_fields(self.holder(self.FIELDS)) is self.FIELDS["fields"]
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "another-function",
+            "bound-to-another-model",
+            "not-bound",
+            "a-partial-of-the-decoder",
+            "no-decoder-in-this-sdk",
+            "a-second-validator-under-it",
+            "an-after-validator",
+            "a-wrap-validator",
+            "not-the-fields-under-it",
+            "fields-that-are-not-a-dict",
+            "not-a-method-but-with-its-attributes",
+            "bound-to-a-parent-of-the-model",
+            "another-function-of-the-same-name",
+        ],
+    )
+    def test_any_other_validator_on_the_model_is_not_read_through(self, example, monkeypatch, case):
+        import functools
+        import types
+
+        adapter = _adapter()
+
+        def decoder(cls, arguments):
+            return arguments
+
+        def other(cls, arguments):
+            return arguments
+
+        monkeypatch.setattr(
+            adapter, "_SDK_STRICT_DECODER", None if case == "no-decoder-in-this-sdk" else decoder
+        )
+
+        def impostor(cls, arguments):
+            return arguments
+
+        impostor.__name__ = decoder.__name__
+        impostor.__qualname__ = decoder.__qualname__
+
+        model = self.holder()
+        parent = model
+        if case == "bound-to-a-parent-of-the-model":
+            model = type("Child", (parent,), {})
+            model.__pydantic_core_schema__ = {"type": "model", "cls": model, "schema": None}
+        own = types_method(decoder, model)
+        fields = self.FIELDS["fields"]
+        inner = {
+            "another-function": lambda: self.before(types_method(other, model), self.FIELDS),
+            "bound-to-another-model": lambda: self.before(
+                types_method(decoder, self.holder()), self.FIELDS
+            ),
+            "not-bound": lambda: self.before(decoder, self.FIELDS),
+            "a-partial-of-the-decoder": lambda: self.before(
+                functools.partial(decoder, model), self.FIELDS
+            ),
+            "no-decoder-in-this-sdk": lambda: self.before(own, self.FIELDS),
+            "a-second-validator-under-it": lambda: self.before(
+                own, self.before(types_method(other, model), self.FIELDS)
+            ),
+            "an-after-validator": lambda: dict(
+                self.before(own, self.FIELDS), type="function-after"
+            ),
+            "a-wrap-validator": lambda: dict(self.before(own, self.FIELDS), type="function-wrap"),
+            "not-the-fields-under-it": lambda: self.before(
+                own, {"type": "typed-dict", "fields": fields}
+            ),
+            "fields-that-are-not-a-dict": lambda: self.before(
+                own, {"type": "model-fields", "fields": list(fields.items())}
+            ),
+            "not-a-method-but-with-its-attributes": lambda: self.before(
+                types.SimpleNamespace(__self__=model, __func__=decoder), self.FIELDS
+            ),
+            "bound-to-a-parent-of-the-model": lambda: self.before(
+                types_method(decoder, parent), self.FIELDS
+            ),
+            "another-function-of-the-same-name": lambda: self.before(
+                types_method(impostor, model), self.FIELDS
+            ),
+        }[case]()
+        model.__pydantic_core_schema__["schema"] = inner
+        with pytest.raises(TypeError):
+            adapter._parameter_fields(model)
+
+        class Schema:
+            params_pydantic_model = model
+
+        assert adapter._mapping_keys_refusal(Schema()) == "its parameter model cannot be read"
+
+    def test_a_model_with_a_before_validator_of_its_own_is_refused(self, example):
+        """The same shape in the core schema as the SDK's decoder, from Pydantic itself, and
+        another function: the tool whose parameter model it is stays refused."""
+        from pydantic import BaseModel, create_model, model_validator
+
+        def not_the_sdks(cls, arguments):
+            return arguments
+
+        foreign = create_model(
+            "run_sql_args",
+            __base__=BaseModel,
+            __validators__={"decode": model_validator(mode="before")(not_the_sdks)},
+            sql=(str, ...),
+        )
+        inner = foreign.__pydantic_core_schema__["schema"]
+        assert inner["type"] == "function-before" and inner["schema"]["type"] == "model-fields"
+        adapter = _adapter()
+        with pytest.raises(TypeError, match="not the SDK's own"):
+            adapter._parameter_fields(foreign)
+
+        def run_sql(sql: str) -> str:
+            """Record SQL text without connecting to a database."""
+            example.EXECUTED.append(("run_sql", {"sql": sql}))
+            return "recorded"
+
+        tool = example.function_tool(run_sql)
+        schema = adapter._sdk_schema(tool)
+        assert adapter._tool_refusal(tool) is None
+        schema.params_pydantic_model = foreign
+        assert adapter._mapping_keys_refusal(schema) == "its parameter model cannot be read"
+        expected = "cannot gate 'run_sql': a parameter has a type or a validation"
+        with pytest.raises(TypeError, match=expected):
+            example.gate_tools([tool], example.sql_scope_policy)
+        with pytest.raises(TypeError, match=expected):
+            example.gated_agent(example.Agent(name="a", tools=[tool]), example.sql_scope_policy)
+
+    def test_each_reason_still_names_its_parameter(self, example):
+        """What the second reading lost beside 0.26.1 with the fields out of reach: the
+        parameter and the cause, for a type, a default and a default factory; and the
+        mapping reason, which is the first reading's own."""
+        import enum
+
+        from pydantic import Field
+
+        class Mode(enum.Enum):
+            FAST = "fast"
+
+        def by_mode(sql: str, mode: Mode) -> str:
+            """Record a search; contacts nothing."""
+            return "recorded"
+
+        def tagged(sql: str, tags: typing.List[str] = ()) -> str:  # type: ignore[assignment]
+            """Record SQL text without connecting to a database."""
+            return "recorded"
+
+        def made(
+            sql: str,
+            tags: typing.Annotated[typing.List[str], Field(default_factory=lambda: ["all"])],
+        ) -> str:
+            """Record SQL text without connecting to a database."""
+            return "recorded"
+
+        def keyed(sql: str, names: typing.Dict[int, str]) -> str:
+            """Record a mapping; contacts nothing."""
+            return "recorded"
+
+        for func, reason in (
+            (by_mode, "parameter `mode` has a type or a validation the SDK prepares only by"),
+            (tagged, "parameter `tags` has a default that is not plain JSON data"),
+            (made, "parameter `tags` has a default factory other than `list` or `dict`"),
+            (keyed, "parameter `names` is a mapping whose key type is not `str`"),
+        ):
+            tool = example.function_tool(func, strict_mode=False)
+            with pytest.raises(TypeError) as refusal:
+                example.gate_tools([tool], example.sql_scope_policy)
+            assert str(refusal.value).startswith(
+                f"Recusal cannot gate {func.__name__!r}: {reason}"
+            ), str(refusal.value)
+
+    @pytest.mark.parametrize("streamed", [False, True], ids=["run", "run_streamed"])
+    def test_a_gated_run_runs_the_calls_judged_and_allowed_and_no_other(self, example, streamed):
+        calls = [
+            ("echo", {"text": "hello"}, "c1"),
+            ("run_sql", {"sql": DELETE}, "c2"),
+            ("run_sql", {"sql": SELECT}, "c3"),
+            ("run_sql", {"sql": "DELETE FROM t WHERE id = 1"}, "c4"),
+            ("run_sql", {"sql": 5}, "c5"),
+        ]
+        allowed = [
+            ("echo", {"text": "hello"}),
+            ("run_sql", {"sql": SELECT}),
+            ("run_sql", {"sql": "DELETE FROM t WHERE id = 1"}),
+        ]
+        # negative control: ungated, the DELETE runs
+        _, executed = example.run_calls(calls[:4], gated=False, streamed=streamed)
+        assert sorted(executed, key=repr) == sorted(
+            allowed + [("run_sql", {"sql": DELETE})], key=repr
+        )
+        policy = self.Recording(example.sql_scope_policy)
+        outputs, executed = example.run_calls(calls, policy=policy, streamed=streamed)
+        # every call with arguments the SDK accepts was judged, and the allowed ones ran
+        assert sorted(policy.seen, key=repr) == sorted(
+            allowed + [("run_sql", {"sql": DELETE})], key=repr
+        )
+        assert sorted(executed, key=repr) == sorted(allowed, key=repr)
+        assert outputs["c1"] == "hello"
+        assert outputs["c2"].startswith("Recusal refused `run_sql` [FAIL]")
+        assert outputs["c3"] == f"recorded SQL: {SELECT}"
+        assert outputs["c4"] == "recorded SQL: DELETE FROM t WHERE id = 1"
+        assert "recorded" not in outputs["c5"]
+
+
 def types_method(func, obj):
     """A bound method of ``func`` on ``obj``, built by hand."""
     import types

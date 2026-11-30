@@ -1477,7 +1477,11 @@ of 0.2.2 left open, and gives the three refusals that walk adds reasons of their
 (the changelog entry for 0.2.3, under 0.17.1). 0.2.4 is not a review round either: it
 requires `recusal` 0.17.1, whose walk refuses four shapes 0.2.3 gated and ran one place
 off, and its reasons say what holds of the kernel's advice beside that kernel (the
-changelog entry for 0.2.4, under Unreleased).
+changelog entry for 0.2.4, under Unreleased). 0.2.5 is not a review round either: it
+reads the parameter model `openai-agents` 0.26.1 generates, whose fields that SDK
+keeps under a decoder of its own, where 0.2.4 refused every function tool
+([#358](https://github.com/philpaz/recusal/issues/358); the changelog entry for 0.2.5,
+under Unreleased).
 [Package](../adapters/openai-agents/README.md).
 
 **The rounds.** `review-history/openai-agents` holds a first commit and the commits of

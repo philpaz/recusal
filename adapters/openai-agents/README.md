@@ -50,6 +50,14 @@ Requires Python 3.10+ (the SDK's minimum), `recusal>=0.17.1` and `openai-agents>
 It is tested on every pull request against exactly `openai-agents==0.24.0` with
 `openai==3.49.0`, and weekly against the newest releases.
 
+Beside `openai-agents` 0.26.1 or newer, use 0.2.5 or newer of this package. From
+0.26.1 the SDK puts a decoder of its own in front of every tool's parameter model,
+and 0.2.4 and earlier refuse every function tool there when the agent is built
+(`its parameter model cannot be read`): nothing runs unjudged, and no gated agent
+with a function tool can be built
+([issue #358](https://github.com/philpaz/recusal/issues/358)). What 0.2.5 was run
+against is under [Status](#status).
+
 The package ships inline types (`py.typed`) for your editor and type checker.
 
 ## Use
@@ -607,7 +615,7 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 
 ## Status
 
-**In-depth review under way.** Its fixes so far are released in 0.2.4, and the review continues. Recusal is a Beta (`0.x`) open-source project in active
+**In-depth review under way.** Its fixes so far are released in 0.2.5, and the review continues. Recusal is a Beta (`0.x`) open-source project in active
 development: it is not a finished or certified security product, and it is provided under
 Apache-2.0 without warranty.
 [What the reviews are, and where every adapter stands](https://github.com/philpaz/recusal#project-status).
@@ -745,6 +753,37 @@ written can be gated and run every judged value one place off, and the gate's ow
 advice is to be followed. `TestReasonAdvice` follows both pieces of advice on a real
 tool of each kind. The reason for a callable that answers for another object quotes
 advice that removes the cause, and has no note.
+
+**What 0.2.5 changes.** It gates function tools beside `openai-agents` 0.26.1 again
+([issue #358](https://github.com/philpaz/recusal/issues/358)), and changes no rule, no
+reason and no requirement: `recusal>=0.17.1` and `openai-agents>=0.24.0` as before.
+From 0.26.1, `function_tool` adds a before-validator of the SDK's own
+(`prepare_strict_json_values`) to every parameter model it generates, which puts the
+model's fields one node deeper in its core schema. 0.2.4 read the fields at the old
+place, found none, and refused every function tool as one whose parameter model
+cannot be read. That was a refusal and not a bypass: no tool ran unjudged.
+
+- The gate reads through that one validator and no other. It is known by the test the
+  SDK's own rule applies, not by its shape: a method bound to the very parameter model
+  whose function is the SDK's `prepare_strict_json_values`. Pydantic gives any
+  before-validator on a model the same node, so a parameter model with a
+  before-validator of another function, a second validator under the SDK's, an after
+  or a wrap validator, or anything but its fields under the SDK's validator is
+  refused as before.
+- The reasons that name a parameter name it beside 0.26.1 too: for a type the SDK
+  prepares only by running the tool's own code, a default that is not JSON data, a
+  default factory other than `list` or `dict`, and a mapping keyed by another type
+  than `str`.
+- `TestTheSdksOwnDecoder` holds both halves on whichever SDK is installed, and
+  `tests/test_compat_openai_agents.py` pins the two shapes the gate reads, so a third
+  shape in a later SDK release fails there first.
+- Run on `openai-agents` 0.24.0 with `openai` 3.49.0 (the versions every pull request
+  is tested against) and on `openai-agents` 0.26.1 with `openai` 3.60.0, each on
+  Python 3.10.22 and 3.12.5 on Windows, and on 0.25.0 and 0.26.0 on Python 3.12.5;
+  the counts are in the
+  [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md). Every pull
+  request still runs 0.24.0 only; 0.26.1 and whatever is newest are run by the weekly
+  lane.
 
 **Refused although it runs correctly.** The kernel's walk reads parameters and not
 bodies, so it refuses some signatures a correct tool can have. Each is described in the
