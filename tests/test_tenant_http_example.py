@@ -40,6 +40,9 @@ def test_active_tenant_host_defers(tool, url):
         "a.example.com/path",
         "\x00https://a.example.com/",
         "https://a.example.com/\x1b",
+        "https://a.example.com/\x7f",
+        "\x7fhttps://a.example.com/",
+        "https://evil.example\\.a.example.com/",
         "https://a.example.com/with space",
         "",
         None,
@@ -49,6 +52,12 @@ def test_active_tenant_host_defers(tool, url):
 def test_other_or_ambiguous_destinations_refuse(url):
     policy = make_tenant_http_policy("C1001", HOSTS)
     assert decide("WebFetch", {"url": url}, policy)[0] == "deny"
+
+
+def test_a_configured_host_with_a_trailing_dot_matches_its_url():
+    policy = make_tenant_http_policy("C1001", {"C1001": {"a.example.com."}})
+    assert decide("WebFetch", {"url": "https://a.example.com/"}, policy)[0] == "defer"
+    assert decide("WebFetch", {"url": "https://b.example.com/"}, policy)[0] == "deny"
 
 
 @pytest.mark.parametrize("active_id", [None, "", " ", 7, []])

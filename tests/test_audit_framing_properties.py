@@ -73,6 +73,8 @@ def _assert_append_boundary(before, resume):
 
 @DETERMINISTIC
 @example(tail=b"\xff", terminated=False, crlf=False, resume="tail")
+@example(tail=b"1", terminated=False, crlf=False, resume="tail")
+@example(tail=b"null", terminated=False, crlf=False, resume="full")
 @example(tail=b" \t\r", terminated=False, crlf=True, resume="full")
 @example(tail=b"{" + b"x" * 65536, terminated=False, crlf=False, resume="tail")
 @example(tail=b"x" * 65537, terminated=True, crlf=True, resume="full")

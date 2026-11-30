@@ -70,6 +70,25 @@ def test_examples_do_not_follow_existing_backup_symlink(tmp_path, demo, name):
     assert protected.read_bytes() == b"existing evidence must remain unchanged"
 
 
+@pytest.mark.parametrize(
+    "demo,name",
+    [(framing_example, "framing"), (integrity_example, "integrity"), (anchor_example, "anchor")],
+)
+def test_examples_do_not_write_through_a_dangling_backup_symlink(tmp_path, demo, name):
+    target = tmp_path / "not-yet-created"
+    backup = tmp_path / (name + ".damaged")
+    try:
+        backup.symlink_to(target)
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f"symlinks unavailable on this platform: {error}")
+
+    with pytest.raises(FileExistsError):
+        demo(tmp_path)
+
+    assert backup.is_symlink()
+    assert not target.exists()
+
+
 @pytest.mark.parametrize("change", ["grow", "shrink"])
 def test_framing_recovery_refuses_changed_log_length(tmp_path, monkeypatch, change):
     original_backup = audit_operations._backup

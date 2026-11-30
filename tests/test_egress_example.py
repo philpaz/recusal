@@ -53,6 +53,8 @@ def test_allowed_destinations_defer(tool, arguments):
         ("webhook", {"url": "https:\\\\evil.com\\@example.com/"}),
         ("http_post", {"url": "https://user:pw@example.com/"}),
         ("http_post", {"url": "https://example.com%2F@evil.com/"}),
+        # A backslash with no userinfo: urlparse reads a host ending in example.com.
+        ("http_post", {"url": "https://evil.test\\.example.com/"}),
         # Every recipient field is governed, not only `to`.
         ("send_email", {"to": "a@example.com", "cc": "x@evil.com"}),
         ("send_email", {"to": "a@example.com", "bcc": "x@evil.com"}),
