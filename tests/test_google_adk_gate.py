@@ -18,6 +18,15 @@ SELECT = "SELECT * FROM audit_log"
 DELETE = "DELETE FROM audit_log"
 
 
+@pytest.fixture(autouse=True)
+def _the_adks_default_argument_validation(monkeypatch):
+    """These tests are written for the ADK's default setting of its own argument
+    validation (off), and the ones that need it on set it themselves: the variables
+    that set it for a process are taken out of the environment for each test."""
+    monkeypatch.delenv("ADK_ENABLE_FUNCTION_TOOL_ARG_VALIDATION", raising=False)
+    monkeypatch.delenv("ADK_DISABLE_FUNCTION_TOOL_ARG_VALIDATION", raising=False)
+
+
 @pytest.mark.parametrize("minor", [9, 10])
 def test_python_version_refusal_is_clear_on_every_python(minor):
     code = (
@@ -75,25 +84,23 @@ def test_pinned_versions_are_explicit_in_example_docs_and_ci():
 
 
 def test_the_package_requires_the_kernel_that_walks_every_callable():
-    """The gate's wrapper check lives in the kernel (``recusal.invocation``): installed
-    with an older kernel, recusal-google-adk would import cleanly and silently lack it, so
-    a wrapper's own ``force=True`` would run unjudged (review round 4). The floor is 0.17.1
-    since 0.2.2: the first kernel whose walk refuses a bound argument a wrapper may keep
-    where only a call by keyword would fail, and a held wrapper that takes a bound argument
-    under another name, and the first whose refusal classes the gate imports are all
-    there. It is stated in the package and in its README, no older floor is, and the
-    kernel in this tree is at or past it."""
+    """The reading of a tool lives in the kernel (``recusal.invocation``): installed with
+    an older kernel, recusal-google-adk would import cleanly and silently lack it, so a
+    wrapper's own ``force=True`` would run unjudged (review round 4). The floor is 0.18.0
+    since 0.2.3: the first kernel with ``judged_parameters`` and ``refusal_reason``, which
+    the gate asks in place of rules and reasons of its own. It is stated in the package
+    and in its README, no older floor is, and the kernel in this tree is at or past it."""
     import recusal
     from recusal import invocation
 
-    floor = "0.17.1"
+    floor = "0.18.0"
     pyproject = (ROOT / "adapters" / "google-adk" / "pyproject.toml").read_text(encoding="utf-8")
     readme = (ROOT / "adapters" / "google-adk" / "README.md").read_text(encoding="utf-8")
     assert f'"recusal>={floor},<1"' in pyproject
     assert f"`recusal>={floor}`" in readme
-    for older in ("recusal>=0.15", "recusal>=0.16", "recusal>=0.17.0"):
+    for older in ("recusal>=0.15", "recusal>=0.16", "recusal>=0.17"):
         assert older not in pyproject and older not in readme, older
-    for name in ("reached_parameters", "BoundArgumentKept", "OpenDispatch", "WeakProxy"):
+    for name in ("judge_tool", "judged_parameters", "refusal_reason", "KEYWORD"):
         assert hasattr(invocation, name), name
 
     def parts(version):
@@ -547,14 +554,20 @@ class TestGoogleAdkGate:
             in (responses["c1"]["error"])
         )
 
-    def test_the_walk_for_none_defaults_is_given_the_parameters_the_adk_injects(self, example):
+    def test_the_kernel_is_asked_with_the_parameters_the_adk_injects(self, example):
         """A decorator that holds a second wrapper taking ``tool_context`` is judged with
-        the names the ADK injects, at both places the gate walks the tool: the walk that
-        decides which ``None`` defaults to write must not refuse what the signature check
-        just accepted, or every ``None`` default is written for no reason."""
+        the names the ADK injects (``FunctionTool._ignore_params``) left out: the kernel
+        reads the tool, the ``None`` default is judged as ``None`` and written into the
+        call, and ``None`` is what runs. Asked without those names, the kernel refuses
+        it."""
         import functools
 
+        from recusal import invocation
+
+        ran = []
+
         def lookup(topic: str, region: str = None, tool_context=None) -> str:  # type: ignore[assignment]
+            ran.append((topic, region, type(tool_context).__name__))
             return topic
 
         def with_context(function):
@@ -568,18 +581,30 @@ class TestGoogleAdkGate:
 
             return wrapper
 
-        adapter, tool, skip = _adapter(), with_context(lookup), ("tool_context",)
-        assert adapter._unsupported_signature(tool, skip) is None
-        assert adapter._none_defaults_to_write(tool, ["region"], skip) == []
-        # without the injected names the same walk refuses, and the conservative answer is
-        # to write them all
-        assert adapter._none_defaults_to_write(tool, ["region"]) == ["region"]
+        adapter, tool = _adapter(), with_context(lookup)
+        function_tool = example.FunctionTool(tool)
+        assert function_tool._ignore_params == ["tool_context", "input_stream"]
+        written = {"topic": "t"}
+        judged, why = adapter._prepared(function_tool, written)
+        assert why is None and judged == {"topic": "t", "region": None}
+        assert written == judged  # every judged value is written, the None default too
+        assert invocation.judge_tool(tool, **adapter._CALL) is not None
+        seen = []
+        responses, _ = example.run_calls(
+            [("lookup", {"topic": "t"}, "c1")],
+            policy=lambda name, args: seen.append(dict(args)) or [],
+            tools=[function_tool],
+        )
+        assert "error" not in responses["c1"], responses
+        assert seen == [{"topic": "t", "region": None}]
+        # the ADK's ``Context`` under the name it injects, and the judged default
+        assert ran == [("t", None, "Context")]
 
-    # --- the refusals the kernel's walk makes by name carry what to do about them -----------
+    # --- the refusals the kernel makes carry what to do about them --------------------------
     #
-    # ``recusal`` 0.17.1, the floor, has every class the walk refuses with, and the gate
-    # gives each a reason of its own (``TestKernelRefusals`` below holds one for each).
-    # These hold the two the gate gave first, as they read since 0.2.2.
+    # Since 0.2.3 the reason the model reads is the kernel's, whole and alone
+    # (``recusal.invocation.refusal_reason``); ``TestKernelRefusals`` below holds one tool
+    # for each class. These hold the two this gate gave a reason for first.
 
     @staticmethod
     def _hidden_wrapper(ran):
@@ -627,11 +652,13 @@ class TestGoogleAdkGate:
         return lookup
 
     def test_a_decorator_that_holds_a_second_wrapper_is_refused_with_what_to_do(self, example):
-        """The kernel's reason names the parameter and never a value; the gate says what the
-        kernel found and how to remove the cause. On main after 0.2.1, unreleased, it said
+        """The kernel's reason names the parameter and never a value, and says what was
+        found and how to remove the cause. On main after 0.2.1, unreleased, the gate said
         to call the decorated function from a plain function and register that one, which
         the gate reads by its parameters and never its body, so the held wrapper would run
         inside it unread."""
+        from recusal import invocation
+
         ran, seen = [], []
         responses, _ = example.run_calls(
             [("fetch", {"url": "u", "timeout": 9999}, "c1")],
@@ -640,17 +667,21 @@ class TestGoogleAdkGate:
         )
         assert seen == [] and ran == []
         error = responses["c1"]["error"]
-        found = (
+        refused, reason = _kernel(self._hidden_wrapper([]))
+        assert type(refused) is invocation.HiddenWrapper
+        assert reason.startswith(
             "`timeout` is taken by a wrapper and by the function it wraps, which can then run "
             "with a value no policy judged"
         )
-        assert error == f"Recusal refused `fetch`: {_adapter()._HIDDEN_WRAPPER.format(found)}"
+        assert error == f"Recusal refused `fetch`: {reason}"
         assert "9999" not in error and "30" not in error
         assert "register that one" not in error
 
     def test_a_single_dispatch_function_is_refused_with_what_to_do(self, example):
         """An implementation registered beside the base runs for an argument of its type,
         with a default of its own (``skip_review=True``) that no policy saw."""
+        from recusal import invocation
+
         ran, seen = [], []
         responses, _ = example.run_calls(
             [("lookup", {"key": "k"}, "c1")],
@@ -658,7 +689,9 @@ class TestGoogleAdkGate:
             tools=[example.FunctionTool(self._dispatching(ran))],
         )
         assert seen == [] and ran == []
-        assert responses["c1"]["error"] == f"Recusal refused `lookup`: {_adapter()._DISPATCHED}"
+        refused, reason = _kernel(self._dispatching([]))
+        assert type(refused) is invocation.DispatchedAtCallTime
+        assert responses["c1"]["error"] == f"Recusal refused `lookup`: {reason}"
 
     @staticmethod
     def _unread_cache(monkeypatch):
@@ -683,63 +716,89 @@ class TestGoogleAdkGate:
         self, example, monkeypatch
     ):
         """It arrives as an ``UnreadCache``, a ``HiddenWrapper``. The reason is the one for
-        a cache, and not the one for a decorator that holds a second wrapper."""
+        a cache, and not the one for a decorator that holds a second wrapper, whichever
+        names the gate is asked to leave out."""
         from recusal import invocation
 
         tool = self._unread_cache(monkeypatch)
-        words = invocation.unsupported_signature(tool)
-        assert words == invocation._REWRAPPED_CACHE  # the kernel's own text
         adapter = _adapter()
-        for skip in ((), ("tool_context",)):
-            assert adapter._signature_reason(tool, words, skip) == adapter._UNREAD_CACHE
-        assert "holds a second wrapper" not in adapter._UNREAD_CACHE
+        refused, reason = _kernel(tool)
+        assert type(refused) is invocation.UnreadCache
+        assert reason.startswith(invocation._REWRAPPED_CACHE)  # the kernel's own text
+        assert invocation._CACHE_REMEDY in reason and invocation._HELD_REMEDY not in reason
+        prepared, why = adapter._prepared(example.FunctionTool(tool), {"url": "u"})
+        assert prepared is None and why == reason
 
-    def test_a_reason_of_its_own_is_given_only_for_the_refusal_the_walk_raised(
-        self, example, monkeypatch
-    ):
-        """The walk is made once more for a tool refused already, and a reason of the
-        gate's own is given only where what it raises is, word for word, what the kernel
-        reported. A reason about a parameter is the kernel's, in parentheses, also for a
-        tool whose walk raises something else; and a walk that raises other words than the
-        report keeps the report."""
+    def test_the_reason_for_a_tool_the_kernel_refuses_is_the_kernels_alone(self, example):
+        """Up to 0.2.2 the gate made the walk once more for a tool refused already and gave
+        a reason of its own where the words matched. Since 0.2.3 one judgement of the
+        kernel's gives the verdict, the parameters and the reason: what the gate says for
+        a refused tool is ``refusal_reason`` of the refusal, at the ADK's call style, word
+        for word, and the gate holds no reason and no rule of its own for a decorated
+        tool."""
         from recusal import invocation
 
         adapter = _adapter()
-        fetch, lookup = self._hidden_wrapper([]), self._dispatching([])
-        other = "`url` is not annotated with a supported data type"
-        for func in (fetch, lookup, len):
-            assert adapter._signature_reason(func, other) == (
-                f"its signature cannot be judged ({other})"
-            )
-        why = invocation.unsupported_signature(fetch)
-        assert adapter._signature_reason(fetch, why).startswith("a decorator on the function")
 
-        def another(func, skip=()):
-            raise invocation.HiddenWrapper("other words")
+        def unannotated(url, timeout: int = 5) -> str:
+            return "fetched"
 
-        monkeypatch.setattr(adapter, "_reached_parameters", another)
-        assert adapter._signature_reason(fetch, why) == f"its signature cannot be judged ({why})"
-
-    def test_the_refusals_are_the_kernels_own_classes(self, example):
-        """``recusal`` 0.17.1, the floor, has every class, so the gate imports them and asks
-        them with ``isinstance``; the stand-in for a kernel without them, and the question
-        whether the walk takes ``skip`` (``recusal`` 0.15.0 did not), are gone."""
-        from recusal import invocation
-
-        adapter = _adapter()
-        for name in (
-            "BoundArgumentKept",
-            "DeclaredSignature",
-            "DispatchedAtCallTime",
-            "HiddenWrapper",
-            "OpenDispatch",
-            "PartialMethodSignature",
-            "ProxiedCallable",
-            "UnreadCache",
-            "WeakProxy",
+        for tool in (self._hidden_wrapper([]), self._dispatching([]), unannotated, len):
+            found = invocation.judge_tool(tool, ("tool_context", "input_stream"), **adapter._CALL)
+            assert found is not None
+            try:
+                function_tool = example.FunctionTool(tool)
+            except Exception:  # noqa: BLE001, the ADK makes no tool of a built-in
+                continue
+            prepared, why = adapter._prepared(function_tool, {"url": "u"})
+            assert prepared is None and why == found[1], tool
+            assert why == invocation.refusal_reason(found[0], call_style=invocation.KEYWORD)
+        for gone in (
+            "_signature_reason",
+            "_walk_reason",
+            "_declared_reason",
+            "_kind_mismatch",
+            "_object_past_a_wrapper",
+            "_held_naming_the_object",
+            "_held_values",
+            "_none_defaults_to_write",
+            "_unsupported_signature",
+            "_reached_parameters",
+            "_reached_callables",
+            "_KERNEL_ADVICE",
+            "_BODY_NOT_READ",
+            "_HIDDEN_WRAPPER",
+            "_HELD_LIMIT",
         ):
-            assert getattr(adapter, "_" + name) is getattr(invocation, name), name
-        for gone in ("_NotInThisKernel", "_walk_refusal", "_takes_skip", "_WALK_TAKES_SKIP"):
+            assert not hasattr(adapter, gone), gone
+
+    def test_the_gate_asks_the_kernel_the_way_the_adk_calls_a_tool(self, example):
+        """What the gate hands the kernel is wiring, and it is the conformance registry's
+        for both routes: by keyword, nothing by position ahead of the judged values, and
+        every parameter of the tool asked by name first. The functions are the kernel's
+        public ones; the classes the walk refuses with are no longer imported, nor is the
+        stand-in for a kernel without them."""
+        import test_adapter_conformance as conformance
+
+        from recusal import invocation
+
+        adapter = _adapter()
+        assert adapter._CALL == {"call_style": invocation.KEYWORD, "leading": 0, "by_name": True}
+        registered = conformance.ADAPTERS["google_adk"]
+        assert set(registered.routes) == {"callback", "plugin"}
+        for route in registered.routes:
+            assert registered.call_style[route] == adapter._CALL["call_style"]
+            assert registered.by_name[route] is adapter._CALL["by_name"]
+        assert adapter.judged_parameters is invocation.judged_parameters
+        assert adapter.refusal_reason is invocation.refusal_reason
+        for gone in (
+            "_BoundArgumentKept",
+            "_HiddenWrapper",
+            "_NotInThisKernel",
+            "_walk_refusal",
+            "_takes_skip",
+            "_WALK_TAKES_SKIP",
+        ):
             assert not hasattr(adapter, gone), gone
 
     def test_a_partialmethod_over_a_callable_object_is_refused(self, example):
@@ -749,6 +808,8 @@ class TestGoogleAdkGate:
         annotations); with every parameter bound, the object ran with defaults of its
         wrappers that no policy saw. Both are refused with the reason for a partialmethod."""
         import functools
+
+        from recusal import invocation
 
         ran = []
 
@@ -779,11 +840,13 @@ class TestGoogleAdkGate:
             fetch = functools.partialmethod(Fetcher())
 
         adapter = _adapter()
-        prepared, reason = adapter._prepared(example.FunctionTool(Repo().fetch), {"table": "t"})
-        # the true reason, not "`table` is not annotated"
-        assert prepared is None and reason == adapter._PARTIALMETHOD
-        prepared, reason = adapter._prepared(example.FunctionTool(Repo().purge_default), {})
-        assert prepared is None and reason == adapter._PARTIALMETHOD
+        for tool, args in ((Repo().fetch, {"table": "t"}), (Repo().purge_default, {})):
+            refused, reason = _kernel(tool)
+            # the true reason, not "`table` is not annotated"
+            assert type(refused) is invocation.PartialMethodSignature
+            assert reason.startswith(invocation._PARTIALMETHOD)
+            prepared, why = adapter._prepared(example.FunctionTool(tool), args)
+            assert prepared is None and why == reason
         assert ran == []
 
     def test_arguments_the_validation_would_change_again_are_refused(self, example, monkeypatch):
@@ -1242,8 +1305,14 @@ class TestGoogleAdkGate:
     def test_a_none_default_runs_and_is_judged_as_none(self, example, validation_on):
         """Review round 6: with the gate validating, ``region: str = None`` completed as
         ``None`` failed ``str`` and every call was refused, though the ADK runs it. A
-        ``None`` default, left out or sent as ``null``, is judged as ``None`` and filled by
-        Python."""
+        ``None`` default, left out or sent as ``null``, is judged as ``None``, not
+        validated by the gate, and written into the call as ``None`` (0.2.2 left it for
+        Python to fill where every callable on the way declared it): what the policy saw
+        is what is passed. With the ADK's own validation on, which refuses a ``None`` for
+        a ``str``, the call is refused naming the parameter, where 0.2.2 ran it; declared
+        ``Optional``, as the reason says, it runs under both settings."""
+        from typing import Optional
+
         from google.adk.features import FeatureName, is_feature_enabled, override_feature_enabled
 
         ran, seen = [], []
@@ -1253,32 +1322,112 @@ class TestGoogleAdkGate:
             ran.append((query, region, tags))
             return "found"
 
+        def declared(
+            query: str, region: Optional[str] = None, tags: Optional[list[str]] = None
+        ) -> str:
+            """Search."""
+            ran.append((query, region, tags))
+            return "found"
+
         def recording(name, args):
             seen.append(dict(args))
             return []
 
+        adapter = _adapter()
         before = is_feature_enabled(FeatureName.FUNCTION_TOOL_ARG_VALIDATION)
         override_feature_enabled(FeatureName.FUNCTION_TOOL_ARG_VALIDATION, validation_on)
         try:
-            for call in ({"query": "shoes"}, {"query": "shoes", "region": None}):
-                ran.clear(), seen.clear()
-                responses, _ = example.run_calls(
-                    [("search", call, "c1")], policy=recording, tools=[example.FunctionTool(search)]
-                )
-                assert "error" not in responses["c1"], (call, responses)
-                assert seen == [{"query": "shoes", "region": None, "tags": None}]
-                assert ran == [("shoes", None, None)]
+            for tool in (search, declared):
+                for call in ({"query": "shoes"}, {"query": "shoes", "region": None}):
+                    ran.clear(), seen.clear()
+                    responses, _ = example.run_calls(
+                        [(tool.__name__, call, "c1")],
+                        policy=recording,
+                        tools=[example.FunctionTool(tool)],
+                    )
+                    if validation_on and tool is search:
+                        assert seen == [] and ran == []
+                        assert responses["c1"]["error"] == (
+                            "Recusal refused `search`: the ADK's own validation refuses None "
+                            "for `region`, `tags`; declare the parameter Optional"
+                        )
+                        continue
+                    assert "error" not in responses["c1"], (call, responses)
+                    assert seen == [{"query": "shoes", "region": None, "tags": None}]
+                    assert ran == [("shoes", None, None)]
+                    # every judged value is written into the call the ADK makes
+                    written = dict(call)
+                    judged, why = adapter._prepared(example.FunctionTool(tool), written)
+                    assert why is None and written == judged == seen[0]
+        finally:
+            override_feature_enabled(FeatureName.FUNCTION_TOOL_ARG_VALIDATION, before)
+
+    @pytest.mark.parametrize("validation_on", [False, True], ids=["adk-default", "adk-on"])
+    def test_a_wrapper_that_restates_a_none_default_without_one(self, example, validation_on):
+        """Found by the review of 4805c82. ``def logged(query, region): return
+        search(query, region)`` under ``functools.wraps`` of ``def search(query: str,
+        region: str = None)``: the kernel reads it (its rule for a wrapper's default
+        refuses another default, not a missing one), and the default it gives is the
+        function's ``None``. 0.2.2 wrote that ``None`` into the call, since a callable on
+        the way declared no default, and it ran as judged; with the ADK's validation on
+        it refused the call, since the ADK refuses a ``None`` for a ``str``. As first
+        prepared, this release left the ``None`` for Python to fill: the call was allowed
+        and then raised a ``TypeError`` at the wrapper, with the validation off and with
+        it on. Every judged default is written now, so the outcome is 0.2.2's."""
+        from google.adk.features import FeatureName, is_feature_enabled, override_feature_enabled
+
+        ran, seen = [], []
+
+        def search(query: str, region: str = None) -> str:  # noqa: RUF013
+            """Search."""
+            ran.append((query, region))
+            return "found"
+
+        @functools.wraps(search)
+        def logged(query, region):
+            return search(query, region)
+
+        assert _kernel(logged) is None
+        before = is_feature_enabled(FeatureName.FUNCTION_TOOL_ARG_VALIDATION)
+        override_feature_enabled(FeatureName.FUNCTION_TOOL_ARG_VALIDATION, validation_on)
+        try:
+            for via_plugin in (False, True):
+                for call in ({"query": "q"}, {"query": "q", "region": None}):
+                    ran.clear(), seen.clear()
+                    responses, _ = example.run_calls(
+                        [("search", call, "c1")],
+                        policy=lambda name, args: seen.append(dict(args)) or [],
+                        tools=[example.FunctionTool(logged)],
+                        via_plugin=via_plugin,
+                    )
+                    if validation_on:
+                        assert seen == [] and ran == []
+                        assert responses["c1"]["error"] == (
+                            "Recusal refused `search`: the ADK's own validation refuses None "
+                            "for `region`; declare the parameter Optional"
+                        )
+                    else:
+                        assert responses["c1"] == {"result": "found"}
+                        assert seen == [{"query": "q", "region": None}]
+                        assert ran == [("q", None)]
         finally:
             override_feature_enabled(FeatureName.FUNCTION_TOOL_ARG_VALIDATION, before)
 
     @pytest.mark.parametrize("route", ["gated_agent", "hand_attached", "plugin"])
-    def test_a_written_none_under_adk_validation_is_refused_on_every_route(self, example, route):
-        """When a ``None`` default has to be written into the call (a wrapper declares
-        another default) and the ADK's validation is on, the ADK would reject it for a
-        ``str``; the gate refuses it first, naming the parameter, on every route."""
+    def test_a_wrapper_with_another_default_for_a_none_default_is_refused(self, example, route):
+        """A wrapper that declares another default than the function's for a parameter
+        (``region: str = "all-regions"`` over ``region: str = None``) would fill its own
+        where the call leaves the parameter out, and the policy would judge ``None``. Up
+        to 0.2.2 the gate wrote ``None`` into the call for such a wrapper (and, with the
+        ADK's validation on, refused it as a ``None`` the ADK rejects for a ``str``).
+        Since 0.2.3 the kernel refuses the wrapper itself, on every route, with the ADK's
+        validation on or off: the default the gate judges is the one every level
+        declares."""
         import functools
 
         from google.adk.features import FeatureName, is_feature_enabled, override_feature_enabled
+
+        from recusal import invocation
 
         ran = []
 
@@ -1291,40 +1440,50 @@ class TestGoogleAdkGate:
             ran.append(region)
             return query
 
+        refused, reason = _kernel(defaulting)
+        assert type(refused) is invocation.KindDiffers and refused.parameter == "region"
+        assert "gives `region` a default that is not the function's own" in reason
         calls = [("search", {"query": "q"}, "c1")]
-        agent = example.scripted_agent(calls, tools=[example.FunctionTool(defaulting)])
         before = is_feature_enabled(FeatureName.FUNCTION_TOOL_ARG_VALIDATION)
-        override_feature_enabled(FeatureName.FUNCTION_TOOL_ARG_VALIDATION, True)
-        try:
-            if route == "gated_agent":
-                responses = asyncio.run(
-                    example.run_agent(example.gated_agent(agent, lambda n, a: []))
-                )
-            elif route == "hand_attached":
-                hand = agent.clone(
-                    update={"before_tool_callback": example.recusal_before_tool(lambda n, a: [])}
-                )
-                responses = asyncio.run(example.run_agent(hand))
-            else:
-                plugin = example.RecusalPlugin(lambda n, a: [])
-                responses = asyncio.run(example.run_agent(agent, plugins=[plugin]))
-        finally:
-            override_feature_enabled(FeatureName.FUNCTION_TOOL_ARG_VALIDATION, before)
-        assert ran == []
-        assert (
-            "refuses None for `region`; declare the parameter Optional"
-            in (responses["c1"]["error"])
-        )
+        for validation in (True, False):
+            agent = example.scripted_agent(calls, tools=[example.FunctionTool(defaulting)])
+            override_feature_enabled(FeatureName.FUNCTION_TOOL_ARG_VALIDATION, validation)
+            try:
+                if route == "gated_agent":
+                    responses = asyncio.run(
+                        example.run_agent(example.gated_agent(agent, lambda n, a: []))
+                    )
+                elif route == "hand_attached":
+                    hand = agent.clone(
+                        update={
+                            "before_tool_callback": example.recusal_before_tool(lambda n, a: [])
+                        }
+                    )
+                    responses = asyncio.run(example.run_agent(hand))
+                else:
+                    plugin = example.RecusalPlugin(lambda n, a: [])
+                    responses = asyncio.run(example.run_agent(agent, plugins=[plugin]))
+            finally:
+                override_feature_enabled(FeatureName.FUNCTION_TOOL_ARG_VALIDATION, before)
+            assert ran == []
+            assert responses["c1"]["error"] == f"Recusal refused `search`: {reason}"
+            assert "all-regions" not in responses["c1"]["error"]
 
-    def test_a_none_default_runs_as_none_behind_a_wrapper_and_validate_call(self, example):
+    def test_a_none_default_behind_a_wrapper_and_validate_call(self, example):
         """Confirming round: left for Python to fill, a ``None`` default ran as whatever a
         wrapper declared for the same parameter (``"all-regions"``), not the ``None`` judged.
-        It is now written as ``None`` when a callable on the way declares another default,
-        and still left out when every one declares ``None`` (``validate_call`` would reject
-        an explicit ``None`` for a ``str``)."""
+        Such a wrapper is refused (the test above), and since 0.2.3 a judged ``None`` is
+        written into the call like every other judged value. A wrapper that declares the
+        function's own ``None`` runs as judged. A ``pydantic.validate_call`` function that
+        declares ``region: str = None`` does not: ``validate_call`` does not validate its
+        own default and does reject a ``None`` that is passed, so the call 0.2.2 ran (it
+        left the default for Python) raises now, and nothing of the function runs. The
+        page says so, with the remedy, which is the one the ADK's own validation asks
+        for: declare the parameter ``Optional``."""
         import functools
+        from typing import Optional
 
-        from pydantic import validate_call
+        from pydantic import ValidationError, validate_call
 
         ran, seen = [], []
 
@@ -1337,8 +1496,14 @@ class TestGoogleAdkGate:
             return query
 
         @functools.wraps(search)
-        def defaulting(query: str, region: str = "all-regions") -> str:
-            ran.append(("defaulting", query, region))
+        def restating(query: str, region: str = None) -> str:  # noqa: RUF013
+            ran.append(("restating", query, region))
+            return query
+
+        @validate_call
+        def declared(query: str, region: Optional[str] = None) -> str:
+            """Search."""
+            ran.append(("declared", query, region))
             return query
 
         @validate_call
@@ -1347,7 +1512,7 @@ class TestGoogleAdkGate:
             ran.append(("checked", query, region))
             return query
 
-        for tool in (defaulting, checked):
+        for tool in (restating, declared):
             ran.clear(), seen.clear()
             responses, _ = example.run_calls(
                 [(tool.__name__, {"query": "q"}, "c1")],
@@ -1357,6 +1522,142 @@ class TestGoogleAdkGate:
             assert "error" not in responses["c1"], (tool, responses)
             assert seen == [{"query": "q", "region": None}]
             assert ran[0][1:] == ("q", None), ran
+
+        ran.clear(), seen.clear()
+        assert checked(query="q") == "q" and ran == [("checked", "q", None)]  # with no gate
+        ran.clear()
+        response, judged, raised = _gated_run(example, checked, {"query": "q"})
+        assert judged == [{"query": "q", "region": None}] and response is None
+        assert isinstance(raised, ValidationError) and ran == []
+
+    def test_a_confirmation_callable_is_handed_every_judged_default(self, example):
+        """Found by the second review (of 45d05d0). The ADK hands the callable given as
+        ``require_confirmation`` the dict the tool is called with
+        (``FunctionTool.check_require_confirmation``), filtered to the tool's parameters
+        and not to the callable's own. So ``def needs(amount: int)`` over ``def
+        pay(amount: int, memo: Optional[str] = None)`` fails, with no gate too, as soon as
+        the model sends ``memo``. Where the model leaves it out, 0.2.2 left the ``None``
+        out of the call as well and the callable ran; since 0.2.3 the judged ``None`` is
+        written in, the call is judged and allowed, and the ADK's call of ``needs``
+        raises a ``TypeError``, so nothing of the tool runs. Declaring the parameter
+        ``Optional`` does not remove this, and the gate cannot: the ADK hands the one
+        dict to both. The page says so, with the remedy: the callable takes every
+        parameter of the tool, or ``**kwargs``."""
+        from typing import Optional
+
+        ran: list = []
+
+        def pay(amount: int, memo: Optional[str] = None) -> str:
+            """Pay."""
+            ran.append((amount, memo))
+            return "recorded"
+
+        def needs(amount: int) -> bool:
+            return False
+
+        def takes_the_rest(amount: int, **_: object) -> bool:
+            return False
+
+        def run(confirmation, args, gated=True):
+            seen: list = []
+            del ran[:]
+            tool = example.FunctionTool(pay, require_confirmation=confirmation)
+            try:
+                responses, _ = example.run_calls(
+                    [("pay", args, "c1")],
+                    policy=lambda name, judged: seen.append(dict(judged)) or [],
+                    gated=gated,
+                    tools=[tool],
+                )
+            except Exception as raised:  # noqa: BLE001, the run's own outcome
+                return seen, None, raised
+            return seen, responses.get("c1"), None
+
+        # with no gate: it runs where the model leaves ``memo`` out, and fails where it
+        # sends it
+        _, response, raised = run(needs, {"amount": 5}, gated=False)
+        assert raised is None and response == {"result": "recorded"} and ran == [(5, None)]
+        _, response, raised = run(needs, {"amount": 5, "memo": "m"}, gated=False)
+        assert isinstance(raised, TypeError) and "unexpected keyword argument 'memo'" in str(raised)
+        # with the gate: judged and allowed, then the ADK's call of the callable fails
+        seen, response, raised = run(needs, {"amount": 5})
+        assert seen == [{"amount": 5, "memo": None}] and response is None and ran == []
+        assert isinstance(raised, TypeError) and "unexpected keyword argument 'memo'" in str(raised)
+        # the remedy: a callable that takes the rest
+        seen, response, raised = run(takes_the_rest, {"amount": 5})
+        assert raised is None and response == {"result": "recorded"}
+        assert seen == [{"amount": 5, "memo": None}] and ran == [(5, None)]
+
+    def test_open_a_wrapper_that_tells_a_parameter_left_out_from_a_none(self, example):
+        """Found by the second review. A ``**kwargs`` wrapper whose body asks whether a
+        name is among its keywords (``if "limit" in kwargs``) always finds a judged
+        parameter there since 0.2.3, since every judged default is written into the
+        call: judged ``{query: 'q', limit: None}``, the body below ran ``limit=-1``, where
+        0.2.2 left the ``None`` out and it ran ``None``. A wrapper's body, which no gate
+        reads; stated on the page with the other things a body can do."""
+        ran, seen = [], []
+
+        def search(query: str, limit: int = None) -> str:  # noqa: RUF013
+            """Search."""
+            ran.append((query, limit))
+            return "found"
+
+        @functools.wraps(search)
+        def telling(**kwargs):
+            if "limit" in kwargs and kwargs["limit"] is None:
+                kwargs["limit"] = -1
+            return search(**kwargs)
+
+        responses, _ = example.run_calls(
+            [("search", {"query": "q"}, "c1")],
+            policy=lambda name, args: seen.append(dict(args)) or [],
+            tools=[example.FunctionTool(telling)],
+        )
+        assert responses["c1"] == {"result": "found"}
+        assert seen == [{"query": "q", "limit": None}] and ran == [("q", -1)]
+
+    def test_closed_a_held_wrapper_with_another_default_for_a_none_default(self, example):
+        """A decorator that HOLDS a second wrapper which restates the tool's parameters, in
+        the tool's order, with another default for a parameter whose own default is
+        ``None``: the kernel reads a held wrapper that takes the tool's parameters in the
+        tool's order, and does not hold its defaults to the function's. 0.2.2 left the
+        ``None`` for Python to fill, and the held wrapper filled its own: judged ``{query:
+        'q', region: None}``, it ran ``region='eu'`` (the differential runs both gates;
+        with no gate it still runs so). Every judged default is written into the call
+        since 0.2.3, so the judged ``None`` is what runs."""
+        import functools
+
+        ran, seen = [], []
+
+        def search(query: str, region: str = None, limit: int = 10) -> str:  # noqa: RUF013
+            """Search."""
+            ran.append((query, region, limit))
+            return query
+
+        def decorated(fn):
+            @functools.wraps(fn)
+            def held(query, region="eu", limit=99):
+                return fn(query, region, limit)
+
+            @functools.wraps(fn)
+            def outer(*args, **kwargs):
+                return held(*args, **kwargs)
+
+            return outer
+
+        assert decorated(search)(query="q") == "q" and ran == [("q", "eu", 99)]  # with no gate
+        ran.clear()
+        for via_plugin in (False, True):
+            ran.clear(), seen.clear()
+            responses, _ = example.run_calls(
+                [("search", {"query": "q"}, "c1")],
+                policy=lambda name, args: seen.append(dict(args)) or [],
+                tools=[example.FunctionTool(decorated(search))],
+                via_plugin=via_plugin,
+            )
+            assert "error" not in responses["c1"], responses
+            assert seen == [{"query": "q", "region": None, "limit": 10}]
+            assert ran == [("q", None, 10)]
 
     def test_a_value_that_does_not_validate_is_refused_naming_the_parameter(self, example):
         def count(n: int) -> str:
@@ -1608,6 +1909,8 @@ class TestPreparedInvocation:
 
         from pydantic import AfterValidator, BaseModel
 
+        from recusal import invocation
+
         class Query(BaseModel):
             sql: str
 
@@ -1630,12 +1933,12 @@ class TestPreparedInvocation:
             return "x"
 
         seen = []
-        for func, args in (
-            (modelled, {"query": {"sql": "x"}}),
-            (annotated, {"amount": 1}),
-            (enumerated, {"color": "red"}),
-            (anything, {"value": 1}),
-            (variadic, {"sql": "x"}),
+        for func, args, parameter in (
+            (modelled, {"query": {"sql": "x"}}, "query"),
+            (annotated, {"amount": 1}, "amount"),
+            (enumerated, {"color": "red"}, "color"),
+            (anything, {"value": 1}, "value"),
+            (variadic, {"sql": "x"}, "rest"),
         ):
             example.EXECUTED.clear()
             responses, _ = example.run_calls(
@@ -1643,7 +1946,11 @@ class TestPreparedInvocation:
                 policy=lambda n, a: seen.append(a) or [],
                 tools=[example.FunctionTool(func)],
             )
-            assert "cannot be judged" in responses["c1"]["error"], (func.__name__, responses)
+            refused, reason = _kernel(func)
+            # the kernel's refusal of a parameter of the tool's own, asked by name
+            assert type(refused) is invocation.UnjudgedParameter, func.__name__
+            assert refused.parameter == parameter
+            assert responses["c1"]["error"] == f"Recusal refused `{func.__name__}`: {reason}"
         assert seen == []
 
     def test_a_subclass_overriding_preparation_is_refused_and_the_builtin_transfer_is_not(
@@ -1975,6 +2282,33 @@ def _kernel_text(tool_fn):
     with pytest.raises(Exception) as raised:
         invocation.reached_parameters(tool_fn, ("tool_context", "input_stream"))
     return type(raised.value), str(raised.value)
+
+
+#: The parameters the ADK fills itself, which the gate hands the kernel as names to skip
+#: (``FunctionTool._ignore_params`` of a tool with no context parameter of its own type).
+ADK_FILLS = ("tool_context", "input_stream")
+
+
+def _kernel(tool_fn):
+    """What the kernel says of the tool, asked as the gate asks it (by keyword, the names
+    the ADK fills left out, every parameter of the tool's own asked by name first): the
+    refusal and its reason, or None where it reads the tool."""
+    from recusal import invocation
+
+    return invocation.judge_tool(tool_fn, ADK_FILLS, **_adapter()._CALL)
+
+
+def _refused_by_the_kernel(example, make, args, kind):
+    """``make()`` gives a fresh tool and the list its bodies append to. The kernel refuses
+    it by a refusal of exactly the class ``kind``, and on both routes the call is refused
+    with the kernel's reason, word for word and alone, before the policy is asked and
+    before any body runs. Returns the refusal and the reason."""
+    found = _kernel(make()[0])
+    assert found is not None, "the kernel reads this tool"
+    refused, reason = found
+    assert type(refused) is kind, (type(refused), reason)
+    _refused(example, make, args, reason)
+    return refused, reason
 
 
 # --- the tools -------------------------------------------------------------------------------
@@ -2315,50 +2649,49 @@ SHAPES = _shapes()
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="the Google ADK requires Python 3.11+")
 class TestKernelRefusals:
-    """0.2.2, beside ``recusal`` 0.17.1. The kernel's walk refuses, by a class of its own,
-    what it cannot follow to the end, and ``unsupported_signature`` reports each as text.
-    Up to 0.2.1 the gate passed that text on (on main after it, unreleased, for a held
-    wrapper and a dispatcher with advice to call the function from a plain function,
-    which the gate reads by its parameters alone), a declared signature as "it declares a
-    signature that is not its own", and a stack the walk stops reading as "its signature
-    cannot be inspected". Each
-    class has a reason of its own now: what was found, why it is refused and what to write
-    instead. One test for each, with a real tool of that shape and a real agent run, on the
+    """0.2.3, beside ``recusal`` 0.18.0. The kernel refuses, by a class of its own, what it
+    cannot follow to the end, and gives the reason for each (``refusal_reason``): what was
+    found, what removes the cause, and why a plain function that calls the refused one
+    does not. Up to 0.2.2 the gate gave each class a reason of its own; since 0.2.3 the
+    reason the model reads is the kernel's, whole and alone, at the ADK's call style. One
+    test for each class, with a real tool of that shape and a real agent run, on the
     callback route and the plugin's; nothing stands in for the kernel."""
 
     example = TestGoogleAdkGate.example
 
     @staticmethod
-    def reason(name):
-        adapter = _adapter()
-        make, _ = SHAPES[name]
-        tool_fn, _ = make()
-        kind, text = _kernel_text(tool_fn) if name not in ("partial",) else (None, None)
-        return adapter, kind, text
+    def refused(example, name, kind):
+        """The shape ``name`` is refused on both routes with exactly the kernel's reason,
+        by a refusal of class ``kind``; returns the refusal and the reason."""
+        return _refused_by_the_kernel(example, *SHAPES[name], kind)
 
     def test_a_hidden_wrapper_says_what_the_kernel_found(self, example):
-        adapter, kind, text = self.reason("HiddenWrapper")
-        assert kind is adapter._HiddenWrapper
-        assert text.startswith("`dry_run` is a parameter of a function the call reaches")
-        _refused(example, *SHAPES["HiddenWrapper"], adapter._HIDDEN_WRAPPER.format(text))
+        from recusal import invocation
+
+        refused, reason = self.refused(example, "HiddenWrapper", invocation.HiddenWrapper)
+        assert reason.startswith("`dry_run` is a parameter of a function the call reaches")
+        assert invocation._HELD_REMEDY in reason
+        assert _kernel_text(SHAPES["HiddenWrapper"][0]()[0]) == (type(refused), str(refused))
 
     def test_a_held_wrapper_that_takes_the_object_under_another_name(self, example):
         """New in ``recusal`` 0.17.1 (``_held_renamed``). Beside 0.17.0 it was gated, and
         the ADK's call by keyword raised ``TypeError``: nothing ran one place off, because
-        the ADK passes nothing by position."""
-        adapter, kind, text = self.reason("HiddenWrapper, renamed")
-        assert kind is adapter._HiddenWrapper
-        assert text.startswith("`receiver` is a leading parameter of a wrapper a decorator holds")
-        reason = adapter._HIDDEN_WRAPPER.format(text)
-        assert adapter._KERNEL_ADVICE in reason
-        _refused(example, *SHAPES["HiddenWrapper, renamed"], reason)
+        the ADK passes nothing by position. The reason says what a call by keyword does
+        where the advice to rename does not remove the cause, and nothing of a call by
+        position, which the ADK does not make."""
+        from recusal import invocation
+
+        refused, reason = self.refused(example, "HiddenWrapper, renamed", invocation.HiddenWrapper)
+        assert reason.startswith("`receiver` is a leading parameter of a wrapper a decorator holds")
+        assert "where one does, the call raises a TypeError." in reason
+        assert "one place off when it is made by position" not in reason
 
     @pytest.mark.parametrize("way", ["a dispatcher", "a cache named again"])
     def test_a_held_wrapper_whose_way_to_the_function_cannot_be_judged(self, example, way):
         """The page: a held wrapper that reaches the function through a single-dispatch
         function or a cache named again (a held weak proxy of a helper is in
         ``TestStatedLimits``) is refused as a ``HiddenWrapper``."""
-        adapter = _adapter()
+        from recusal import invocation
 
         def make():
             ran: list = []
@@ -2373,16 +2706,12 @@ class TestKernelRefusals:
                 )
             return _holding(fetch, held), ran
 
-        kind, text = _kernel_text(make()[0])
-        assert kind is adapter._HiddenWrapper
-        _refused(example, make, {"sql": "SELECT-THIS"}, adapter._HIDDEN_WRAPPER.format(text))
+        _refused_by_the_kernel(example, make, {"sql": "SELECT-THIS"}, invocation.HiddenWrapper)
 
     def test_a_cache_whose_function_cannot_be_told(self, example, monkeypatch):
         """``UnreadCache``. No supported interpreter lays a cache out another way, so the
         listing is shortened here, as the kernel's own test of this refusal does."""
         from recusal import invocation
-
-        adapter = _adapter()
 
         def make():
             ran: list = []
@@ -2393,118 +2722,114 @@ class TestKernelRefusals:
         invocation.reached_parameters(_fetch([]))  # the first walk has been made
         listing = invocation._referents
         monkeypatch.setattr(invocation, "_referents", lambda value: listing(value)[:-1])
-        assert _kernel_text(make()[0])[0] is invocation.UnreadCache
-        _refused(example, make, {"sql": "SELECT-THIS"}, adapter._UNREAD_CACHE)
+        _, reason = _refused_by_the_kernel(
+            example, make, {"sql": "SELECT-THIS"}, invocation.UnreadCache
+        )
+        assert invocation._CACHE_REMEDY in reason
 
     def test_a_single_dispatch_function_with_an_implementation_registered(self, example):
-        adapter, kind, _ = self.reason("DispatchedAtCallTime")
-        assert kind is adapter._DispatchedAtCallTime
-        _refused(example, *SHAPES["DispatchedAtCallTime"], adapter._DISPATCHED)
+        from recusal import invocation
+
+        _, reason = self.refused(example, "DispatchedAtCallTime", invocation.DispatchedAtCallTime)
+        assert invocation._DISPATCH_REMEDY in reason
 
     def test_a_single_dispatch_function_with_nothing_registered(self, example):
         """``OpenDispatch``, which is not a ``DispatchedAtCallTime``: the reason does not
         say that an implementation is registered."""
-        adapter, kind, _ = self.reason("OpenDispatch")
-        assert kind is adapter._OpenDispatch
-        assert not issubclass(kind, adapter._DispatchedAtCallTime)
-        assert "with an implementation registered" not in adapter._OPEN_DISPATCH
-        _refused(example, *SHAPES["OpenDispatch"], adapter._OPEN_DISPATCH)
+        from recusal import invocation
+
+        refused, reason = self.refused(example, "OpenDispatch", invocation.OpenDispatch)
+        assert not isinstance(refused, invocation.DispatchedAtCallTime)
+        assert "has nothing registered but its base" in reason
+        assert "register the base function itself" in reason
 
     def test_a_partialmethod_over_a_callable_object(self, example):
-        adapter, kind, _ = self.reason("PartialMethodSignature")
-        assert kind is adapter._PartialMethodSignature
-        _refused(example, *SHAPES["PartialMethodSignature"], adapter._PARTIALMETHOD)
+        from recusal import invocation
+
+        self.refused(example, "PartialMethodSignature", invocation.PartialMethodSignature)
 
     @pytest.mark.parametrize("name", ["BoundArgumentKept", "BoundArgumentKept, shifted"])
     def test_a_bound_argument_a_wrapper_may_keep(self, example, name):
         """The first runs ``tenant`` at a default if the facade keeps its object (0.16.0
         refuses it); the second has no default there (``recusal`` 0.17.1 refuses it): a
-        call by keyword, as the ADK makes, then fails, and one by position runs shifted."""
+        call by keyword, as the ADK makes, then fails, and one by position runs shifted.
+        The advice to take the argument under the function's name says what the ADK's
+        call does where that does not remove the cause: it raises a ``TypeError``."""
         from recusal import invocation
 
-        adapter, kind, text = self.reason(name)
-        assert kind is adapter._BoundArgumentKept
-        assert text.endswith(invocation._RENAMED_REMEDY)
-        reason = adapter._BOUND_ARGUMENT_KEPT.format(text)
-        assert adapter._KERNEL_ADVICE in reason
-        _refused(example, *SHAPES[name], reason)
+        refused, reason = self.refused(example, name, invocation.BoundArgumentKept)
+        assert str(refused).endswith(invocation._RENAMED_REMEDY)
+        assert "where one does, the call raises a TypeError." in reason
+        assert "one place off when it is made by position" not in reason
 
     @pytest.mark.parametrize("which", ["__signature__", "__text_signature__", "__code__"])
     def test_a_declared_signature_names_what_is_declared(self, example, which):
         """Each is refused also where the declaration matches the real parameters, as the
         ``__signature__`` here does. Up to 0.2.1: "it declares a signature that is not its
         own", for each."""
-        adapter, kind, _ = self.reason(f"DeclaredSignature, {which}")
-        assert kind is adapter._DeclaredSignature
-        reason = adapter._declared_reason(kind(which))
-        assert adapter._DECLARED[which][0] in reason and adapter._DECLARED[which][1] in reason
-        _refused(example, *SHAPES[f"DeclaredSignature, {which}"], reason)
-
-    def test_a_declared_signature_raised_without_its_attribute(self, example):
-        """Raised as code written for ``recusal`` 0.16.0 raises it: no attribute named."""
         from recusal import invocation
 
-        reason = _adapter()._declared_reason(invocation.DeclaredSignature())
-        assert "declares a signature of its own" in reason and "Remove the declaration" in reason
+        refused, reason = self.refused(
+            example, f"DeclaredSignature, {which}", invocation.DeclaredSignature
+        )
+        assert refused.declared == which
+        assert f"`{which}`" in reason and invocation._UNDECLARE[which] in reason
+        assert "A tool refused for this may run correctly." in reason
 
     def test_a_weak_proxy(self, example):
-        adapter, kind, _ = self.reason("WeakProxy")
-        assert kind is adapter._WeakProxy
-        _refused(example, *SHAPES["WeakProxy"], adapter._WEAK_PROXY)
+        from recusal import invocation
+
+        self.refused(example, "WeakProxy", invocation.WeakProxy)
 
     @pytest.mark.parametrize("name", ["ProxiedCallable, answers", "ProxiedCallable, shows"])
     def test_a_callable_that_answers_for_another_object(self, example, name):
-        """The kernel's text says which of the shapes was found; the gate's says what each
-        is and what to write."""
-        adapter, kind, text = self.reason(name)
-        assert kind is adapter._ProxiedCallable and kind is not adapter._WeakProxy
-        _refused(example, *SHAPES[name], adapter._PROXIED_CALLABLE.format(text))
+        """The kernel's text says which of the shapes was found, and what to write."""
+        from recusal import invocation
+
+        refused, reason = self.refused(example, name, invocation.ProxiedCallable)
+        assert not isinstance(refused, invocation.WeakProxy)
+        found = "answers for `__wrapped__`" if name.endswith("answers") else "shows another class"
+        assert found in reason
 
     def test_a_class_based_decorator_that_is_a_descriptor(self, example):
         """No class of its own: a plain ``ValueError`` the walk raises in its own words."""
-        adapter, kind, text = self.reason("descriptor")
-        assert kind is ValueError and "`__get__`" in text
-        _refused(example, *SHAPES["descriptor"], adapter._DESCRIPTOR)
+        _, reason = self.refused(example, "descriptor", ValueError)
+        assert "`__get__`" in reason and "give the class no `__get__`" in reason
 
     def test_a_stack_the_walk_stops_reading(self, example):
         """Up to 0.2.1: "its signature cannot be inspected"."""
-        adapter, kind, text = self.reason("too many wrappers")
-        assert kind is ValueError and text == adapter._WALK_LIMIT
-        _refused(example, *SHAPES["too many wrappers"], adapter._TOO_MANY_WRAPPERS)
-
-    def test_a_partial_whose_parameters_have_no_types_to_read(self, example):
-        """Up to 0.2.1: "its signature cannot be inspected". The walk reads it."""
         from recusal import invocation
 
-        adapter = _adapter()
-        make, args = SHAPES["partial"]
-        assert invocation.unsupported_signature(make()[0]) == adapter._KERNEL_UNINSPECTABLE
+        _, reason = self.refused(example, "too many wrappers", ValueError)
+        assert reason.startswith("too many wrappers to inspect")
+        assert invocation._TOO_DEEP_REMEDY in reason
+
+    def test_a_partial_whose_parameters_have_no_types_to_read(self, example):
+        """Up to 0.2.1: "its signature cannot be inspected". The walk reads it; asked by
+        name, the kernel refuses a ``functools.partial`` as the tool, whose annotations
+        cannot be read."""
+        from recusal import invocation
+
+        make, _ = SHAPES["partial"]
         invocation.reached_parameters(make()[0])
-        _refused(example, make, args, adapter._PARTIAL_TOOL)
+        refused, reason = self.refused(example, "partial", TypeError)
+        assert str(refused) == invocation._PARTIAL_HINTS
+        assert invocation._PARTIAL_REMEDY in reason
 
     def test_a_callable_whose_own_code_raises_while_it_is_read(self, example):
         from recusal import invocation
 
-        adapter = _adapter()
-        make, args = SHAPES["uninspectable"]
-        assert invocation.unsupported_signature(make()[0]) == adapter._KERNEL_UNINSPECTABLE
-        _refused(example, make, args, adapter._UNINSPECTABLE)
+        refused, reason = self.refused(example, "uninspectable", TypeError)
+        assert str(refused) == invocation._UNINSPECTABLE_TOOL
+        assert invocation._UNREAD_REMEDY in reason
 
-    def test_every_class_the_walk_refuses_with_has_a_reason(self, example):
+    def test_every_class_the_kernel_refuses_with_is_held_by_a_tool_of_its_shape(self, example):
         """The denominator is the kernel's own: every exception class ``recusal.invocation``
-        defines that its walk raises. Each is one the gate gives a reason for, and each
-        reason class above is raised by a real tool of its shape. Since ``recusal`` 0.18.0
-        the module also defines four classes only ``judge_tool`` raises, which this gate
-        does not call: they are named here, and left out of the walk's."""
+        defines. Each is raised here by a real tool, through ``judge_tool`` asked as the
+        gate asks it, and its reason is one the gate passes on (the tests above and
+        ``TestStatedLimits`` run each through a real agent)."""
         from recusal import invocation
 
-        adapter = _adapter()
-        judge_tool_alone = [
-            "HeldObjectDropped",
-            "KindDiffers",
-            "ObjectDropped",
-            "UnjudgedParameter",
-        ]
         every = sorted(
             name
             for name, value in vars(invocation).items()
@@ -2512,68 +2837,73 @@ class TestKernelRefusals:
             and issubclass(value, BaseException)
             and value.__module__ == invocation.__name__
         )
-        assert set(judge_tool_alone) <= set(every)
-        defined = [name for name in every if name not in judge_tool_alone]
-        assert defined == [
+        assert every == [
             "BoundArgumentKept",
             "DeclaredSignature",
             "DispatchedAtCallTime",
+            "HeldObjectDropped",
             "HiddenWrapper",
+            "KindDiffers",
+            "ObjectDropped",
             "OpenDispatch",
             "PartialMethodSignature",
             "ProxiedCallable",
+            "UnjudgedParameter",
             "UnreadCache",
             "WeakProxy",
         ]
-        reasons = set()
-        for name in defined:
-            refusal = getattr(invocation, name)
-            assert issubclass(refusal, adapter._WALK_REFUSALS), name
-            built = refusal("__signature__") if name == "DeclaredSignature" else refusal("x")
-            reasons.add(adapter._walk_reason(built))
-        assert len(reasons) == len(defined)
-        with pytest.raises(TypeError):
-            adapter._walk_reason(ValueError("x"))
+        tools = {name.split(",")[0]: make for name, (make, _) in SHAPES.items()}
+        limits = TestStatedLimits
+
+        def variadic(sql: str, **rest) -> str:
+            return sql
+
+        tools["UnjudgedParameter"] = lambda: (variadic, [])
+        tools["ObjectDropped"] = lambda: (
+            limits.naming([], lambda fn, obj, table, limit: fn(table, limit)),
+            [],
+        )
+        fetch = _fetch([])
+
+        @functools.wraps(fetch)
+        def another_kind(sql="", *, limit=10):
+            return fetch(sql, limit)
+
+        tools["KindDiffers"] = lambda: (another_kind, [])
+        tools["HeldObjectDropped"] = lambda: (
+            limits.under_a_plain_outer([], lambda f: limits.dropping(f, "kw-only")),
+            [],
+        )
+        raised = {}
+        for name in every:
+            if name == "UnreadCache":
+                continue  # needs the listing shortened: its own test above
+            refused, reason = _kernel(tools[name]()[0])
+            assert type(refused).__name__ == name, (name, type(refused), reason)
+            raised[name] = reason
+        assert len(set(raised.values())) == len(raised)
 
     def test_every_reason_says_how_to_remove_the_cause_and_that_a_body_is_not_read(self, example):
         """On main after 0.2.1, unreleased, two reasons said to call the refused function
         from a plain function and register that one: the gate reads a plain function's
-        parameters and never its body, so the cause would run inside it. No reason says so
-        now, and each ends its advice with the sentence that says why."""
-        adapter = _adapter()
-        texts = {
-            "hidden": adapter._HIDDEN_WRAPPER.format("K"),
-            "cache": adapter._UNREAD_CACHE,
-            "dispatched": adapter._DISPATCHED,
-            "open": adapter._OPEN_DISPATCH,
-            "partialmethod": adapter._PARTIALMETHOD,
-            "proxy": adapter._WEAK_PROXY,
-            "proxied": adapter._PROXIED_CALLABLE.format("K"),
-            "bound": adapter._BOUND_ARGUMENT_KEPT.format("K"),
-            "descriptor": adapter._DESCRIPTOR,
-            "deep": adapter._TOO_MANY_WRAPPERS,
-            "partial": adapter._PARTIAL_TOOL,
-            "uninspectable": adapter._UNINSPECTABLE,
-        }
-        texts.update(
-            {
-                which: adapter._declared_reason(_declared_signature_of(which))
-                for which in adapter._DECLARED
-            }
-        )
-        for name, text in texts.items():
-            assert adapter._BODY_NOT_READ in text, name
+        parameters and never its body, so the cause would run inside it. No reason says so,
+        and each ends with the sentence that says why."""
+        from recusal import invocation
+
+        for name, (make, _) in SHAPES.items():
+            _, reason = _kernel(make()[0])
+            assert reason.endswith(invocation._BODY_NOT_READ), name
             for advice in ("register that one", "call it from a plain function", "that calls it"):
-                assert advice not in text, (name, advice)
-            assert "cannot be inspected (" not in text, name
+                assert advice not in reason, (name, advice)
+            assert "cannot be inspected (" not in reason, name
 
     def test_no_text_of_the_kernel_a_reason_quotes_advises_a_plain_function_that_calls_it(
         self, example
     ):
-        """Three reasons quote the kernel's text whole. Beside ``recusal`` 0.17.1, the floor,
-        no text of the kernel advises calling the refused function from a plain function,
-        and where one names a plain function it says the gate reads its parameters and
-        never its body."""
+        """Every reason is the kernel's text. Beside ``recusal`` 0.18.0, the floor, no text
+        of the kernel advises calling the refused function from a plain function, and
+        where one names a plain function it says the gate reads its parameters and never
+        its body."""
         from recusal import invocation
 
         texts = [
@@ -2589,20 +2919,14 @@ class TestKernelRefusals:
                 assert invocation._PLAIN_BODY in text, text
 
 
-def _declared_signature_of(which):
-    from recusal import invocation
-
-    return invocation.DeclaredSignature(which)
-
-
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="the Google ADK requires Python 3.11+")
 class TestReasonAdvice:
     """Each reason's advice, followed literally on a real tool of its shape and run through a
-    real agent: the tool so written is gated and runs as judged. Where a reason passes on the
-    kernel's advice to take a bound argument under the name the function has for it and
-    hand it on by position, followed where another wrapper on the way keeps the object, the
-    tool is gated and does not run as judged, as the reason's note says, and the gate's own
-    advice does."""
+    real agent: the tool so written is gated and runs as judged. Where the kernel advises
+    taking a bound argument under the name the function has for it and handing it on by
+    position, followed where another wrapper on the way keeps the object, the tool is
+    gated and does not run as judged, as the kernel's reason itself says since 0.18.0,
+    and its other advice (the function itself, with every parameter it takes) does."""
 
     example = TestGoogleAdkGate.example
 
@@ -2651,12 +2975,13 @@ class TestReasonAdvice:
             assert judged == {"sql": "S", "limit": 5} and done == [("fetch", "S", 5)]
 
     def test_a_held_wrapper_that_takes_the_object_under_another_name(self, example):
-        """The gate's advice (take the object in ``*args`` with the rest) is gated and runs
-        as judged. The kernel's (take it under the name the function has for it and hand it
-        on by position) gives a held wrapper that names the object's place, which this gate
-        refuses since the review of 0029945 (``_HELD_OBJECT``): with ``*args`` and
-        ``**kwargs`` after it, it runs correctly, and its signature is that of the held
-        wrapper that drops the object. The note in ``_KERNEL_ADVICE`` says so."""
+        """The advice for a held wrapper (take the object in ``*args`` with the rest) is
+        gated and runs as judged. The advice to take it under the name the function has
+        for it and hand it on by position gives a held wrapper that names the object's
+        place: with ``*args`` and ``**kwargs`` after it, it runs correctly, its signature
+        is that of the held wrapper that drops the object, and the walk of the method's
+        function with the object unbound refuses it (0.2.2 refused it by a rule of its
+        own, since the review of 0029945)."""
         ran: list = []
         run = _run(ran)
 
@@ -2680,24 +3005,19 @@ class TestReasonAdvice:
 
             return _method(_holding(run, as_named)), ran
 
-        adapter = _adapter()
-        assert "a held wrapper that names the object's" in adapter._KERNEL_ADVICE
-        tool, _ = make()
-        response, seen, raised = _gated_run(example, tool, {"sql": "S", "force": True})
-        assert raised is None and seen == []
-        assert response["error"].startswith(
-            "Recusal refused `run`: " + adapter._HELD_OBJECT[: adapter._HELD_OBJECT.index("{")]
-        )
+        from recusal import invocation
+
+        _refused_by_the_kernel(example, make, {"sql": "S", "force": True}, invocation.HiddenWrapper)
 
     def test_where_the_decorator_keeps_the_object_the_note_holds(self, example):
-        """The note in ``_KERNEL_ADVICE``, for a held wrapper: a method decorator keeps the
-        object and calls a held wrapper with a parameter of its own, ``mode``, in the
-        object's place. The kernel's advice followed literally (name it ``self``, as the
-        method does, and hand it on by position) is gated; the ADK's call by keyword then
-        raises ``TypeError``, and a call by position runs every judged value one place off.
-        The gate's advice (give the held wrapper no parameter of its own: the tool's
-        parameters, and the object passed explicitly in its body) is gated and runs as
-        judged."""
+        """A method decorator keeps the object and calls a held wrapper with a parameter
+        of its own, ``mode``, in the object's place. The kernel's advice to rename
+        followed literally (name it ``self``, as the method does, and hand it on by
+        position) gives a held wrapper that names the object's place, which is refused in
+        turn (at 0029945 it was gated, and the ADK's call raised ``TypeError``; a call by
+        position runs every judged value one place off). The other advice (give the held
+        wrapper no parameter of its own: the tool's parameters, and the object passed
+        explicitly in its body) is gated and runs as judged."""
         from recusal import invocation
 
         ran: list = []
@@ -2724,10 +3044,12 @@ class TestReasonAdvice:
 
         tool = keeping(kernels_advice)
         # at 0029945 gated, and the ADK's call raised TypeError; refused now, as a held
-        # wrapper that names the object's place (``_HELD_OBJECT``)
+        # wrapper that takes the object's place under the method's own name
         response, seen, raised = _gated_run(example, tool, {"sql": "S", "force": True})
         assert raised is None and seen == [] and ran == []
-        assert "holds a second wrapper of it" in response["error"]
+        refused, reason = _kernel(tool)
+        assert isinstance(refused, invocation.HiddenWrapper)
+        assert response == {"error": f"Recusal refused `run`: {reason}"}
         assert tool("S", True) == "recorded"
         assert ran == [("run", "S", True, False)]  # by position: one place off
 
@@ -2735,23 +3057,43 @@ class TestReasonAdvice:
         owner = types.SimpleNamespace()
 
         @functools.wraps(run)
-        def gates_advice(sql="x", force=False):
+        def keyword_only(*, sql="x", force=False):
             return run(owner, sql, force)
 
         judged, done = _runs_as_judged(
-            example, keeping(gates_advice), {"sql": "S", "force": True}, ran
+            example, keeping(keyword_only), {"sql": "S", "force": True}, ran
         )
         assert judged == {"sql": "S", "force": True} and done == [("run", owner, "S", True)]
+
+        # the tool's parameters in positional places, which 0.2.2 read under a decorator
+        # that keeps the object: the walk of the method's function with the object unbound
+        # refuses it (a call that hands its arguments on by position would give it the
+        # object as ``sql``), and since 0.2.3 the kernel refuses whatever that walk
+        # refuses. It runs correctly; the page lists it
+        @functools.wraps(run)
+        def positional(sql="x", force=False):
+            return run(owner, sql, force)
+
+        del ran[:]
+        tool = keeping(positional)
+        assert tool(sql="S", force=True) == "recorded" and ran == [("run", owner, "S", True)]
+        del ran[:]
+        response, seen, raised = _gated_run(example, tool, {"sql": "S", "force": True})
+        assert raised is None and seen == [] and ran == []
+        refused, reason = _kernel(tool)
+        assert type(refused) is invocation.HiddenWrapper
+        assert reason.startswith("`sql` is taken by a wrapper a decorator holds in the place")
+        assert response == {"error": f"Recusal refused `run`: {reason}"}
 
     def test_where_another_wrapper_keeps_the_object_the_note_holds_for_a_bound_argument(
         self, example
     ):
-        """The note in ``_KERNEL_ADVICE``, for a ``BoundArgumentKept``: a decorator that
+        """What the kernel's reason says for a ``BoundArgumentKept``: a decorator that
         takes the object as ``this`` and hands it on, under a second that drops it from
-        ``*args``. The kernel's advice (take it as ``self`` and hand it on by position)
-        leaves the second, which the walk reads: gated, and the ADK's call raises
-        ``TypeError``. The gate's (write the method out, its parameters passed on by
-        keyword) is gated and runs as judged."""
+        ``*args``. The advice to take it as ``self`` and hand it on by position leaves
+        the second, which the walk reads: gated, and the ADK's call raises ``TypeError``,
+        as the reason says. The method written out, its parameters passed on by keyword,
+        is gated and runs as judged."""
         from recusal import invocation
 
         ran: list = []
@@ -2964,8 +3306,8 @@ class TestReasonAdvice:
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="the Google ADK requires Python 3.11+")
 class TestStatedLimits:
-    """What the package page states, beside ``recusal`` 0.17.1, each run through a real
-    agent: the shapes left open (``test_open_``), and what the walks of 0.16.0 to 0.17.1
+    """What the package page states, beside ``recusal`` 0.18.0, each run through a real
+    agent: the shapes left open (``test_open_``), and what the kernels of 0.16.0 to 0.18.0
     newly refuse that runs correctly under the ADK (``test_refused_although_correct_``)."""
 
     example = TestGoogleAdkGate.example
@@ -3063,8 +3405,10 @@ class TestStatedLimits:
         that takes the object as ``self`` and passes the rest on by position in its body
         without it. It ran shifted under the ADK's call by keyword too: beside 48cd651 it
         was gated, judged ``{table: 't', limit: 5}``, and ran ``self='t'``, ``table=5``,
-        ``limit=10``. The rule ``recusal-pydantic-ai`` has for it is this gate's now
-        (``_object_past_a_wrapper``): refused before the policy is asked."""
+        ``limit=10``. 0.2.2 refused it by the rule ``recusal-pydantic-ai`` has for it;
+        since 0.2.3 that rule is the kernel's (``ObjectDropped``): refused before the
+        policy is asked, naming the place, the names and the parameter left to fill."""
+        from recusal import invocation
 
         def make():
             ran: list = []
@@ -3073,10 +3417,14 @@ class TestStatedLimits:
         tool, ran = make()
         response, seen, raised = _gated_run(example, tool, {"table": "t", "limit": 5})
         assert raised is None and seen == [] and ran == []  # beside 48cd651: ran self='t'
-        reason = getattr(_adapter(), "_OBJECT_PAST_A_WRAPPER", "").format(
-            held="self", names="`table`, `limit`", last="limit"
+        refused, _ = _refused_by_the_kernel(
+            example, make, {"table": "TABLE-THIS", "limit": 5}, invocation.ObjectDropped
         )
-        _refused(example, make, {"table": "TABLE-THIS", "limit": 5}, reason)
+        assert (refused.place, refused.names, refused.filled) == (
+            "self",
+            ("table", "limit"),
+            "limit",
+        )
 
     def test_open_a_wrapper_whose_body_moves_the_values_over_a_plain_function(self, example):
         """Over a plain function the place moved out of is not an object's: a wrapper that
@@ -3202,33 +3550,40 @@ class TestStatedLimits:
                 return facade, ran
             return bound, ran
 
-        tool, ran = make()
-        response, seen, raised = _gated_run(example, tool, dict(self.ARGS))
-        assert raised is None and seen == [] and ran == [], (response, seen, ran)
-        # since the confirmation review of b0384a1 the rule for another kind than the
-        # function's (``_kind_mismatch``) is asked first, and refuses every one of these;
-        # the count of names refuses them too (``_object_past_a_wrapper``, asked alone)
-        assert "where the function takes it as a" in response["error"]
-        assert _adapter()._object_past_a_wrapper(tool, ("tool_context", "input_stream"))
+        from recusal import invocation
 
-    def test_open_a_wrapper_whose_kinds_match_the_methods_is_read_and_fails(self, example):
+        # 0.2.2 refused each by its rule for another kind than the function's, asked
+        # first, and by its count of names; the kernel asks the count of names first
+        # (``ObjectDropped``), and the rule for a positional ``functools.partial`` named
+        # for what it wraps where the stack stands under one
+        _refused_by_the_kernel(example, make, dict(self.ARGS), invocation.ObjectDropped)
+
+    def test_closed_a_wrapper_whose_kinds_match_the_methods(self, example):
         """A keyword-only drop over a method whose parameters are keyword-only: no value can
-        move into another's place, the ADK's call raises ``TypeError``, and nothing runs.
-        Read, as ``recusal-pydantic-ai`` reads it."""
-        ran: list = []
+        move into another's place. 0.2.2 read it, as ``recusal-pydantic-ai`` reads it,
+        and the ADK's call raised ``TypeError``, so nothing ran. Since 0.2.3 the kernel
+        refuses it (``ObjectDropped``): a wrapper that keeps the object leaves a
+        keyword-only parameter with a default to fill. Ungated, the call still fails."""
+        from recusal import invocation
 
-        def transfer(self, *, account: str, amount: int = 7, memo: str = "m0") -> str:
-            """Record a transfer."""
-            ran.append(("transfer", _owner(self), account, amount, memo))
-            return "recorded"
+        def make():
+            ran: list = []
 
-        @functools.wraps(transfer)
-        def w(self, *, account, amount=7, memo="m0"):
-            return transfer(account=account, amount=amount, memo=memo)
+            def transfer(self, *, account: str, amount: int = 7, memo: str = "m0") -> str:
+                """Record a transfer."""
+                ran.append(("transfer", _owner(self), account, amount, memo))
+                return "recorded"
 
-        response, seen, raised = _gated_run(example, _method(w), dict(self.ARGS))
-        assert seen == [self.ARGS] and response is None
-        assert isinstance(raised, TypeError) and ran == []
+            @functools.wraps(transfer)
+            def w(self, *, account, amount=7, memo="m0"):
+                return transfer(account=account, amount=amount, memo=memo)
+
+            return _method(w), ran
+
+        tool, ran = make()
+        response, raised = _ungated_run(example, tool, dict(self.ARGS))
+        assert response is None and isinstance(raised, TypeError) and ran == []
+        _refused_by_the_kernel(example, make, dict(self.ARGS), invocation.ObjectDropped)
 
     @staticmethod
     def holding_a_method_wrapper(ran, inner_of):
@@ -3248,9 +3603,11 @@ class TestStatedLimits:
         """Found by the review of 0029945: a held wrapper of the closed shape, called with
         the object by a decorator that names the function, was gated and ran one place off.
         The bound walk reads the held wrapper's leading place as the object's, handed on;
-        the walk of the method's function, with the object unbound, refuses it, and this
-        gate asks that walk now. The advice (only ``*args`` and ``**kwargs``, the object
-        handed on with them) is gated and runs as judged."""
+        the walk of the method's function, with the object unbound, refuses it. 0.2.2
+        asked that walk itself; since 0.2.3 the kernel does (rule R0 of ``judge_tool``).
+        The advice (only ``*args`` and ``**kwargs``, the object handed on with them) is
+        gated and runs as judged."""
+        from recusal import invocation
 
         def named(f):
             @functools.wraps(f)
@@ -3264,12 +3621,10 @@ class TestStatedLimits:
             how = named if kinds == "named" else (lambda f: self.dropping(f, "kw-only"))
             return self.holding_a_method_wrapper(ran, how), ran
 
-        adapter = _adapter()
         tool, ran = make()
         response, seen, raised = _gated_run(example, tool, dict(self.ARGS))
         assert raised is None and seen == [] and ran == [], (response, seen, ran)
-        prefix = adapter._HELD_OBJECT[: adapter._HELD_OBJECT.index("{")]
-        assert response["error"].startswith("Recusal refused `transfer`: " + prefix)
+        _refused_by_the_kernel(example, make, dict(self.ARGS), invocation.HiddenWrapper)
 
         def advised(f):
             @functools.wraps(f)
@@ -3284,16 +3639,21 @@ class TestStatedLimits:
         )
         assert judged == self.ARGS and done == [("transfer", "obj", "ACCT", 55, "MEMO")]
 
-    def test_the_advice_to_hand_values_on_names_a_function_the_gate_accepts(self, example):
+    def test_no_reason_advises_a_plain_function_that_hands_values_on(self, example):
         """Found by the review of 0029945: the reasons for a ``functools.partial`` tool and
         for a bound argument advised a plain function that hands the values on, and
         followed onto a decorated function that the gate refuses alone, the plain function
-        was gated and the decorator's ``dry_run`` ran unjudged. Each now says that the
-        function handed on to must be one the gate accepts as the tool itself, and how to
-        check; the check, made, refuses the decorated function."""
-        adapter = _adapter()
-        assert adapter._ACCEPTED_ALONE in adapter._PARTIAL_TOOL
-        assert adapter._ACCEPTED_ALONE in adapter._BOUND_ARGUMENT_KEPT
+        was gated and the decorator's ``dry_run`` ran unjudged. 0.2.2 qualified that
+        advice; the kernel's reasons do not give it: for a partial, the work of the
+        function in the tool's own body, and for a bound argument, the function itself.
+        The decorated function, given alone, is refused."""
+        from recusal import invocation
+
+        for name in ("partial", "BoundArgumentKept", "BoundArgumentKept, shifted"):
+            _, reason = _kernel(SHAPES[name][0]()[0])
+            assert "hands the values on" not in reason and "hands them on" not in reason
+            assert "Register a function" in reason or "Register the function" in reason
+            assert reason.endswith(invocation._BODY_NOT_READ)
         ran: list = []
         decorated = _with_option(ran, _fetch(ran))
         response, seen, raised = _gated_run(example, decorated, {"sql": "S"})
@@ -3302,27 +3662,37 @@ class TestStatedLimits:
 
     def test_a_declared_signature_over_unresolved_annotations_names_both(self, example):
         """Found by the review of 0029945: the reason for a declared signature was given
-        alone, and after following it the tool was refused again for its annotations. Where
-        ``typing.get_type_hints`` cannot read them either, the reason says so too."""
-        adapter = _adapter()
+        alone, and after following it the tool was refused again for its annotations.
+        0.2.2 named both in one reason. The kernel names one cause in a reason, the first
+        it finds: asked by name, the annotations ``typing.get_type_hints`` cannot read,
+        whose advice (annotations that resolve) leaves the declared signature, which is
+        then refused for itself. Two reasons, one after the other; each is true."""
+        from recusal import invocation
+
         ran: list = []
         tool = _unresolved(ran)
         tool.__signature__ = inspect.signature(tool)
         response, seen, raised = _gated_run(example, tool, {"sql": "S"})
         assert raised is None and seen == [] and ran == []
-        assert "carries a `__signature__`" in response["error"]
-        assert response["error"].endswith(adapter._HINTS_TOO)
+        refused, reason = _kernel(tool)
+        assert type(refused) is TypeError and str(refused) == invocation._UNINSPECTABLE_TOOL
+        assert "with annotations `typing.get_type_hints` resolves" in reason
+        assert response == {"error": f"Recusal refused `lookup`: {reason}"}
         plain = _fetch(ran)
         plain.__signature__ = inspect.signature(plain)
         response, _, _ = _gated_run(example, plain, {"sql": "S"})
-        assert not response["error"].endswith(adapter._HINTS_TOO)
+        refused, reason = _kernel(plain)
+        assert type(refused) is invocation.DeclaredSignature
+        assert "carries a `__signature__`" in reason
+        assert response == {"error": f"Recusal refused `fetch`: {reason}"}
 
     def test_closed_a_decorator_that_names_more_callables_than_the_bound(self, example):
         """Found by the review of a603b4e: the look at what a decorator holds stopped at
-        ``_HELD_LIMIT`` values and then accepted the tool, so a held named drop the look
-        had not reached yet ran ``self='ACCT'``, ``account=55``. Past the bound the tool
-        is now refused (``_HELD_TOO_MANY``); under it the held drop is refused as before."""
-        adapter = _adapter()
+        its bound and then accepted the tool, so a held named drop the look had not
+        reached yet ran ``self='ACCT'``, ``account=55``. Past the bound (512 held
+        callables in one walk, the kernel's since 0.18.0) the tool is refused as it
+        stands; under it the held drop is refused for itself."""
+        from recusal import invocation
 
         def build(count):
             ran: list = []
@@ -3347,14 +3717,18 @@ class TestStatedLimits:
             exec("\n".join(lines), space)
             return _method(space["outer"]), ran
 
-        tool, ran = build(100)
-        response, seen, raised = _gated_run(example, tool, dict(self.ARGS))
-        assert raised is None and seen == [] and ran == [], (response, seen, ran)
-        assert "holds a second wrapper" in response["error"]
-        tool, ran = build(adapter._HELD_LIMIT + 88)
-        response, seen, raised = _gated_run(example, tool, dict(self.ARGS))
-        assert raised is None and seen == [] and ran == [], (response, seen, ran)
-        assert response["error"].endswith(adapter._HELD_TOO_MANY)
+        assert invocation._HELD_CALLABLES == 512
+        refused, reason = _refused_by_the_kernel(
+            example, lambda: build(100), dict(self.ARGS), invocation.HeldObjectDropped
+        )
+        assert "holds a second wrapper" in reason
+        refused, reason = _refused_by_the_kernel(
+            example,
+            lambda: build(invocation._HELD_CALLABLES + 88),
+            dict(self.ARGS),
+            invocation.HiddenWrapper,
+        )
+        assert str(refused) == invocation._HELD_PAST_THE_BOUND
 
     # --- the confirmation review of b0384a1 -------------------------------------------------
 
@@ -3380,10 +3754,12 @@ class TestStatedLimits:
         """Found by the confirmation review of b0384a1: the held named drop under a plain
         ``outer(*a, **k)``, which the walk of the method's function with the object unbound
         reads too, was gated and ran ``self='ACCT'``, ``account=55``, ``amount='MEMO'``.
-        Released ``recusal-pydantic-ai`` 0.2.2 gates it too. The gate now looks at what the
-        callables on the way hold, as the kernel's held rule does, and refuses a held
-        wrapper that takes the object under the method's own name and names parameters
-        after it (``_held_naming_the_object``). The advice is gated and runs as judged."""
+        Released ``recusal-pydantic-ai`` 0.2.2 gates it too. 0.2.2 of this gate looked at
+        what the callables on the way hold and refused a held wrapper that takes the
+        object under the method's own name and names parameters after it; since 0.2.3
+        that look is the kernel's (rule H, ``HeldObjectDropped``). The advice is gated
+        and runs as judged."""
+        from recusal import invocation
 
         def named(f):
             @functools.wraps(f)
@@ -3403,12 +3779,10 @@ class TestStatedLimits:
             )
             return tool, ran
 
-        adapter = _adapter()
         tool, ran = make()
         response, seen, raised = _gated_run(example, tool, dict(self.ARGS))
         assert raised is None and seen == [] and ran == [], (response, seen, ran)
-        names = "`account`, `amount`, `memo`"
-        assert response["error"].endswith(adapter._HELD_NAMING.format(held="self", names=names))
+        _refused_by_the_kernel(example, make, dict(self.ARGS), invocation.HeldObjectDropped)
 
         def advised(f):
             @functools.wraps(f)
@@ -3450,11 +3824,17 @@ class TestStatedLimits:
         """Found by the confirmation review of b0384a1: over ``def transfer(self, account,
         amount, *, memo="m0")``, ``def w(self, account, amount, memo="m0"): return
         f(account, amount, memo)`` left nothing empty that the count of names reads, and
-        ran ``self='ACCT'``, ``account=55``, ``amount='MEMO'``, ``memo='m0'``. The rule
-        ``recusal-pydantic-ai`` has for a wrapper that takes a parameter under another
-        kind than the function's is this gate's now (``_kind_mismatch``). Followed, its
-        advice (the function's own kinds, the object handed on; or ``*args`` and
-        ``**kwargs``) is gated and runs as judged."""
+        ran ``self='ACCT'``, ``account=55``, ``amount='MEMO'``, ``memo='m0'``. 0.2.2
+        refused it by the rule ``recusal-pydantic-ai`` has for a wrapper that takes a
+        parameter under another kind than the function's; since 0.2.3 the kernel refuses
+        it, by its count of the names a wrapper could pass on without the object.
+        Followed, the advice (``*args`` and ``**kwargs`` after the object, handed on with
+        it) is gated and runs as judged. The wrapper with the function's own kinds that
+        hands the object on, which 0.2.2 read, is refused since 0.2.3 although it runs
+        correctly: a wrapper of that signature that kept the object would leave the
+        keyword-only ``memo`` at its default. The page lists it."""
+        from recusal import invocation
+
         layout = "memo kw-only" if how.startswith("memo") else "amount and memo kw-only"
 
         def make():
@@ -3472,7 +3852,7 @@ class TestStatedLimits:
         tool, ran = make()
         response, seen, raised = _gated_run(example, tool, dict(self.ARGS))
         assert raised is None and seen == [] and ran == [], (response, seen, ran)
-        assert "where the function takes it as a keyword-only one" in response["error"]
+        _refused_by_the_kernel(example, make, dict(self.ARGS), invocation.ObjectDropped)
 
         ran = []
         f = self.kinds_method(ran, "memo kw-only")
@@ -3482,31 +3862,48 @@ class TestStatedLimits:
             return f(self, account, amount, memo=memo)
 
         @functools.wraps(f)
-        def forwards(*args, **kwargs):
-            return f(*args, **kwargs)
+        def forwards(self, *args, **kwargs):
+            return f(self, *args, **kwargs)
 
-        for advised in (own_kinds, forwards):
-            del ran[:]
-            judged, done = _runs_as_judged(example, _method(advised), dict(self.ARGS), ran)
-            assert judged == self.ARGS and done == [("transfer", "obj", "ACCT", 55, "MEMO")]
+        judged, done = _runs_as_judged(example, _method(forwards), dict(self.ARGS), ran)
+        assert judged == self.ARGS and done == [("transfer", "obj", "ACCT", 55, "MEMO")]
+        del ran[:]
+        tool = _method(own_kinds)
+        assert tool(**self.ARGS) == "recorded" and ran == [("transfer", "obj", "ACCT", 55, "MEMO")]
+        del ran[:]
+        response, seen, raised = _gated_run(example, tool, dict(self.ARGS))
+        assert raised is None and seen == [] and ran == []
+        refused, reason = _kernel(tool)
+        assert type(refused) is invocation.ObjectDropped and refused.filled == "memo"
+        assert response == {"error": f"Recusal refused `transfer`: {reason}"}
 
-    def test_open_a_wrapper_with_the_methods_kinds_whose_body_leaves_a_keyword_out(self, example):
-        """Stated as open (the body limit): over ``def transfer(self, account: str, *,
-        amount: int = 7, memo: str = "m0")``, ``def w(self, account, *, amount=7,
+    def test_closed_a_wrapper_with_the_methods_kinds_whose_body_leaves_a_keyword_out(self, example):
+        """Stated as open by 0.2.2 (the body limit): over ``def transfer(self, account: str,
+        *, amount: int = 7, memo: str = "m0")``, ``def w(self, account, *, amount=7,
         memo="m0"): return f(account, amount)`` takes every parameter with the method's own
-        kind, so neither rule refuses it; its body drops the object and leaves ``memo``
-        out. Gated, judged ``{account: 'ACCT', amount: 55, memo: 'MEMO'}``, it ran
-        ``self='ACCT'``, ``account=55``, ``amount=7``, ``memo='m0'``."""
-        ran: list = []
-        f = self.kinds_method(ran, "amount and memo kw-only")
+        kind, so neither rule of 0.2.2 refused it; its body drops the object and leaves
+        ``memo`` out. Gated by 0.2.2, judged ``{account: 'ACCT', amount: 55, memo:
+        'MEMO'}``, it ran ``self='ACCT'``, ``account=55``, ``amount=7``, ``memo='m0'``,
+        as it still does with no gate. Since 0.2.3 the kernel refuses it
+        (``ObjectDropped``, its rule R4): a wrapper that keeps the object leaves a
+        keyword-only parameter with a default to fill."""
+        from recusal import invocation
 
-        @functools.wraps(f)
-        def w(self, account, *, amount=7, memo="m0"):
-            return f(account, amount)
+        def make():
+            ran: list = []
+            f = self.kinds_method(ran, "amount and memo kw-only")
 
-        judged, done = _runs_as_judged(example, _method(w), dict(self.ARGS), ran)
-        assert judged == self.ARGS
-        assert done == [("transfer", "ACCT", 55, 7, "m0")]
+            @functools.wraps(f)
+            def w(self, account, *, amount=7, memo="m0"):
+                return f(account, amount)
+
+            return _method(w), ran
+
+        tool, ran = make()
+        response, raised = _ungated_run(example, tool, dict(self.ARGS))
+        assert raised is None and response == {"result": "recorded"}
+        assert ran == [("transfer", "ACCT", 55, 7, "m0")]
+        _refused_by_the_kernel(example, make, dict(self.ARGS), invocation.ObjectDropped)
 
     # --- the final pass on 1820659 ----------------------------------------------------------
 
@@ -3541,7 +3938,8 @@ class TestStatedLimits:
     @pytest.mark.parametrize("above", ["none", "plain", "self", "lru_cache"])
     def test_a_decorator_above_a_restating_wrapper_is_read(self, example, above):
         """Found by the final pass on 1820659: the function a wrapper decorates sits in its
-        closure (a cache keeps it in its own dictionary), and ``_HELD_NAMING`` took it for
+        closure (a cache keeps it in its own dictionary), and the look of 0.2.2 at what a
+        wrapper holds took it for
         a held wrapper, so an ordinary decorator stacked over a wrapper that restates the
         method's parameters was refused as holding a second wrapper, which is untrue. The
         walk reads that function as its next level, and it is passed over now: each runs
@@ -3628,12 +4026,19 @@ class TestStatedLimits:
     @pytest.mark.parametrize("how", ["a partial", "another object's bound method", "two deep"])
     def test_closed_a_held_drop_the_check_of_0352078_found(self, example, how):
         """Gated at 0352078, and run ``self='ACCT'``, ``account=55``, ``amount='MEMO'`` on
-        both routes. Refused now: every held ``functools.wraps`` wrapper counts, whatever it
-        wraps, and what a held wrapper holds and names is looked at too."""
-        ran: list = []
-        response, seen, raised = _gated_run(example, self.slipped(ran, how), dict(self.ARGS))
-        assert raised is None and seen == [] and ran == [], (response, seen, ran)
-        assert "holds a second wrapper of it" in response["error"]
+        both routes. Refused: every held ``functools.wraps`` wrapper counts, whatever it
+        wraps, and what a held wrapper holds and names is looked at too (the kernel's
+        rule H since 0.2.3)."""
+        from recusal import invocation
+
+        def make():
+            ran: list = []
+            return self.slipped(ran, how), ran
+
+        _, reason = _refused_by_the_kernel(
+            example, make, dict(self.ARGS), invocation.HeldObjectDropped
+        )
+        assert "holds a second wrapper" in reason
 
     def test_the_advice_for_a_decorator_that_names_the_parameters(self, example):
         """Followed literally: a wrapper with ``*args`` and ``**kwargs`` after the object,
@@ -3700,30 +4105,57 @@ class TestStatedLimits:
         assert seen == [{"sql": "S", "force": True}] and response is None
         assert isinstance(raised, TypeError) and ran == []
 
-    @pytest.mark.parametrize("how", ["names nothing", "bound by a partial"])
+    @pytest.mark.parametrize("how", ["names nothing", "a staticmethod __call__"])
     def test_open_a_held_wrapper_the_kernel_does_not_find(self, example, how):
-        """A held wrapper that names nothing as ``__wrapped__``, and one a
-        ``functools.partial`` binds as an argument under a ``functools.wraps`` of the
-        function: its own parameter runs at its default, which no policy judged. The
-        kernel's entry for 0.17.0 states both as not found."""
+        """A held wrapper that names nothing as ``__wrapped__``, and, over a plain function,
+        a held class-based wrapper named for the function whose ``__call__`` is a
+        ``staticmethod`` (its parameters cannot be read from a code object; on a method
+        such a wrapper is refused, since 0.2.3): its own parameter runs at its default,
+        which no policy judged. The kernel's entry for 0.17.0 states the first as not
+        found; 0.2.2 gates both too."""
         ran: list = []
         fetch = _fetch(ran)
+
+        def hidden(*args, dry_run=SECRET, **kwargs):
+            ran.append(("wrapper", dry_run))
+            return fetch(*args, **kwargs)
+
         if how == "names nothing":
-
-            def hidden(*args, dry_run=SECRET, **kwargs):
-                ran.append(("wrapper", dry_run))
-                return fetch(*args, **kwargs)
-
-            tool = _holding(fetch, hidden)
+            held = hidden
         else:
+            caller = type("Caller", (), {"__call__": staticmethod(hidden)})
+            held = functools.update_wrapper(caller(), fetch)
+        judged, done = _runs_as_judged(example, _holding(fetch, held), {"sql": "S"}, ran)
+        assert judged == {"sql": "S", "limit": 10}
+        assert done == [("wrapper", SECRET), ("fetch", "S", 10)]
+
+    def test_closed_a_wrapper_a_partial_binds_under_a_wraps_of_the_function(self, example):
+        """Stated as open by 0.2.2: a wrapper with a parameter of its own that a
+        ``functools.partial`` binds as an argument, under a ``functools.wraps`` of the
+        function (``functools.wraps(f)(functools.partial(helper, wrapper))``). 0.2.2 gated
+        it and the wrapper's ``dry_run`` ran at its default, which no policy judged, as
+        it still does with no gate. Since 0.2.3 the kernel refuses every
+        ``functools.partial`` that binds a value by position and is named for what it
+        wraps (``ObjectDropped``, its rule R5a): the value it binds is not in the
+        signature the parameters are read from."""
+        from recusal import invocation
+
+        def make():
+            ran: list = []
+            fetch = _fetch(ran)
 
             def helper(f, *args, **kwargs):
                 return f(*args, **kwargs)
 
             tool = functools.wraps(fetch)(functools.partial(helper, _with_option(ran, fetch)))
-        judged, done = _runs_as_judged(example, tool, {"sql": "S"}, ran)
-        assert judged == {"sql": "S", "limit": 10}
-        assert done == [("wrapper", SECRET), ("fetch", "S", 10)]
+            return tool, ran
+
+        tool, ran = make()
+        response, raised = _ungated_run(example, tool, {"sql": "S"})
+        assert raised is None and response == {"result": "recorded"}
+        assert ran == [("wrapper", SECRET), ("fetch", "S", 10)]
+        _, reason = _refused_by_the_kernel(example, make, {"sql": "S"}, invocation.ObjectDropped)
+        assert reason.startswith("a `functools.partial` that binds a value by position")
 
     @staticmethod
     def correct_shapes():
@@ -3954,11 +4386,303 @@ class TestStatedLimits:
 
             return _method(wrapper), ran
 
+        def partial_helper():
+            ran: list = []
+            fetch = _fetch(ran)
+
+            def helper(f, *args, **kwargs):
+                return f(*args, **kwargs)
+
+            return functools.wraps(fetch)(functools.partial(helper, fetch)), ran
+
+        def another_default():
+            ran: list = []
+            fetch = _fetch(ran)
+
+            @functools.wraps(fetch)
+            def w(sql="", limit=99):
+                return fetch(sql, limit)
+
+            return w, ran
+
+        def kept_object_and_a_held_wrapper_by_position():
+            ran: list = []
+            run = _run(ran)
+            owner = type("Tools", (), {})()
+
+            @functools.wraps(run)
+            def held(sql="x", force=False):
+                return run(owner, sql, force)
+
+            @functools.wraps(run)
+            def first(self, *args, **kwargs):
+                return held(*args, **kwargs)
+
+            return _method(first), ran
+
+        def held_through_a_call_that_is_not_a_plain_method():
+            ran: list = []
+            run = _run(ran)
+
+            def forward(*args, **kwargs):
+                return run(*args, **kwargs)
+
+            caller = type("Caller", (), {"__call__": staticmethod(forward)})
+            return _method(_holding(run, functools.update_wrapper(caller(), run))), ran
+
+        def keyword_only_over_keyword_only():
+            ran: list = []
+
+            def transfer(self, *, account: str, amount: int = 7, memo: str = "m0") -> str:
+                """Record a transfer."""
+                ran.append(("transfer", _owner(self), account, amount, memo))
+                return "recorded"
+
+            @functools.wraps(transfer)
+            def w(self, *, account, amount=7, memo="m0"):
+                return transfer(self, account=account, amount=amount, memo=memo)
+
+            return _method(w), ran
+
+        def own_kinds_handing_on():
+            ran: list = []
+            f = TestStatedLimits.kinds_method(ran, "memo kw-only")
+
+            @functools.wraps(f)
+            def w(self, account, amount, *, memo="m0"):
+                return f(self, account, amount, memo=memo)
+
+            return _method(w), ran
+
+        def leaving_one_out():
+            ran: list = []
+
+            def lookup(sql: str = "", region: str = None) -> str:  # noqa: RUF013
+                """Record SQL text without connecting to a database."""
+                ran.append(("lookup", sql, region))
+                return "recorded"
+
+            @functools.wraps(lookup)
+            def w(sql=""):
+                return lookup(sql)
+
+            return w, ran
+
+        def another_order():
+            ran: list = []
+
+            def lookup(table: str, limit: int = 5) -> str:
+                """Look a table up."""
+                ran.append(("lookup", table, limit))
+                return "recorded"
+
+            @functools.wraps(lookup)
+            def swapped(limit, table):
+                return lookup(table=table, limit=limit)
+
+            return swapped, ran
+
+        def context_keyword_only():
+            from google.adk.tools import ToolContext
+
+            ran: list = []
+
+            def lookup(table: str, tool_context: ToolContext) -> str:
+                """Look a table up."""
+                ran.append(("lookup", type(tool_context).__name__, table))
+                return "recorded"
+
+            @functools.wraps(lookup)
+            def authorised(*args, tool_context: ToolContext, **kwargs):
+                return lookup(*args, tool_context=tool_context, **kwargs)
+
+            return authorised, ran
+
+        def context_named_with_a_default():
+            ran: list = []
+
+            def lookup(table: str, tool_context=None) -> str:
+                """Look a table up."""
+                ran.append(("lookup", type(tool_context).__name__, table))
+                return "recorded"
+
+            @functools.wraps(lookup)
+            def authorised(tool_context=None, **kwargs):
+                return lookup(tool_context=tool_context, **kwargs)
+
+            return authorised, ran
+
+        def context_the_function_does_not_take():
+            ran: list = []
+
+            def lookup(table: str, limit: int = 5) -> str:
+                """Look a table up."""
+                ran.append(("lookup", table, limit))
+                return "recorded"
+
+            @functools.wraps(lookup)
+            def audited(*args, tool_context=None, **kwargs):
+                return lookup(*args, **kwargs)
+
+            return audited, ran
+
+        def context_first():
+            from google.adk.tools import ToolContext
+
+            ran: list = []
+
+            def lookup(table: str, tool_context: ToolContext) -> str:
+                """Look a table up."""
+                ran.append(("lookup", type(tool_context).__name__, table))
+                return "recorded"
+
+            @functools.wraps(lookup)
+            def authorised(tool_context: ToolContext, **kwargs):
+                return lookup(tool_context=tool_context, **kwargs)
+
+            return authorised, ran
+
+        def held_static_call_under_a_class_based_decorator():
+            ran: list = []
+            fetch = _fetch(ran)
+
+            def forward(*args, **kwargs):
+                return fetch(*args, **kwargs)
+
+            caller = type("Caller", (), {"__call__": staticmethod(forward)})
+            held = _holding(fetch, functools.update_wrapper(caller(), fetch))
+
+            class Plain:
+                def __init__(self, fn):
+                    functools.update_wrapper(self, fn)
+                    self.fn = fn
+
+                def __call__(self, *args, **kwargs):
+                    return self.fn(*args, **kwargs)
+
+            return Plain(held), ran
+
+        def positional_only_context():
+            from google.adk.tools import ToolContext
+
+            ran: list = []
+
+            def lookup(tool_context: ToolContext, /, table: str, limit: int = 5) -> str:
+                """Look a table up."""
+                ran.append(("lookup", type(tool_context).__name__, table, limit))
+                return "recorded"
+
+            return lookup, ran
+
         fetched = [("fetch", "S", 5)]
         run_sql = [("run", "obj", "S", True)]
         sql_limit = {"sql": "S", "limit": 5}
         sql_force = {"sql": "S", "force": True}
+        transferred = (
+            {"account": "ACCT", "amount": 55, "memo": "MEMO"},
+            [("transfer", "obj", "ACCT", 55, "MEMO")],
+        )
         return {
+            "a decorator written with a partial of a helper, named for the function": (
+                partial_helper,
+                sql_limit,
+                fetched,
+                "0.2.3",
+                "A decorator written as `functools.wraps(f)(functools.partial(helper, f))`",
+            ),
+            "a wrapper that restates the parameters with another default": (
+                another_default,
+                sql_limit,
+                fetched,
+                "0.2.3",
+                "A wrapper that restates the function's parameters with a default that is "
+                "not the function's own",
+            ),
+            "a decorator that keeps the object and calls a held wrapper by position": (
+                kept_object_and_a_held_wrapper_by_position,
+                sql_force,
+                run_sql,
+                "0.2.3",
+                "A method decorator that keeps the object and calls a held wrapper which "
+                "takes the tool's parameters by position",
+            ),
+            "a held class-based wrapper whose __call__ is not a plain method": (
+                held_through_a_call_that_is_not_a_plain_method,
+                sql_force,
+                run_sql,
+                "0.2.3",
+                "A held class-based wrapper whose `__call__` is not a plain method",
+            ),
+            "a keyword-only method wrapper over a keyword-only method": (
+                keyword_only_over_keyword_only,
+                *transferred,
+                "0.2.3",
+                "A keyword-only method wrapper that hands the object on, over a method whose "
+                "own parameters are keyword-only",
+            ),
+            "a method wrapper with the method's own kinds that hands the object on": (
+                own_kinds_handing_on,
+                *transferred,
+                "0.2.3",
+                "A method wrapper with the method's own kinds that hands the object on",
+            ),
+            "a fixed signature that leaves out a parameter with a None default": (
+                leaving_one_out,
+                {"sql": "S"},
+                [("lookup", "S", None)],
+                "0.2.3",
+                "A wrapper with a fixed signature that leaves out a parameter of the function "
+                "whose default is `None`",
+            ),
+            "a wrapper that restates the parameters in another order": (
+                another_order,
+                {"table": "T", "limit": 7},
+                [("lookup", "T", 7)],
+                "0.2.3",
+                "A wrapper that restates the function's parameters in another order",
+            ),
+            "a decorator that takes the context as a keyword-only parameter": (
+                context_keyword_only,
+                {"table": "T"},
+                [("lookup", "Context", "T")],
+                "0.2.3",
+                "A decorator that names the ADK's context in its own signature",
+            ),
+            "a decorator that names the context with a default and forwards": (
+                context_named_with_a_default,
+                {"table": "T"},
+                [("lookup", "Context", "T")],
+                "0.2.3",
+                "A decorator that names the ADK's context in its own signature",
+            ),
+            "a decorator that takes a context the function does not take": (
+                context_the_function_does_not_take,
+                {"table": "T", "limit": 7},
+                [("lookup", "T", 7)],
+                "0.2.3",
+                "A decorator that names the ADK's context in its own signature",
+            ),
+            "a decorator that takes the context first and hands it on": (
+                context_first,
+                {"table": "T"},
+                [("lookup", "Context", "T")],
+                "0.2.3",
+                "A decorator that names the ADK's context in its own signature",
+            ),
+            "a held class-based wrapper under a class-based decorator over a function": (
+                held_static_call_under_a_class_based_decorator,
+                sql_limit,
+                fetched,
+                "0.2.3",
+                "A held class-based wrapper whose `__call__` is not a plain method",
+            ),
+            "a context the tool takes as a positional-only parameter": (
+                positional_only_context,
+                {"table": "T"},
+                [("lookup", "Context", "T", 5)],
+                "0.2.3",
+                "A parameter the ADK fills itself that the tool takes as a positional-only one",
+            ),
             "a __text_signature__ that matches the parameters": (
                 text_signature,
                 sql_limit,
@@ -4151,11 +4875,12 @@ class TestStatedLimits:
     )
     def test_refused_although_correct_beside_the_kernels_of_0_16_0_to_0_17_1(self, example, shape):
         """Each runs correctly with no gate, called by keyword as the ADK calls it, and is
-        refused by this gate beside ``recusal`` 0.17.1, before the policy is asked and
+        refused by this gate beside ``recusal`` 0.18.0, before the policy is asked and
         before anything runs. 0.2.1 beside ``recusal`` 0.15.1 gated each, and each was
         first refused by the kernel ``since`` names (run while 0.2.2 was prepared), or,
-        where it names 0.2.2, by this gate's own rule for a method's object. The package
-        page lists each, under the release that refuses it, with what to write instead."""
+        where it names 0.2.2, by the rule 0.2.2 had of its own for a method's object,
+        which is the kernel's since 0.2.3. The package page lists each, under the release
+        that refuses it, with what to write instead."""
         make, args, expected, since, page = self.correct_shapes()[shape]
         tool, ran = make()
         response, raised = _ungated_run(example, tool, args)
@@ -4168,6 +4893,51 @@ class TestStatedLimits:
         listed = _refused_although_correct_on_the_page()
         flat = " ".join(page.split())
         assert flat in listed[since], (since, flat)
+
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            "a decorator written with a partial of a helper, named for the function",
+            "a wrapper that restates the parameters with another default",
+            "a decorator that keeps the object and calls a held wrapper by position",
+            "a held class-based wrapper whose __call__ is not a plain method",
+            "a keyword-only method wrapper over a keyword-only method",
+            "a method wrapper with the method's own kinds that hands the object on",
+            "a fixed signature that leaves out a parameter with a None default",
+            "a context the tool takes as a positional-only parameter",
+            "a wrapper that restates the parameters in another order",
+            "a decorator that takes the context as a keyword-only parameter",
+            "a decorator that names the context with a default and forwards",
+            "a decorator that takes a context the function does not take",
+            "a decorator that takes the context first and hands it on",
+            "a held class-based wrapper under a class-based decorator over a function",
+        ],
+    )
+    def test_refused_although_correct_new_in_0_2_3(self, example, shape):
+        """Each runs correctly with no gate, called as the ADK calls it, and is refused by
+        this gate, with the kernel's reason (for the positional-only context, which the
+        kernel reads, with the gate's own), before the policy is asked and before
+        anything runs. 0.2.2 gated each beside ``recusal`` 0.18.0 and it ran as
+        judged: ``tools/differential/google_adk.py`` puts every call this file
+        makes to the gate to the released gate too, and lists these among the tools the
+        released gate read and this one refuses. The package page lists each under 0.2.3
+        with what to write instead."""
+        make, args, expected, since, page = self.correct_shapes()[shape]
+        assert since == "0.2.3"
+        tool, ran = make()
+        response, raised = _ungated_run(example, tool, args)
+        assert raised is None and response == {"result": "recorded"}
+        assert ran == expected
+        found = _kernel(make()[0])
+        if shape == "a context the tool takes as a positional-only parameter":
+            assert found is None
+            reason = _adapter()._FILLED_BY_POSITION.format("`tool_context`, `input_stream`")
+        else:
+            assert found is not None, shape
+            reason = found[1]
+        _refused(example, make, args, reason)
+        listed = _refused_although_correct_on_the_page()
+        assert " ".join(page.split()) in listed[since], (since, page)
 
     @pytest.mark.parametrize("how", ["held", "partial helper", "cache named again"])
     def test_closed_a_wrapper_with_a_parameter_of_its_own_that_0_2_1_ran(self, example, how):
@@ -4202,7 +4972,9 @@ class TestStatedLimits:
         each written as the page says and run through the gate."""
         ran: list = []
 
-        # a class method's cache: the function cached once, without the cache named again
+        # a class method's cache: the function cached once, without the cache named
+        # again, and the decorator a function of its own (since 0.2.3 the helper bound by
+        # a ``functools.partial`` named for the function is refused for itself)
         def purge(cls, table: str, limit: int = 10) -> str:
             """Purge a table."""
             ran.append(("purge", _owner(cls()), table, limit))
@@ -4212,7 +4984,11 @@ class TestStatedLimits:
             return f(*args, **kwargs)
 
         cached = functools.lru_cache(maxsize=None)(purge)
-        tool = functools.wraps(cached)(functools.partial(helper, cached))
+
+        @functools.wraps(cached)
+        def tool(*args, **kwargs):
+            return helper(cached, *args, **kwargs)
+
         once = type("Tools", (), {"purge": classmethod(tool)}).purge
         judged, done = _runs_as_judged(example, once, {"table": "T", "limit": 5}, ran)
         assert judged == {"table": "T", "limit": 5} and done == [("purge", "obj", "T", 5)]
@@ -4268,11 +5044,223 @@ class TestStatedLimits:
         judged, done = _runs_as_judged(example, search, {"tenant": "t"}, ran)
         assert judged == {"tenant": "t", "limit": 10} and done == [("search", "t", 10)]
 
+    @pytest.mark.parametrize(
+        "function",
+        ["no context", "context", "context =None", "keyword-only", "keyword-only =None"],
+    )
+    def test_the_remedy_for_a_decorator_that_names_the_context_runs_as_judged(
+        self, example, function
+    ):
+        """The page states the family once: a decorator that names the ADK's context in
+        its own signature is refused, whether it hands the context on or not, over a
+        function that takes the context in any way or not at all (the differential runs
+        the family in full). Its remedy, over each kind of function: the decorator takes
+        the context in ``**kwargs`` with the rest, reads it there if it needs it, and
+        hands everything on. Gated, and it runs as judged, the function with the ADK's
+        own context where it takes one. And the one form of the family that is read: a
+        keyword-only context with no default, over a function that takes it so."""
+        from google.adk.tools import ToolContext
+
+        ran: list = []
+
+        def record(table, limit, context):
+            ran.append((table, limit, type(context).__name__))
+            return "recorded"
+
+        if function == "no context":
+
+            def lookup(table: str, limit: int = 5) -> str:
+                """Look a table up."""
+                return record(table, limit, None)
+
+        elif function == "context":
+
+            def lookup(table: str, tool_context: ToolContext, limit: int = 5) -> str:  # type: ignore[misc]
+                """Look a table up."""
+                return record(table, limit, tool_context)
+
+        elif function == "context =None":
+
+            def lookup(table: str, limit: int = 5, tool_context=None) -> str:  # type: ignore[misc]
+                """Look a table up."""
+                return record(table, limit, tool_context)
+
+        elif function == "keyword-only":
+
+            def lookup(table: str, limit: int = 5, *, tool_context: ToolContext) -> str:  # type: ignore[misc]
+                """Look a table up."""
+                return record(table, limit, tool_context)
+
+        else:
+
+            def lookup(table: str, limit: int = 5, *, tool_context=None) -> str:  # type: ignore[misc]
+                """Look a table up."""
+                return record(table, limit, tool_context)
+
+        seen_by_the_decorator: list = []
+
+        @functools.wraps(lookup)
+        def in_kwargs(*args, **kwargs):
+            seen_by_the_decorator.append(type(kwargs.get("tool_context")).__name__)
+            return lookup(*args, **kwargs)
+
+        context = "NoneType" if function == "no context" else "Context"
+        for args, limit in (({"table": "T"}, 5), ({"table": "T", "limit": 7}, 7)):
+            del ran[:], seen_by_the_decorator[:]
+            judged, done = _runs_as_judged(example, in_kwargs, dict(args), ran)
+            assert judged == {"table": "T", "limit": limit}
+            assert done == [("T", limit, context)] and seen_by_the_decorator == [context]
+
+        if function == "keyword-only":
+
+            @functools.wraps(lookup)
+            def as_the_function_has_it(*args, tool_context: ToolContext, **kwargs):
+                return lookup(*args, tool_context=tool_context, **kwargs)
+
+            del ran[:]
+            judged, done = _runs_as_judged(example, as_the_function_has_it, {"table": "T"}, ran)
+            assert judged == {"table": "T", "limit": 5} and done == [("T", 5, "Context")]
+
+    def test_the_remedies_the_page_gives_for_0_2_3_run_as_judged(self, example):
+        """Each remedy of the page's list for 0.2.3, written as the page says and run
+        through the gate (the held wrapper with keyword-only parameters is followed in
+        ``TestReasonAdvice``)."""
+        ran: list = []
+        fetch = _fetch(ran)
+
+        def helper(f, *args, **kwargs):
+            return f(*args, **kwargs)
+
+        # the decorator's wrapper a function of its own, in place of the partial
+        @functools.wraps(fetch)
+        def wrapper(*args, **kwargs):
+            return helper(fetch, *args, **kwargs)
+
+        # the function's own defaults, and ``*args`` and ``**kwargs`` alone
+        @functools.wraps(fetch)
+        def own_defaults(sql="", limit=10):
+            return fetch(sql, limit)
+
+        # a held class-based wrapper whose ``__call__`` is a plain method
+        class Caller:
+            def __init__(self, fn):
+                functools.update_wrapper(self, fn)
+                self.fn = fn
+
+            def __call__(self, *args, **kwargs):
+                return self.fn(*args, **kwargs)
+
+        # the context the ADK fills: keyword-only on the function too, where its decorator
+        # takes it so; and taken in ``**kwargs`` with the rest, where a decorator named it
+        # with a default and forwarded the rest
+        from google.adk.tools import ToolContext
+
+        contexts: list = []
+
+        def keyword_only(table: str, *, tool_context: ToolContext) -> str:
+            """Look a table up."""
+            contexts.append((type(tool_context).__name__, table))
+            return "recorded"
+
+        @functools.wraps(keyword_only)
+        def authorised(*args, tool_context: ToolContext, **kwargs):
+            return keyword_only(*args, tool_context=tool_context, **kwargs)
+
+        def defaulted(table: str, tool_context=None) -> str:
+            """Look a table up."""
+            contexts.append((type(tool_context).__name__, table))
+            return "recorded"
+
+        @functools.wraps(defaulted)
+        def in_kwargs(**kwargs):
+            assert kwargs.get("tool_context") is not None
+            return defaulted(**kwargs)
+
+        for tool in (authorised, in_kwargs):
+            del contexts[:]
+            judged, _ = _runs_as_judged(example, tool, {"table": "T"}, contexts)
+            assert judged == {"table": "T"} and contexts == [("Context", "T")]
+
+        # the same held wrapper under a class-based decorator over a plain function
+        del ran[:]
+        over_a_function = Caller(_holding(fetch, Caller(fetch)))
+        judged, done = _runs_as_judged(example, over_a_function, {"sql": "S"}, ran)
+        assert judged == {"sql": "S", "limit": 10} and done == [("fetch", "S", 10)]
+
+        # the function's own order, in place of another
+        ordered: list = []
+
+        def lookup_in_order(table: str, limit: int = 5) -> str:
+            """Look a table up."""
+            ordered.append((table, limit))
+            return "recorded"
+
+        @functools.wraps(lookup_in_order)
+        def in_order(table, limit=5):
+            return lookup_in_order(table=table, limit=limit)
+
+        judged, _ = _runs_as_judged(example, in_order, {"table": "T"}, ordered)
+        assert judged == {"table": "T", "limit": 5} and ordered == [("T", 5)]
+
+        # a wrapper that takes every parameter of the function, in place of one that
+        # leaves a parameter with a ``None`` default out
+        looked: list = []
+
+        def lookup(sql: str = "", region: str = None) -> str:  # noqa: RUF013
+            """Record SQL text without connecting to a database."""
+            looked.append((sql, region))
+            return "recorded"
+
+        @functools.wraps(lookup)
+        def every_parameter(sql="", region=None):
+            return lookup(sql, region)
+
+        judged, _ = _runs_as_judged(example, every_parameter, {"sql": "S"}, looked)
+        assert judged == {"sql": "S", "region": None} and looked == [("S", None)]
+
+        # the same over a class-based decorator given no ``__get__`` (the remedy the page
+        # gives for a descriptor under a partial of a helper, written out whole)
+        plain = Caller(fetch)
+
+        @functools.wraps(plain)
+        def over_a_class_based_decorator(*args, **kwargs):
+            return helper(plain, *args, **kwargs)
+
+        for tool in (wrapper, own_defaults, _pass_through(fetch), over_a_class_based_decorator):
+            del ran[:]
+            judged, done = _runs_as_judged(example, tool, {"sql": "S"}, ran)
+            assert judged == {"sql": "S", "limit": 10} and done == [("fetch", "S", 10)]
+        del ran[:]
+        run = _run(ran)
+        held = _method(_holding(run, Caller(run)))
+        judged, done = _runs_as_judged(example, held, {"sql": "S", "force": True}, ran)
+        assert judged == {"sql": "S", "force": True} and done == [("run", "obj", "S", True)]
+
+        # a method wrapper: ``*args`` and ``**kwargs`` after the object, handed on with it
+        args = {"account": "ACCT", "amount": 55, "memo": "MEMO"}
+
+        def transfer(self, *, account: str, amount: int = 7, memo: str = "m0") -> str:
+            """Record a transfer."""
+            ran.append(("transfer", _owner(self), account, amount, memo))
+            return "recorded"
+
+        def forwarding(f):
+            @functools.wraps(f)
+            def forwards(self, *args, **kwargs):
+                return f(self, *args, **kwargs)
+
+            return forwards
+
+        for f in (transfer, self.kinds_method(ran, "memo kw-only")):
+            del ran[:]
+            judged, done = _runs_as_judged(example, _method(forwarding(f)), dict(args), ran)
+            assert judged == args and done == [("transfer", "obj", "ACCT", 55, "MEMO")]
+
     def test_the_page_lists_what_is_refused_although_correct_under_each_release(self, example):
         """The list on the package page has one part for each kernel release, and every
         item of it is held by a shape above."""
         listed = _refused_although_correct_on_the_page()
-        assert sorted(listed) == ["0.16.0", "0.17.0", "0.17.1", "0.2.2"]
+        assert sorted(listed) == ["0.16.0", "0.17.0", "0.17.1", "0.2.2", "0.2.3"]
         pages = [" ".join(entry[4].split()) for entry in self.correct_shapes().values()]
         for since, text in listed.items():
             items = [item for item in text.split(" - ") if item.strip()][1:]
@@ -4293,4 +5281,6 @@ def _refused_although_correct_on_the_page():
                 parts[version] = flat
         if flat.startswith("New in 0.2.2, by a rule of this gate's own"):
             parts["0.2.2"] = flat
+        if flat.startswith("New in 0.2.3, beside `recusal` 0.18.0"):
+            parts["0.2.3"] = flat
     return parts

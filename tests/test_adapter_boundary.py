@@ -21,6 +21,12 @@ constructs that read a tool, and fails on one that no entry below allows:
   read off its module without a call;
 - the names ``POSITIONAL_ONLY``, ``POSITIONAL_OR_KEYWORD``, ``KEYWORD_ONLY``,
   ``VAR_POSITIONAL`` and ``VAR_KEYWORD``, and any read of ``.kind``;
+- a ``.signature`` or ``._signature`` read as an attribute, or named for a getter
+  (``getattr(spec, "signature")``, ``operator.attrgetter("_spec.signature")``): the
+  signature a framework's own object keeps of the tool (the ADK's ``CallableSpec``,
+  the Agents SDK's ``FuncSchema``), which is the tool's signature all the same. An annotation read off a parameter
+  (``.annotation``) is not in the list: every adapter reads those to validate values,
+  not to decide what runs;
 - a name with a leading underscore of ``recusal.invocation``, imported from it or read
   as an attribute of a name bound to it (however it was imported), and ``getattr`` on
   that module.
@@ -83,6 +89,10 @@ KINDS = frozenset(
     {"POSITIONAL_ONLY", "POSITIONAL_OR_KEYWORD", "KEYWORD_ONLY", "VAR_POSITIONAL", "VAR_KEYWORD"}
 )
 GETTERS = frozenset({"getattr", "hasattr", "getattr_static", "attrgetter"})
+
+#: The names an object keeps a signature of the tool under: found as an attribute, and
+#: as a getter's argument.
+KEPT_SIGNATURES = frozenset({"signature", "_signature"})
 
 
 #: Modules whose functions of :data:`CALLS` and :data:`GETTERS` read a tool, by the name a
@@ -214,6 +224,12 @@ def _constructs(node: ast.AST, bindings, docstrings: set) -> set:
                 found.add(f"invocation.{each.attr}")
             if id(each) not in called and _held_callable(each, bindings) in CALLS:
                 found.add(f"{each.attr} (held)")
+            elif each.attr in KEPT_SIGNATURES and (
+                each.attr != "signature" or id(each) not in called
+            ):
+                # a signature some object keeps (a framework's schema or spec of the
+                # tool), read as an attribute and not by a call of ``inspect.signature``
+                found.add(".signature")
         elif isinstance(each, ast.Name) and each.id in KINDS:
             found.add(each.id)
         elif isinstance(each, ast.Constant) and type(each.value) is str:
@@ -237,6 +253,14 @@ def _constructs(node: ast.AST, bindings, docstrings: set) -> set:
                         found.add(f"{getter}(a name that is not a literal)")
                     elif argument.value == "default":
                         found.add("'default'")
+                    elif (
+                        set(argument.value.split(".")) & KEPT_SIGNATURES
+                        and _held_callable(each, bindings) not in CALLS
+                    ):
+                        # the same signature, named in a string for a getter (a dotted
+                        # path of names included); ``getattr(inspect, "signature")`` is
+                        # the function itself, found above
+                        found.add(".signature")
         elif isinstance(each, ast.ImportFrom) and each.level == 0:
             for alias in each.names:
                 if each.module == "recusal.invocation" and alias.name.startswith("_"):
@@ -527,6 +551,14 @@ FRAMEWORK: list = [
     ),
     (
         "adapters/google-adk/src/recusal_google_adk/_gate.py",
+        "_always_validated",
+        ".signature",
+        "the ADK's CallableSpec of the tool (FunctionTool._spec), read as "
+        "FunctionTool._preprocess_args_with_validation reads it, to validate values",
+        "04e5761e2b917367d7945b59fd2d6fdd9282e22cc1d16442396eed1d141fc7a9",
+    ),
+    (
+        "adapters/google-adk/src/recusal_google_adk/_gate.py",
         "_unstock_function_tool",
         "getattr(a name that is not a literal)",
         "the class of an ADK tool object against FunctionTool",
@@ -739,150 +771,6 @@ TRANSITIONS: list = [
     ("adapters/crewai/src/recusal_crewai/_gate.py", "_variadic", ".kind", "0.18.0"),
     ("adapters/crewai/src/recusal_crewai/_gate.py", "_variadic", "VAR_KEYWORD", "0.18.0"),
     ("adapters/crewai/src/recusal_crewai/_gate.py", "_variadic", "VAR_POSITIONAL", "0.18.0"),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "<module>._DECLARED",
-        "'__code__'",
-        "0.18.0",
-    ),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "<module>._DECLARED",
-        "'__signature__'",
-        "0.18.0",
-    ),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "<module>._DECLARED",
-        "'__text_signature__'",
-        "0.18.0",
-    ),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_held_naming_the_object",
-        "'__wrapped__'",
-        "0.18.0",
-    ),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_held_naming_the_object",
-        "signature()",
-        "0.18.0",
-    ),
-    ("adapters/google-adk/src/recusal_google_adk/_gate.py", "_held_values", "'__func__'", "0.18.0"),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_held_values",
-        ".__closure__",
-        "0.18.0",
-    ),
-    ("adapters/google-adk/src/recusal_google_adk/_gate.py", "_held_values", ".__code__", "0.18.0"),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_held_values",
-        ".__globals__",
-        "0.18.0",
-    ),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_held_values",
-        ".cell_contents",
-        "0.18.0",
-    ),
-    ("adapters/google-adk/src/recusal_google_adk/_gate.py", "_held_values", ".co_names", "0.18.0"),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_hints_read",
-        "get_type_hints()",
-        "0.18.0",
-    ),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_keeps_nothing",
-        "'__func__'",
-        "0.18.0",
-    ),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_keeps_nothing",
-        "'__wrapped__'",
-        "0.18.0",
-    ),
-    ("adapters/google-adk/src/recusal_google_adk/_gate.py", "_kind_mismatch", ".kind", "0.18.0"),
-    ("adapters/google-adk/src/recusal_google_adk/_gate.py", "_named", ".kind", "0.18.0"),
-    ("adapters/google-adk/src/recusal_google_adk/_gate.py", "_named", "VAR_KEYWORD", "0.18.0"),
-    ("adapters/google-adk/src/recusal_google_adk/_gate.py", "_named", "VAR_POSITIONAL", "0.18.0"),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_none_defaults_to_write",
-        ".default",
-        "0.18.0",
-    ),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_object_past_a_wrapper",
-        ".__func__",
-        "0.18.0",
-    ),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_object_past_a_wrapper",
-        ".default",
-        "0.18.0",
-    ),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_object_past_a_wrapper",
-        ".kind",
-        "0.18.0",
-    ),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_object_past_a_wrapper",
-        "POSITIONAL_ONLY",
-        "0.18.0",
-    ),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_object_past_a_wrapper",
-        "VAR_POSITIONAL",
-        "0.18.0",
-    ),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_object_past_a_wrapper",
-        "ismethod()",
-        "0.18.0",
-    ),
-    ("adapters/google-adk/src/recusal_google_adk/_gate.py", "_object_place", ".__func__", "0.18.0"),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_object_place",
-        "signature()",
-        "0.18.0",
-    ),
-    ("adapters/google-adk/src/recusal_google_adk/_gate.py", "_positional", ".kind", "0.18.0"),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_positional",
-        "POSITIONAL_ONLY",
-        "0.18.0",
-    ),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_positional",
-        "POSITIONAL_OR_KEYWORD",
-        "0.18.0",
-    ),
-    ("adapters/google-adk/src/recusal_google_adk/_gate.py", "_prepared", ".default", "0.18.0"),
-    ("adapters/google-adk/src/recusal_google_adk/_gate.py", "_prepared", "signature()", "0.18.0"),
-    ("adapters/google-adk/src/recusal_google_adk/_gate.py", "_walked_ids", "'__func__'", "0.18.0"),
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_walked_ids",
-        "'__wrapped__'",
-        "0.18.0",
-    ),
     ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_completed", ".default", "0.18.0"),
     ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_completed", ".kind", "0.18.0"),
     (
@@ -994,6 +882,12 @@ TRANSITIONS: list = [
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_judged_names",
+        ".signature",
+        "0.18.0",
+    ),
+    (
+        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
+        "_judged_names",
         "KEYWORD_ONLY",
         "0.18.0",
     ),
@@ -1069,6 +963,12 @@ TRANSITIONS: list = [
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_wrapper_refusal",
         ".kind",
+        "0.18.0",
+    ),
+    (
+        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
+        "_wrapper_refusal",
+        ".signature",
         "0.18.0",
     ),
     ("adapters/openai/src/recusal_openai/_gate.py", "<module>._DECLARED", "'__code__'", "0.18.0"),
@@ -1472,58 +1372,6 @@ TRANSITION_HASHES: dict = {
         "_variadic",
     ): "2223a99a843e79e2cdad67fd98277f2a4a36064ff04d196d10aef895361e1713",
     (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "<module>._DECLARED",
-    ): "8f3f3913891c6294f79f5c982126c2a6f6521bf56cdd7b7bf91ec08698e626f1",
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_held_naming_the_object",
-    ): "42fa1c47c86691d689a3ed69916ce0ae8ab3de44c79e3c4ad6405b7f8b7453f8",
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_held_values",
-    ): "524f1aa1e081a44c83467aa68c26a08c4ead7b5fb0d82cc1a8a450f468b865ea",
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_hints_read",
-    ): "e0e9cff7fdf1807c5d654a9b71c06c610ac7e9d5a8eb8d06587d6feb43b99227",
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_keeps_nothing",
-    ): "4b1a9aa8e6fb2b9ab3c950e0257493f8c573f6d78d17a46ce5b40b590f8c8f81",
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_kind_mismatch",
-    ): "6e785ccf2ec3cfff384bd7e28d98f98a03ba4e8615742d56398488817747b26e",
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_named",
-    ): "8f621eecfe449a631eee233c039b79862fbc5d76acb28416fe2faa61f92915e2",
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_none_defaults_to_write",
-    ): "28d0d4a2cfe6a58235b1d75fb6a1f3089efca0bb69c94c8afe04f0b50927e8ed",
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_object_past_a_wrapper",
-    ): "02e7c40318f0a17c9aa9974dcc817cade532023b133cae68ab766293cf47acf3",
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_object_place",
-    ): "48cfb220e61b40bde72fee225f4a6c2c64f8d0a202e5afcac92ce0168d84790e",
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_positional",
-    ): "e128f3871b7980e3e04fde44b73d1941a5e7bca1343a3647f0b15bacebdb915d",
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_prepared",
-    ): "e5259863c2eb58a0c4ad1f88a330795f60b2304abcceb0ae6edc475c5a96262e",
-    (
-        "adapters/google-adk/src/recusal_google_adk/_gate.py",
-        "_walked_ids",
-    ): "1cd247efd7b28455ccca5001f4213d4935c82caf6bc2b45c1dd75ec8097380cb",
-    (
         "adapters/langgraph/src/recusal_langgraph/_gate.py",
         "_completed",
     ): "06af1b410a643d7a868c239b4ebdb3de3557e29ffdfc056791a58a2f63b47054",
@@ -1818,6 +1666,62 @@ def test_a_transition_entry_is_the_function_as_it_was_inventoried():
 def test_every_transition_names_a_release_that_moves_it():
     for entry in TRANSITIONS:
         assert entry[3] in ("0.18.0", "0.19.0"), entry
+
+
+def test_the_adapter_that_moved_first_reads_no_tool():
+    """``recusal-google-adk`` requires ``recusal`` 0.18.0 and asks ``judged_parameters``
+    and ``refusal_reason``: no transition entry is left for it, and the two constructs
+    of the list its source holds read the ADK's own objects, each under a pinned
+    framework entry: the class of a tool against ``FunctionTool``, and the signature the
+    ADK's ``CallableSpec`` keeps of the tool, which ``_always_validated`` reads as the
+    ADK's own validation does, for the types to validate values against. That one is a
+    reading of the tool's signature through the ADK's object, and is what the gate keeps
+    of it: no default, no kind and no wrapper is read there."""
+    directory = "adapters/google-adk/"
+    assert _floor(ADAPTERS / "google-adk") >= (0, 18, 0)
+    assert [entry for entry in TRANSITIONS if entry[0].startswith(directory)] == []
+    assert [key for key in TRANSITION_HASHES if key[0].startswith(directory)] == []
+    found = {
+        (path, function, construct)
+        for (path, function), constructs in inventory().items()
+        if path.startswith(directory)
+        for construct in constructs
+    }
+    assert found == {(p, f, c) for p, f, c, _o, _h in FRAMEWORK if p.startswith(directory)}
+    assert {(function, construct) for _, function, construct in found} == {
+        ("_always_validated", ".signature"),
+        ("_unstock_function_tool", "getattr(a name that is not a literal)"),
+    }
+
+
+def test_negative_control_a_signature_an_object_keeps_is_found():
+    source = (
+        "import inspect\n"
+        "def f(tool, schema):\n"
+        "    a = inspect.signature(tool)\n"
+        "    return [p.annotation for p in schema.signature.parameters.values()], "
+        "tool._spec.signature\n"
+    )
+    tree = ast.parse(source)
+    assert _constructs(tree, _bindings(tree), _docstrings(tree)) == {"signature()", ".signature"}
+    # the forms the second review found the scan missed: a getter with the name in a
+    # string, a dotted path, and the name with a leading underscore
+    for evasion in (
+        "def f(spec):\n    return getattr(spec, 'signature').parameters\n",
+        "def f(spec):\n    return getattr(spec, '_signature', None)\n",
+        "import operator\ndef f(tool):\n    return operator.attrgetter('_spec.signature')(tool)\n",
+        "def f(spec):\n    return spec._signature.parameters\n",
+        "def f(spec):\n    return hasattr(spec, 'signature')\n",
+    ):
+        tree = ast.parse(evasion)
+        found = _constructs(tree, _bindings(tree), _docstrings(tree))
+        assert found == {".signature"}, (evasion, found)
+    # and what is none of them: the function of ``inspect`` reached by a getter, which
+    # is found as the call it is; a word in a sentence
+    tree = ast.parse("import inspect\ndef f(t):\n    return getattr(inspect, 'signature')(t)\n")
+    assert _constructs(tree, _bindings(tree), _docstrings(tree)) == {"signature()"}
+    tree = ast.parse("def f(t):\n    return 'its signature cannot be read'\n")
+    assert _constructs(tree, _bindings(tree), _docstrings(tree)) == set()
 
 
 # --- lock 3: what an adapter says after the kernel's reason -------------------------------

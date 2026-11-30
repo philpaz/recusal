@@ -178,17 +178,21 @@ class Adapter:
     ] = field(default_factory=dict)
     #: route -> how the framework passes the judged values to the tool, by keyword or by
     #: position (``recusal.invocation.KEYWORD``, ``POSITION``): the call style the route
-    #: hands ``judge_tool`` once the adapter moves to it. Nothing reads it before then.
+    #: hands ``judge_tool`` once the adapter moves to it. Nothing reads it before then;
+    #: from then on the adapter's file of the reading conformance suite asks the kernel
+    #: with it and drives every row through the route's real entry point
+    #: (``tests/conformance/adapter_layer.py``; ``recusal-google-adk`` moved first,
+    #: ``tests/test_reading_conformance_google_adk.py``).
     #: The arguments a route passes ahead of the judged ones follow the tool (a run
     #: context: Pydantic AI's ``takes_ctx``, the Agents SDK's ``takes_context``).
     call_style: dict[str, str] = field(default_factory=dict)
     #: route -> whether the route hands ``judge_tool`` ``by_name=True`` once its adapter
     #: moves (what ``unsupported_signature`` asks of the tool's own parameters first).
     #: Named for the routes whose adapter refuses today what only that asks: the Responses
-    #: and Chat loops and the Google ADK call ``unsupported_signature``, and the OpenAI
-    #: Agents SDK refuses a variadic parameter of the tool (``_judged_names``), so that
-    #: route passes ``True`` too, or a plain ``def run(self, *args)`` is read. Nothing
-    #: reads it before then.
+    #: and Chat loops call ``unsupported_signature``, as the Google ADK gate did before
+    #: it moved, and the OpenAI Agents SDK refuses a variadic parameter of the tool
+    #: (``_judged_names``), so that route passes ``True`` too, or a plain ``def run(self,
+    #: *args)`` is read. Nothing reads it before then.
     by_name: dict[str, bool] = field(default_factory=dict)
     #: route -> the call style of a single-input ``Tool`` on that route (LangGraph and
     #: LangChain): it is called with its one value by position, where a structured tool

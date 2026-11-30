@@ -8,7 +8,10 @@ verdict and the class at :data:`KEYWORD` and :data:`POSITION`, the parameters
 ``judged_parameters`` gives a shape that is read, and what each shape runs, called
 ungated. A shape that is read and runs otherwise than judged names the stated limit it
 stands under. The adapter layer (each route's real entry point over the same rows) comes
-with each adapter's move to ``judge_tool``.
+with each adapter's move to ``judge_tool``: ``tests/conformance/adapter_layer.py`` says
+what it holds, and each adapter that has moved has a file of its own for it, which runs
+in that adapter's pinned lane (``tests/test_reading_conformance_google_adk.py`` is the
+first).
 """
 
 import functools

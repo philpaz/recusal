@@ -227,6 +227,26 @@ def test_the_adk_internals_the_gate_reads_exist_with_these_names(adk):
     for method in ("_preprocess_args", "_validate_args", "_preprocess_args_with_validation"):
         assert callable(getattr(function_tool, method)), method
     assert isinstance(getattr(function_tool, "_ignore_params", None), list)
+    # tools/differential/google_adk.py sets the ADK's argument validation for one
+    # comparison at a time with this, which takes the setting off again afterwards
+    from google.adk.features import FeatureName, is_feature_enabled
+    from google.adk.features._feature_registry import temporary_feature_override
+
+    flag = FeatureName.FUNCTION_TOOL_ARG_VALIDATION
+    before = is_feature_enabled(flag)
+    with temporary_feature_override(flag, not before):
+        assert is_feature_enabled(flag) is not before
+    assert is_feature_enabled(flag) is before
+    # the function the ADK calls is the tool's own unless it has a positional-only
+    # parameter, for which the ADK calls a wrapper that turns keywords into positions:
+    # the gate tells one from the other by this method, and refuses the second
+    assert function_tool._get_compatible_func() is function_tool.func
+
+    def positional(x: str, /) -> str:
+        return x
+
+    compatible = FunctionTool(positional)
+    assert compatible._get_compatible_func() is not compatible.func
     assert {"include_plugins", "propagate_grounding_metadata"} <= set(
         inspect.signature(AgentTool.__init__).parameters
     )

@@ -11,6 +11,323 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Security
 
+- **`recusal-google-adk` 0.2.3: the package requires `recusal` 0.18.0 and reads a
+  decorated tool through the kernel alone (`judged_parameters`, `refusal_reason`). Its
+  own rules, its own reading of defaults and its own reasons are gone; every judged
+  value is written into the call the ADK makes; more decorated tools are refused, three
+  shapes 0.2.2 stated as open among them; and the words of every refusal for a
+  decorated tool are the kernel's.** The first adapter moved to the one reading of
+  0.18.0. Prepared on `google-adk` 2.14.0 and Python 3.12.5, each shape with a real tool
+  run through a real agent, on the callback route and the plugin's. Not released until
+  its tag says so. Four reviews of the change while it was prepared, of commits
+  `4805c82`, `45d05d0`, `f0fe584` and `dbd4258`, and a check of `b0c07fd`, found what
+  is marked so below; the change as it stands has not been reviewed.
+  - **The floor is `recusal>=0.18.0`** (0.2.2: `>=0.17.1`). The gate imports
+    `judged_parameters`, `refusal_reason` and `KEYWORD` (besides `detached` and
+    `json_data`), so beside an older kernel it fails at import.
+  - **What the gate hands the kernel, and why.** The call style is `KEYWORD`, no
+    argument leads the judged ones (`leading=0`), the names to leave out are the tool's
+    own `FunctionTool._ignore_params`, and `by_name=True`, since 0.2.2 asked
+    `unsupported_signature` of the tool's parameters first. In `google-adk` 2.14.0,
+    `FunctionTool.run_async` ends in `self._invoke_callable(self.func, args_to_call)`
+    (`google/adk/tools/function_tool.py`), which calls `target(**kwargs)`
+    (`google/adk/utils/_sync_runner.py`, in `_invoke_callable` and in the sync runner
+    it can be given), and a generator tool run as a node is called `self._func(**kwargs)`
+    (`google/adk/workflow/_function_node.py`). The tool context is put into that same
+    dict under the parameter's name (`_prepare_invocation_args`:
+    `args_to_call[self._context_param_name] = tool_context`), and that name and
+    `input_stream` are `_ignore_params`.
+    `test_the_adk_calls_a_tool_by_keyword_with_its_context_among_them`
+    (`tests/test_reading_conformance_google_adk.py`) holds it through a real agent run,
+    with no gate: nothing by position but the object of a method.
+  - **A positional-only context is the exception, and is refused.** Found by the review
+    of `4805c82`, which said of every tool that nothing goes by position. For a function
+    with a positional-only parameter, `FunctionTool._get_compatible_func` gives
+    `_make_keyword_compatible(self.func)`, a wrapper that turns the keywords for such
+    parameters back into positions, so `def lookup(tool_context: ToolContext, /, table:
+    str, limit: int = 5)` is called with the context by position, ahead of the judged
+    values (`test_the_adk_passes_a_positional_only_context_by_position`, ungated,
+    through a real agent run). The kernel, asked with `leading=0` and the context's name
+    left out, reads such a tool. The gate refuses it itself, as wiring: where the
+    function the ADK calls is not the tool's own, and the kernel has refused a
+    positional-only parameter among the judged ones, the positional-only one is one the
+    ADK fills. The reason says to make it a parameter a keyword can fill (no `/` after
+    it); written so, the tool is judged and runs as seen
+    (`test_a_positional_only_context_is_refused`, both routes). 0.2.2 gated the
+    positional-only form and it ran as judged, so this is refused although it runs
+    correctly.
+  - **Removed from the package**, each now the kernel's: the rule for a method's object
+    past a wrapper that names its parameters (`_object_past_a_wrapper`), the rule for a
+    wrapper that takes a parameter under another kind (`_kind_mismatch`), the look at
+    what the callables on the way hold (`_held_naming_the_object`, `_held_values`,
+    `_walked_ids`, with its bound of 512), the reading of the tool's signature for its
+    defaults (`inspect.signature` in `_prepared`), the reading of every callable's
+    defaults to choose which `None` defaults to write (`_none_defaults_to_write`), and
+    every reason text for a refusal of the walk (`_walk_reason`, `_signature_reason`,
+    `_declared_reason` and the texts they gave), the note before the kernel's advice
+    (`_KERNEL_ADVICE`) included. Kept, because they are the ADK's and not a reading of
+    what a call reaches: the stock-lifecycle check of a `FunctionTool`, the validation
+    of the arguments with the ADK's own methods and the fixed-point check, the refusal
+    of an unknown, missing or ADK-filled parameter, and everything about agents,
+    plugins and agent tools. One reading of the tool's signature stays in the package,
+    and the first form of this entry and of the page did not say so:
+    `_always_validated` reads the types of the tool's parameters from the ADK's own
+    record of the tool (`FunctionTool._spec.signature`), as the ADK's
+    `_preprocess_args_with_validation` does, to validate values. It reads no default,
+    kind or wrapper there. `tests/test_adapter_boundary.py` now finds a `.signature`
+    read as an attribute (and, since the second review, a `._signature`, and either
+    named in a string for `getattr`, `hasattr` or `operator.attrgetter`; no adapter
+    holds one of those forms), and holds that function under a pinned framework entry (and
+    the two functions of `recusal-openai-agents` that read the Agents SDK's
+    `FuncSchema.signature` under transition entries). It drops this package's 34
+    transition entries and 13 pinned functions; the two constructs left are its
+    framework entries, and `test_the_adapter_that_moved_first_reads_no_tool` holds that.
+  - **Every judged value is written into the call, a `None` default too.** Found by the
+    review of `4805c82`, as a tool 0.2.2 refused that the first form of this release
+    allowed. `def logged(query, region): return search(query, region)` under
+    `functools.wraps` of `def search(query: str, region: str = None)`: the kernel reads
+    it (its rule for a wrapper's default refuses another default, not a missing one).
+    0.2.2 wrote the `None` into the call, since a callable on the way declared no
+    default, and it ran as judged; with the ADK's argument validation on it refused the
+    call ("the ADK's own validation refuses None for `region`; declare the parameter
+    Optional"). The first form of this release left every `None` default for Python to
+    fill: the call was allowed and then raised `TypeError: missing 1 required positional
+    argument: 'region'`, with the validation off and with it on. The gate reads no
+    callable's defaults, so it cannot choose as 0.2.2 chose; it writes every judged
+    default now, and keeps 0.2.2's refusal where the ADK's validation refuses the
+    `None`. The outcome for this tool is 0.2.2's under both settings
+    (`test_a_wrapper_that_restates_a_none_default_without_one`), and the arguments the
+    gate writes are, name for name, the ones the policy judges. What it costs, each for
+    a call that leaves out a parameter whose default is `None`, and each stated on the
+    package page:
+    - where the parameter's type does not admit `None` (`region: str = None`), with the
+      ADK's argument validation on (`FUNCTION_TOOL_ARG_VALIDATION`, off by default), the
+      call is refused with the reason above, where 0.2.2 left the `None` out and ran it
+      (`test_a_none_default_runs_and_is_judged_as_none`). Declaring the parameter
+      `Optional` removes it;
+    - a `pydantic.validate_call` function that declares such a parameter does not
+      validate its own default and does reject a `None` that is passed: the call is
+      judged, allowed, and raises a `ValidationError`, so nothing of the function runs,
+      where 0.2.2 ran it (`test_a_none_default_behind_a_wrapper_and_validate_call`).
+      The gate cannot see such a decorator, so it cannot refuse the call first.
+      Declaring the parameter `Optional` removes it;
+    - found by the review of `45d05d0`, and not removed by declaring anything
+      `Optional`: a tool built with a callable `require_confirmation` that does not
+      take every parameter of the tool (`def needs(amount: int)` over `def pay(amount:
+      int, memo: Optional[str] = None)`). The ADK hands that callable the arguments the
+      tool is called with (`FunctionTool.check_require_confirmation`, which filters them
+      to the tool's parameters and not to the callable's), so it is handed the written
+      `memo=None`: the call is judged and allowed, and the ADK's call of `needs` raises
+      `TypeError: needs() got an unexpected keyword argument 'memo'`, so nothing of the
+      tool runs. 0.2.2 ran it where the model left `memo` out; where the model sends
+      `memo`, the same call fails with no gate at all, and with a default that is not
+      `None` it failed under 0.2.2 too. Whether the gate could avoid it as wiring was
+      looked at: the ADK passes the one dict to the callable and to the function, so
+      the gate cannot hand the callable what the model sent and the function the
+      judged call. The remedy is the callable's: every parameter of the tool, or
+      `**kwargs` (`test_a_confirmation_callable_is_handed_every_judged_default`);
+    - found by the same review, and inside a limit the page already states (a
+      wrapper's body, which no gate reads): a `**kwargs` wrapper whose body asks whether
+      a name is among its keywords (`if "limit" in kwargs`) always finds a judged
+      parameter there. Judged `{query: 'q', limit: None}`, a body that turns a `None` it
+      finds into `-1` ran `limit=-1`, where 0.2.2 left the `None` out and it ran `None`
+      (`test_open_a_wrapper_that_tells_a_parameter_left_out_from_a_none`).
+  - **Closed by the same change, and it ran a value no policy judged under 0.2.2.** A
+    decorator that holds a second wrapper which restates the tool's parameters with
+    another default for a parameter whose own default is `None`: the kernel reads a held
+    wrapper that takes the tool's parameters in the tool's order and does not hold its
+    defaults to the function's, and 0.2.2 left the `None` for Python to fill. Judged
+    `{query: 'q', region: None}`, it ran `region='eu'`; the judged `None` is passed now,
+    and is what runs
+    (`test_closed_a_held_wrapper_with_another_default_for_a_none_default`). 0.2.2 did
+    not state this.
+  - **Refused now, and it ran a value no policy judged under 0.2.2.** Two shapes the
+    0.2.2 page stated as open. A method wrapper with the method's own kinds whose body
+    drops the object and leaves a keyword out (`def w(self, account, *, amount=7,
+    memo="m0"): return f(account, amount)` over `def transfer(self, account: str, *,
+    amount: int = 7, memo: str = "m0")`): gated by 0.2.2, judged `{account: 'ACCT',
+    amount: 55, memo: 'MEMO'}`, it ran `self='ACCT'`, `account=55`, `amount=7`,
+    `memo='m0'`; the kernel refuses it (`ObjectDropped`: a keyword-only parameter with a
+    default counts as a place a kept object leaves to fill). And a wrapper with a
+    parameter of its own that a `functools.partial` binds as an argument under a
+    `functools.wraps` of the function (`functools.wraps(f)(functools.partial(helper,
+    wrapper))`): gated by 0.2.2, its `dry_run` ran at its default; the kernel refuses
+    every `functools.partial` that binds a value by position and is named for what it
+    wraps. `test_closed_a_wrapper_with_the_methods_kinds_whose_body_leaves_a_keyword_out`
+    and `test_closed_a_wrapper_a_partial_binds_under_a_wraps_of_the_function` run each
+    with no gate, where it still runs so, and through the gate.
+  - **Refused although it runs correctly, new in 0.2.3.** Each gated by 0.2.2 beside
+    `recusal` 0.18.0 and run as judged; the package page lists each with what to write
+    instead, and `test_refused_although_correct_new_in_0_2_3` and
+    `test_the_remedies_the_page_gives_for_0_2_3_run_as_judged` hold each item and each
+    remedy.
+    - A decorator written as `functools.wraps(f)(functools.partial(helper, f))`, which
+      0.2.2 read to the end. Write the decorator's wrapper as a function of its own.
+    - A wrapper that restates the function's parameters with a default that is not the
+      function's own and hands each value on. Give it the function's own defaults, or
+      only `*args` and `**kwargs`.
+    - A wrapper with a fixed signature that leaves out a parameter of the function
+      whose default is `None` (`def w(sql=""): return lookup(sql)` over `def lookup(sql:
+      str = "", region: str = None)`), which 0.2.2 ran by leaving the `None` out. Found
+      by the review of `4805c82`, which the first form of this entry did not list. Give
+      the wrapper every parameter of the function, or only `*args` and `**kwargs`.
+    - A method decorator that keeps the object and calls a held wrapper which takes
+      the tool's parameters by position (the walk of the method's function with the
+      object unbound refuses it, and the kernel refuses whatever that walk refuses;
+      0.2.2 took that walk's refusal only where it named the object's place). Give the
+      held wrapper keyword-only parameters, or `*args` and `**kwargs` alone.
+    - A held class-based wrapper whose `__call__` is not a plain method, called by a
+      method's decorator. Write its `__call__` as a method.
+    - A keyword-only method wrapper that hands the object on, over a method whose own
+      parameters are keyword-only, and a method wrapper with the method's own kinds
+      that hands the object on where a keyword-only parameter has a default. Write the
+      wrapper with `*args` and `**kwargs` after the object and hand them on with it.
+      (0.2.2's remedy for a wrapper of another kind, "the function's own kinds", no
+      longer reads on a method with such a parameter; the page says so.)
+    - A context the tool takes as a positional-only parameter (above).
+    - A wrapper that restates the function's parameters in another order and hands
+      each on by keyword (`def swapped(limit, table): return lookup(table=table,
+      limit=limit)`). Found by the review of `45d05d0`. Give it the function's own
+      order, or only `*args` and `**kwargs`.
+    - A decorator that names the ADK's context (`tool_context`) in its own signature
+      beside the `*args` or `**kwargs` it hands the rest on with, as a family; the same
+      holds, in the forms tried, for `input_stream`, the other name the ADK fills, which
+      the differential does not run. A `functools.wraps` wrapper that restates the
+      function's whole signature, with no `*args` or `**kwargs`, is not part of it: in
+      the forms tried,
+      taking the context as the function does, or keyword-only with no default over a
+      `None` default, it is read as under 0.2.2; taking it under another kind, with a
+      default the function does not give, or although the function does not take it,
+      it is refused where 0.2.2 read it (restate it as the function has it). The review
+      of `dbd4258` found the `input_stream` refusals unlisted and the family statement
+      to take in such a wrapper; a check of `b0c07fd` found the forms of it that are
+      refused. The reviews of `45d05d0` and of `f0fe584` each found shapes of the
+      family that the entry and the page did not list (a keyword-only context over an
+      ordinary one; a context named with a default, the rest forwarded; a context the function
+      does not take; a context taken first and handed on), so it is stated once, and
+      the differential runs it in full for `tool_context`: such a decorator is refused
+      whether it hands the context on or not, whether it takes it as a keyword-only or an ordinary
+      parameter, with a default or with none, and over a function that takes the
+      context in any of those ways or not at all. One form is read: a keyword-only
+      context with no default, over a function that takes it so. 0.2.2 read every
+      form, since its own rules left out the names the ADK fills; the kernel's rules
+      for a parameter taken under another kind, named and also forwarded, or taken
+      although the function does not have it hold for those names too (noted in the
+      review log as something the kernel could leave out for a framework that fills
+      such a name by keyword; the kernel is not changed here). The remedy, which
+      `test_the_remedy_for_a_decorator_that_names_the_context_runs_as_judged` runs
+      over each kind of function: take the context in `**kwargs` with the rest and hand
+      it all on.
+    - Found by the review of `f0fe584`: the held class-based wrapper whose `__call__`
+      is not a plain method is refused over a plain function too, where a class-based
+      decorator stands in the same stack; the entry and the page said on a method. The
+      remedy is the same.
+  - **Refused now, where the ADK's call failed either way.** The keyword-only wrapper
+    that drops the object over a method whose parameters are all keyword-only, which
+    0.2.2 stated as open and read: its call raised `TypeError` and nothing ran
+    (`test_closed_a_wrapper_whose_kinds_match_the_methods`).
+  - **The words of a refusal.** For a decorated tool the model reads "Recusal refused",
+    the tool's name, and then the kernel's reason, whole and alone, where 0.2.2 gave a
+    text of its own for each class and quoted the kernel's inside it. For a parameter
+    of the tool's own, "its signature cannot be judged (...)" around the kernel's words
+    is gone; the words and the advice are the kernel's. Where a tool has a declared
+    `__signature__` and annotations `typing.get_type_hints` cannot read, 0.2.2 named
+    both in one reason; the kernel names the first it finds (the annotations), and the
+    declared signature is refused for itself once they resolve
+    (`test_a_declared_signature_over_unresolved_annotations_names_both`). A call that
+    sets `tool_context` on a tool with no such parameter is refused as setting a name
+    the ADK fills, where 0.2.2 called it an unknown parameter.
+  - **Open, stated on the package page, and not new.** Over a plain function, a held
+    class-based wrapper whose `__call__` is a `staticmethod` with a parameter of its
+    own, which is refused only on a method: its parameter runs at its default
+    (`test_open_a_held_wrapper_the_kernel_does_not_find`). 0.2.2 gates it too. It is
+    the kernel's to close.
+  - **The tests assume the ADK's default setting.** Found by the review of `f0fe584`:
+    with `ADK_ENABLE_FUNCTION_TOOL_ARG_VALIDATION=1` in the environment, five tests of
+    `tests/test_google_adk_gate.py` failed and the differential's tests part counted
+    otherwise. The three test files of the adapter take the variables that set the
+    ADK's argument validation out of the environment for each test, and the script
+    does for its tests part; the tests that need the validation on set it themselves.
+  - **The adapter layer of the reading conformance suite**, which lands with this first
+    move. `tests/conformance/adapter_layer.py` says what is held, with no framework
+    imported; `tests/test_reading_conformance_google_adk.py` drives each of the 55 rows
+    of `tests/conformance/shapes.py` through a real `FunctionTool` on a real `LlmAgent`
+    run by `InMemoryRunner`, on both routes, under a policy that allows every call. The
+    kernel is asked with the wiring the registry of `tests/test_adapter_conformance.py`
+    names for the route, never the gate's own constant. Found, on each route: 40 rows
+    refused with the kernel's reason word for word, the policy not asked and nothing
+    run; 9 read and run with exactly what the policy saw (the same names, each value
+    equal and of the same type), with every argument given and with each defaulted
+    parameter left out; 3 read where the table says a call by keyword raises a
+    `TypeError`, which it does, with nothing run (a call by position would run them one
+    place off); 2 stated limits of the table that run the values the row names; and 1
+    for which the ADK's own run raises before a call reaches any callback (a partial
+    that binds what its function does not take). Besides the table: a parameter the
+    ADK injects, under its usual name and under another the ADK finds by its
+    annotation, beside two omitted defaults (the policy sees the judged parameters at
+    the defaults the function receives and never the context); the positional-only
+    context; and thirteen ways to bind a synthetic secret on the way to a tool
+    (`functools.partial` by position and by keyword, a `partialmethod`, a wrapper's
+    default, a closure, an object's attribute and `repr`), driven through the audited
+    gate: no refusal, reason, text the model reads or byte of the audit log holds it.
+    The file imports the ADK and no other framework and runs in the two Google ADK jobs
+    of `ci.yml` and the two rows of `compat.yml`.
+  - **Measured against 0.2.2.** `python tools/differential/google_adk.py --summary`
+    reads the released gate out of git at the tag `recusal-google-adk-v0.2.2` and puts
+    the same tools to both, beside `recusal` 0.18.0 and `google-adk` 2.14.0: the 55 rows
+    of the shared table, 210,600 calls of generated decorator stacks (36 decorators over
+    9 functions, one to three deep, each called with every parameter given and with a
+    default left out), 240 calls of the family of decorators that name the ADK's context
+    (8 decorators, each alone, under a pass-through and over one, over 5 functions), and
+    the 732 calls the adapter's own test files make to the gate at this commit. The
+    decorators of the review findings above are among them, but for one: no wrapper
+    there tells a parameter that was left out from a `None`, which is a wrapper's body
+    and is held by a test of its own. The table, the stacks and the family are compared
+    twice, with the ADK's argument validation off, its default, and on; the tests' calls
+    are compared once, at the ADK's default setting, whatever the environment says.
+
+    | | validation off | validation on |
+    |---|---|---|
+    | Refused by 0.2.2, read by 0.2.3 | 0 | 0 |
+    | Read by both, judged otherwise | 0 | 0 |
+    | Read by 0.2.3, written otherwise than judged | 0 | 0 |
+    | Read by both, with a judged `None` written in besides | 115 | 0 |
+    | of those, running worse than under 0.2.2 | 0 | 0 |
+    | Read by 0.2.2, refused by 0.2.3: rows of the table | 3 | 3 |
+    | Read by 0.2.2, refused by 0.2.3: generated calls | 5,564 | 5,625 |
+    | of those, ran as judged with no gate | 1,633 | 1,651 |
+    | of those, raised | 2,725 | 2,755 |
+    | of those, ran a value no policy judged | 1,206 | 1,219 |
+    | Read by both: generated calls | 3,464 | 3,331 |
+    | of those, the call raises | 1,295 | 1,253 |
+    | of those, a value no policy judged runs | 792 | 767 |
+
+    The generated calls newly refused, by reason, with the validation off and on: a
+    fixed signature that leaves a parameter of the function out, 1,462 and 1,458; a
+    positional `functools.partial` named for what it wraps, 1,501 and 1,495; a held
+    wrapper called through a `__call__` that is not a Python function, 1,292 and 1,292;
+    a method decorator that names a parameter past which the object goes, 232 and 232; a
+    wrapper's default that is not the function's own, 189 and 167; a fixed signature
+    that takes the function's parameters in another order, 888 and 866; and, by the
+    gate's own reason, the ADK's validation refusing a written `None`, 0 and 115. Of the
+    240 calls of the context family, 228 are newly refused under either setting (150 ran
+    as judged with no gate and 78 raised) and 12 are read by both, the one form the page
+    says is read. Each generated call both read that runs a value no policy judged holds
+    a decorator of a limit the page states as open (a decorator that drops the object, a
+    held wrapper without `functools.wraps`, a held class-based wrapper with a
+    `staticmethod` `__call__` and a parameter of its own), which the script checks and
+    counts as a finding otherwise. Of the tests' 732 calls: 0 refused by 0.2.2 and read
+    by 0.2.3, 0 judged otherwise, 0 written otherwise than judged, and 55 read by 0.2.2
+    and refused by 0.2.3, in 37 tests. The script states what it does not show: it
+    compares the two gates on these tools and no others, no function among them
+    validates its own arguments and no tool among them has a confirmation callable (the
+    costs of a written `None` above are held by tests, not by the script), and a tool
+    both gates read is not shown by it to run as judged.
+    `tests/test_differential_google_adk.py` holds the page's counts to the script, and
+    runs its short form (the table, the stacks of one and two decorators and the whole
+    context family, under both settings) in the two Google ADK jobs of `ci.yml` and the
+    two Google ADK rows of the weekly `compat.yml`, which check out every tag for it;
+    with `RECUSAL_DIFFERENTIAL_FULL=1` it holds the page's results to the full run.
 - **`recusal-crewai` 0.2.3: the package requires `recusal` 0.17.2, every refusal the
   kernel's walk raises refuses the call with a reason of its own that says how to remove
   the cause, and the package page states what is refused although it runs correctly and

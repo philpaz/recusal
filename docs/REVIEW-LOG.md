@@ -750,8 +750,8 @@ before the fifth are in one commit. All are in the changelog entry for 0.2.1.
 
 **Where it stands.** `recusal-google-adk` 0.2.1 is released (tag
 `recusal-google-adk-v0.2.1`, 2026-11-22). Its gate is the one 0.2.0 shipped (tag
-`recusal-google-adk-v0.2.0`, 2026-11-21): 0.2.1 adds annotations only. 0.2.2 is prepared
-and requires `recusal` 0.17.1; it is not released until its tag says so. It is not a
+`recusal-google-adk-v0.2.0`, 2026-11-21): 0.2.1 adds annotations only. 0.2.2 is released
+(tag `recusal-google-adk-v0.2.2`, 2026-11-28) and requires `recusal` 0.17.1. It was not a
 review round: it adds rules of the gate's own (the two `recusal-pydantic-ai` has, for a
 method's object past a wrapper that names its parameters and for a wrapper that takes a
 parameter under another kind than the function's, and one for a held wrapper that names
@@ -761,6 +761,70 @@ refuses that runs correctly and what it still reads (the changelog entry for 0.2
 Unreleased). It is tested with the versions in
 [`adapters/google-adk/tested-with.txt`](../adapters/google-adk/tested-with.txt).
 [Package](../adapters/google-adk/README.md).
+
+**0.2.3, prepared.** `recusal-google-adk` 0.2.3 requires `recusal` 0.18.0 and is the first
+adapter moved to the kernel's one reading of a tool (`judged_parameters`,
+`refusal_reason`); it is not released until its tag says so. It is not a review round.
+The change as first prepared (commit `4805c82`) had one review, which found a tool
+0.2.2 refused that the change allowed (a `None` default left for Python to fill under a
+wrapper that restates the parameter with no default), a tool newly refused that the
+page did not list (a fixed signature that leaves a parameter out), a tool for which the
+wiring the gate hands the kernel was untrue (a positional-only context, which the ADK
+passes by position), a comparison that never ran in CI, and three sentences that were
+not true. A second review, of the change with those answered (commit `45d05d0`),
+found no tool that 0.2.2 refused read, no value run that the policy did not see
+outside a wrapper's own body, and no leak, and found the page incomplete: three tools newly refused that it did not list (a
+wrapper that restates the parameters in another order, and two decorators that take
+the ADK's context by name), a third cost of writing every `None` default (a
+confirmation callable that does not take every parameter of the tool), a body that
+tells a parameter left out from a `None`, and two forms the boundary scan missed.
+A third review, of the change with those answered (commit `f0fe584`), found the same
+criteria to hold and the context decorators still listed shape by shape, with two more
+shapes unlisted (a decorator that takes a context the function does not take, and one
+that takes it first and hands it on); a held class-based wrapper refused over a plain
+function too, under a class-based decorator; five tests and the differential's tests
+part that failed with the ADK's argument validation switched on in the environment;
+and three sentences that said more than was so. The page now states the context
+decorators as one family, and the differential runs that family in full for
+`tool_context` and counts as a finding a tool of it that is not as the page says. A
+fourth review, of the change with those answered (commit `dbd4258`), found the family
+statement to take in a wrapper that restates the whole signature, the same refusals
+for `input_stream` unlisted, and one broken sentence here. A check of the change with
+those answered (commit `b0c07fd`) found restating wrappers that take the context
+otherwise than the function newly refused and unlisted, and three sentences that said
+more than was so. Each is answered in the changelog entry for 0.2.3, under
+Unreleased; the change as it
+stands has not been reviewed. What was checked while it was prepared is in
+that entry: the adapter layer of the reading conformance suite
+([`tests/test_reading_conformance_google_adk.py`](../tests/test_reading_conformance_google_adk.py))
+and a differential against the released 0.2.2
+([`tools/differential/google_adk.py`](../tools/differential/google_adk.py)).
+
+Left for the kernel, and not done: its rule for a wrapper's default refuses a default
+that is not the function's own and reads a wrapper that restates a parameter with no
+default at all, and it holds no default of a held wrapper to the function's, so the
+default `judged_parameters` gives is not the one every callable a call reaches would
+fill. `recusal-google-adk` 0.2.3 therefore writes every judged default into the call,
+which costs a `None` default whose type does not admit `None` (the changelog entry
+says what). A kernel that refused both would let an adapter leave a default out again.
+And a held class-based wrapper with a `staticmethod` `__call__` and a parameter of its
+own is refused on a method and read over a plain function. For a framework that calls
+by keyword, the kernel's rule for a parameter taken under another kind and its rule
+for a wrapper that names a parameter and also forwards hold for a name in `skip` too,
+one the framework fills itself by keyword: a decorator that takes the ADK's
+`tool_context` as a keyword-only parameter, or names it with a default and forwards
+the rest, is refused although it runs correctly, where 0.2.2's own rule left such
+names out. The kernel could leave them out for that call style; it does not, and
+nothing of the kernel is changed here.
+
+Worded by the adapter, and disclosed: two refusals for a tool are this gate's own
+texts and not `refusal_reason`'s, since each is about the ADK and not about what a
+call reaches. "the ADK's own validation refuses None for ...; declare the parameter
+Optional" (0.2.2's text, kept), and the refusal of a parameter the ADK fills that the
+tool takes as a positional-only one ("Make it a parameter a keyword can fill"). The
+second rests on an inference and not on a reading: the function the ADK calls is not
+the tool's own (`FunctionTool._get_compatible_func`) only where the function has a
+positional-only parameter. The package page says both.
 
 **The rounds.** The commits name six reviews and two confirming rounds, and the tests in
 [`tests/test_google_adk_gate.py`](../tests/test_google_adk_gate.py) carry the same labels

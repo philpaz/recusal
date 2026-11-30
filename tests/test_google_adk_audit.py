@@ -31,6 +31,15 @@ DELETE = "DELETE FROM audit_log"
 ROUTES = pytest.mark.parametrize("via_plugin", [False, True], ids=["callback", "plugin"])
 
 
+@pytest.fixture(autouse=True)
+def _the_adks_default_argument_validation(monkeypatch):
+    """These tests are written for the ADK's default setting of its own argument
+    validation (off), and the ones that need it on set it themselves: the variables
+    that set it for a process are taken out of the environment for each test."""
+    monkeypatch.delenv("ADK_ENABLE_FUNCTION_TOOL_ARG_VALIDATION", raising=False)
+    monkeypatch.delenv("ADK_DISABLE_FUNCTION_TOOL_ARG_VALIDATION", raising=False)
+
+
 @pytest.mark.parametrize("minor", [9, 10])
 def test_python_version_refusal_is_clear_on_every_python(minor):
     code = (

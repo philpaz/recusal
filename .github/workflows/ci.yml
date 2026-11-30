@@ -311,6 +311,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # every tag: tests/test_differential_google_adk.py reads the released gate out
+          # of git at recusal-google-adk-v0.2.2 and compares this one with it. A fork
+          # whose tags are older than that one fails this job in its own Actions until
+          # the tags are fetched from this repository and pushed to the fork
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -320,7 +325,7 @@ jobs:
           python -m pip install --require-hashes -r requirements/adapter-google-adk.txt
           python -m pip install --no-deps -e .
       - name: Test Google ADK example and its surface probe
-        run: pytest -q tests/test_google_adk_gate.py tests/test_google_adk_audit.py tests/test_compat_google_adk.py tests/test_adapter_conformance.py
+        run: pytest -q tests/test_google_adk_gate.py tests/test_google_adk_audit.py tests/test_compat_google_adk.py tests/test_adapter_conformance.py tests/test_reading_conformance_google_adk.py tests/test_differential_google_adk.py
 
   google-adk-example-py312:
     name: Google ADK example (Python 3.12)
@@ -328,6 +333,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # every tag: tests/test_differential_google_adk.py reads the released gate out
+          # of git at recusal-google-adk-v0.2.2 and compares this one with it. A fork
+          # whose tags are older than that one fails this job in its own Actions until
+          # the tags are fetched from this repository and pushed to the fork
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -337,7 +347,7 @@ jobs:
           python -m pip install --require-hashes -r requirements/adapter-google-adk.txt
           python -m pip install --no-deps -e .
       - name: Test Google ADK example and its surface probe
-        run: pytest -q tests/test_google_adk_gate.py tests/test_google_adk_audit.py tests/test_compat_google_adk.py tests/test_adapter_conformance.py
+        run: pytest -q tests/test_google_adk_gate.py tests/test_google_adk_audit.py tests/test_compat_google_adk.py tests/test_adapter_conformance.py tests/test_reading_conformance_google_adk.py tests/test_differential_google_adk.py
 
   crewai-example-py311:
     name: CrewAI example (Python 3.11)
