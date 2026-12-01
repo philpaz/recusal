@@ -1008,6 +1008,21 @@ temporary logs and demonstrates these different recovery paths:
 | `AuditIntegrityError` with `verify_on_open=True` | The existing file fails strict verification. | Investigate. Do not delete failing records or recompute hashes to make it pass. Restore from an independently trusted source when one is available, then verify. |
 | `AuditIntegrityError` with `expected_head` | The local file does not match the protected external count and hash, even if its remaining prefix verifies alone. | Keep the external head authoritative. Recover the missing or altered records from a trusted source; require the recovered file to match that head before resuming. |
 
+For an incomplete final record, `recusal audit repair audit.jsonl` automates the
+framing recovery. It accepts only a nonempty, unterminated tail that is not valid
+JSON, saves the exact original bytes to an exclusive
+`audit.jsonl.<utc-timestamp>.damaged` backup, truncates at the reported offset, and
+runs the strict verifier. A clean or complete record is left untouched. The command
+exits 0 only when strict verification passes. If verification fails, it exits 1,
+reports the removed tail, backup path and verifier findings, and leaves both the
+truncated log and backup in place for investigation; it never restores the incomplete
+tail. Missing logs exit 2.
+
+```console
+recusal audit repair audit.jsonl
+recusal audit repair audit.jsonl --json
+```
+
 Before truncating, confirm the file still ends exactly at
 `error.offset + error.length` bytes. If its size has changed since the refusal,
 stop and investigate rather than risk removing new data. The example creates

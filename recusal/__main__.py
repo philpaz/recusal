@@ -9,7 +9,8 @@ Subcommands:
 - ``verdict``: adjudicate a findings JSON file into PASS / RETRY / FAIL with blocking
   exit codes (0 / 1 / 2), the CI primitive - any tool can emit findings, recusal
   adjudicates them, and a nonzero exit blocks the merge;
-- ``audit verify``: check a hash-chained audit log's integrity (``recusal.audit``);
+- ``audit verify`` / ``audit repair``: verify a hash-chained log or back up and remove
+  an incomplete final record before strict verification (``recusal.audit``);
 - ``doctor``: health-check a scaffolded gate, so "the gate silently isn't installed"
   is caught by CI instead of discovered during an incident;
 - ``mcp pin`` / ``mcp verify``: pin an MCP server tool catalog to a deterministic
@@ -50,13 +51,23 @@ import os
 import re
 import shutil
 import sys
+from datetime import datetime, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, TextIO, Tuple
 
 from . import __version__
 from ._demo import SCENARIO_NAMES, list_scenarios, run_demo
-from .audit import GENESIS
-from .audit import load as _load_audit_entries
-from .audit import verify_file as _verify_audit_file
+from .audit import (
+    GENESIS,
+    AuditFramingError,
+    _interprocess_lock,
+    _tail_fragment,
+)
+from .audit import (
+    load as _load_audit_entries,
+)
+from .audit import (
+    verify_file as _verify_audit_file,
+)
 from .evidence import Decision, Finding, Verdict, compute_verdict
 from .mcp import (
     MANIFEST_VERSION,
@@ -909,6 +920,143 @@ def audit_verify_command(
         for problem in problems:
             out.write(f"  {problem}\n")
     return 0 if intact else 1
+
+
+def audit_repair_command(
+    log_path: str,
+    *,
+    as_json: bool = False,
+    stdout: Optional[TextIO] = None,
+) -> int:
+    """Back up and remove only an incomplete final JSONL record, then verify."""
+    out = stdout if stdout is not None else sys.stdout
+
+    def emit(payload: Dict[str, Any], message: str, code: int) -> int:
+        payload["exit_code"] = code
+        if as_json:
+            out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        else:
+            out.write(message + "\n")
+        return code
+
+    base: Dict[str, Any] = {
+        "repaired": False,
+        "offset": None,
+        "tail_length": None,
+        "backup": None,
+        "verification": None,
+        "problems": [],
+    }
+    if not os.path.exists(log_path):
+        base["problems"] = [f"audit log not found: {log_path}"]
+        return emit(base, base["problems"][0], 2)
+    try:
+        with open(log_path, "rb") as source_fh:
+            original = source_fh.read()
+        offset, fragment = _tail_fragment(log_path)
+    except OSError as exc:
+        base["problems"] = [f"cannot read audit log: {exc}"]
+        return emit(base, base["problems"][0], 2)
+    if not fragment.strip():
+        reason = "audit log has no incomplete final record to repair"
+        base["problems"] = [reason]
+        return emit(base, reason, 1)
+    try:
+        json.loads(fragment.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        framing_error = AuditFramingError(log_path, offset, len(fragment))
+    else:
+        reason = "audit log ends in a complete JSON record; nothing changed"
+        base["problems"] = [reason]
+        return emit(base, reason, 1)
+
+    base["offset"] = offset
+    base["tail_length"] = framing_error.length
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    backup = f"{log_path}.{stamp}.damaged"
+    base["backup"] = backup
+    if os.path.lexists(backup):
+        reason = f"damaged backup already exists: {backup}; original log left untouched"
+        base["problems"] = [reason]
+        return emit(base, reason, 2)
+    backup_created = False
+    backup_complete = False
+    truncation_started = False
+    try:
+        with _interprocess_lock(log_path + ".lock"):
+            with open(log_path, "r+b") as repair_fh:
+                current = repair_fh.read()
+                if current != original or offset + len(fragment) != len(original):
+                    reason = "audit log changed during repair; original left untouched"
+                    base["problems"] = [reason]
+                    return emit(base, reason, 2)
+                with open(backup, "xb") as backup_fh:
+                    backup_created = True
+                    backup_fh.write(original)
+                    backup_fh.flush()
+                    os.fsync(backup_fh.fileno())
+                os.chmod(backup, os.stat(log_path).st_mode)
+                backup_complete = True
+                truncation_started = True
+                repair_fh.truncate(offset)
+                repair_fh.flush()
+                os.fsync(repair_fh.fileno())
+            base["repaired"] = True
+            intact, problems = _verify_audit_file(log_path)
+    except OSError as exc:
+        if not backup_complete:
+            try:
+                if backup_created and os.path.exists(backup):
+                    os.unlink(backup)
+            except OSError:
+                pass
+            base["problems"] = [f"could not create damaged backup {backup}: {exc}"]
+            return emit(base, base["problems"][0], 2)
+        if not truncation_started:
+            base["problems"] = [
+                f"backup created at {backup}, but repair stopped before truncation: {exc}"
+            ]
+            return emit(base, base["problems"][0], 2)
+        try:
+            base["repaired"] = os.path.getsize(log_path) == offset
+        except OSError:
+            base["repaired"] = False
+        if base["repaired"]:
+            intact, problems = _verify_audit_file(log_path)
+            base["verification"] = "passed" if intact else "failed"
+            base["problems"] = problems
+            if intact:
+                return emit(
+                    base,
+                    f"removed incomplete tail at offset {offset}; backup: {backup}; "
+                    f"strict verification passed (truncation reported an error: {exc})",
+                    0,
+                )
+            return emit(
+                base,
+                f"removed incomplete tail at offset {offset}; backup: {backup}; "
+                f"strict verification failed after truncation reported an error: {exc}; "
+                "leave the truncated file in place and investigate: " + "; ".join(problems),
+                1,
+            )
+        base["problems"] = [f"could not truncate audit log: {exc}"]
+        return emit(base, f"backup: {backup}; truncation failed: {exc}", 2)
+
+    base["verification"] = "passed" if intact else "failed"
+    base["problems"] = problems
+    if intact:
+        return emit(
+            base,
+            f"removed incomplete tail at offset {offset}; backup: {backup}; strict verification passed",
+            0,
+        )
+    return emit(
+        base,
+        f"removed incomplete tail at offset {offset}; backup: {backup}; strict verification failed; "
+        "leave the truncated file in place and investigate the reported problems: "
+        + "; ".join(problems),
+        1,
+    )
 
 
 def _launcher_platform_findings(gate_hooks: List[dict]) -> List[Finding]:
@@ -1952,6 +2100,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_verify.add_argument(
         "--json", action="store_true", help="emit the result as JSON instead of text"
     )
+    p_repair = audit_sub.add_parser(
+        "repair", help="back up and remove an incomplete final record, then verify"
+    )
+    p_repair.add_argument("log", help="path to the JSONL audit log")
+    p_repair.add_argument(
+        "--json", action="store_true", help="emit the result as JSON instead of text"
+    )
 
     p_mcp = sub.add_parser(
         "mcp",
@@ -2097,6 +2252,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "audit":
         if args.audit_command == "verify":
             return audit_verify_command(args.log, expect_head=args.expect_head, as_json=args.json)
+        if args.audit_command == "repair":
+            return audit_repair_command(args.log, as_json=args.json)
         p_audit.print_help()
         return 2
     if args.command == "mcp":

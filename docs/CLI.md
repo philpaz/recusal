@@ -45,6 +45,19 @@ argument is the path to the log.
 | `--expect-head COUNT:HASH` | An anchor for the head kept outside the log; catches truncation, a rewritten tail and forged appends. |
 | `--json` | Writes the result as JSON instead of text. |
 
+## `audit repair`
+
+Backs up an incomplete final JSON record, truncates at its framing offset, then
+strictly verifies the remaining JSONL audit log. A healthy log or complete final
+record is left untouched. Exit 0 means the tail was removed and verification passed;
+exit 1 means the log was ineligible or verification failed; exit 2 means an
+operational error. If verification fails after truncation, the backup and truncated
+log remain in place for investigation.
+
+| Flag | What it does |
+|---|---|
+| `--json` | Writes the offset, backup path, repair status and verification result as JSON. |
+
 ## `mcp pin` and `mcp verify`
 
 `mcp pin` pins the observed catalog to a deterministic manifest: exit 0 pinned or

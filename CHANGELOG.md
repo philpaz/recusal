@@ -9,6 +9,15 @@ All notable changes to this project are documented here. The format follows
 The adapter entries under this heading are not part of the `recusal` wheel: each
 adapter is a separate distribution on PyPI under its own version and tag.
 
+### Added
+
+- `recusal audit repair <log>` preserves the original bytes in a timestamped, exclusive
+  `.damaged` backup, removes only an incomplete final record, and strictly verifies the
+  remaining log. If verification fails, the truncated file and backup stay in place for
+  investigation. Tests cover refusal shapes, backup and truncation errors, verification
+  failure, and a successful subsequent append. Thanks to @hananbahi527 for the work on
+  [#226](https://github.com/philpaz/recusal/issues/226).
+
 ### Fixed
 
 - **`recusal-openai-agents` 0.2.5: function tools are gated beside `openai-agents` 0.26.1

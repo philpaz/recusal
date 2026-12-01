@@ -585,6 +585,14 @@ whenever `audit=` is passed and names the runtime that adjudicated, so every ent
 where its decision was made; `claude_code.pretooluse` is reserved for the hook. Without
 `audit=`, `decide` is the same pure function it has always been.
 
+If an append reports `AuditFramingError` for an incomplete final record, recover with
+`recusal audit repair audit.jsonl`. The command accepts only an unterminated, invalid
+JSON tail, saves the exact original bytes to a timestamped `.damaged` backup created
+exclusively, then truncates at the reported offset and runs strict verification. A
+healthy log or complete final record is left untouched. Verification must pass before
+the command exits successfully. If verification fails, the backup and truncated file
+remain in place; stop and investigate the verifier's findings before resuming.
+
 The external anchor is first-class: `AuditLog(..., sinks=[...])` mirrors every committed
 entry to any object with a `write(entry)` method (a WORM bucket, another host, a signer;
 `recusal.AuditSink` is the protocol), and a sink failure surfaces as a failed append, so

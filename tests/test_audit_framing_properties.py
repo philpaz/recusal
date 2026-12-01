@@ -1,5 +1,6 @@
 """Generated file endings preserve audit records or refuse without changing bytes."""
 
+import io
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,8 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from recusal import AuditFramingError, AuditLog, compute_verdict
+from recusal.__main__ import audit_repair_command
+from recusal.audit import verify_file
 
 DETERMINISTIC = settings(derandomize=True, max_examples=150)
 VERDICT = compute_verdict([])
@@ -144,3 +147,33 @@ def test_complete_record_larger_than_the_tail_window_is_terminated(resume):
 @given(resume=st.sampled_from(["full", "tail"]))
 def test_empty_file_appends_without_a_spurious_separator(resume):
     _assert_append_boundary(b"", resume)
+
+
+@DETERMINISTIC
+@given(
+    tail=st.binary(max_size=256).filter(lambda fragment: b"\n" not in fragment),
+    terminated=st.booleans(),
+    crlf=st.booleans(),
+)
+def test_repair_changes_only_the_incomplete_tail(tail, terminated, crlf):
+    newline = b"\r\n" if crlf else b"\n"
+    before = _record("repair") + newline + tail + (newline if terminated else b"")
+    refuses = _tail_must_refuse(before)
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "audit.jsonl"
+        path.write_bytes(before)
+        output = io.StringIO()
+        result = audit_repair_command(str(path), as_json=True, stdout=output)
+        payload = json.loads(output.getvalue())
+        if refuses:
+            assert result == 0
+            assert payload["verification"] == "passed"
+            assert payload["offset"] == before.rfind(b"\n") + 1
+            assert Path(payload["backup"]).read_bytes() == before
+            assert path.read_bytes() == before[: payload["offset"]]
+            assert verify_file(str(path)) == (True, [])
+        else:
+            assert result == 1
+            assert not payload["repaired"]
+            assert payload["backup"] is None
+            assert path.read_bytes() == before
