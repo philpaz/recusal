@@ -525,8 +525,8 @@ of the last. Each was run through this gate, and so was each remedy below.
 
   **Measured against 0.2.2.** `python tools/differential/google_adk.py --summary` puts
   the same tools to the gate as released (read out of git at the tag
-  `recusal-google-adk-v0.2.2`) and to this one, both beside `recusal` 0.18.0 and
-  `google-adk` 2.14.0, and counts the difference: the 55 rows of the kernel's shared
+  `recusal-google-adk-v0.2.2`) and to this one, both beside `recusal` 0.18.2 and
+  `google-adk` 2.14.0, and counts the difference: the 58 rows of the kernel's shared
   table of decorator shapes, 210,600 calls of generated stacks of one to three
   decorators (36 decorators over 9 functions, each called with every parameter given and
   with a default left out), 240 calls of the family of decorators that name the ADK's

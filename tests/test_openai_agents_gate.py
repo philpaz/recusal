@@ -4758,23 +4758,25 @@ class TestKernelRefusals:
     def test_the_package_requires_the_kernel_that_has_the_classes(self, example):
         """0.18.0 is the first kernel with ``judged_parameters`` and ``refusal_reason``,
         which the gate asks for the reading of a decorated tool and for the reason of each
-        refusal: the floor from 0.2.6. With an older kernel the package does not import,
-        and the error names the floor."""
+        refusal: the floor from 0.2.6. 0.18.2 is the first that refuses a wrapper restating
+        the parameters of a function that takes the run context first: the floor from
+        0.2.7. With an older kernel the package does not import, and the error names the
+        floor."""
         adapter_root = ROOT / "adapters" / "openai-agents"
         pyproject = (adapter_root / "pyproject.toml").read_text(encoding="utf-8")
         readme = (adapter_root / "README.md").read_text(encoding="utf-8")
-        assert '"recusal>=0.18.0,<1"' in pyproject
+        assert '"recusal>=0.18.2,<1"' in pyproject
         # the line that says what the package requires; the page's history of earlier
         # releases names the floors they had
-        assert "`recusal>=0.18.0` and `openai-agents>=0.24.0`.\nIt is tested" in readme
-        for older in ("recusal>=0.15", "recusal>=0.16", "recusal>=0.17"):
+        assert "`recusal>=0.18.2` and `openai-agents>=0.24.0`.\nIt is tested" in readme
+        for older in ("recusal>=0.15", "recusal>=0.16", "recusal>=0.17", "recusal>=0.18.0"):
             assert older not in pyproject, older
         adapter = _adapter()
-        assert adapter._FLOOR == (0, 18, 0)
-        assert adapter._release("0.18.0") == (0, 18, 0) < adapter._release("0.18.1")
-        assert adapter._release("0.17.2") < adapter._FLOOR
-        assert adapter._release("0.18.0rc1") < adapter._FLOOR
-        assert "recusal>=0.18.0" in adapter._TOO_OLD
+        assert adapter._FLOOR == (0, 18, 2)
+        assert adapter._release("0.18.2") == (0, 18, 2) < adapter._release("0.18.10")
+        assert adapter._release("0.18.1") < adapter._FLOOR
+        assert adapter._release("0.18.2rc1") < adapter._FLOOR
+        assert "recusal>=0.18.2" in adapter._TOO_OLD
 
     # --- what each reason says holds for every tool it is given for -----------------------------
 

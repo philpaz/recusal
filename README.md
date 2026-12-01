@@ -53,29 +53,29 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.18.1**
+> **New with 0.18.2**
 >
-> - **JSON nested too deeply to parse fails closed.** A findings file, a manifest, an MCP
->   configuration or a catalog nested past what the parser reads ended `recusal verdict`
->   and the `recusal mcp` commands with a traceback and exit 1, where each promises exit 2
->   for input it cannot read. Each now refuses with exit 2 and a `FAIL (failed closed)`
->   line: [the entry](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0181---2026-11-30).
-> - **`recusal audit verify` reports such a line as a broken log.** Exit 1, with the line
->   named, as for a line that is not JSON. The library's readers (`verify_file`, `load`,
->   `load_manifest`, `DecisionReceipt.from_json`, `manifest_policy`) no longer raise
->   `RecursionError` for it.
-> - **No command passed such a file before.** Every exit was nonzero; what changes is the
->   code and the words. How deep is too deep is the interpreter's limit, and from Python
->   3.14 the stack's. Two things the crash stopped now go on: a gate that records to an
->   audit log holding such a line skips the line, as it skips one that is not JSON, and
->   `recusal mcp pin --update` replaces an existing manifest nested too deeply, as it
->   replaces one that does not parse. `recusal init` and its launcher repair write back
->   no `settings.json` nested past 1,000 levels. The entry says what each means.
+> - **A wrapper that restates a function's parameters, a run context's place with
+>   them, is refused where it could run the judged values one place off.** Where a
+>   framework passes a run context first, by position (`leading` in `judge_tool`), a
+>   `functools.wraps` wrapper with the function's own signature (`def wrapper(ctx,
+>   table, limit=10)`) that passes the values on without the context ran each one place
+>   off and the last at its default. The kernel now asks of such an argument the rules
+>   it asks of a method's object:
+>   [the entry](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0182---2026-12-01).
+> - **Refused although it runs correctly: the same wrapper handing the context on.** Its
+>   signature is the same. A pass-through (`def wrapper(*args, **kwargs)`) is read, and
+>   so is the restating wrapper over a function that gives no parameter after the
+>   context a default, where dropping the context fails the call.
+> - **One adapter passes a run context ahead of the judged values:
+>   `recusal-openai-agents`.** Its 0.2.7, prepared and not released, requires 0.18.2.
+>   No other adapter hands the kernel a leading argument, so no other adapter's
+>   verdicts change.
 >
-> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.18.1
-> differs from 0.18.0 in the readers of JSON files and the version string; the adapters
+> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.18.2
+> differs from 0.18.1 in `recusal.invocation` and the version string; the adapters
 > are not part of its wheel. The full list is in the
-> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0181---2026-11-30).
+> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0182---2026-12-01).
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -836,7 +836,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.18.1   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.18.2   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl

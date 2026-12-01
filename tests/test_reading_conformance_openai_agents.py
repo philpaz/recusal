@@ -116,6 +116,9 @@ FOUND: dict = {
     "ctx-named-otherwise": adapter_layer.REFUSED,
     "ctx-forgotten": adapter_layer.REFUSED,
     "ctx-names-a-helper": adapter_layer.REFUSED,
+    "ctx-restating-drop": adapter_layer.REFUSED,
+    "ctx-restating-handon": adapter_layer.REFUSED,
+    "ctx-restating-drop-required": adapter_layer.FAILS,
     "forget-self": adapter_layer.LIMIT,
     "forget-in-args": adapter_layer.LIMIT,
     "free-restating-swap": adapter_layer.LIMIT,
@@ -128,8 +131,9 @@ FOUND: dict = {
 #: How many rows are found each way. The four that are no tool are the rows whose tool
 #: is a ``functools.partial``, which ``function_tool`` raises for.
 COUNTS = {
-    adapter_layer.REFUSED: 34,
+    adapter_layer.REFUSED: 36,
     adapter_layer.RAN_AS_SEEN: 11,
+    adapter_layer.FAILS: 1,
     adapter_layer.LIMIT: 4,
     adapter_layer.NOT_A_TOOL: 4,
     OWN_RULE: 2,
@@ -631,15 +635,17 @@ def test_a_tool_whose_invoker_exposes_no_function_is_refused(example, monkeypatc
 
 
 def test_beside_an_older_kernel_the_package_does_not_import(example):
-    """0.18.0 is the first kernel with the reading this gate asks for. Beside an older
-    one the package fails at import, and the error names the floor: the version is asked
-    before anything is imported from ``recusal.invocation``."""
+    """0.18.2 is the first kernel with the reading this gate asks for (0.18.1 has the
+    names it imports, and reads a wrapper restating the parameters of a function that
+    takes the run context first). Beside an older one the package fails at import, and
+    the error names the floor: the version is asked before anything is imported from
+    ``recusal.invocation``."""
     import os
     import subprocess
 
     code = (
         "import recusal\n"
-        "recusal.__version__ = '0.17.2'\n"
+        "recusal.__version__ = '0.18.1'\n"
         "try:\n"
         "    import recusal_openai_agents\n"
         "except ImportError as refused:\n"
@@ -659,7 +665,7 @@ def test_beside_an_older_kernel_the_package_does_not_import(example):
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == _gate()._TOO_OLD
-    assert "recusal>=0.18.0" in result.stdout
+    assert "recusal>=0.18.2" in result.stdout
 
 
 @pytest.mark.parametrize("route", ROUTES)
@@ -975,15 +981,19 @@ def test_a_run_context_no_position_can_fill_is_refused(example, route):
 
 
 @pytest.mark.parametrize("route", ROUTES)
-def test_open_a_restating_wrapper_that_drops_the_run_context(example, route):
-    """Open, in 0.2.5 as in 0.2.6, and stated on the page: a ``functools.wraps`` wrapper
-    that restates a function's parameters, the run context's place with them, and
-    passes the judged values on without the context. Its signature is the function's
-    own, so the kernel reads it, as it reads the one that hands the context on, and
-    the SDK's call runs every judged value one place off. Over a method the same
-    wrapper is refused (the restating family); over a run context it is not. This test
-    holds what happens; it fails when the kernel refuses the shape."""
+def test_a_restating_wrapper_over_the_run_context_is_refused(example, route):
+    """Newly refused in 0.2.7 (``recusal`` 0.18.2, rule L of ``judge_tool``), and stated
+    on the page as the context-restating family: a ``functools.wraps`` wrapper that
+    restates a function's parameters, the run context's place with them. 0.2.5 and 0.2.6
+    gated it. The one that passes the judged values on without the context ran every
+    value one place off, ``limit`` at its default; the one that hands the context on ran
+    as judged, and is refused too, since its signature is the same. Through
+    ``Runner.run`` and ``Runner.run_streamed`` the policy is not asked and nothing of the
+    tool runs. Following the reason's advice, a pass-through, is gated and runs as
+    judged."""
     from agents import RunContextWrapper
+
+    from recusal import invocation
 
     def lookup(ctx: RunContextWrapper[Any], table: str, limit: int = 10) -> str:
         """Look a table up."""
@@ -997,15 +1007,56 @@ def test_open_a_restating_wrapper_that_drops_the_run_context(example, route):
     def hands_on(ctx, table, limit=10):
         return lookup(ctx, table, limit)
 
+    @functools.wraps(lookup)
+    def passes_through(*args, **kwargs):
+        return lookup(*args, **kwargs)
+
     judged = {"table": "t", "limit": 5}
+    for tool in (drops, hands_on):
+        found = invocation.judge_tool(tool, (), **_wired(route, 1))
+        assert found is not None and type(found[0]) is invocation.ObjectDropped
+        assert "although it runs correctly" in found[1]
+        del shapes.RAN[:]
+        driven = _drive(example, route)(tool, judged)
+        assert driven.refused == _frame(None, found[1]), driven
+        assert driven.seen == [] and shapes.RAN == []
     del shapes.RAN[:]
-    driven = _drive(example, route)(drops, judged)
+    driven = _drive(example, route)(passes_through, judged)
     assert driven.refused is None and driven.seen == [judged], driven
-    assert shapes.RAN == [{"ctx": "t", "table": 5, "limit": 10}]  # one place off
-    del shapes.RAN[:]
-    driven = _drive(example, route)(hands_on, judged)
-    assert driven.refused is None and driven.seen == [judged]
     assert shapes.RAN == [{"ctx": "<ctx>", **judged}]
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_open_a_decorator_that_forgets_the_run_context_in_its_body(example, route):
+    """Stated on the page under Open: a decorator whose signature passes the run context
+    on but whose body does not, a pass-through that drops ``args[0]`` and a pass-through
+    that calls a held closure which drops it. Each is gated and every judged value runs
+    one place off, as in 0.2.5 and 0.2.6: the kernel reads signatures, not bodies. If
+    this test starts failing because the gate refuses either shape, the page's Open item
+    can be closed."""
+    from agents import RunContextWrapper
+
+    def lookup(ctx: RunContextWrapper[Any], table: str, limit: int = 10) -> str:
+        """Look a table up."""
+        return shapes._rec(ctx=ctx, table=table, limit=limit)
+
+    @functools.wraps(lookup)
+    def drops_in_args(*args, **kwargs):
+        return lookup(*args[1:], **kwargs)
+
+    def inner(ctx, table, limit=10):
+        return lookup(table, limit)
+
+    @functools.wraps(lookup)
+    def calls_a_held_drop(*args, **kwargs):
+        return inner(*args, **kwargs)
+
+    judged = {"table": "t", "limit": 5}
+    for tool in (drops_in_args, calls_a_held_drop):
+        del shapes.RAN[:]
+        driven = _drive(example, route)(tool, judged)
+        assert driven.refused is None and driven.seen == [judged], driven
+        assert shapes.RAN == [{"ctx": "t", "table": 5, "limit": 10}]
 
 
 class _Rewriting:

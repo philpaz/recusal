@@ -14,7 +14,9 @@ tool declares it, and a method or a positional ``functools.partial`` over a wrap
 function whose leading parameter is not named ``self`` or ``cls``. From 0.2.6 the kernel
 does all of that (``recusal.invocation.judged_parameters``, asked by position, with one
 leading argument where the SDK passes its run context). A move like that must not read
-a tool the release before it refused.
+a tool the release before it refused. 0.2.7 asks the same question of ``recusal``
+0.18.2, whose rule L refuses a wrapper that restates the parameters of a function that
+takes the run context first (the context-restating family).
 
 What it does. The released gate is read out of git at the tag ``--ref`` names (default
 ``recusal-openai-agents-v0.2.5``) into a temporary directory and imported under another
@@ -253,8 +255,9 @@ def ctx_restating_handon(fn: Any) -> Any:
 
 def ctx_restating_drop(fn: Any) -> Any:
     """Restates a function that takes the run context first, and passes the judged values
-    on without the context: each runs one place off. Read by 0.2.5 and by this gate, and
-    stated on the page as open."""
+    on without the context: each runs one place off. Read by 0.2.5 and 0.2.6, and refused
+    since 0.2.7 over a function whose place left without a value has a default (the
+    context-restating family)."""
 
     @functools.wraps(fn)
     def w(ctx, table, limit=10):  # type: ignore[no-untyped-def]
@@ -274,7 +277,7 @@ CONTEXT_DECORATORS: tuple = (
 )
 
 #: The decorators of the limits the page states as open, for the stacks over a context.
-CONTEXT_LIMITS: tuple = (*LIMITS, ctx_restating_drop)
+CONTEXT_LIMITS: tuple = LIMITS
 
 
 def _context_function(defaulted: bool = False, keyword_only: bool = False) -> Any:
@@ -916,6 +919,75 @@ def held_helper() -> Iterator[tuple]:
             )
 
 
+#: The functions of the context-restating family, each taking the SDK's run context
+#: first: ``name: (source of its parameters, whether a place left without a value by a
+#: wrapper that drops the context has a default to run at)``.
+RESTATED_BASES: dict = {
+    "(ctx, table, limit=10)": ("ctx, table: str, limit: int = 10", True),
+    "(ctx, table='d0', limit=10)": ("ctx, table: str = 'd0', limit: int = 10", True),
+    "(ctx, table, *, limit=10)": ("ctx, table: str, *, limit: int = 10", True),
+    "(ctx, table, limit)": ("ctx, table: str, limit: int", False),
+    "(ctx, table, *, limit)": ("ctx, table: str, *, limit: int", False),
+}
+#: What the restating wrapper's body does with the context.
+RESTATED_BODIES: dict = {
+    "hands the context on": "ctx, table, limit",
+    "drops the context": "table, limit",
+}
+#: Where the restating wrapper stands.
+RESTATED_PLACES = ("alone", "under a pass-through", "over a pass-through")
+
+
+def context_restating() -> Iterator[tuple]:
+    """A ``functools.wraps`` wrapper that restates the parameters of a function that
+    takes the SDK's run context first, the context's place with them (``def wrapper(ctx,
+    table, limit=10)``), and either hands the context on or passes the judged values on
+    without it; alone, under a pass-through and over one.
+
+    The page: refused where a value a wrapper that drops the context leaves without a
+    place has a default to run at (a positional default after the context, or a
+    keyword-only one), whatever the body does: one that hands the context on is refused
+    too, although it runs correctly. Read where none has, over a function that gives no
+    parameter a default: the wrapper that hands the context on runs as judged, and the
+    one that drops it fails the call with a ``TypeError``."""
+    for (base, (parameters, defaulted)), (body, hands), place in itertools.product(
+        RESTATED_BASES.items(), RESTATED_BODIES.items(), RESTATED_PLACES
+    ):
+        own = parameters.replace(": str", "").replace(": int", "")
+        keyword = ", *, " in parameters
+        passed = hands if not keyword else hands.replace(", limit", ", limit=limit")
+        if keyword and body == "drops the context":
+            passed = "table, limit"  # by position: the keyword-only ``limit`` is left behind
+        source = (
+            f"def lookup({parameters}) -> str:\n"
+            "    return shapes._rec(ctx=ctx, table=table, limit=limit)\n"
+            "def restate(fn):\n"
+            "    @functools.wraps(fn)\n"
+            f"    def wrapper({own}):\n"
+            f"        return fn({passed})\n"
+            "    return wrapper\n"
+        )
+
+        def build(source: str = source, place: str = place) -> Any:
+            scope: dict = {"functools": functools, "shapes": shapes}
+            exec(source, scope)  # noqa: S102, source generated above from fixed parts
+            body = taking_the_context(scope["lookup"])
+            if place == "over a pass-through":
+                return scope["restate"](shapes.passthrough(body))
+            made = scope["restate"](body)
+            return shapes.passthrough(made) if place == "under a pass-through" else made
+
+        calls = METHOD_ARGS if "limit=10" in base else ({"table": "t", "limit": 5},)
+        for args in calls:
+            yield (
+                f"function {base}: a restating wrapper that {body}, {place} {sorted(args)}",
+                build,
+                args,
+                "refused" if defaulted else "read",
+                False,
+            )
+
+
 #: Each family of the page: ``name: generator of (member, build, args, stated, limit)``.
 GRIDS: dict = {
     "restating": _FAMILIES.restating,
@@ -928,6 +1000,7 @@ GRIDS: dict = {
     "held helper": held_helper,
     "positional-only": positional_only,
     "context place": context_place,
+    "context restating": context_restating,
 }
 
 
@@ -1335,6 +1408,10 @@ CAUSES: dict = {
     "position "
     "can "
     "fill",
+    "a wrapper on the way to the function this tool runs names a positional parameter of its own, and the framework passes an argument by position ahead of the judged values, into the place of `*`, and a call can pass values on by position after it (`*`). Whether the wrapper hands that argument on, or passes those values on by position without that argument, cannot be read from its signature: in the second case each value runs one parameter off for each argument left out (the first as `*` where one is), and `*`, a keyword-only parameter with a default, runs at its default, a value no policy judged. So the tool is refused, whichever the wrapper does; a wrapper that hands that argument on is refuse": "context restating: a restating wrapper over the run context past which a "
+    "keyword-only default is left",
+    "a wrapper on the way to the function this tool runs names a positional parameter of its own, and the framework passes an argument by position ahead of the judged values, into the place of `*`, and a call can pass values on by position after it (`*`). Whether the wrapper hands that argument on, or passes those values on by position without that argument, cannot be read from its signature: in the second case each value runs one parameter off for each argument left out (the first as `*` where one is), and `*`, which has a default, runs at it, a value no policy judged. So the tool is refused, whichever the wrapper does; a wrapper that hands that argument on is refused too, although it runs corre": "context restating: a restating wrapper over the run context past which a "
+    "default is left",
 }
 
 

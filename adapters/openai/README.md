@@ -654,17 +654,17 @@ in the changelog have the whole lists for its walk.
 
   **Measured against 0.2.3.** `python tools/differential/openai.py --summary` puts the
   same calls to the gate as released (read out of git at the tag
-  `recusal-openai-v0.2.3`) and to this one, both beside `recusal` 0.18.0 and `openai`
+  `recusal-openai-v0.2.3`) and to this one, both beside `recusal` 0.18.2 and `openai`
   3.49.0, each on a fresh tool, through the real entry points and under a policy that
   allows every call, so that each comparison has what was judged and what the tool then
-  ran: the 55 rows of the kernel's shared table of decorator shapes, 210,600 calls of
+  ran: the 58 rows of the kernel's shared table of decorator shapes, 210,600 calls of
   generated stacks of one to three decorators (36 decorators over 9 functions, each
   called with every parameter given and with a default left out), 3,580 calls of the
   five families above (1,224 of the restating wrappers, 1,386 of the held wrappers, 240
   of the held objects, 18 of the held counts and 712 of the named partials), and every
   call the adapter's own test files make to the gate. The table, the stacks and the
   families are compared twice, through `gate_function_calls` and through
-  `gate_tool_calls`, and every count is the same through both. Of the 2,550 calls of
+  `gate_tool_calls`, and every count is the same through both. Of the 2,556 calls of
   the test files, 1,206 are not compared: 1,194 are made by one test whose tool counts
   the questions it is asked, so asking the released gate first would change what it
   sees, and 12 are calls for which the released gate raises. The OpenAI SDK has no

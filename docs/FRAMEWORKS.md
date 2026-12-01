@@ -161,11 +161,13 @@ Pydantic model (a dataclass, or a model with a validator, a serializer, a comput
 field, `exclude_if` or a field that is not data-only; the refusal names the field and
 its type); keep parameters data-only and validate inside the tool body. Since 0.2.6
 whether the wrappers on the way to a tool's function can be judged is the kernel's
-answer, which is why the package requires `recusal>=0.18.0`: the gate asks
+answer, which is why the package requires `recusal>=0.18.2` (0.2.6 required 0.18.0;
+0.18.2 also refuses a wrapper that restates the parameters of a function taking the run
+context first): the gate asks
 `recusal.invocation.judged_parameters` the way the SDK calls a tool (by position, with
 one leading argument where the SDK passes its run context) and passes on the kernel's
 reason for a refusal (`refusal_reason`); the package page states the decorators that
-reading newly refuses as ten families. The gate's own
+reading newly refuses as eleven families. The gate's own
 walk, for its three questions, reads the function, its `__wrapped__` chain, a bound method's
 function and a callable object's `__call__`; a wrapper that calls a function it holds in a
 closure is not walked by the gate, and the kernel refuses the held wrappers its rules name. A refusal

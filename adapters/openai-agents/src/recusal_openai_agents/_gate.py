@@ -46,7 +46,7 @@ when you call them, naming the tool and the cause (:func:`_tool_refusal`):
   wherever one stands among the callables read for that (below): the three questions
   this gate still asks itself (:func:`_dispatch_refusal`);
 - everything else about the callables on the way to the tool's function, which is the
-  kernel's answer, all of it since ``recusal`` 0.18.0: the gate asks
+  kernel's answer, all of it since ``recusal`` 0.18.0 (0.18.2 from 0.2.7): the gate asks
   ``recusal.invocation.judged_parameters`` the way the SDK calls a tool (``_CALL``: by
   position, with one leading argument where the SDK passes its run context) and passes on
   the kernel's reason for a refusal (``refusal_reason``), whole and alone
@@ -105,7 +105,7 @@ import recusal
 from recusal import Finding, decide
 
 #: The oldest kernel this package runs beside, as the declared dependency says.
-_FLOOR = (0, 18, 0)
+_FLOOR = (0, 18, 2)
 
 
 def _release(version: str) -> tuple[int, ...]:
@@ -122,11 +122,14 @@ def _release(version: str) -> tuple[int, ...]:
 # 0.18.0 is the first kernel that owns the reading of a decorated tool: ``judged_parameters``
 # says whether a call to it can be judged and gives the parameters a judged call fills, and
 # ``refusal_reason`` gives the reason for each refusal. The gate imports both below, and an
-# older kernel has neither. With an older kernel the package does not import: the version
-# is asked first, so that the error names the floor. The declared dependency says the same;
+# older kernel has neither. 0.18.2 is the first that refuses a wrapper restating the
+# parameters of a function that takes the run context first, which the SDK's call by
+# position can run one place off (rule L): an older kernel has the names this gate imports
+# and reads that wrapper. With an older kernel the package does not import: the version is
+# asked first, so that the error names the floor. The declared dependency says the same;
 # this holds where an installer was told to ignore it.
 _TOO_OLD = (
-    "recusal-openai-agents requires recusal>=0.18.0: this gate holds no rule of its own "
+    "recusal-openai-agents requires recusal>=0.18.2: this gate holds no rule of its own "
     "for a wrapper on the way to a tool's function, and an older kernel does not give "
     "the reading it asks for"
 )

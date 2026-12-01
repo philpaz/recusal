@@ -3647,7 +3647,7 @@ class ObjectDropped(BoundArgumentKept):
     method, a positional argument of a ``functools.partial``) goes to a wrapper whose
     signature cannot show whether it hands the value on, where a wrapper that keeps it
     would make the call run with a value no policy judged, or with each value one
-    parameter off. Raised by :func:`judge_tool` alone (rules R1 to R5b there), never by
+    parameter off. Raised by :func:`judge_tool` alone (rules R1 to R5b and L there), never by
     the walk. A subclass of :class:`BoundArgumentKept`, so a gate that refuses that one
     refuses this.
 
@@ -3655,7 +3655,12 @@ class ObjectDropped(BoundArgumentKept):
     ``names`` the parameters a call can pass on by position after it, ``filled`` the
     parameter a wrapper that keeps the value leaves to a default; each None or empty
     where it does not apply. Names only, never a value. Refused although it runs
-    correctly: a wrapper of the same signature that hands the value on."""
+    correctly: a wrapper of the same signature that hands the value on.
+
+    Since 0.18.2 rule L raises it for the arguments a framework passes by position ahead
+    of the judged ones (``leading``): ``place`` is then the function's name for the last
+    of their places, where a wrapper that leaves one of them out puts the first value it
+    hands on."""
 
     #: The name the function has for the place the bound value fills, or None.
     place: Optional[str] = None
@@ -3927,6 +3932,19 @@ def judge_tool(
       bound on the way, and names a parameter after them; and a held wrapper whose
       parameters cannot be read from a code object; past 512 held callables in one walk,
       the tool is refused as it stands.
+    - L (:class:`ObjectDropped`), every call style, where ``leading`` is more than 0 and
+      a level of the tool's walk but the innermost and but a cache that calls what it
+      names has a positional parameter: rules R3 and R4 asked of the ``leading``
+      arguments as of a method's object, with ``F`` the innermost level of the tool's
+      walk and ``later`` its positional parameters after the first ``leading``. With
+      ``r = min(R - leading + 1, len(later))``: refused where ``r`` is more than 0 and
+      ``later[r - 1]`` has a default, or where ``R - leading + 1`` is more than
+      ``len(later)`` and a keyword-only parameter of ``F`` has a default. A wrapper that
+      restates the function's parameters, the context's place with them (``def
+      wrapper(ctx, table, limit=10)``), may pass the judged values on without the
+      context, each then one place off and the last at its default; it is refused
+      whichever it does, and one that hands the context on is refused too, although it
+      runs correctly.
 
     What each framework route passes (its call style, its leading arguments, and
     ``by_name``) is wiring the adapter owns; ``tests/test_adapter_conformance.py`` names
@@ -4200,6 +4218,8 @@ def _refuse_by_the_rule(
     _refuse_opaque(found, leading)
     _refuse_another_level(found, declared, skip)
     _refuse_held_dropping(func, steps, stood, walk, leading)
+    if leading:
+        _refuse_leading_dropped(found, stood, leading, reach)
 
 
 _UNDER_A_METHOD = (
@@ -4319,6 +4339,90 @@ def _refuse_object_dropped(method: Any, reach: int) -> None:
                 ),
                 parameter=parameter.name,
             )
+
+
+_UNDER_A_LEADING = (
+    "a wrapper on the way to the function this tool runs names a positional parameter of "
+    "its own, and the framework passes {count} by position ahead of the judged values, "
+    "into the place of {places}"
+)
+
+_LEADING_REMEDY = (
+    "Write the decorator's wrapper with `*args` and `**kwargs` alone and hand them all on "
+    "(`def wrapper(*args, **kwargs): return fn(*args, **kwargs)`), or register the "
+    "function without that decorator"
+)
+
+_LEADING_OFF = (
+    "each value runs one parameter off for each argument left out (the first as `{place}` "
+    "where one is)"
+)
+
+_LEADING_PAST_A_WRAPPER = (
+    _UNDER_A_LEADING + ", and a call can pass values on by position after {them} "
+    "({names}). Whether the wrapper hands {it} on, or passes those values on by position "
+    "without {it}, cannot be read from its signature: in the second case "
+    + _LEADING_OFF
+    + ", and `{filled}`, {left}, a value no policy judged. So the tool is refused, "
+    "whichever the wrapper does; a wrapper that hands {it} on is refused too, although it "
+    "runs correctly. " + _LEADING_REMEDY
+)
+
+
+def _refuse_leading_dropped(
+    levels: List[Any], callables: List[Any], leading: int, reach: int
+) -> None:
+    """Rule L of :func:`judge_tool`: rules R3 and R4 asked of the ``leading`` arguments a
+    framework passes by position ahead of the judged values, as they are asked of a
+    method's object, over the tool's own walk (``levels``, beside each the callable it is
+    the level of). A level that copies the one under it (a cache that calls what it
+    names) cannot leave an argument out, and is not asked."""
+    if not levels:
+        return
+    keepers = _written(levels, callables)[:-1]
+    if not any(_positional(each) for level in keepers for each in level.values()):
+        return
+    inner = list(levels[-1].values())
+    if len(inner) < leading or not all(map(_positional, inner[:leading])):
+        return  # the shown signature has the places (``_NO_LEADING_PLACE``); rule K holds
+    places = [parameter.name for parameter in inner[:leading]]
+    words = {
+        "count": "an argument" if leading == 1 else f"{leading} arguments",
+        "places": _quoted(places),
+        "them": "it" if leading == 1 else "them",
+        "it": "that argument" if leading == 1 else "those arguments",
+        "place": places[-1],
+    }
+    later = [parameter for parameter in inner[leading:] if _positional(parameter)]
+    passed = reach - leading + 1
+    shifted = min(passed, len(later))
+    if shifted > 0 and later[shifted - 1].default is not inspect.Parameter.empty:
+        names = [parameter.name for parameter in later[:shifted]]
+        filled = later[shifted - 1].name
+        raise ObjectDropped(
+            _LEADING_PAST_A_WRAPPER.format(
+                names=_quoted(names), filled=filled, left="which has a default, runs at it", **words
+            ),
+            place=places[-1],
+            names=names,
+            filled=filled,
+        )
+    if passed > len(later):
+        for parameter in inner[leading:]:
+            if (
+                parameter.kind is parameter.KEYWORD_ONLY
+                and parameter.default is not parameter.empty
+            ):
+                names = [each.name for each in later]
+                left = "a keyword-only parameter with a default, runs at its default"
+                raise ObjectDropped(
+                    _LEADING_PAST_A_WRAPPER.format(
+                        names=_quoted(names) or "none", filled=parameter.name, left=left, **words
+                    ),
+                    place=places[-1],
+                    names=names,
+                    filled=parameter.name,
+                )
 
 
 _PARTIAL_NAMED = (

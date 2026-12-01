@@ -7,7 +7,7 @@ every lane. The comparison itself needs the OpenAI Agents SDK and the released g
 which the script reads out of git at the tag ``recusal-openai-agents-v0.2.5``. Where both
 are present this file runs the short form of it: the shared table, every stack of one
 and two decorators, the stacks over functions that take the SDK's run context and over
-functions with a positional-only parameter and every member of the ten families,
+functions with a positional-only parameter and every member of the eleven families,
 through both gates and through both routes
 (``Runner.run``, ``Runner.run_streamed``), and holds every finding to zero. That is what
 the two OpenAI Agents jobs of ``ci.yml`` run, and the two OpenAI Agents rows of the
@@ -45,6 +45,7 @@ FAMILIES = (
     "held helper",
     "positional-only",
     "context place",
+    "context restating",
 )
 #: The heading the page states each family under.
 LISTED = {
@@ -58,6 +59,7 @@ LISTED = {
     "held helper": "**A held helper**",
     "positional-only": "**A positional-only parameter**",
     "context place": "**A context place**",
+    "context restating": "**A context restating wrapper**",
 }
 
 
@@ -107,14 +109,15 @@ def test_the_page_states_the_counts_the_script_computes(script):
     )
     families = counts["families"]
     assert (
-        f"{counts['grids']:,} calls of the ten families above ({families['restating']:,} "
+        f"{counts['grids']:,} calls of the eleven families above ({families['restating']:,} "
         f"of the restating wrappers, {families['held']:,} of the held wrappers, "
         f"{families['held object']:,} of the held objects, {families['held count']:,} of "
         f"the held counts, {families['named partial']:,} of the named partials, "
         f"{families['held context helper']:,} of the held context helpers, "
         f"{families['kept object']:,} of the kept objects, {families['held helper']:,} of "
         f"the held helpers, {families['positional-only']:,} of the positional-only "
-        f"parameters and {families['context place']:,} of the context places)" in page
+        f"parameters, {families['context place']:,} of the context places and "
+        f"{families['context restating']:,} of the context-restating wrappers)" in page
     )
 
 
@@ -300,7 +303,7 @@ def test_the_page_states_the_results_of_the_full_run(script):
     )
     assert stacks["calls"] == script.counts()["stacks"]
     said = (
-        f"Beside `openai-agents` {version}, 0.2.6 newly refuses {table['read_then_refused']} "
+        f"Beside `openai-agents` {version}, 0.2.7 newly refuses {table['read_then_refused']} "
         f"rows of the table ({_newly(table)} under 0.2.5), {stacks['read_then_refused']:,} of "
         f"the generated calls ({_newly(stacks)}), {context['read_then_refused']:,} of the "
         f"calls over a run context ({_newly(context)}), "

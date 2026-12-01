@@ -100,6 +100,9 @@ FOUND: dict = {
     "ctx-named-otherwise": adapter_layer.REFUSED,
     "ctx-forgotten": adapter_layer.REFUSED,
     "ctx-names-a-helper": adapter_layer.REFUSED,
+    "ctx-restating-drop": adapter_layer.REFUSED,
+    "ctx-restating-handon": adapter_layer.REFUSED,
+    "ctx-restating-drop-required": adapter_layer.REFUSED,
     "forget-self": adapter_layer.FAILS,
     "forget-in-args": adapter_layer.FAILS,
     "free-restating-swap": adapter_layer.LIMIT,
@@ -112,7 +115,7 @@ FOUND: dict = {
 #: How many rows are found each way. No row is one the SDK raises for first: the SDK
 #: runs nothing on this path, so every row the kernel refuses is refused by the gate.
 COUNTS = {
-    adapter_layer.REFUSED: 41,
+    adapter_layer.REFUSED: 44,
     adapter_layer.RAN_AS_SEEN: 9,
     adapter_layer.FAILS: 3,
     adapter_layer.LIMIT: 2,

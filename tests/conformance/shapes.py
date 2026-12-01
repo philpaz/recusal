@@ -464,6 +464,55 @@ def _ctx(deco: Any = None) -> Callable[[], Any]:
     return build
 
 
+def _lookup_required() -> Any:
+    def lookup(ctx, table: str, limit: int) -> str:
+        return _rec(ctx=ctx, table=table, limit=limit)
+
+    return lookup
+
+
+def ctx_restating_drop(fn: Any) -> Any:
+    """Restates the function's parameters, the context's place with them, and passes the
+    judged values on without the context: each runs one place off, and ``limit`` at its
+    default (rule L of ``judge_tool``)."""
+
+    @functools.wraps(fn)
+    def w(ctx, table, limit=5):
+        return fn(table, limit)
+
+    return w
+
+
+def ctx_restating_handon(fn: Any) -> Any:
+    """The same signature, handing the context on: runs correctly, and is refused all the
+    same, since the signature cannot tell it from the one that drops the context."""
+
+    @functools.wraps(fn)
+    def w(ctx, table, limit=5):
+        return fn(ctx, table, limit)
+
+    return w
+
+
+def ctx_restating_drop_required(fn: Any) -> Any:
+    """Drops the context over a function that gives no parameter a default: the values
+    run one place off would leave ``limit`` with nothing, so the call fails and the shape
+    is read."""
+
+    @functools.wraps(fn)
+    def w(ctx, table, limit):
+        return fn(table, limit)
+
+    return w
+
+
+def _ctx_required(deco: Any) -> Callable[[], Any]:
+    def build() -> Any:
+        return deco(_lookup_required())
+
+    return build
+
+
 def ctx_named(fn: Any) -> Any:
     @functools.wraps(fn)
     def w(ctx, *a, **k):
@@ -966,6 +1015,37 @@ def _rows() -> List[Shape]:
             HeldObjectDropped,
             AS_JUDGED,
             leading=1,
+        ),
+        Shape(
+            "ctx-restating-drop",
+            _ctx(ctx_restating_drop),
+            {"table": "t", "limit": 3},
+            BOTH_R,
+            ObjectDropped,
+            {
+                KEYWORD: {"ctx": "t", "table": 3, "limit": 5},
+                POSITION: {"ctx": "t", "table": 3, "limit": 5},
+            },
+            leading=1,
+        ),
+        Shape(
+            "ctx-restating-handon",
+            _ctx(ctx_restating_handon),
+            {"table": "t", "limit": 3},
+            BOTH_R,
+            ObjectDropped,
+            AS_JUDGED,
+            leading=1,
+            note="refused although it runs correctly",
+        ),
+        Shape(
+            "ctx-restating-drop-required",
+            _ctx_required(ctx_restating_drop_required),
+            {"table": "t", "limit": 3},
+            BOTH_READ,
+            runs={KEYWORD: "TypeError", POSITION: "TypeError"},
+            leading=1,
+            parameters=(("table", REQUIRED), ("limit", REQUIRED)),
         ),
         # stated limits: read, and run as each says
         Shape(

@@ -92,6 +92,65 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Security
 
+- **`recusal-openai-agents` 0.2.7: the package requires `recusal` 0.18.2, and a wrapper
+  that restates the parameters of a function that takes the SDK's run context first is
+  refused, which 0.2.6 stated as open and gated.** A PATCH release of the adapter. No code
+  of the gate changes but the floor: it asks the kernel the same question, the same way
+  (`POSITION`, one leading argument where the SDK's schema says the function takes its run
+  context), and the kernel's rule L (under [0.18.2] above) answers it. Prepared on
+  `openai-agents` 0.24.0 with `openai` 3.49.0 and on 0.26.1 with `openai` 3.60.0. The
+  change was reviewed before release.
+  - **The floor is `recusal>=0.18.2`** (0.2.6: `>=0.18.0`). 0.18.1 has every name the gate
+    imports and reads the wrapper, so the version is what tells them apart: the gate asks
+    it first and, beside an older kernel, fails at import with an error that names the
+    floor. `test_the_package_requires_the_kernel_that_has_the_classes` and
+    `test_beside_an_older_kernel_the_package_does_not_import` (with `recusal.__version__`
+    set to 0.18.1) hold it.
+  - **Closed, stated as open in 0.2.6 and gated by 0.2.5 and 0.2.6**: `def wrapper(ctx,
+    table, limit=10): return fn(table, limit)` under `functools.wraps`, over `def
+    lookup(ctx: RunContextWrapper, table: str, limit: int = 10)`. The SDK's call by
+    position ran every judged value one place off: judged `{table: "t", limit: 5}`, ran
+    `ctx="t"`, `table=5`, `limit=10`.
+    `test_a_restating_wrapper_over_the_run_context_is_refused`
+    (`tests/test_reading_conformance_openai_agents.py`) replaces
+    `test_open_a_restating_wrapper_that_drops_the_run_context`, which held it as gated:
+    through `Runner.run` and `Runner.run_streamed` the policy is not asked and nothing of
+    the tool runs, for that wrapper and for the one that hands the context on, and a
+    pass-through, the reason's advice, is gated and runs as judged.
+  - **Newly refused, as an eleventh family, the context-restating wrapper**, stated on the
+    page and generated in full by `tools/differential/openai_agents.py` (48 calls: five
+    functions that take the run context first, a body that hands the context on and one
+    that drops it, the wrapper alone, under a pass-through and over one): refused where a
+    place a wrapper that drops the context leaves without a value has a default to run at,
+    whatever the body does, and read over a function that gives no parameter a default.
+    Refused although it runs correctly: the wrapper that hands the context on, over a
+    function that gives a parameter after the context a default. The two causes the kernel
+    gives are listed under the family, so a call newly refused for either is not a
+    finding, and the stacks over a run context no longer hold the wrapper that drops the
+    context as a stated limit. The page's Open item is removed, and the review log's
+    follow-up for the kernel is closed.
+  - **Measured against 0.2.5**, `python tools/differential/openai_agents.py --summary`,
+    beside `recusal` 0.18.2, on Python 3.12.5 beside `openai-agents` 0.24.0 and 0.26.1: no
+    finding, the same counts beside each and through both routes. Against the same run of
+    0.2.6 beside 0.18.1 (the counts the page stated), 0.2.7 newly refuses 19 rows of the
+    table (from 17), 606 calls over a run context (from 494: of the 112 more, 28 ran as
+    judged, 18 raised and 66 ran a value no policy judged under 0.2.5) and 832 calls of
+    the families (from 796, all 36 of the new family's refused members); the generated
+    stacks and the stacks over a positional-only parameter count the same. The page states
+    the new counts.
+  - **`recusal-openai-agents-mcp` needs no release.** It reaches this package through the
+    same six public names, none of which changes. Its declared requirements
+    (`recusal>=0.16.0`, `recusal-openai-agents>=0.2.2`) hold beside 0.2.7, and an
+    installer that takes 0.2.7 takes `recusal>=0.18.2` with it. An agent that mixes MCP
+    servers with function tools gets the reading of whichever `recusal-openai-agents` is
+    installed.
+  - **Run** on Windows: the nine files of the OpenAI Agents jobs of `ci.yml`: 1871 passed,
+    102 skipped, beside `openai-agents` 0.24.0 with `openai` 3.49.0 and beside 0.26.1 with
+    `openai` 3.60.0, each on Python 3.12.5 and on Python 3.10.22. The wheels of the
+    kernel, of this package and of `recusal-openai-agents-mcp` were built and installed
+    without dependencies over the hash-locked environment on Python 3.12.5 and 3.10.22:
+    `pip check` is clean, both packages' smoke tests pass from outside the tree, and CI's
+    mypy flags are clean on both installed packages. Python 3.11 was not run.
 - **`recusal-openai-agents` 0.2.6: the package requires `recusal` 0.18.0 and reads the
   wrappers of a decorated tool through the kernel alone (`judged_parameters`,
   `refusal_reason`). Its own two rules for a wrapper and its own reasons for the kernel's
@@ -1531,6 +1590,100 @@ adapter is a separate distribution on PyPI under its own version and tag.
   - **The review tooling.** Three mutations of `tools/review/openai/mutate.py` named text
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
+
+## [0.18.2] - 2026-12-01
+
+A PATCH release of the kernel under `STABILITY.md`: it adds no public name and changes no
+class or base. `judge_tool` and `judged_parameters` refuse one more shape, and only where
+a framework passes arguments by position ahead of the judged ones (`leading` more than
+0): a fix, under Security. Under `recusal/` the changed module is `recusal.invocation`,
+and the version string. The plugin's vendored copy is regenerated. One adapter hands the
+kernel a leading argument, `recusal-openai-agents`, whose 0.2.7 (under Unreleased)
+requires this release; no other adapter changes with it. Prepared on Windows, on Python
+3.12.5 and 3.10.22. The change was reviewed before release.
+
+### Security
+
+- **Kernel: a wrapper that restates the parameters of a function a framework passes a
+  leading argument to (a run context) is refused where it could pass the judged values on
+  without that argument and run each one place off (rule L of `judge_tool`).**
+  - *What was read.* With `leading=1`, 0.18.1 read `@functools.wraps(lookup) def
+    wrapper(ctx, table, limit=10): return lookup(table, limit)` over `def lookup(ctx,
+    table: str, limit: int = 10)`: rule K reads a wrapper's leading places under the
+    function's names for them, so the wrapper's signature is the function's own. Called
+    with the context first, by position, it ran `ctx="t"`, `table=5`, `limit=10` for the
+    judged `{table: "t", limit: 5}`, at either call style: the wrapper hands the values on
+    by position whichever way it receives them. `recusal-openai-agents` 0.2.5 and 0.2.6
+    gated it; 0.2.6 stated it as open on its page, and the review log recorded it for the
+    kernel. Over a method's object the same wrapper was refused already (rules R3 and
+    R4).
+  - *The rule.* Rule L asks R3 and R4 of the `leading` arguments, over the tool's own
+    walk, at every call style, where `leading` is more than 0 and a level of the walk but
+    the innermost, and but a `functools.lru_cache` that calls the function it names, has a
+    positional parameter. With `F` the innermost level, `later` its positional parameters
+    after the first `leading`, `R` as for R3 (the most named parameters of a level but the
+    innermost, or `leading` where that is more, plus the values bound by position on the
+    way, less one) and `r = min(R - leading + 1, len(later))`: the tool is refused where
+    `r` is more than 0 and `later[r - 1]` has a default, or where `R - leading + 1` is
+    more than `len(later)` and a keyword-only parameter of `F` has a default. Those are
+    the places a wrapper that passes the values on without one of the leading arguments
+    leaves to run at a default. The refusal is `ObjectDropped`, with `place` the
+    function's name for the last leading place, `names` the parameters a call can pass on
+    after it and `filled` the one left to its default; the reason says the wrapper cannot
+    be read to hand the argument on, and to write it with `*args` and `**kwargs` alone and
+    hand them all on, or to register the function without the decorator. It is asked after
+    every rule 0.18.1 asks, so no tool 0.18.1 refuses is refused for another reason.
+  - *Refused although it runs correctly:* the same wrapper handing the context on (`return
+    lookup(ctx, table, limit)`). A signature cannot tell the two apart, as for a method's
+    object.
+  - *Still read*, each held by a test at `leading=1` and every call style: the function
+    alone; a pass-through (`def wrapper(*args, **kwargs)`), alone or two deep, and over a
+    method that takes the context after the object; `functools.lru_cache` over the
+    function; and a restating wrapper over a function that gives no parameter after the
+    context a default, where a wrapper that drops the context fails the call with a
+    `TypeError` and runs nothing. Not asked, as for a method's object: a wrapper that
+    names no positional parameter, so a pass-through whose body drops `args[0]` is not
+    seen; the rule reads signatures, not bodies. R1 and R2 are not asked of a leading
+    argument: the shown signature holds the leading places positional
+    (`_NO_LEADING_PLACE`), and rule K already refuses a wrapper that names the context
+    over a function that takes `*args` after it.
+  - *Who it changes.* `judge_tool` and `judged_parameters` are asked with `leading` more
+    than 0 by one adapter, `recusal-openai-agents`, where the SDK's schema says the
+    function takes its run context (`leading=1 if takes_context else 0`). The registry of
+    `tests/test_adapter_conformance.py` names `KEYWORD` and no leading argument for
+    `recusal-google-adk` and `recusal-openai`, which call `judged_parameters` with
+    `leading` 0; the other adapters do not call it.
+  - *Tests.* `tests/test_invocation.py` has nine `test_l_` tests: the wrapper that drops
+    the context refused at `KEYWORD`, `POSITION` and None, with its `place`, `names` and
+    `filled`, and read with no leading argument; the one that hands it on refused; the one
+    over a function with no default read; a keyword-only default left behind; two leading
+    arguments; a cache over the wrapper; and the shapes above that stay read. The kernel's
+    shared table (`tests/conformance/shapes.py`) has three rows more, each with a leading
+    context: `ctx-restating-drop` and `ctx-restating-handon`, refused at both call styles,
+    and `ctx-restating-drop-required`, read, whose call fails. Each adapter's reading
+    conformance file names them.
+  - *Measured.* Each differential below was run on Python 3.12.5 on Windows, on the code
+    before this change (`aed75f1`, `recusal` 0.18.1) and after it, through the adapter's
+    real entry points; a finding is a tool the released adapter refused and the newer code
+    reads, a value judged otherwise, or a tool that runs otherwise.
+    - `python tools/differential/openai_agents.py --summary` (against
+      `recusal-openai-agents` 0.2.5), beside `openai-agents` 0.24.0 and 0.26.1, with the
+      same counts beside each and through both routes: no finding before or after. Newly
+      refused: 17 rows of the table before, 19 after (the two refused rows added); over a
+      run context 494 before, 606 after (the 112 more: 28 ran as judged, 18 raised and 66
+      ran a value no policy judged under 0.2.5); of the families 796 before, 832 after
+      (the 48 calls of the new context-restating family: 18 ran as judged and 18 ran a
+      value no policy judged are refused, 12 are read). The generated stacks (210,600
+      calls) and the stacks over a positional-only parameter (5,328) count the same before
+      and after. The adapter's test files: 1,574 checks before, 1,598 after, 126 newly
+      refused (from 110), none read that the released gate refused.
+    - `python tools/differential/openai.py --summary` (against `recusal-openai` 0.2.3,
+      `openai` 3.49.0) and `python tools/differential/google_adk.py --summary` (against
+      `recusal-google-adk` 0.2.2, `google-adk` 2.14.0), each of which asks the kernel with
+      `leading` 0: no finding before or after, and every count the same but the three rows
+      the table gained, refused by both (31 and 34 rows refused by both; 38 and 41 for the
+      ADK at either setting), and the calls the test files make of them (2,550 and 2,556;
+      732 and 738), each refused by both.
 
 ## [0.18.1] - 2026-11-30
 

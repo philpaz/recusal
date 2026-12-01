@@ -2,7 +2,7 @@
 
 This is the record of the in-depth review of each Recusal package, round by round: what
 each round found, what changed, what is still open, and where you can help. It covers
-2026-11-19 to 2026-11-30, the date of the newest change it describes.
+2026-11-19 to 2026-12-01, the date of the newest change it describes.
 
 The threat model is in two parts. The model is untrusted: everything it produces is input
 to the gate. The application's own code is trusted but ordinary: a decorator around a
@@ -82,6 +82,17 @@ false: the changelog, two comments and three notes in the tests said the encoder
 stopped near 1,000 levels up to Python 3.13, where it does so only up to 3.12, so on
 3.13 the bound refuses settings 0.18.0 wrote (200 MB for 9,990 levels). Each now says
 so. The text as corrected has not been reviewed.
+
+`recusal` 0.18.2 is prepared, not merged and not released. It changes
+`recusal.invocation` by one rule of `judge_tool`, rule L: the rules R3 and R4, which
+refuse a wrapper that names a positional parameter past a method's object where a place
+it could leave without a value has a default to run at, are asked of the arguments a
+framework passes by position ahead of the judged ones (`leading`) too. It closes the
+follow-up recorded under `recusal-openai-agents` 0.2.6 below: a `functools.wraps`
+wrapper that restates a function's parameters, a run context's place with them, and
+passes the judged values on without the context, which 0.18.1 read and the SDK's call
+ran one place off. It is not a review round; the change was reviewed before release,
+and the [changelog](../CHANGELOG.md) has what was run.
 
 The part of the kernel under review is `recusal.invocation`
 ([source](../recusal/invocation.py)), which adapters use to read the parameters of a
@@ -1521,7 +1532,7 @@ Left for the kernel, and not done; nothing of the kernel is changed with 0.2.6:
   0.19.0 with this change: whoever plans the later MINOR should give the kernel the
   variadic question alone,
   or confirm the date.
-- A `functools.wraps` wrapper that restates a function's parameters, the run context's place with them, and passes the judged values on without the context (`def wrapper(ctx, table, limit=10): return fn(table, limit)`) is read under `leading=1`, as the one that hands the context on is, and by position it runs every judged value one place off, under 0.2.5 as under 0.2.6. Over a method the kernel refuses the same wrapper (its rules for a method's object past a wrapper that names a positional parameter); it could ask them of a leading argument too. The page states it under Open, and `test_open_a_restating_wrapper_that_drops_the_run_context` holds it.
+- Closed by `recusal` 0.18.2 and 0.2.7 (below): a `functools.wraps` wrapper that restates a function's parameters, the run context's place with them, and passes the judged values on without the context (`def wrapper(ctx, table, limit=10): return fn(table, limit)`) was read under `leading=1`, as the one that hands the context on is, and by position it ran every judged value one place off, under 0.2.5 as under 0.2.6. The kernel now asks of a leading argument the rules it asks of a method's object past a wrapper that names a positional parameter (rule L of `judge_tool`).
 - A method with a positional-only parameter after the object is refused under a decorator that takes the object by name and hands everything on, and under `functools.lru_cache`, although it runs correctly (the kernel's rule for a parameter after the object that is positional-only). The page states it as a family. And a first parameter annotated as the SDK's run context that no position can fill (`*ctx`) is refused, since the kernel finds no place for the leading argument; under 0.2.5 it ran as judged.
 - `judged_parameters` returns names and defaults and no kinds. A gate whose framework passes each value by the kind its own schema has cannot hold the function's kinds to the framework's from what the kernel returns. This gate builds `inspect.signature` of the function again on every call, the call the SDK built its kept signature with, and compares the two whole (`_schema_changed`); it does not cover a callable object. The kernel could return the kind with each parameter, or take the signature a framework expects and refuse another.
 - The walk of the gate's own three questions (a single-dispatch function, a
@@ -1824,13 +1835,25 @@ a seventh found the open items.
     what to register and passes on none of the words raised, where 0.2.5 named an
     exception class alone.
   - Open, and stated on the package page: a restating wrapper that drops the run context
-    (found by a second reading of the change as first prepared, in 0.2.5 too); a method decorator that forgets the object
+    (found by a second reading of the change as first prepared, in 0.2.5 too; closed by
+    0.2.7, below); a method decorator that forgets the object
     where it takes it under the name the method has for it or in `*args`; a held
     wrapper that names nothing as `__wrapped__`, or that its decorator keeps anywhere
     else than its closure or a module global its code names; a `functools.partial` that
     a pass-through holds, or that carries no `__wrapped__`; and a held object whose
     `__call__` is not a plain method, over a plain function with nothing bound on the
     way.
+
+- 0.2.7, beside `recusal` 0.18.2, prepared and not released. It is not a review round,
+  and the change as it stands has had no review.
+  - Closed, stated as open in 0.2.6 and gated by 0.2.5 and 0.2.6: a restating wrapper
+    that drops the run context, which ran every judged value one place off. The kernel's
+    rule L refuses it, and the wrapper of the same signature that hands the context on,
+    although it runs correctly: the context-restating family on the package page, which
+    the differential generates in full.
+    `test_a_restating_wrapper_over_the_run_context_is_refused` holds both through
+    `Runner.run` and `Runner.run_streamed`, where
+    `test_open_a_restating_wrapper_that_drops_the_run_context` held the first as gated.
 
 **Where you can help.**
 
@@ -1841,7 +1864,7 @@ a seventh found the open items.
   [`adapters/openai-agents/tested-with.txt`](../adapters/openai-agents/tested-with.txt).
 - The scripts of this review are not in the repository. The differential of 0.2.6
   against 0.2.5 is: run `python tools/differential/openai_agents.py --summary` against
-  your own checkout, and write a decorator of one of the page's ten families that is
+  your own checkout, and write a decorator of one of the page's eleven families that is
   not as the page says.
 
 ## `recusal-openai-agents-mcp`

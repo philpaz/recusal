@@ -107,6 +107,9 @@ FOUND: dict = {
     "ctx-named-otherwise": adapter_layer.REFUSED,
     "ctx-forgotten": adapter_layer.REFUSED,
     "ctx-names-a-helper": adapter_layer.REFUSED,
+    "ctx-restating-drop": adapter_layer.REFUSED,
+    "ctx-restating-handon": adapter_layer.REFUSED,
+    "ctx-restating-drop-required": adapter_layer.REFUSED,
     "forget-self": adapter_layer.FAILS,
     "forget-in-args": adapter_layer.FAILS,
     "free-restating-swap": adapter_layer.LIMIT,
@@ -188,7 +191,7 @@ def test_every_row_of_the_table_is_named():
     assert sorted(FOUND) == sorted(row.name for row in ROWS)
     counts = {how: list(FOUND.values()).count(how) for how in set(FOUND.values())}
     assert counts == {
-        adapter_layer.REFUSED: 40,
+        adapter_layer.REFUSED: 43,
         adapter_layer.RAN_AS_SEEN: 9,
         adapter_layer.FAILS: 3,
         adapter_layer.LIMIT: 2,

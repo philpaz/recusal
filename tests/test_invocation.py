@@ -10738,3 +10738,182 @@ def test_z_names_nested_past_the_bound_are_refused():
     with pytest.raises(HiddenWrapper) as refused:
         reached_parameters(deep)
     assert str(refused.value) == invocation._HIDDEN_WRAPPER
+
+
+# --- rule L: the arguments a framework passes ahead of the judged ones, past a wrapper -----
+
+
+def _l_lookup(ran):
+    def lookup(ctx, table: str, limit: int = 10) -> str:
+        ran.append({"ctx": ctx, "table": table, "limit": limit})
+        return "rows"
+
+    return lookup
+
+
+def _l_restating(fn, hands_on):
+    import functools
+
+    if hands_on:
+
+        @functools.wraps(fn)
+        def wrapper(ctx, table, limit=10):
+            return fn(ctx, table, limit)
+
+    else:
+
+        @functools.wraps(fn)
+        def wrapper(ctx, table, limit=10):
+            return fn(table, limit)
+
+    return wrapper
+
+
+@pytest.mark.parametrize("style", [invocation.KEYWORD, invocation.POSITION, None])
+def test_l_a_restating_wrapper_that_drops_the_context_is_refused_at_every_call_style(style):
+    """0.18.1 read a ``functools.wraps`` wrapper that restates the function's parameters,
+    the context's place with them, and passes the judged values on without the context:
+    its signature is the function's own. Called with the context first, by position, it
+    runs every judged value one place off and ``limit`` at its default, at either call
+    style (the wrapper itself hands the values on by position). Since 0.18.2 rule L
+    refuses it wherever ``leading`` is more than 0, as R3 refuses the same wrapper over a
+    method's object."""
+    ran: list = []
+    tool = _l_restating(_l_lookup(ran), hands_on=False)
+    context = object()
+    tool(context, "t", 5)
+    tool(context, table="t", limit=5)
+    assert ran == [{"ctx": "t", "table": 5, "limit": 10}] * 2  # one place off
+    found = invocation.judge_tool(tool, call_style=style, leading=1)
+    assert found is not None and type(found[0]) is invocation.ObjectDropped
+    refused = found[0]
+    assert (refused.place, refused.names, refused.filled) == ("ctx", ("table", "limit"), "limit")
+    assert "the framework passes an argument by position ahead of the judged values" in found[1]
+    assert "`limit`, which has a default, runs at it" in found[1]
+    assert "def wrapper(*args, **kwargs): return fn(*args, **kwargs)" in found[1]
+    with pytest.raises(invocation.ObjectDropped):
+        invocation.judged_parameters(tool, call_style=style, leading=1)
+    # with no argument ahead of the judged ones the rule is not asked: read, as before
+    assert invocation.judge_tool(tool, call_style=style) is None
+
+
+def test_l_the_wrapper_that_hands_the_context_on_is_refused_too_although_it_runs_correctly():
+    ran: list = []
+    tool = _l_restating(_l_lookup(ran), hands_on=True)
+    context = object()
+    tool(context, "t", 5)
+    assert ran == [{"ctx": context, "table": "t", "limit": 5}]
+    found = invocation.judge_tool(tool, call_style=invocation.POSITION, leading=1)
+    assert found is not None and type(found[0]) is invocation.ObjectDropped
+    assert "although it runs correctly" in found[1]
+
+
+def test_l_read_where_a_value_left_without_a_place_fails_the_call():
+    """Over a function that gives no parameter a default, the wrapper that drops the
+    context leaves ``limit`` with nothing, and the call raises a ``TypeError``: nothing
+    runs that a policy did not judge, so the tool is read, as R3 reads the same wrapper
+    over a method."""
+    import functools
+    import inspect
+
+    def lookup(ctx, table: str, limit: int) -> str:
+        return "rows"
+
+    @functools.wraps(lookup)
+    def wrapper(ctx, table, limit):
+        return lookup(table, limit)
+
+    with pytest.raises(TypeError):
+        wrapper(object(), "t", 5)
+    for style in (invocation.KEYWORD, invocation.POSITION, None):
+        assert invocation.judge_tool(wrapper, call_style=style, leading=1) is None
+    empty = inspect.Parameter.empty
+    assert invocation.judged_parameters(wrapper, call_style=invocation.POSITION, leading=1) == (
+        ("table", empty),
+        ("limit", empty),
+    )
+
+
+def test_l_a_keyword_only_default_left_behind_is_refused():
+    """R4 asked of the context: a wrapper that restates a keyword-only ``limit`` can still
+    hand it on by position, and the values run one place off with ``limit`` at its
+    default."""
+    import functools
+
+    ran: list = []
+
+    def lookup(ctx, table: str, *, limit: int = 10) -> str:
+        ran.append({"ctx": ctx, "table": table, "limit": limit})
+        return "rows"
+
+    @functools.wraps(lookup)
+    def wrapper(ctx, table, *, limit=10):
+        return lookup(table, limit)
+
+    wrapper(object(), "t", limit=5)
+    assert ran == [{"ctx": "t", "table": 5, "limit": 10}]
+    found = invocation.judge_tool(wrapper, call_style=invocation.POSITION, leading=1)
+    assert found is not None and type(found[0]) is invocation.ObjectDropped
+    assert "a keyword-only parameter with a default, runs at its default" in found[1]
+    assert found[0].filled == "limit"
+
+
+def test_l_two_leading_arguments_name_both_places():
+    import functools
+
+    def lookup(ctx, deps, table: str, limit: int = 10) -> str:
+        return "rows"
+
+    @functools.wraps(lookup)
+    def wrapper(ctx, deps, table, limit=10):
+        return lookup(deps, table, limit)
+
+    found = invocation.judge_tool(wrapper, call_style=invocation.POSITION, leading=2)
+    assert found is not None and type(found[0]) is invocation.ObjectDropped
+    assert "passes 2 arguments by position ahead of the judged values" in found[1]
+    assert "into the place of `ctx`, `deps`" in found[1]
+    assert found[0].place == "deps"
+
+
+def test_l_what_the_rule_does_not_ask_stays_read():
+    """Rule L asks only of a wrapper that names a positional parameter. Each of these was
+    read by 0.18.1 at ``leading=1`` and runs as judged; each is read still: the function
+    alone, a pass-through (the remedy the reason gives), ``functools.lru_cache``, a
+    pass-through over a method that takes the context after the object."""
+    import functools
+
+    ran: list = []
+    lookup = _l_lookup(ran)
+
+    def passthrough(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    class Tools:
+        @passthrough
+        def purge(self, ctx, table: str, limit: int = 10) -> str:
+            return "rows"
+
+    for tool in (
+        lookup,
+        passthrough(lookup),
+        passthrough(passthrough(lookup)),
+        functools.lru_cache(lookup),
+        Tools().purge,
+    ):
+        for style in (invocation.KEYWORD, invocation.POSITION, None):
+            assert invocation.judge_tool(tool, call_style=style, leading=1) is None, tool
+    context = object()
+    passthrough(lookup)(context, "t", 5)
+    assert ran == [{"ctx": context, "table": "t", "limit": 5}]
+
+
+def test_l_a_cache_over_the_restating_wrapper_does_not_hide_it():
+    import functools
+
+    tool = functools.lru_cache(_l_restating(_l_lookup([]), hands_on=False))
+    found = invocation.judge_tool(tool, call_style=invocation.POSITION, leading=1)
+    assert found is not None and type(found[0]) is invocation.ObjectDropped
