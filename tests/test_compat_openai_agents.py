@@ -605,6 +605,81 @@ def test_what_the_sdk_does_with_an_unknown_tool_and_a_repeated_call_id(oa):
     assert len(seen.calls) == 1 and len(oa.EXECUTED) == 1, "the repeated call is not run again"
 
 
+def test_the_sdk_builds_a_call_by_position_and_leaves_its_context_out(oa):
+    """What the gate tells the kernel about how a tool is called (``POSITION``, one
+    leading argument for a tool that takes the run context), read off the SDK's own
+    schema for a tool: ``FuncSchema.to_call_args`` gives every positional-only and
+    positional-or-keyword parameter by position, in the order of the signature, and a
+    keyword-only one by keyword, and leaves the first parameter out where
+    ``takes_context`` says it is the run context, which the SDK passes itself, first."""
+    from agents import RunContextWrapper
+    from agents.function_schema import function_schema
+    from agents.tool_context import ToolContext
+
+    def plain(table: str, /, limit: int = 5, *, mode: str = "fast") -> str:
+        return table
+
+    def with_context(ctx: RunContextWrapper[typing.Any], table: str, limit: int = 5) -> str:
+        return table
+
+    def with_tool_context(ctx: ToolContext[typing.Any], table: str) -> str:
+        return table
+
+    def named_ctx_only(ctx, table: str) -> str:
+        return table
+
+    schema = function_schema(plain)
+    assert schema.takes_context is False
+    made = schema.params_pydantic_model(table="t", limit=7)
+    assert schema.to_call_args(made) == (["t", 7], {"mode": "fast"})
+    schema = function_schema(with_context)
+    assert schema.takes_context is True
+    assert list(schema.params_pydantic_model.model_fields) == ["table", "limit"]
+    assert schema.to_call_args(schema.params_pydantic_model(table="t")) == (["t", 5], {})
+    assert function_schema(with_tool_context).takes_context is True
+    # a first parameter is the context by its annotation, never by its name
+    schema = function_schema(named_ctx_only)
+    assert schema.takes_context is False
+    assert list(schema.params_pydantic_model.model_fields) == ["ctx", "table"]
+
+
+def test_the_sdk_makes_no_tool_of_a_partial_or_of_an_object_that_carries_wrapped(oa):
+    """Two callables reach no gate, because ``function_tool`` raises for them: a
+    ``functools.partial``, and a callable object that carries ``__wrapped__`` (a
+    class-based decorator built with ``functools.update_wrapper``). The package page
+    and the differential state the families of decorators of the tools in them, and
+    count these as no tool. Under a function that wraps one, the SDK makes a tool."""
+    import functools
+
+    from agents.exceptions import UserError
+
+    def fetch(sql: str, limit: int = 10) -> str:
+        return sql
+
+    class Updated:
+        def __init__(self, fn):
+            functools.update_wrapper(self, fn)
+            self.fn = fn
+
+        def __call__(self, *args, **kwargs):
+            return self.fn(*args, **kwargs)
+
+    for refused in (
+        functools.partial(fetch),
+        functools.wraps(fetch)(functools.partial(fetch)),
+        Updated(fetch),
+    ):
+        with pytest.raises(UserError):
+            oa.function_tool(refused, name_override="t")
+    for inner in (functools.wraps(fetch)(functools.partial(fetch)), Updated(fetch)):
+
+        @functools.wraps(inner)
+        def outer(*args, inner=inner, **kwargs):
+            return inner(*args, **kwargs)
+
+        assert oa.function_tool(outer, name_override="t").name == "t"
+
+
 def test_functools_builds_a_singledispatch_function_the_way_the_gate_knows_it():
     """The gate knows a ``functools.singledispatch`` function in three ways, any one of
     which is enough: by the code of the ``wrapper`` function nested in

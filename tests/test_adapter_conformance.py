@@ -182,8 +182,9 @@ class Adapter:
     #: from then on the adapter's file of the reading conformance suite asks the kernel
     #: with it and drives every row through the route's real entry point
     #: (``tests/conformance/adapter_layer.py``; ``recusal-google-adk`` moved first,
-    #: ``tests/test_reading_conformance_google_adk.py``, and ``recusal-openai`` second,
-    #: ``tests/test_reading_conformance_openai.py``).
+    #: ``tests/test_reading_conformance_google_adk.py``, ``recusal-openai`` second,
+    #: ``tests/test_reading_conformance_openai.py``, and ``recusal-openai-agents`` third,
+    #: ``tests/test_reading_conformance_openai_agents.py``).
     #: The arguments a route passes ahead of the judged ones follow the tool (a run
     #: context: Pydantic AI's ``takes_ctx``, the Agents SDK's ``takes_context``).
     call_style: dict[str, str] = field(default_factory=dict)
@@ -191,9 +192,17 @@ class Adapter:
     #: moves (what ``unsupported_signature`` asks of the tool's own parameters first).
     #: Named for the routes whose adapter refuses what only that asks: the Responses and
     #: Chat loops and the Google ADK gate called ``unsupported_signature`` before they
-    #: moved, and the OpenAI Agents SDK refuses a variadic parameter of the tool
-    #: (``_judged_names``), so that route passes ``True`` too, or a plain ``def run(self,
-    #: *args)`` is read. Nothing reads it before then.
+    #: moved. The OpenAI Agents routes were named ``True`` before that adapter moved, for
+    #: the one thing of those four it refuses, a variadic parameter of the tool. They are
+    #: ``False`` since it moved (``recusal-openai-agents`` 0.2.6): ``by_name`` asks the
+    #: other three with it (a positional-only parameter, an annotation outside the
+    #: kernel's supported data types, a default outside the JSON domain), and that gate
+    #: reads and judges such tools as the SDK prepares them (a ``Literal``, an ``Any``, a
+    #: union, an ``Annotated`` description, ``Field(default_factory=list)``), so asking
+    #: it would refuse tools 0.2.5 gates. The gate keeps its own refusal of a variadic
+    #: parameter, read from the SDK's schema (``_judged_names``), until the kernel asks
+    #: that question alone; ``tests/test_reading_conformance_openai_agents.py`` holds
+    #: both halves. Nothing reads an entry before its adapter moves.
     by_name: dict[str, bool] = field(default_factory=dict)
     #: route -> the call style of a single-input ``Tool`` on that route (LangGraph and
     #: LangChain): it is called with its one value by position, where a structured tool
@@ -549,7 +558,7 @@ ADAPTERS: dict[str, Adapter] = {
             "streamed": _openai_agents_charge(True),
         },
         call_style={"run": POSITION, "streamed": POSITION},
-        by_name={"run": True, "streamed": True},
+        by_name={"run": False, "streamed": False},
     ),
     "openai_agents_mcp": Adapter(
         "openai_agents_mcp_gate.py",
@@ -978,7 +987,8 @@ def test_every_route_names_the_call_style_its_framework_uses():
     # the four adapters that carry such rules today name ``by_name`` for every route
     for name in ("openai_agents", "openai_responses", "google_adk", "pydantic_ai"):
         assert set(ADAPTERS[name].by_name) == set(ADAPTERS[name].routes), name
-    assert all(ADAPTERS["openai_agents"].by_name.values())
+    # the Agents SDK routes do not ask by name: the gate judges what the SDK prepared
+    assert not any(ADAPTERS["openai_agents"].by_name.values())
     for name in ("langgraph", "langchain"):
         assert ADAPTERS[name].single_input_call_style == dict.fromkeys(
             ADAPTERS[name].routes, POSITION

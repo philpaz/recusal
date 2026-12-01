@@ -46,7 +46,7 @@ Install it from PyPI:
 pip install recusal-openai-agents
 ```
 
-Requires Python 3.10+ (the SDK's minimum), `recusal>=0.17.1` and `openai-agents>=0.24.0`.
+Requires Python 3.10+ (the SDK's minimum), `recusal>=0.18.0` and `openai-agents>=0.24.0`.
 It is tested on every pull request against exactly `openai-agents==0.24.0` with
 `openai==3.49.0`, and weekly against the newest releases.
 
@@ -217,9 +217,13 @@ guardrail cannot judge:
   would hand the function other values than the policy judged. Two kinds of wrapper are
   gated: one that forwards `*args, **kwargs` and names no parameter, and one that takes
   exactly the function's parameters, by the same names, in the same order and of the
-  same kinds. So is a stack of them, each level read in turn. A stack of more than 31
-  wrappers, or more than eight `functools.lru_cache` layers one on another, is refused
-  as more than the gate reads.
+  same kinds, and, since 0.2.6, gives none a default the function does not give it; on
+  a method such a wrapper is gated only where the method gives no parameter a default
+  (the restating family under Status). So is a stack of them, each level read in turn.
+  A stack of more than 31 wrappers, or more than eight `functools.lru_cache` layers one
+  on another, is refused as more than the walk reads. Since 0.2.6 the rule is the
+  kernel's (`recusal.invocation.judge_tool`) and so are the words of the refusal; up to
+  0.2.5 it was this gate's own.
 - **A function that carries a declared signature.** A `__signature__` attribute,
   whatever its value, or a `__text_signature__` that is not the interpreter's own, on
   the function or on a callable on the way to it. `inspect.signature`, which the SDK
@@ -248,10 +252,13 @@ guardrail cannot judge:
   a `functools.partialmethod`, a weak proxy) are asked behind such a cache too. Refused
   although it runs correctly: such a cache over a `functools.partial` of a second
   `functools.lru_cache` wrapper or of a `staticmethod` object, for which Python shows no
-  signature. Over a `staticmethod` object the reason is the one above; over a second
-  cache it names only the exception class (`ValueError`), and 0.2.1 beside `recusal`
-  0.15.1 gated both. A cache whose function cannot be told from what the cache refers
-  to is refused; no interpreter this package is tested on gives one.
+  signature. Since 0.2.6 the reason for both is the kernel's for a callable that cannot
+  be read: it names the class of what `inspect.signature` raised (`ValueError`), passes
+  on none of the words raised, and says what to register (up to 0.2.5 the gate gave its
+  own reason over a `staticmethod` object, and over a second cache the name of the
+  exception class alone); 0.2.1 beside `recusal` 0.15.1 gated both. A cache whose
+  function cannot be told from what the cache refers to is refused; no interpreter this
+  package is tested on gives one.
 - **A decorator that holds a second wrapper of the function.** A decorator can apply
   another `functools.wraps` wrapper inside itself and call the result, while its own
   `functools.wraps` names the undecorated function. The wrapper in between is then not
@@ -326,7 +333,8 @@ guardrail cannot judge:
   place and hand it on by position: that removes the cause only where no other wrapper
   on the way keeps the object, and where one does (a method decorator that does not
   pass `self` on), the tool so written can be gated and run every judged value one
-  place off. The reason says so before the kernel's text.
+  place off. Since 0.2.6 the reason is the kernel's alone, and it says so itself, for a
+  call by position (up to 0.2.5 the gate said it in a note before the kernel's text).
 - **A method, or a `functools.partial` with positional arguments, over a wrapper of a
   function not written to take what is bound (since 0.2.3).** A decorator written with
   `functools.wraps` that exposes a module function as a method,
@@ -337,7 +345,8 @@ guardrail cannot judge:
   (`FuncSchema.to_call_args`), so the method's call drops the object and `execute` runs
   with each value one place off. 0.2.2 and 0.2.3 as first written gated it: the policy
   judged `sql="SELECT 1"` and `note="DELETE FROM audit_log"`, and the function ran
-  `database="SELECT 1"` and `sql="DELETE FROM audit_log"`. The gate now refuses a method
+  `database="SELECT 1"` and `sql="DELETE FROM audit_log"`. Refused, by a rule of this
+  gate's own from 0.2.3 to 0.2.5 and by the kernel's since 0.2.6, with the same verdict: a method
   whose function is a wrapper (it names `__wrapped__`) of a function whose first
   parameter is not named `self` or `cls`, however the wrapper takes the object (as
   `self`, in `*args`, under the function's own first name, under a
@@ -346,8 +355,9 @@ guardrail cannot judge:
   kernel's walk, which is asked first, refuses the forms whose wrapper takes the object
   under another name than the function has for that place (as `self` over `database`,
   under a cache too, and a partial's argument taken as `first`), with the reason of the
-  bullet above; the gate's own rule refuses the forms the walk reads, where the wrapper
-  takes it in `*args` or as `database`. The rule is by name: where the dropped place is
+  bullet above; the rule for a bound place under a name that is not an object's refuses
+  the forms the walk reads, where the wrapper takes it in `*args` or as `database`. The
+  rule is by name: where the dropped place is
   named `self` or `cls`, it is the ordinary decorated method, and a decorator that
   forgets to pass the object on, under that name or in `*args`, is not found (stated
   under Open below). One that takes it under another name than the method has for it
@@ -399,11 +409,11 @@ guardrail cannot judge:
   the reason for a held wrapper, whose advice is to hold no single-dispatch function
   there or to register the function itself. The kernel's walk also refuses a
   single-dispatch function with nothing registered that it stands on
-  (`OpenDispatch` in `recusal.invocation`), and the gate has a reason of its own for
-  that: it runs its base now, an implementation registered after the check would run
-  for the judged call, and the base function itself is what to register where nothing
-  is to be registered. Since 0.2.3 the gate's own walk stands wherever the kernel's
-  does and finds such a dispatcher first, so no tool is known that gets this reason.
+  (`OpenDispatch` in `recusal.invocation`), with the kernel's own reason since 0.2.6: an
+  implementation can be registered on it at any moment, between the check and the call
+  too, and the base function itself is what to register where nothing is to be
+  registered. Since 0.2.3 the gate's own walk stands wherever the kernel's does and
+  finds such a dispatcher first, so no tool is known that gets that reason.
 - **A `functools.partialmethod`.** What the tool calls is the callable the partialmethod
   holds, and Python reads the tool's parameters from that callable without anything
   reading what is under it: a single-dispatch function or a wrapper with a parameter of
@@ -442,7 +452,7 @@ guardrail cannot judge:
   would step past the function it calls. The kernel's walk of `recusal` 0.17.0 refuses
   such an object (`ProxiedCallable`), and any other that answers `__wrapped__` without
   holding one or shows another class than its own (its `__class__` is not its type).
-  The reason quotes the kernel's text, which says which was found. Such a decorator
+  The reason is the kernel's, which says which was found. Such a decorator
   ordinarily runs correctly, and is refused all the same: call
   `functools.update_wrapper(self, fn)` in its `__init__`, and it is read like any other
   wrapper, so one that only forwards is gated. For another such object, register the
@@ -508,9 +518,9 @@ What the gate does not see:
   refuses the shapes of it that the bullet "A decorator that holds a second wrapper of
   the function" above lists. Not found, and gated (a plain inner function, a wrapper
   built on first use, and one in a slot, a `types.SimpleNamespace`, a list, a function's
-  own attribute, a partial's argument and behind a `weakref.ref` were each run through
-  this gate beside `recusal` 0.17.0 and 0.17.1, with a held wrapper whose own
-  `skip_review=True` ran at that default):
+  own attribute and behind a `weakref.ref` were each run through this gate beside
+  `recusal` 0.17.0, 0.17.1 and 0.18.1, with a held wrapper whose own `skip_review=True`
+  ran at that default):
   - a second wrapper that names nothing as `__wrapped__` (a plain inner function, a
     lambda, a helper). One that takes the object of a method under another name than
     the method has for it and drops it (`def forward(receiver, *args, **kwargs): return
@@ -528,9 +538,13 @@ What the gate does not see:
   - one held by an object that is not callable (a settings object, a
     `types.SimpleNamespace`), in a container, in a class attribute or in a function's
     own attribute;
-  - a wrapper handed in as an argument a `functools.partial` binds
-    (`functools.update_wrapper(functools.partial(helper, wrapper), f)`, where `helper`
-    calls `wrapper`), and one behind a `weakref.ref` the wrapper calls to get it.
+  - one behind a `weakref.ref` the wrapper calls to get it.
+
+  A wrapper handed in as an argument that a `functools.partial` named for the function
+  binds (`functools.update_wrapper(functools.partial(helper, wrapper), f)`, where
+  `helper` calls `wrapper`) was gated up to 0.2.5, and its own parameter ran at its
+  default. Since 0.2.6 it is refused: the kernel refuses a named partial that binds a
+  value by position, whatever the value is (the named-partial family under Status).
 
   A parameter such a wrapper takes or adds is not judged. The same holds for a
   single-dispatch function: a wrapper that names a plain function as `__wrapped__` and
@@ -551,15 +565,18 @@ What the gate does not see:
   the kernel's advice to give that parameter the method's name and hand the argument
   on by position. Followed literally here, that gives a held wrapper whose leading
   place has the method's name (`def second(self, sql="x", force=False): return
-  run(self, sql, force)`), which is read as if it were handed the object. It is gated,
-  and the SDK's call hands the judged values on one place off: the policy judged
-  `sql="S"` and `force=True`, and `run` ran with `self="S"`, `sql=True` and
-  `force=False`. It is the method decorator that forgets the object (under Open),
-  through a held wrapper, and the reason says before the kernel's text to follow the
-  gate's advice (give the held wrapper no parameter of its own), which is gated and
-  runs as judged. A decorator that hands the object on to a held wrapper whose leading
-  place is named as the tool names a parameter is gated too; every call of it raises
-  `TypeError` and the function does not run.
+  run(self, sql, force)`). Up to 0.2.5 that was read as if it were handed the object
+  and gated, and the SDK's call handed the judged values on one place off: the policy
+  judged `sql="S"` and `force=True`, and `run` ran with `self="S"`, `sql=True` and
+  `force=False`. Since 0.2.6 it is refused: the kernel refuses a held wrapper that takes
+  the object by name, under the method's own name for it too. Refused as well since
+  0.2.6, although it runs correctly: the held wrapper that names the method's
+  parameters without the object (`def second(sql="x", force=False)`), which 0.2.5's own
+  reason advised (the kept-object family under Status). What is gated and runs as
+  judged under such a decorator is a held wrapper that takes `*args, **kwargs` alone. A
+  decorator that hands the object on to a held wrapper whose leading place is named as
+  the tool names a parameter was gated up to 0.2.5, and every call of it raised
+  `TypeError`; since 0.2.6 it is refused.
 - **A change a tool body makes to another tool's function, for the calls of the same
   model turn.** The SDK runs the guardrail of every call of a turn before any tool body
   of that turn. A tool body that re-wraps the function of another tool (sets its
@@ -577,6 +594,20 @@ What the gate does not see:
   `cache_target`, which asks only the wrapper's own type: it lists what the cache refers
   to with `gc.get_referents` the first time it reads that cache, and calls nothing the
   cache holds.
+- **What runs after the guardrail: the SDK's `on_tool_start` hooks.** The gate is a
+  tool input guardrail. For each call the SDK runs the tool's input guardrails, then
+  the run's and the agent's `on_tool_start` hooks, then the tool
+  (`agents/run_internal/tool_execution.py`, lines 2041 to 2054 in `openai-agents`
+  0.24.0 and 2066 to 2079 in 0.26.1). Nothing after the guardrail is seen by the gate.
+  A hook that rewrites the arguments of the call it is shown (`context.tool_call`)
+  fails closed, by the SDK's own check of the invocation the gate pinned: the tool
+  does not run, and the SDK raises a `UserError`
+  (`test_a_hook_that_rewrites_the_call_after_the_guardrail_runs_nothing`). A hook that
+  reaches into the SDK's private state on the tool context and edits or removes the
+  pinned invocation (`context._function_tool_arguments`) runs a value no policy
+  judged: that is the application's own code changing the SDK's private state after
+  the decision, and outside what this gate holds. It was so in 0.2.5 and earlier too.
+  Do not write to the tool context in a hook.
 - **Model settings given to a run.** Only the agent's own `model_settings` are read when
   it is gated. `RunConfig(model_settings=...)` is merged in when a run starts, and an
   `extra_body` there is not seen.
@@ -615,7 +646,9 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 
 ## Status
 
-**In-depth review under way.** Its fixes so far are released in 0.2.5, and the review continues. Recusal is a Beta (`0.x`) open-source project in active
+**In-depth review under way.** Its fixes so far are released in 0.2.5, and the review continues. 0.2.6,
+which moves the reading of a decorated tool to the kernel, has not been through a
+review round. Recusal is a Beta (`0.x`) open-source project in active
 development: it is not a finished or certified security product, and it is provided under
 Apache-2.0 without warranty.
 [What the reviews are, and where every adapter stands](https://github.com/philpaz/recusal#project-status).
@@ -785,6 +818,301 @@ cannot be read. That was a refusal and not a bypass: no tool ran unjudged.
   request still runs 0.24.0 only; 0.26.1 and whatever is newest are run by the weekly
   lane.
 
+**What 0.2.6 changes.** It requires `recusal` 0.18.0 (0.2.5 allowed 0.17.1), and the
+reading of a decorated tool is the kernel's: the gate asks
+`recusal.invocation.judged_parameters` the way the SDK calls a tool, and passes on
+`refusal_reason`, whole and alone. Gone from this package are the two rules it had of
+its own for a wrapper (one that takes other parameters than the tool declares; a method
+or a positional `functools.partial` over a wrapper of a function whose leading parameter
+is not named `self` or `cls`) and its own reason for each class of refusal the kernel
+makes, with the note that came before the kernel's text. The kernel asks both rules,
+and more, for every framework. So the words of those refusals change (they are the
+kernel's, which say what was found and what to write instead), and more tools are
+refused: ten families of decorators, stated below, with the members of each that run
+correctly, what to write instead, and what was measured against 0.2.5. Two shapes this
+page stated as open are refused now (a method decorator that names the method's
+parameters and passes them on without the object, and a held wrapper that takes the
+object under the method's own name and names a parameter after it), and so is one it
+stated as not found (a wrapper handed in as the argument of a named partial); each ran
+a value no policy judged, or a judged value under another name, under 0.2.5. It is not
+a new review round.
+
+What the gate still asks itself, with reasons of its own, and discloses: that the tool
+was built by `function_tool`; a variadic parameter; the SDK's own rule for a parameter
+type it prepares without running the tool's code, and a mapping's key type; the three
+questions it asks of the callables on the way (a single-dispatch function, a
+`functools.partialmethod`, a weak proxy), a callable they cannot be asked of, and more
+callables than they are asked of (512); that the SDK's invoker exposes the function;
+and, new in 0.2.6, that the function shows the parameters the SDK built its schema
+from. The last is refused where a function's `__wrapped__` is pointed at a function of
+other parameters after the tool was made: the values are named by the SDK's schema, the
+kernel's verdict is about the function as it stands, and the gate holds the two to each
+other. The names are compared with the ones the kernel returns. The kernel returns no
+kinds, so the kinds are held by the SDK's own reading: the SDK built the signature its
+schema keeps with `inspect.signature` of the function (in `function_schema`), and on
+every call the gate builds that signature of the function as it stands the same way
+and compares the two, whole. This evaluates no annotation and builds no model, so no
+code of a tool's annotations runs for it. A function whose
+`__wrapped__` is pointed, after the tool was made, at one that takes a parameter
+keyword-only is refused, as 0.2.5 refused it
+(`test_a_function_that_changes_a_kind_after_the_tool_was_made_is_refused`). This is
+asked of a function, a method or a built-in. Of a callable object the SDK builds its
+schema from an adapter of its own, so the comparison is not made, and a kind changed on
+one after the tool was made is not held.
+
+**How the SDK calls a function tool, which is what the kernel is asked with.** The SDK
+builds the call in `FuncSchema.to_call_args` (`agents/function_schema.py`, lines 46 to
+89 in `openai-agents` 0.24.0 and in 0.26.1, where the method is the same text): a
+parameter that is positional-only or positional-or-keyword goes by position, in the
+order of the signature, and a keyword-only one by keyword; the first parameter is left
+out where the SDK reads it as its run context (`takes_context`, set in
+`function_schema` where the first parameter is annotated `RunContextWrapper` or
+`ToolContext`). `function_tool` then calls `the_func(ctx, *args, **kwargs_dict)` for
+such a tool and `the_func(*args, **kwargs_dict)` for any other (`_on_invoke_tool_impl`
+in `agents/tool.py`, lines 2824 to 2832 in 0.24.0 and 2835 to 2843 in 0.26.1). So the
+gate asks the kernel by position (`POSITION`), with one leading argument where the
+SDK's own schema for the tool says it takes the run context and none otherwise, and
+leaves no name out. `tests/test_reading_conformance_openai_agents.py` drives a wrapper
+that records how it was called through `Runner.run` and `Runner.run_streamed` and holds
+all of it: every positional parameter by position, a default the model left out among
+them, the keyword-only one by keyword, and the run context first. The policy judges the
+invocation the SDK prepared, as before, and an allowed call's prepared arguments are
+pinned on the tool context, so what the kernel gives the gate is the verdict and the
+reason, and the values are the SDK's.
+
+**Why the kernel is not asked by name.** The kernel can ask four questions of each
+parameter of the tool's own, together (`by_name`): a variadic parameter, a
+positional-only one, an annotation outside its supported data types (`str`, `int`,
+`float`, `bool`, `Optional` of one, `list[T]` and `dict[str, T]`), and a default
+outside the JSON domain. This gate refuses a variadic parameter and none of the other
+three, and asking them would refuse tools 0.2.5 gates and this page lists under
+Parameter types: a `Literal`, `Any`, a parameter with no annotation, a union, an
+`Annotated` description, `Field(default_factory=list)` and a positional-only parameter
+of a plain function are each refused by the kernel where it is asked by name, and each
+is read by this gate, which judges the value the SDK prepared and passes on
+(`test_what_asking_by_name_would_refuse_is_read_and_judged_as_the_sdk_prepares_it`).
+A positional-only parameter is not read everywhere: on a method under a decorator that
+takes the object by name, or under `functools.lru_cache`, it is refused since 0.2.6 by
+another rule of the kernel's, which is not asked by name (the positional-only family
+below).
+So the gate does not ask by name, and keeps its own refusal of a variadic parameter,
+read from the signature the SDK's schema keeps of the tool, until the kernel asks that
+question alone. The kernel's design named `by_name` for this route for the variadic
+parameter; the registry of `tests/test_adapter_conformance.py` records the change and
+why.
+
+**The ten families newly refused in part.** Each is stated once, and
+`tools/differential/openai_agents.py` generates every member of each, through both
+gates, and counts as a finding a member that is not as this page says. The first four
+are generated by `tools/differential/openai.py`, member for member as
+`recusal-openai`'s page states them; the SDK makes no `FunctionTool` of a
+`functools.partial` or of a callable object that carries `__wrapped__`
+(`function_tool` raises `UserError`), so a member whose outermost callable is one
+reaches no gate, and a family is stated of the tools in it.
+
+- **A restating wrapper**: a `functools.wraps` wrapper with a signature of its own and
+  no `*args` or `**kwargs`. Over a plain function it is read only where it takes every
+  parameter of the function, in the function's order, each of the function's kind, and
+  gives none a default the function does not give it (the function's own default, or
+  none). Over a method, taking the object first, it is read only where besides the
+  method gives no parameter a default. Whatever its body does: each wrapper is
+  generated with a body that hands every value on by keyword, with one that hands them
+  on by position in the function's order and with one that hands them on by position
+  in its own, and on a method with bodies that hand the object on and that drop it.
+  0.2.5 refused another order, a parameter left out and another kind by its own rule.
+  Newly refused are the wrappers 0.2.5 read: one with a default that is not the
+  function's own, and, over a method that gives a parameter a default, one that takes
+  the method's parameters in the method's order and kinds (`def wrapper(self, table,
+  limit=10)` over `def purge(self, table: str, limit: int = 10)`): where its body
+  passes the values on without the object (`return fn(table, limit)`), the SDK's call
+  by position ran every judged value one place off, judged `{table: "t", limit: 5}`
+  and ran `self="t"`, `table=5`, `limit=10`. Nothing in the wrapper's signature tells
+  that body from one that hands the object on, so both are refused. Give the wrapper
+  only `*args` and `**kwargs` after the object and hand them on with it, or the
+  function's own order, kinds and defaults over a plain function.
+- **A held wrapper**: a method decorator whose own wrapper calls a second wrapper of
+  the method that the decorator holds. Where the held wrapper names the method as
+  `__wrapped__` (`functools.wraps`, or the attribute set by hand), takes the object by
+  name, under the method's own name for it (`self`) or another, and is held in the
+  decorator's closure or in a module global its code names, the tool is refused:
+  whatever the held wrapper takes after the object (`*args, **kwargs`, or the method's
+  parameters, by position or keyword-only), whether it hands the object on or drops it,
+  and whether the decorator's own wrapper is `outer(*args, **kwargs)` or `outer(self,
+  *args, **kwargs)`. Where the held wrapper takes `*args, **kwargs` alone, the object
+  in `*args` with the rest, it is read. 0.2.5 refused the ones that take the object
+  under another name; newly refused are the ones that take it as `self`. Two kinds of
+  held wrapper are read whatever they take (Open): one that names nothing as
+  `__wrapped__`, and one the decorator keeps anywhere else than its closure or a module
+  global its code names (an attribute of an object, as generated here with a
+  `types.SimpleNamespace`), where the kernel does not look. Take the object in `*args`
+  with the rest in the held wrapper (`def inner(*args, **kwargs): return fn(*args,
+  **kwargs)`). Every member of this family calls the wrapper it holds, and each held
+  wrapper is named for the method; a helper the decorator only names, or one named for
+  another function, is the held-helper family below.
+- **A held object**: a decorator that holds a class-based wrapper (an object with a
+  `__call__`) and calls it. The tool is refused where the held object is named for the
+  function with `functools.update_wrapper`, its `__call__` is not a plain method of its
+  class (a `staticmethod`, another callable object), and an argument goes in by position
+  ahead of the judged ones or is bound on the way: on a method, on a function that takes
+  the SDK's run context, and on a plain function with a class-based decorator under it
+  in the same stack. Its parameters cannot be read from a code object there, so whether
+  it takes the place of that argument cannot be told. Otherwise it is read (Open says
+  what that leaves). Write its `__call__` as a method (`def __call__(self, *args,
+  **kwargs)`).
+- **A held count**: a pass-through decorator whose code names many callables, the ones
+  it never calls too. Where an argument is bound on the way or goes in ahead of the
+  judged ones (the decorator is on a method, or on a function that takes the SDK's run
+  context), the kernel looks at what the
+  callables on the way hold, stops at about 512 callables in one walk, and refuses a
+  tool it could not read to the end (generated here with 700 and 2,000 names, which are
+  refused, and 300, which is read). Over a plain function with nothing bound on the way
+  it does not look, and the tool is read whatever the count. Keep such a decorator's
+  own code to the wrappers it calls.
+- **A named partial**: a `functools.partial` that carries `__wrapped__`, as
+  `functools.wraps` and `functools.update_wrapper` give it one, and that a wrapper on
+  the way names as what it wraps, or that stands under a method decorator (the SDK
+  makes no tool of a partial that is itself what `function_tool` is given). Where it
+  binds nothing it is read as what it is of is read (generated here: a plain function
+  and a bound method). One that binds a value, by position
+  (`functools.wraps(f)(functools.partial(helper, f))`, the partial of a helper, which
+  0.2.5 read to the end) or by keyword (`functools.wraps(f)(functools.partial(f,
+  limit=7))`, refused by 0.2.5 too), is refused, and so is every one of a method's
+  function under a method decorator. Write the decorator's wrapper as a function of
+  its own (`@functools.wraps(f)` over `def wrapper(*args, **kwargs): return helper(f,
+  *args, **kwargs)`). The rule asks about a partial that carries `__wrapped__`, and
+  about no other. Read as under 0.2.5 (Open): a partial that a pass-through holds in
+  its closure and does not name, whatever it binds; and a partial that carries no
+  `__wrapped__`, which is judged by the signature it shows.
+- **A held context helper**: a pass-through decorator, on a function or a method that
+  takes the SDK's run context first, that holds a helper in a module global its code
+  names or in its closure, whether its own wrapper calls the helper or only names it.
+  Where the helper names nothing as `__wrapped__` the tool is read, whatever the helper
+  takes. Where the helper is named with `functools.wraps`, for the function or for
+  another, the tool is read only where the helper takes `*args, **kwargs` alone, and
+  refused where it names a parameter. 0.2.5 refused the ones that take the context
+  under another name, leave it out, or take it and hand the rest on in `*args`; newly
+  refused are the ones that take it under the function's own name for it and name the
+  function's parameters after it (`@functools.wraps(fn) def audit(ctx, table): ...`,
+  held by a decorator of `def lookup(ctx: RunContextWrapper, table: str, limit: int =
+  10)`), also where the decorator only names the helper and never calls it. Give the
+  helper `*args, **kwargs` alone, or do not name it with `functools.wraps`.
+- **A kept object**: a method decorator whose own wrapper takes the object, keeps it,
+  and calls a second wrapper of the method that it holds, handing it the judged values
+  alone (`def outer(self, *args, **kwargs): return inner(*args, **kwargs)`). Where the
+  held wrapper names nothing as `__wrapped__` the tool is read. Where it is named with
+  `functools.wraps`, the tool is read only where the held wrapper takes `*args,
+  **kwargs` alone or takes every parameter keyword-only, and refused where it names a
+  parameter a position can fill. 0.2.5 refused the ones that take the method's
+  parameters in another order or a parameter of their own first; newly refused are the
+  ones that take the method's parameters in the method's order (`def inner(table,
+  limit=10)`), which run correctly: from the two signatures the kernel cannot tell that
+  the first value handed on is not the object. (Keyword-only, the tool is read and
+  every call raises a `TypeError`, since the decorator hands the values on by
+  position.) Give the held wrapper `*args, **kwargs` alone.
+- **A held helper**: a pass-through method decorator (`def outer(*args, **kwargs)`) that
+  holds a helper in a module global its code names or in its closure, whether its own
+  wrapper calls the helper or only names it in its body. Where the helper names nothing
+  as `__wrapped__` the tool is read, whatever the helper takes. Where the helper is
+  named with `functools.wraps`, for the method or for another function, the tool is
+  read only where the helper takes `*args, **kwargs` alone, and refused where it names
+  a parameter. 0.2.5 refused the ones that take the object under another name than the
+  method has for it; newly refused are the ones that take it as `self`, or that name
+  the method's parameters without it, also where the decorator never calls the helper
+  (`@functools.wraps(other) def audit(self, table, limit=10): ...`, only named in the
+  body of a decorator that hands everything on to the method). The kernel reads what a
+  decorator holds and not what its body does with it. Give the helper `*args,
+  **kwargs` alone, do not name it with `functools.wraps`, or keep it out of the
+  decorator's closure and of the names its code uses.
+- **A positional-only parameter**: a method or a class method with a positional-only
+  parameter after the object (`def purge(self, table: str, /, limit: int = 10)`). It is
+  read under no decorator and under pass-throughs alone (`def wrapper(*args,
+  **kwargs)`), and refused where a decorator on the way takes the object by name (`def
+  wrapper(self, *args, **kwargs): return fn(self, *args, **kwargs)`) or a
+  `functools.lru_cache` stands on the way, although it runs correctly: 0.2.5 gated
+  each on a method, and each ran as judged (a class method it gated under
+  `functools.lru_cache` and refused under such a decorator). The kernel cannot tell
+  from such a wrapper's signature whether the object reaches its place,
+  and where it does not, a positional-only parameter after it takes a value by
+  position that a keyword could not correct. A
+  method with no positional-only parameter is read under each of these, alone and two
+  deep. A plain function with a positional-only parameter, and a function that takes
+  the SDK's run context ahead of one, are read under a pass-through, under
+  `functools.lru_cache` and under the two together. Make the parameter one a keyword
+  can fill (no `/`), or take the object in `*args` with the rest in the decorator.
+- **A context place**: a function whose first parameter is annotated as the SDK's run
+  context (`RunContextWrapper`, `ToolContext`). The SDK passes the context first, by
+  position, so the gate asks the kernel with one argument ahead of the judged ones. It
+  is read where a position can fill that place (an ordinary parameter, or a
+  positional-only one), alone and under a pass-through, and refused where none can:
+  `def lookup(*ctx: RunContextWrapper, table: str, limit: int = 10)`, which 0.2.5 gated
+  and which ran as judged, and a keyword-only context, for which the SDK's own call
+  raises a `TypeError`. Take the context as an ordinary first parameter.
+
+**Measured against 0.2.5.** `python tools/differential/openai_agents.py --summary` puts
+the same calls to the gate as released (read out of git at the tag
+`recusal-openai-agents-v0.2.5`) and to this one, both beside `recusal` 0.18.1, each on a
+fresh tool, through the SDK's real entry (the tool made a `FunctionTool` by the SDK's
+own `function_tool`, put on an `Agent`, the agent gated, one call proposed by the SDK's
+scripted model) and under a policy that allows every call, so that each comparison has
+what was judged and what the tool then ran: the 55 rows of the kernel's shared table of
+decorator shapes, 210,600 calls of generated stacks of one to three decorators (36
+decorators over 9 functions, each called with every parameter given and with a default
+left out), 14,448 calls of stacks of one and two decorators (42 decorators) over 4
+functions that take the SDK's run context first, 5,328 calls of stacks of one and two
+decorators over 2 functions with a positional-only parameter, 4,250 calls of the ten
+families above (1,224 of the restating wrappers, 1,386 of the held wrappers, 264 of the
+held objects, 24 of the held counts, 712 of the named partials, 264 of the held context
+helpers, 120 of the kept objects, 132 of the held helpers, 108 of the positional-only
+parameters and 16 of the context places), and every tool the adapter's own test files
+put to the gate. Each set but the last is compared twice, through `Runner.run` and
+through `Runner.run_streamed`, and every count is the same through both. It was run
+twice, on Python 3.12.5 on Windows: beside `openai-agents` 0.24.0 with `openai` 3.49.0,
+the versions every pull request is tested against, and beside `openai-agents` 0.26.1
+with `openai` 3.60.0. In no set, beside either, is a call that 0.2.5 refused read by
+0.2.6, are the arguments judged for a tool both read any other, does a tool both read
+run otherwise than it did, or does a tool this gate reads run otherwise than it does on
+an agent that is not gated. No tool both read runs a value no policy judged outside the
+limits this page states as open, and no call is newly refused for a cause this page does
+not list: a cause is told by the first sentences of the kernel's reason, so the kernel's
+rules are told apart, and the match is exact. Beside `openai-agents` 0.24.0, 0.2.6 newly
+refuses 17 rows of the table (9 ran as judged, 1 raised and 7 ran a value no policy
+judged under 0.2.5), 17,656 of the generated calls (3,230 ran as judged, 2,446 raised
+and 11,980 ran a value no policy judged), 494 of the calls over a run context (190 ran
+as judged, 70 raised and 234 ran a value no policy judged), 394 of the calls over a
+positional-only parameter (104 ran as judged, 22 raised and 268 ran a value no policy
+judged) and 796 of the calls of the families (414 ran as judged, 256 raised and 126 ran
+a value no policy judged). Read by both: 15 rows, 3,286 generated calls, 416 calls over
+a run context, 160 calls over a positional-only parameter and 1,522 calls of the
+families. The SDK makes no tool of 4 rows, 11,552 generated calls, 688 calls over a run
+context, 296 calls over a positional-only parameter and 456 calls of the families, which
+reach neither gate. Beside `openai-agents` 0.26.1, 0.2.6 newly refuses 17 rows of the
+table (9 ran as judged, 1 raised and 7 ran a value no policy judged under 0.2.5), 17,656
+of the generated calls (3,230 ran as judged, 2,446 raised and 11,980 ran a value no
+policy judged), 494 of the calls over a run context (190 ran as judged, 70 raised and
+234 ran a value no policy judged), 394 of the calls over a positional-only parameter
+(104 ran as judged, 22 raised and 268 ran a value no policy judged) and 796 of the calls
+of the families (414 ran as judged, 256 raised and 126 ran a value no policy judged).
+Read by both: 15 rows, 3,286 generated calls, 416 calls over a run context, 160 calls
+over a positional-only parameter and 1,522 calls of the families. The SDK makes no tool
+of 4 rows, 11,552 generated calls, 688 calls over a run context, 296 calls over a
+positional-only parameter and 456 calls of the families, which reach neither gate. (The
+ones that ran as judged are refused although they run correctly, by the causes above;
+where the call raised, nothing ran as judged under 0.2.5 either; the ones that ran a
+value no policy judged, or a judged value under another name, are what the move closes.)
+The test files make, beside 0.24.0, 1,574 checks of a tool: 1,003 read by both, 461
+refused by both, 110 newly refused, in 52 tests (18 of them, in 7 tests, while the test
+had replaced a name of the gate's module, which forces the refusal), and none left out
+of the comparison; beside 0.26.1, 1,574 checks of a tool: 1,003 read by both, 461
+refused by both, 110 newly refused, in 52 tests (18 of them, in 7 tests, while the test
+had replaced a name of the gate's module, which forces the refusal), and none left out
+of the comparison. They are compared for the verdict alone. `--list` prints each newly
+refused call. `tests/test_differential_openai_agents.py` runs the short form of it, the
+table, the stacks of one and two decorators, the stacks over a run context and over a
+positional-only parameter and every member of the ten families, through both routes, in
+the OpenAI Agents jobs of CI. The script says at its top what it does not show: it
+compares the two gates on these tools and no others, and zero findings is not a proof
+about a decorator that is not in the lists.
+
 **Refused although it runs correctly.** The kernel's walk reads parameters and not
 bodies, so it refuses some signatures a correct tool can have. Each is described in the
 list of refused tools above.
@@ -843,8 +1171,11 @@ list of refused tools above.
     and hand it on by position.
   - A held `functools.wraps` wrapper that does the same (`def forward(receiver, *args,
     **kwargs): return run(receiver, *args, **kwargs)` over `def run(self, ...)`, called
-    by a pass-through). Take the object under the name the function has for it and
-    hand it on by position.
+    by a pass-through). Take the object in `*args` with the rest (`def forward(*args,
+    **kwargs): return run(*args, **kwargs)`). Up to 0.2.5 this page said to take it
+    under the name the function has for it and hand it on by position, which the
+    kernel's text for this refusal still advises; since 0.2.6 the held wrapper so
+    written is refused as well (the held family above).
   - A held helper whose chain of `__wrapped__` comes back on itself
     (`helper.__wrapped__ = helper`). Name the function it wraps, once.
 
@@ -857,17 +1188,121 @@ list of refused tools above.
   own rule; where the facade takes the object as `self`, the walk of 0.17.1 now refuses
   it first, with its own reason.
 
+- New in 0.2.6, beside `recusal` 0.18.0, each by a rule the kernel asks for every
+  framework (0.2.5 beside the same kernel gated each, and it ran as judged). They are
+  the members of the ten families above that run correctly:
+  - A restating wrapper over a plain function that hands every value on and gives a
+    parameter a default that is not the function's own (`def w(sql="", limit=99)` over
+    `def fetch(sql: str = "", limit: int = 10)`: the SDK passes every parameter, so the
+    wrapper's own default never applied). Give the wrapper the function's own defaults,
+    or only `*args` and `**kwargs`.
+  - A method decorator that restates the method's parameters, the object's place with
+    them, and hands each on (`def wrapper(self, table, limit=10): return fn(self, table,
+    limit)`), over a method that gives a parameter a default, on a method or a class
+    method. Give the wrapper only `*args` and `**kwargs` after the object and hand
+    them on with it.
+  - A held `functools.wraps` wrapper that takes the object under the method's own name
+    and hands it on (`def inner(self, *args, **kwargs): return fn(self, *args,
+    **kwargs)`, or naming the method's parameters after `self`), called by `def
+    outer(*args, **kwargs)` or by `def outer(self, *args, **kwargs)` that hands the
+    object on. Give the held wrapper `*args` and `**kwargs` alone.
+  - A held `functools.wraps` wrapper that names the method's parameters in the method's
+    order, under a method decorator that keeps the object and hands it the values
+    alone (the kept-object family). Give the held wrapper `*args` and `**kwargs` alone.
+  - A held object named with `functools.update_wrapper` whose `__call__` is a
+    `staticmethod` or another callable object and hands every argument on, on a method,
+    on a function that takes the SDK's run context, or on a plain function over a
+    class-based decorator. Write its `__call__` as a method.
+  - A named partial that binds a value by position for a helper, named for the
+    function and named by a wrapper on the way as what it wraps
+    (`functools.wraps(f)(functools.partial(helper, f))` under a pass-through). Write
+    the decorator's wrapper as a function of its own.
+  - A decorator on a method, or on a function that takes the SDK's run context, whose
+    code names more callables than the kernel reads in one walk (about 512), none of
+    which it calls. Keep the decorator's own code to the wrappers it calls.
+  - A decorator on a function that takes the SDK's run context that names, or calls, a
+    `functools.wraps` helper which takes the context under the function's name for it
+    and names the function's parameters after it. Give the helper `*args, **kwargs`
+    alone, or do not name it with `functools.wraps`.
+
+  - A method with a positional-only parameter after the object, under a decorator
+    that takes the object by name and hands everything on, or under
+    `functools.lru_cache` (the positional-only family). Make the parameter one a
+    keyword can fill, or take the object in `*args` in the decorator.
+  - A method decorator that hands everything on to the method and holds, or only names
+    in its body, a `functools.wraps` helper that takes the object as `self` or names
+    the method's parameters (the held-helper family). Give the helper `*args,
+    **kwargs` alone, or do not name it with `functools.wraps`.
+  - A function that takes the SDK's run context as `*ctx` (the context-place family).
+    Take it as an ordinary first parameter.
+
+  The same rules refuse members of those families that 0.2.5 gated and that did not
+  run as judged: a restating method wrapper that drops the object, a held wrapper that
+  drops the object, a held object that runs a parameter of its own, a wrapper with a
+  parameter of its own bound as the argument of a named partial. The counts are above,
+  under "Measured against 0.2.5".
+
 **Open**, stated so you can judge them. Each is described under "What the gate does not
 see" or above:
 
-- Anything the kernel's walk raises for a callable it cannot read, other than by a class
-  of its own, is refused with the name of the exception class alone, with no cause and
-  no advice: "the function it runs cannot be inspected (ValueError)" for a cache named
-  again over a `functools.partial` of a second cache, which runs correctly. This is the
-  fourth item 0.2.2 stated, narrower now that the three classes of 0.17.0 have reasons.
+- **A held wrapper the kernel does not take for one.** Two kinds, both read whatever
+  they take, as under 0.2.5. The first names nothing as `__wrapped__`: the kernel reads
+  it by design, since every correct held wrapper written without `functools.wraps` has
+  the same shape. The second is kept anywhere else than the decorator's closure or a
+  module global its code names, where the kernel does not look, although it is named
+  with `functools.wraps` (an attribute of an object in the closure, as the differential
+  generates it with a `types.SimpleNamespace`). Either kind that names the method's
+  parameters and drops the object (`def inner(self, table, limit=10): return fn(table,
+  limit)`, called by `def outer(*args, **kwargs): return inner(*args, **kwargs)`, over
+  `def purge(self, table: str, limit: int = 10)`) is gated, and it runs every judged
+  value one place off: judged `{table: "t", limit: 5}`, it ran `self="t"`, `table=5`,
+  `limit=10`. The first kind is the row `held-without-wraps` of the kernel's shared
+  table, which `tests/test_reading_conformance_openai_agents.py` holds through both
+  routes; both kinds are members of the held family, which the differential runs.
+  Named with `functools.wraps` and held in the closure or in a module global the code
+  names, the same held wrapper is refused since 0.2.6.
+- **A restating wrapper that drops the run context.** `@functools.wraps(lookup) def
+  wrapper(ctx, table, limit=10): return lookup(table, limit)` over `def lookup(ctx:
+  RunContextWrapper, table: str, limit: int = 10)` restates the function's parameters,
+  the context's place with them, and passes the judged values on without the context.
+  Its signature is the function's own, so it is read, as the wrapper that hands the
+  context on is, and the SDK's call runs every judged value one place off: judged
+  `{table: "t", limit: 5}`, it ran `ctx="t"`, `table=5`, `limit=10`, under 0.2.5 as
+  under 0.2.6. Over a method the same wrapper is refused since 0.2.6 (the restating
+  family); over a run context the kernel does not ask that rule, which is recorded for
+  the kernel in the review log. The same call misruns with no gate: the mistake is in
+  the decorator. Hand the context on, or give the wrapper `*args` and `**kwargs`
+  alone. `test_open_a_restating_wrapper_that_drops_the_run_context` holds it as gated
+  and run one place off, and the differential's stacks over a run context hold such a
+  wrapper as a stated limit.
+- **A partial that a pass-through holds.** `def outer(*args, **kwargs): return
+  held(*args, **kwargs)` under `functools.wraps(f)`, where `held` is a
+  `functools.partial` in the decorator's closure that is not named for the function: it
+  is read whatever the partial binds, as under 0.2.5. A value it binds for a parameter
+  of a helper is run and not judged: `functools.partial(helper, f, mode="x")`, over
+  `def helper(fn, *args, mode="unsafe", **kwargs)`, runs `mode="x"`. A partial that a
+  wrapper names as what it wraps is refused where it binds a value (the named-partial
+  family above).
+- **A partial that carries no `__wrapped__`.** The kernel's rule for a partial asks
+  about one that carries `__wrapped__`. A partial that carries none, under a
+  pass-through that names it or behind a wrapper that points its `__wrapped__` at it,
+  is judged by the signature the partial shows, as under 0.2.5: the parameters it
+  leaves are judged, and a value it binds by position is the application's and is run
+  and not judged. A helper that names the function's parameters is trusted with its
+  body, which can hand them on in other places. Refused among them: one whose signature
+  shows `*args` or `**kwargs`, and one a method wrapper hands the object to besides a
+  value bound by position. The differential generates these with the named-partial
+  family.
+- **A held object the kernel reads.** A held class-based wrapper named for a plain
+  function with `functools.update_wrapper` whose `__call__` is a `staticmethod` or
+  another callable object with a parameter of its own, over a plain function with no
+  class-based decorator under it, no run context and no method: its parameters cannot
+  be read from a code object, it is refused only where an argument goes in ahead of
+  the judged ones or is bound on the way (the held-object family above), and here its
+  own parameter runs at its default, which no policy judged.
 - A held wrapper the kernel's walk does not find (one that names nothing as
   `__wrapped__`, one built on first use, one in a slot, a container, a settings object
-  or a function's own attribute, one a `functools.partial` binds as an argument) is
+  or a function's own attribute) is
   gated, and a parameter of its own runs at its default. The same holds for a
   single-dispatch function of another function that a wrapper holds or reaches through
   a helper, and for one a tool body calls: gated, and an implementation registered on it
@@ -882,15 +1317,19 @@ see" or above:
   over `def run_sql(self, sql, force=False)`, as `Tools().run_sql`. It is gated, and every
   judged value runs one place off: the policy judged `sql="S"` and `force=True`, and the
   method ran with `self="S"`, `sql=True` and `force=False`. The same holds for a class
-  method whose decorator takes the object as `cls`; for a decorator that takes it in
-  `*args` (`return m(*args[1:], **kwargs)`), or names the method's parameters and passes
-  them on without it (`def wrapper(self, sql, force=False): return m(sql, force)`); and
-  for a decorator that keeps the object and calls a held wrapper whose leading place
-  has the method's name (`def second(self, sql="x", force=False)`), which is what
-  following the kernel's advice literally gives for a held wrapper with another name
-  there (see "What the gate does not see"). A decorator that takes the object under
-  another name than the method has for it (`self` over a class method's `cls`) is
-  refused since 0.2.4, by the kernel's walk of `recusal` 0.17.1. From the signature the
+  method whose decorator takes the object as `cls`, and for a decorator that takes it in
+  `*args` (`return m(*args[1:], **kwargs)`). Two forms this page stated here up to 0.2.5
+  are refused since 0.2.6, each held by
+  `test_closed_a_method_decorator_that_names_the_parameters_and_forgets_the_object`:
+  a decorator that names the method's parameters and passes them on without the object
+  (`def wrapper(self, sql, force=False): return m(sql, force)`, the restating family),
+  and one that keeps the object and calls a held wrapper whose leading place has the
+  method's name (`def second(self, sql="x", force=False)`). A decorator that takes the
+  object under another name than the method has for it (`self` over a class method's
+  `cls`) is refused since 0.2.4, by the kernel's walk of `recusal` 0.17.1. Where a
+  restating wrapper drops the object over a method that gives no parameter a default,
+  the tool is read and every call raises a `TypeError`, with nothing run. From the
+  signature the
   gate cannot tell whether a method decorator passes the object on: one that does is
   the ordinary decorated method, and only the body differs. The mistake is in the
   application's decorator, and the same call misruns without the gate. Pass `self` on

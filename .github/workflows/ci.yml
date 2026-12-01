@@ -277,6 +277,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # every tag: tests/test_differential_openai_agents.py reads the released gate
+          # out of git at recusal-openai-agents-v0.2.5 and compares this one with it. A
+          # fork whose tags were not pushed fails that test here, by design, and skips
+          # it everywhere else.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -286,7 +291,7 @@ jobs:
           python -m pip install --require-hashes -r requirements/adapter-openai-agents.txt
           python -m pip install --no-deps -e .
       - name: Test OpenAI Agents SDK example and its surface probe
-        run: pytest -q tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py
+        run: pytest -q tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py tests/test_reading_conformance_openai_agents.py tests/test_differential_openai_agents.py
 
   openai-agents-example-py312:
     name: OpenAI Agents example (Python 3.12)
@@ -294,6 +299,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # every tag: tests/test_differential_openai_agents.py reads the released gate
+          # out of git at recusal-openai-agents-v0.2.5 and compares this one with it. A
+          # fork whose tags were not pushed fails that test here, by design, and skips
+          # it everywhere else.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -303,7 +313,7 @@ jobs:
           python -m pip install --require-hashes -r requirements/adapter-openai-agents.txt
           python -m pip install --no-deps -e .
       - name: Test OpenAI Agents SDK example and its surface probe
-        run: pytest -q tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py
+        run: pytest -q tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py tests/test_reading_conformance_openai_agents.py tests/test_differential_openai_agents.py
 
   # The Responses and Chat Completions gate, in a lane of its own: it installs the
   # OpenAI SDK and no other framework, so no other framework's import can stop it.

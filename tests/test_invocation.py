@@ -5215,19 +5215,17 @@ USERS = {
     },
     "adapters/openai-agents-mcp/src/recusal_openai_agents_mcp/_gate.py": {"detached"},
     "adapters/openai-agents-mcp/src/recusal_openai_agents_mcp/_schema.py": {"detached"},
+    # moved with ``recusal-openai-agents`` 0.2.6, the third adapter: the verdict and the
+    # reason are the kernel's; ``cache_target`` and ``UnreadCache`` are for the walk of
+    # its own three questions (a dispatcher, a proxy, a partialmethod), which stays in
+    # the package until the kernel release that moves it
     "adapters/openai-agents/src/recusal_openai_agents/_gate.py": {
-        "BoundArgumentKept",
-        "DeclaredSignature",
-        "DispatchedAtCallTime",
-        "HiddenWrapper",
-        "OpenDispatch",
-        "PartialMethodSignature",
-        "ProxiedCallable",
+        "POSITION",
         "UnreadCache",
-        "WeakProxy",
         "cache_target",
         "detached",
-        "reached_parameters",
+        "judged_parameters",
+        "refusal_reason",
     },
     "adapters/langgraph/src/recusal_langgraph/_gate.py": {
         "DeclaredSignature",

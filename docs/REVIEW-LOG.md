@@ -2,7 +2,7 @@
 
 This is the record of the in-depth review of each Recusal package, round by round: what
 each round found, what changed, what is still open, and where you can help. It covers
-2026-11-19 to 2026-11-28, the date of the newest change it describes.
+2026-11-19 to 2026-11-30, the date of the newest change it describes.
 
 The threat model is in two parts. The model is untrusted: everything it produces is input
 to the gate. The application's own code is trusted but ordinary: a decorator around a
@@ -1484,6 +1484,91 @@ keeps under a decoder of its own, where 0.2.4 refused every function tool
 under Unreleased).
 [Package](../adapters/openai-agents/README.md).
 
+**0.2.6, prepared.** `recusal-openai-agents` 0.2.6 requires `recusal` 0.18.0 and is the
+third adapter moved to the kernel's one reading of a tool (`judged_parameters`,
+`refusal_reason`); it is not released until its tag says so. It is not a review round.
+The change as it stands has had no review. A second reading of it as first prepared found: a method with a positional-only parameter, under a decorator that takes the object by name or under `functools.lru_cache`, is newly refused although it runs correctly and was not stated; a function that takes the run context as `*ctx` is newly refused for a cause the page did not list; a restating wrapper that drops the run context is gated and runs every judged value one place off, in 0.2.5 too, and was not stated; a helper a method decorator only names, or names for another function, was stated for the run context and not for a method; the page said nothing of the SDK's `on_tool_start` hooks, which run after the guardrail; the differential told a cause by the words up to the first comma of its reason, which the kernel's four rules for a method's object share; and it called one row of the table with no arguments, which do not validate, so that neither gate read it. Each is answered in the changelog entry for 0.2.6, under Unreleased. It was prepared with what the reviews
+of `recusal-google-adk` 0.2.3 and of `recusal-openai` 0.2.4 found in mind
+(above): each found a newly refused shape the page did not list, or a sentence about a
+family that said more than was so. So this page states what is newly refused as ten
+families of decorators, and the differential generates each family in full and fails
+on a member that is not as the page says, and on a call newly refused for a cause the
+page does not list. What was checked while it was prepared is in the changelog entry
+for 0.2.6, under Unreleased: the adapter layer of the reading conformance suite
+([`tests/test_reading_conformance_openai_agents.py`](../tests/test_reading_conformance_openai_agents.py)),
+through `Runner.run` and `Runner.run_streamed`, and a differential against the released
+0.2.5 ([`tools/differential/openai_agents.py`](../tools/differential/openai_agents.py)),
+beside `openai-agents` 0.24.0 and 0.26.1.
+
+One thing in it departs from the kernel's design for 0.18.0, and was ruled on and kept before this entry was written: the gate does not ask the kernel by name (`by_name`). The design
+named `by_name=True` for the two Agents SDK routes, for the variadic parameter this gate
+refuses. `by_name` asks three more questions with it, and each refuses tools 0.2.5
+gates and judges as the SDK prepares them (a `Literal`, `Any`, a parameter with no
+annotation, a union, an `Annotated` description, `Field(default_factory=list)`, a
+positional-only parameter). The registry of
+[`tests/test_adapter_conformance.py`](../tests/test_adapter_conformance.py) now names
+`by_name` False for both routes, the gate keeps its own refusal of a variadic parameter,
+and a test holds both halves for seven such tools.
+
+Left for the kernel, and not done; nothing of the kernel is changed with 0.2.6:
+
+- The kernel of 0.18.0 asks whether a parameter is variadic only together with three
+  questions a gate that judges prepared values must not ask (`by_name`). So this gate
+  keeps `_judged_names` and `_VARIADIC`, which read the kinds of the signature the
+  SDK's schema keeps of the tool, for the variadic refusal and for naming the values
+  the SDK prepared by position and by keyword. They were inventoried under 0.18.0 in
+  [`tests/test_adapter_boundary.py`](../tests/test_adapter_boundary.py) and are dated
+  0.19.0 with this change: whoever plans the later MINOR should give the kernel the
+  variadic question alone,
+  or confirm the date.
+- A `functools.wraps` wrapper that restates a function's parameters, the run context's place with them, and passes the judged values on without the context (`def wrapper(ctx, table, limit=10): return fn(table, limit)`) is read under `leading=1`, as the one that hands the context on is, and by position it runs every judged value one place off, under 0.2.5 as under 0.2.6. Over a method the kernel refuses the same wrapper (its rules for a method's object past a wrapper that names a positional parameter); it could ask them of a leading argument too. The page states it under Open, and `test_open_a_restating_wrapper_that_drops_the_run_context` holds it.
+- A method with a positional-only parameter after the object is refused under a decorator that takes the object by name and hands everything on, and under `functools.lru_cache`, although it runs correctly (the kernel's rule for a parameter after the object that is positional-only). The page states it as a family. And a first parameter annotated as the SDK's run context that no position can fill (`*ctx`) is refused, since the kernel finds no place for the leading argument; under 0.2.5 it ran as judged.
+- `judged_parameters` returns names and defaults and no kinds. A gate whose framework passes each value by the kind its own schema has cannot hold the function's kinds to the framework's from what the kernel returns. This gate builds `inspect.signature` of the function again on every call, the call the SDK built its kept signature with, and compares the two whole (`_schema_changed`); it does not cover a callable object. The kernel could return the kind with each parameter, or take the signature a framework expects and refuse another.
+- The walk of the gate's own three questions (a single-dispatch function, a
+  `functools.partialmethod`, a weak proxy) stays, as decision D7 of the design leaves
+  it, dated 0.19.0. Where only the kernel finds one, the reason is the kernel's since
+  0.2.6; where the gate's own walk finds it first, the gate's own.
+- The kernel's text for a held wrapper that takes a bound argument under another name
+  than the function has for it advises giving it the function's name for that place
+  and handing the argument on by position. Under `judge_tool` the held wrapper so
+  written is refused as well (it takes the object by name; found by this package's
+  `TestReasonAdvice`, which follows the advice on a real tool). The advice that gives a
+  gated tool is to take the object in `*args` with the rest, which the kernel's remedy
+  for a held wrapper says; the page says so.
+- Under a method decorator that keeps the object and hands a held `functools.wraps`
+  wrapper the judged values alone, the kernel refuses a held wrapper that names the
+  method's parameters in the method's order, although it runs correctly (the
+  kept-object family of the page), and its words for it say that the wrapper takes a
+  parameter "in the place where the tool declares `self`", which the tool does not
+  declare. A reason of its own would be clearer.
+- A held wrapper that is not named with `functools.wraps`, names the method's
+  parameters and drops the object is read (the row `held-without-wraps` of the shared
+  table), and under a gate that asks by position it runs every judged value one place
+  off. So does one named with `functools.wraps` that its decorator keeps anywhere else
+  than its closure or a module global its code names. The page states both under Open.
+- A method decorator that takes the object as `self`, as `cls` or in `*args` and does
+  not pass it on is read (the rows `forget-self` and `forget-in-args`), and by position
+  it runs every judged value one place off. The page states it under Open, as before.
+- A `functools.partial` that a pass-through holds in its closure and does not name is
+  read whatever it binds, and a partial that carries no `__wrapped__` is judged by the
+  signature it shows (both recorded for `recusal-openai` 0.2.4 above). The page states
+  both under Open.
+- A held class-based wrapper whose `__call__` is a `staticmethod` or another callable
+  object, with a parameter of its own, is refused where an argument goes in ahead of
+  the judged ones or is bound on the way, and read over a plain function with nothing
+  bound, where that parameter runs at its default (recorded for `recusal-google-adk`
+  0.2.3 above). The page states it under Open.
+
+Worded by the adapter, and disclosed: the refusals for a tool that are this gate's own
+texts and not `refusal_reason`'s, since each is about the SDK or about a question the
+gate still asks itself: that the tool was not built by `function_tool`; a variadic
+parameter; a parameter type, a default or a default factory the SDK prepares only by
+running the tool's code; a mapping's key type; a parameter model that cannot be read;
+a single-dispatch function, a partialmethod and a weak proxy the gate's own walk finds,
+a callable those questions cannot be asked of, and more callables than they are asked
+of; an invoker that exposes no function; and a function that shows other parameters
+than the SDK built its schema from. The package page lists them.
+
 **The rounds.** `review-history/openai-agents` holds a first commit and the commits of
 rounds two to four. A fifth and a sixth round found what the next two entries close, and
 a seventh found the open items.
@@ -1725,6 +1810,28 @@ a seventh found the open items.
     another name and drops it. The kernel's entry for 0.17.1 states each under "Still
     read, by design".
 
+- 0.2.6, beside `recusal` 0.18.0, prepared and not released (above). It is not a
+  review round.
+  - Closed, each stated as open or as not found up to 0.2.5, which gated it: a method
+    decorator that names the method's parameters and passes them on without the object,
+    and one that keeps the object and calls a held wrapper whose leading place has the
+    method's name (each ran every judged value one place off); and a wrapper with a
+    parameter of its own handed in as the argument a named `functools.partial` binds
+    (its parameter ran at its default). Each is held by a test named `test_closed_` in
+    `TestStatedLimits`.
+  - Closed: the fourth item the review of 0.2.2 left open. A callable the walk cannot
+    read is refused with the kernel's reason, which says what could not be read and
+    what to register and passes on none of the words raised, where 0.2.5 named an
+    exception class alone.
+  - Open, and stated on the package page: a restating wrapper that drops the run context
+    (found by a second reading of the change as first prepared, in 0.2.5 too); a method decorator that forgets the object
+    where it takes it under the name the method has for it or in `*args`; a held
+    wrapper that names nothing as `__wrapped__`, or that its decorator keeps anywhere
+    else than its closure or a module global its code names; a `functools.partial` that
+    a pass-through holds, or that carries no `__wrapped__`; and a held object whose
+    `__call__` is not a plain method, over a plain function with nothing bound on the
+    way.
+
 **Where you can help.**
 
 - Read `_steps`, `_reached_callables`, `_held_partialmethod`, `_dispatch_function`,
@@ -1732,7 +1839,10 @@ a seventh found the open items.
   [`_gate.py`](../adapters/openai-agents/src/recusal_openai_agents/_gate.py).
 - Run the adapter's tests against an `openai-agents` release newer than the one in
   [`adapters/openai-agents/tested-with.txt`](../adapters/openai-agents/tested-with.txt).
-- The scripts of this review are not in the repository.
+- The scripts of this review are not in the repository. The differential of 0.2.6
+  against 0.2.5 is: run `python tools/differential/openai_agents.py --summary` against
+  your own checkout, and write a decorator of one of the page's ten families that is
+  not as the page says.
 
 ## `recusal-openai-agents-mcp`
 

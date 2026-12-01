@@ -8439,7 +8439,13 @@ class TestNinthReview:
     @staticmethod
     def lines_run(listed, arguments):
         """How many lines of Python run for one call, the listing already read: a count
-        that no clock and no load on the machine moves."""
+        that no clock moves. The cyclic collector is run first and then held off while
+        the lines are counted: a collection that fell inside the call ran the
+        finalizers of whatever other tests had left behind, and their lines were
+        counted with the call's (seen as a count nine lines short in one run of the
+        whole suite)."""
+        import gc
+
         ran = [0]
 
         def tracer(frame, event, argument):
@@ -8449,6 +8455,9 @@ class TestNinthReview:
 
         refused = type(listed).complete.__globals__["Refused"]
         listed.complete({})
+        gc.collect()
+        collecting = gc.isenabled()
+        gc.disable()
         previous = sys.gettrace()
         sys.settrace(tracer)
         try:
@@ -8457,6 +8466,8 @@ class TestNinthReview:
             pass  # a call that is refused is read as far as it is read
         finally:
             sys.settrace(previous)
+            if collecting:
+                gc.enable()
         return ran[0]
 
     def test_what_a_call_costs_does_not_grow_with_the_names_a_schema_lists(self, example):

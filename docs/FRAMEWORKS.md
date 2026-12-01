@@ -159,9 +159,16 @@ descriptor, such as `cachetools.cached`), a function under more wrappers than th
 reads (more than 31), and an agent tool whose `parameters` type is not a data-only
 Pydantic model (a dataclass, or a model with a validator, a serializer, a computed
 field, `exclude_if` or a field that is not data-only; the refusal names the field and
-its type); keep parameters data-only and validate inside the tool body. The
-walk reads the function, its `__wrapped__` chain, a bound method's function and a callable
-object's `__call__`; a wrapper that calls a function it holds in a closure is not read. A refusal
+its type); keep parameters data-only and validate inside the tool body. Since 0.2.6
+whether the wrappers on the way to a tool's function can be judged is the kernel's
+answer, which is why the package requires `recusal>=0.18.0`: the gate asks
+`recusal.invocation.judged_parameters` the way the SDK calls a tool (by position, with
+one leading argument where the SDK passes its run context) and passes on the kernel's
+reason for a refusal (`refusal_reason`); the package page states the decorators that
+reading newly refuses as ten families. The gate's own
+walk, for its three questions, reads the function, its `__wrapped__` chain, a bound method's
+function and a callable object's `__call__`; a wrapper that calls a function it holds in a
+closure is not walked by the gate, and the kernel refuses the held wrappers its rules name. A refusal
 becomes the call's
 output, so the model reads Recusal's reason and the tool never runs. Gate a finished agent with
 `gated_agent(agent, policy)`: it returns a gated copy with its own `tools`, `handoffs` and

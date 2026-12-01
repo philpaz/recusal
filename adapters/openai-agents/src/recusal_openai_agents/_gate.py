@@ -39,48 +39,39 @@ when you call them, naming the tool and the cause (:func:`_tool_refusal`):
   unjudgeable;
 - a mapping parameter whose key type is neither ``str`` nor a ``Literal`` of strings: the
   SDK converts the keys, and arguments are judged as JSON data, whose keys are strings;
-- a variadic parameter (``*args``, ``**kwargs``), whose values have no names to judge by;
-- a wrapper around the function that takes a parameter of its own, or takes one of the
-  function's: it would run with a value no policy judged;
+- a variadic parameter (``*args``, ``**kwargs``), whose values have no names to judge by
+  (:func:`_judged_names`, read from the SDK's own schema for the tool);
 - a ``functools.singledispatch`` function or a ``singledispatchmethod``, with or without
-  an implementation registered, wherever it stands among the callables read for that
-  (below): it picks the code that runs at call time by the type of an argument, and an
-  implementation can be registered after a call was judged and before it runs;
-- a ``functools.partialmethod`` read from a class, or from an object when the callable
-  it holds has no ``__get__`` (a class-based decorator's instance; a ``functools.partial``
-  up to Python 3.13): what runs is the callable it holds, which ``inspect`` reads past;
-- a ``weakref.proxy``, which shows the attributes of the object it stands for and is not
-  that object;
-- a method, or a ``functools.partial`` with positional arguments, over a wrapper of a
-  function whose leading parameter is not named ``self`` or ``cls``: the SDK leaves that
-  parameter out and passes the judged values by position, so a wrapper that drops what
-  is bound runs every value one place off (:func:`_kept_receiver`);
-- a decorator whose signature cannot be read, and a function under more wrappers than
-  the walk reads;
-- what the kernel's walk (``recusal.invocation.reached_parameters``, ``recusal`` 0.17.1
-  or later) refuses by a class of its own, each with a reason that says what was found
-  and what to do (:func:`_unread_reason`): a decorator that holds a second wrapper of
-  the function, where that wrapper takes a parameter the walk cannot account for, takes
-  the tool's parameters in another order or a bound argument under another name than
-  the function it hands the call to, or the way from it cannot be judged
-  (``HiddenWrapper``), a ``functools.lru_cache`` wrapper whose function cannot be told
-  (``UnreadCache``), a bound argument the walk cannot follow through a wrapper, also
-  where only a call by keyword would fail (``BoundArgumentKept``), a declared signature (``DeclaredSignature``), a
-  single-dispatch function with nothing registered (``OpenDispatch``), and a callable
-  that answers for another object (``ProxiedCallable``; a weak proxy, ``WeakProxy``,
-  gets the reason this gate gives the ones it finds). Some tools refused for these run
-  correctly, and each finds exact shapes and not every one: the package page lists what
-  is refused although correct and what is not found.
+  an implementation registered, a ``functools.partialmethod`` and a ``weakref.proxy``,
+  wherever one stands among the callables read for that (below): the three questions
+  this gate still asks itself (:func:`_dispatch_refusal`);
+- everything else about the callables on the way to the tool's function, which is the
+  kernel's answer, all of it since ``recusal`` 0.18.0: the gate asks
+  ``recusal.invocation.judged_parameters`` the way the SDK calls a tool (``_CALL``: by
+  position, with one leading argument where the SDK passes its run context) and passes on
+  the kernel's reason for a refusal (``refusal_reason``), whole and alone
+  (:func:`_kernel_refusal`). The gate holds no rule and no reason of its own for a
+  wrapper: a wrapper that takes a parameter of its own or takes the function's
+  otherwise, a method's object or a partial's argument a wrapper may keep, a wrapper a
+  decorator holds, a declared signature, a decorator whose signature cannot be read and
+  a stack of more wrappers than the walk reads are each refused by the kernel, with the
+  kernel's words. Some tools refused for these run correctly, and each rule finds exact
+  shapes and not every one: the package page lists what is refused although correct
+  and what is not found.
 
-Which callables are read for that: the function, what its ``__wrapped__`` chain leads to,
-the function a ``functools.lru_cache`` wrapper calls (``recusal.invocation.cache_target``),
-which is not the one it names where ``functools.wraps`` was written above the cache, a
-bound method's function, a callable object's ``__call__`` and the callable a
-``functools.partialmethod`` holds. So the three questions this gate asks itself (a
-single-dispatch function, a partialmethod, a weak proxy) are asked of what such a cache
-calls too; 0.2.2 asked them of what it names alone. A function a wrapper holds some
-other way (in a closure, a global, an attribute) is not walked: the kernel's walk refuses
-the shapes of it named above and states the rest as not found (``recusal.invocation``).
+Which callables the gate's own three questions are asked of: the function, what its
+``__wrapped__`` chain leads to, the function a ``functools.lru_cache`` wrapper calls
+(``recusal.invocation.cache_target``), which is not the one it names where
+``functools.wraps`` was written above the cache, a bound method's function, a callable
+object's ``__call__`` and the callable a ``functools.partialmethod`` holds. A function a
+wrapper holds some other way (in a closure, a global, an attribute) is not walked by the
+gate: the kernel refuses the shapes of it that its rules name and states the rest as not
+found (``recusal.invocation``).
+
+The policy judges the invocation the SDK prepared, and the values are named by the SDK's
+own schema for the tool. The kernel's verdict is about the function as it stands when it
+is asked, so the two are held to each other: a function that shows other parameters
+than the SDK built its schema from is refused.
 
 ``gated_agent`` checks the agent when you call it. Build the agent completely, then gate
 it; a tool appended to the gated agent's list afterwards is not gated. The gated copy has
@@ -110,19 +101,44 @@ from agents._function_tool_arguments import _is_data_only_schema, can_prepare_wi
 from agents.agent_tool_input import AgentAsToolInput
 from agents.function_schema import FuncSchema
 
+import recusal
 from recusal import Finding, decide
-from recusal.invocation import BoundArgumentKept as _BoundArgumentKept
-from recusal.invocation import DeclaredSignature as _DeclaredSignature
-from recusal.invocation import DispatchedAtCallTime as _DispatchedAtCallTime
-from recusal.invocation import HiddenWrapper as _HiddenWrapper
-from recusal.invocation import OpenDispatch as _OpenDispatch
-from recusal.invocation import PartialMethodSignature as _PartialMethodSignature
-from recusal.invocation import ProxiedCallable as _ProxiedCallable
-from recusal.invocation import UnreadCache as _UnreadCache
-from recusal.invocation import WeakProxy as _WeakProxy
-from recusal.invocation import cache_target as _cache_target
-from recusal.invocation import detached as _detached
-from recusal.invocation import reached_parameters as _reached_parameters
+
+#: The oldest kernel this package runs beside, as the declared dependency says.
+_FLOOR = (0, 18, 0)
+
+
+def _release(version: str) -> tuple[int, ...]:
+    """The numbers of a release, ``"0.18.0"`` as ``(0, 18, 0)``. A part that is not a
+    number ends it, so a version with a suffix (``"0.18.0rc1"``) counts as older."""
+    numbers: list[int] = []
+    for part in version.split("."):
+        if not part.isdigit():
+            break
+        numbers.append(int(part))
+    return tuple(numbers)
+
+
+# 0.18.0 is the first kernel that owns the reading of a decorated tool: ``judged_parameters``
+# says whether a call to it can be judged and gives the parameters a judged call fills, and
+# ``refusal_reason`` gives the reason for each refusal. The gate imports both below, and an
+# older kernel has neither. With an older kernel the package does not import: the version
+# is asked first, so that the error names the floor. The declared dependency says the same;
+# this holds where an installer was told to ignore it.
+_TOO_OLD = (
+    "recusal-openai-agents requires recusal>=0.18.0: this gate holds no rule of its own "
+    "for a wrapper on the way to a tool's function, and an older kernel does not give "
+    "the reading it asks for"
+)
+if _release(getattr(recusal, "__version__", "")) < _FLOOR:
+    raise ImportError(_TOO_OLD)
+
+# At the top level of the module, where the lock in ``tests/test_invocation.py`` reads what
+# each gate imports from the kernel.
+from recusal.invocation import POSITION, judged_parameters, refusal_reason  # noqa: E402
+from recusal.invocation import UnreadCache as _UnreadCache  # noqa: E402
+from recusal.invocation import cache_target as _cache_target  # noqa: E402
+from recusal.invocation import detached as _detached  # noqa: E402
 
 #: A Recusal policy: ``policy(tool_name, tool_input)`` returns a list of findings.
 Policy = Callable[[str, dict], List[Any]]
@@ -370,27 +386,6 @@ _BODY_NOT_READ = (
     "that calls the refused one is gated with the cause still inside it."
 )
 
-#: For a reason that quotes the kernel's text for a bound argument (``HiddenWrapper``,
-#: ``BoundArgumentKept``): that text ends with the kernel's own advice. In ``recusal``
-#: 0.17.0 that advice could be to call the refused function from a plain function, and
-#: this note said not to follow that part; 0.17.1, the floor, advises no such function.
-#: One piece of its advice still assumes what a signature cannot show: to take a bound
-#: argument under the name the function has for that place and hand it on by position.
-#: Where another wrapper on the way keeps the object (a method decorator that does not
-#: pass ``self`` on, or one that holds the renamed wrapper and calls it without the
-#: object), the tool so rewritten can be gated and run every judged value one place off:
-#: it is then the decorator that forgets its object, stated as open. The gate's own advice,
-#: which comes first, does not depend on that. The note comes before the kernel's text,
-#: so that the reader meets it first.
-_KERNEL_ADVICE = (
-    "The kernel's report below ends with advice of its own. Where it is to take the "
-    "argument under the name the function has for that place and hand it on by position, "
-    "it removes the cause only where no other wrapper on the way keeps the object (a "
-    "method decorator that does not pass `self` on): where one does, the tool so written "
-    "can be gated and run every judged value one place off, so follow the advice above. "
-    + _BODY_NOT_READ
-)
-
 _SINGLEDISPATCH = (
     "it runs a `functools.singledispatch` function: the implementation that runs is chosen "
     "at call time by the type of an argument, one can be registered at any moment, and "
@@ -425,171 +420,12 @@ _WEAK_PROXY = (
     "on the way to the function is a proxy. " + _BODY_NOT_READ
 )
 
-#: For the kernel walk's ``OpenDispatch`` (``recusal`` 0.17.0): a single-dispatch function,
-#: or the callable a ``singledispatchmethod`` hands out, whose registry is exactly its base.
-#: This gate refuses every dispatcher its own walk reaches with ``_SINGLEDISPATCH``, and
-#: its walk stands wherever the kernel's does, so no tool is known that gets this reason;
-#: it is there for one only the kernel's walk would find. A dispatcher a decorator HOLDS
-#: is refused by the kernel as a ``HiddenWrapper``, with that reason. True of every one:
-#: it runs its base now, and one that nothing is ever registered on runs correctly.
-_OPEN_DISPATCH = (
-    "it runs a single-dispatch function (`functools.singledispatch`, or the callable a "
-    "`singledispatchmethod` hands out) that has nothing registered but its base. It runs "
-    "that base now, but an implementation can be registered on it at any moment, also "
-    "after the gate checked a call and before it runs (by another call of the same model "
-    "turn, or by a wrapper on its first use), and that implementation would then run for "
-    "the judged call, with any parameter of its own at a default no policy judged. A tool "
-    "refused for this runs correctly as long as nothing is ever registered on it. Where "
-    "nothing is to be registered, register the base function itself; otherwise register "
-    "one plain function as the tool, with the code of each implementation in its own body "
-    "under a branch on the type of the argument. " + _BODY_NOT_READ
-)
-
-#: For the kernel walk's ``ProxiedCallable`` that is not a ``WeakProxy`` (``recusal``
-#: 0.17.0): a callable on the way answers for ``__wrapped__`` without holding one, or shows
-#: another class than its own. The kernel's own text goes in the braces, whole: it says
-#: which of the two was found, names no value, and ends with the kernel's advice. In
-#: ``recusal`` 0.17.0 that advice was to register a plain function that calls it, which
-#: would hide the cause, and ``_KERNEL_ADVICE`` came first; 0.17.1, the floor, advises
-#: giving the object a ``__wrapped__`` of its own, handing every argument on to it, or
-#: registering what it calls, each of which removes the cause, so no note comes first. A
-#: tool refused for this may run correctly.
-_PROXIED_CALLABLE = (
-    "a callable on the way to the function it runs answers for another object (it answers "
-    "for `__wrapped__` without holding one, as a proxy or a class-based decorator that "
-    "hands every attribute on with `__getattr__` does, or it shows another class than its "
-    "own), so the gate cannot tell what a call to it runs. A tool refused for this may run "
-    "correctly. A class-based decorator that keeps the function in an attribute and hands "
-    "the other attributes on with `__getattr__` is read once it holds `__wrapped__` "
-    "itself: call `functools.update_wrapper(self, fn)` in its `__init__`. For any other "
-    "such object, register the function it calls itself. "
-    + _BODY_NOT_READ
-    + " The kernel's walk reports: {}."
-)
-
-#: For the kernel walk's ``HiddenWrapper``. The kernel's own text goes in the braces. It
-#: says what was found: a parameter of the held wrapper that the tool does not declare, a
-#: parameter the tool does declare that the held wrapper takes itself or takes in another
-#: place, a bound argument the held wrapper takes under another name than the function it
-#: hands the call to has for that place (``recusal`` 0.17.1), or only that the way from
-#: the held wrapper to the function could not be judged (it passes a single-dispatch
-#: function, a weak proxy of a helper, a cache named again over something other than a
-#: plain function, or does not end or comes back on itself), with no parameter named.
-#: It never holds a value, and it ends with the kernel's advice (``_KERNEL_ADVICE``). A
-#: tool refused for the last cause may run correctly.
-_HIDDEN_WRAPPER = (
-    "a decorator on the function it runs holds a second wrapper of it that the gate does "
-    "not follow (in its closure, a global it names or an attribute of the decorator "
-    "object, and not reached through `__wrapped__`). Remove the cause from the wrapper "
-    "the decorator holds: give it no parameter of its own (pass such a value explicitly "
-    "in its body), give it the tool's parameters in the tool's order or as keyword-only "
-    "ones, and hold no single-dispatch function, weak proxy or cache named again on its "
-    "way to the function; or register the function itself, without the decorator. "
-    + _KERNEL_ADVICE
-    + " The kernel's walk reports: {}."
-)
-
-#: For the kernel walk's ``UnreadCache``, which is a ``HiddenWrapper`` and is asked for
-#: first. Raised where what the cache refers to is not laid out as the kernel knows it.
-_UNREAD_CACHE = (
-    "a `functools.lru_cache` wrapper on the way to the function it runs cannot be read: "
-    "which function the cache calls could not be told from what the cache refers to, and "
-    "that need not be the function it names as `__wrapped__`, so a wrapper with a "
-    "parameter of its own could run under the cache with a value no policy judged. "
-    "Register the function itself, without the cache. " + _BODY_NOT_READ
-)
-
-#: For the kernel walk's ``BoundArgumentKept``. The framing is this gate's and holds for
-#: every one: which parameter is left open, and whether it then takes a keyword, runs at
-#: a default or makes the call fail, is not said here. The kernel's own text goes in the
-#: braces, whole: it names one parameter, or two where a wrapper took the bound argument
-#: under a name, and no value, and it ends with the kernel's advice
-#: (``_KERNEL_ADVICE``). A wrapper of this signature that runs correctly is refused too.
-_BOUND_ARGUMENT_KEPT = (
-    "a wrapper on the way to the function it runs is handed a bound argument (the object "
-    "of a method, or a positional argument of a `functools.partial`), and the gate cannot "
-    "tell from the wrapper's signature whether it passes that argument on, keeps it or "
-    "passes a value of its own in its place, so it cannot tell which parameter of the "
-    "function each judged value fills. A tool refused for this may run correctly. "
-    "Register the function itself; or write the method without `functools.wraps`, naming "
-    "the parameters the tool takes in its own signature, and pass them on to the function "
-    "by keyword. " + _KERNEL_ADVICE + " The kernel's walk reports: {}."
-)
-
-#: For a method whose function is a wrapper of a function whose first parameter is not
-#: named ``self`` or ``cls``, and a ``functools.partial`` that binds positional arguments
-#: to such a wrapper in the place of parameters so named (:func:`_kept_receiver`). Whether
-#: the wrapper hands what is bound on cannot be read from its signature. Where the SDK
-#: reads the tool's parameters through that method or partial, ``inspect.signature``
-#: leaves the place out and the SDK passes every declared parameter by position
-#: (``FuncSchema.to_call_args``), so a wrapper that drops what is bound runs every value
-#: one place off. The kernel's walk is asked first. It refuses such a facade where the
-#: wrapper takes the object under another name than the function has for that place
-#: (``BoundArgumentKept``; ``recusal`` 0.17.0 did so only where that place has a default),
-#: and reads it where the wrapper takes the object in ``*args`` or under the function's
-#: own name for that place: this reason is for what the kernel's walk reads. True of every
-#: tool it is given for: it says "where", because behind a cache named again for a
-#: function that shows the whole signature the SDK reads that signature instead, and
-#: dropping what is bound can be what makes the call correct. A method's object place
-#: named ``self`` or ``cls`` is not refused here, and a decorator that drops it under that
-#: name or in ``*args`` is not found: that is stated as open. Names a parameter, never a
-#: value.
-_KEPT_RECEIVER = (
-    "a wrapper on the way to the function it runs (it names `__wrapped__`) is handed an "
-    "argument bound on the way (the object of a method, or a positional argument of a "
-    "`functools.partial`) in the place of `{name}`, a parameter of the function it wraps "
-    "that is not named as an object's (`self` or `cls`). Whether the wrapper hands that "
-    "argument on, or drops it so that the values it is given fill the function's "
-    "parameters from `{name}` on, cannot be read from its signature, so the tool is "
-    "refused, whichever it does. Where the SDK reads the tool's parameters through that "
-    "method or partial, it leaves `{name}` out of them and passes the judged values on by "
-    "position, and a wrapper that drops the bound argument runs every value one parameter "
-    "off (the first as `{name}`). Register the function itself, not the method or the "
-    "partial that wraps it; or, where `{name}` is the object's place of a method of your "
-    "own under another name, name it `self`, and the method is read as any decorated "
-    "method is. " + _BODY_NOT_READ
-)
-
-#: For the kernel walk's ``DeclaredSignature``: a ``__signature__``, a
-#: ``__text_signature__`` that is not the interpreter's own, or a code object shown by an
-#: object called through a ``__call__`` written in Python.
-#: True of every one: nothing is said of whether this Python reads the declaration, or of
-#: whether it differs from the parameters the callable binds.
-_DECLARED_SIGNATURE = (
-    "the function it runs, or a callable on the way to it, carries a declared signature (a "
-    "`__signature__` attribute, whatever its value, a `__text_signature__`, or a code "
-    "object a callable object shows). `inspect.signature` can read such a declaration in "
-    "place of the parameters Python binds, and which ones it reads differs between Python "
-    "versions, so the kernel's walk does not rely on any: it refuses each one, also where "
-    "this Python would not read it and where it matches the real parameters. A tool "
-    "refused for this may run correctly. Remove the declaration (delete the "
-    "`__signature__` or the `__text_signature__`, or the `__code__` the object shows), so "
-    "that the parameters Python binds are what is read. " + _BODY_NOT_READ
-)
-
-#: The kernel walk's own message for a stack it stops reading.
-_WALK_LIMIT = "too many wrappers to inspect"
-
 _TOO_MANY_WRAPPERS = (
     "the function it runs is under more wrappers than the gate reads (a stack of more than "
     "31 wrappers, or more than eight `functools.lru_cache` layers one on another), so the "
     "functions under them cannot be read. Take wrappers off the function until the gate "
     "reads them all, or register the function itself. " + _BODY_NOT_READ
 )
-
-#: For a callable on the way that is an object whose class defines ``__get__`` and for
-#: which ``inspect.signature`` finds no signature (:func:`_opaque_decorator`).
-_OPAQUE_DECORATOR = (
-    "a callable on the way to the function cannot be inspected: it is an object whose "
-    "class defines `__get__`, for which Python shows no signature (a class-based decorator "
-    "that is also a descriptor, such as `cachetools.cached`, or a `staticmethod` object "
-    "that something other than a class holds), so the functions under it cannot be read. "
-    "Register the function itself, without that decorator, or use one the gate reads (a "
-    "function decorator written with `functools.wraps`, or a class-based decorator with no "
-    "`__get__` that calls `functools.update_wrapper(self, fn)`); hold a function where a "
-    "`staticmethod` object stands. " + _BODY_NOT_READ
-)
-
 
 #: A ``__call__`` implemented in C (a slot wrapper or a bound one): nothing further in.
 _C_CALL = (types.WrapperDescriptorType, types.MethodWrapperType)
@@ -662,7 +498,7 @@ def _steps(link: Any) -> list[Any]:
     cache calls too. ``cache_target`` is asked only of an object whose own type is the
     cache's (a ``weakref.proxy`` of a cache is not one: it is refused as a proxy), and
     it raises ``UnreadCache`` where what the cache calls cannot be told, which
-    :func:`_wrapper_refusal` turns into a refusal of its own. It calls nothing the cache
+    :func:`_dispatch_refusal` refuses with the kernel's reason. It calls nothing the cache
     holds.
 
     ``__wrapped__`` is read with ``getattr``, as Python and the kernel's walk read it, so
@@ -818,156 +654,89 @@ def _is_dispatcher(link: Any) -> bool:
     return _dispatch_function(link) or _dispatch_method(link)
 
 
-def _opaque_decorator(link: Any) -> bool:
-    """An object ``inspect`` reads as a built-in and finds no signature for: an instance
-    of a class with ``__get__``, as ``cachetools.cached`` returns, and a ``staticmethod``
-    object reached as itself (``functools.partial(staticmethod(f))``)."""
-    if not inspect.ismethoddescriptor(link) or isinstance(link, _LRU_WRAPPER):
-        return False
-    try:
-        inspect.signature(link, follow_wrapped=False)
-    except ValueError:
-        return True
-    except TypeError:
-        return False
-    return False
+#: How the SDK calls a function tool, which is what the kernel is asked with. The SDK
+#: builds the call in ``FuncSchema.to_call_args`` (``agents/function_schema.py``): a
+#: parameter that is positional-only or positional-or-keyword goes by position, in the
+#: order of the signature, and a keyword-only one goes by keyword; the first parameter is
+#: left out where the SDK reads it as its run context (``takes_context``).
+#: ``function_tool`` then calls ``the_func(ctx, *args, **kwargs_dict)`` for such a tool
+#: and ``the_func(*args, **kwargs_dict)`` for any other (``agents/tool.py``,
+#: ``_on_invoke_tool_impl``), which is the kernel's ``POSITION`` with one leading argument
+#: or none. The count of leading arguments follows the tool, so it is not here:
+#: :func:`_kernel_refusal` takes it from the SDK's own schema.
+#:
+#: ``by_name`` is not asked. It asks four questions of each parameter of the tool's own,
+#: together: a variadic one, a positional-only one, one without an annotation of the
+#: kernel's supported data types, and a default outside the JSON domain. This gate
+#: refuses a variadic parameter and none of the other three, and asking them would
+#: refuse tools it reads: the policy judges the values the SDK prepared, after the SDK
+#: validated them against the parameter model it generated, so a ``Literal``, an
+#: ``Any``, a union, an ``Annotated`` description, a ``Field(default_factory=list)``
+#: default and a positional-only parameter are judged as what the function receives,
+#: and which types the SDK prepares without running the tool's code is the SDK's own
+#: rule (:func:`_unprepared_parameters`). So the variadic question stays in this package
+#: (:func:`_judged_names`, read from the SDK's own schema) until the kernel asks it alone.
+_CALL: dict[str, Any] = {"call_style": POSITION, "by_name": False}
+
+_NO_FUNCTION = (
+    "its invoker does not expose the function it wraps, so the gate cannot ask what a call "
+    "to it runs. Build the tool with function_tool."
+)
+
+#: For a tool whose schema, as the SDK built it when the tool was made, does not name the
+#: parameters the kernel reads from the function now, one for one and in that order: the
+#: SDK fills its call from its schema and the gate names the values by it, while the
+#: kernel's verdict is about the function as it stands, so the two must be the same
+#: parameters.
+_OTHER_PARAMETERS = (
+    "the parameters the SDK built its schema from are not the parameters the function "
+    "shows now, so the gate cannot tell which parameter each value the SDK passes would "
+    "fill. Build the tool with function_tool from the function as it is to run, and leave "
+    "the function as it is from then on."
+)
 
 
-#: The names the first parameter of a method's function goes by, which mark it as the
-#: object's place. Python binds the object there whatever the name; these are the evidence
-#: that the function was written to take it.
-_RECEIVER_NAMES = ("self", "cls")
-
-_POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-
-
-def _kept_receiver(reached: list[Any]) -> Optional[str]:
-    """Why a method among the callables the call reaches may hand the judged values on one
-    place off, or None.
-
-    For a bound method, ``inspect.signature`` reads the function its function wraps and
-    leaves that function's first parameter out, as the object's place; the SDK then calls
-    the method with every declared parameter by position. Where the method's function is
-    a wrapper (it names ``__wrapped__``) of a function whose first parameter is named
-    otherwise than ``self`` or ``cls``, that parameter was not written as the object's,
-    and whether the wrapper hands the object on to it, or keeps it and passes the judged
-    values on so that the first of them fills it, cannot be read from the wrapper's
-    signature. Refused, with ``_KEPT_RECEIVER``. A method of an ordinary class that a
-    decorator wraps (``def run(self, sql)``) is read as before.
-
-    The same holds for a ``functools.partial`` that binds positional arguments to such a
-    wrapper: ``inspect.signature`` leaves out the parameters they fill, and the SDK's
-    values fill them where the wrapper drops the bound arguments. Refused where one of
-    those parameters is named otherwise than ``self`` or ``cls``. Names a parameter, never
-    a value."""
-    for link in reached:
-        if inspect.ismethod(link):
-            function, bound = link.__func__, 1
-        elif isinstance(link, functools.partial) and link.args:
-            function, bound = link.func, len(link.args)
-        else:
-            continue
-        if getattr(function, "__wrapped__", None) is None:
-            continue  # not a wrapper: Python binds the arguments to its own parameters
-        # the signature ``inspect.signature`` takes the bound places from: that of the
-        # function, read through its ``__wrapped__`` chain, as it reads it for the tool
-        parameters = list(inspect.signature(function).parameters.values())
-        for parameter in parameters[:bound]:
-            if parameter.kind not in _POSITIONAL:
-                break
-            if parameter.name not in _RECEIVER_NAMES:
-                return _KEPT_RECEIVER.format(name=parameter.name)
-    return None
+def _wrapped_callable(tool: FunctionTool) -> Any:
+    """The callable ``function_tool`` was given for this tool, as the SDK's own invoker
+    keeps it, or None where the invoker keeps none that can be called."""
+    get_callable = getattr(tool.on_invoke_tool, "_get_wrapped_callable", None)
+    func = get_callable() if callable(get_callable) else None
+    return func if callable(func) else None
 
 
-def _unread_reason(exc: Exception, reached: list[Any]) -> str:
-    """The reason a tool is refused with when the kernel's walk
-    (``recusal.invocation.reached_parameters``) raised ``exc`` for the function it runs.
+def _dispatch_refusal(func: Any) -> Optional[str]:
+    """Why a callable on the way to the tool's code is one of the three kinds this gate
+    still asks for itself, or None.
 
-    Each refusal the walk makes by a class of its own is reported as what it is, with
-    what to do. A single-dispatch function and a ``functools.partialmethod`` get the
-    reasons this gate gives the ones it finds itself. The text of a ``HiddenWrapper`` and
-    of a ``BoundArgumentKept`` is the kernel's and is passed on: it is built from
-    parameter names, and from no value. An ``UnreadCache`` is a ``HiddenWrapper``, so it
-    is asked for first. A single-dispatch function with nothing registered
-    (``OpenDispatch``, which is not a ``DispatchedAtCallTime``) and a callable that
-    answers for another object (``ProxiedCallable``) have reasons of their own; a weak
-    proxy (``WeakProxy``, a ``ProxiedCallable``) gets the reason this gate gives the ones
-    it finds itself, and is asked for first. Anything else the walk raises names only its
-    class: its text is not the kernel's to vouch for."""
-    if isinstance(exc, _DispatchedAtCallTime):
-        return _SINGLEDISPATCH
-    if isinstance(exc, _OpenDispatch):
-        return _OPEN_DISPATCH
-    if isinstance(exc, _WeakProxy):
-        return _WEAK_PROXY
-    if isinstance(exc, _ProxiedCallable):
-        return _PROXIED_CALLABLE.format(exc)
-    if isinstance(exc, _PartialMethodSignature):
-        return _PARTIALMETHOD_REFUSED
-    if isinstance(exc, _DeclaredSignature):
-        return _DECLARED_SIGNATURE
-    if isinstance(exc, _BoundArgumentKept):
-        return _BOUND_ARGUMENT_KEPT.format(exc)
-    if isinstance(exc, _UnreadCache):
-        return _UNREAD_CACHE
-    if isinstance(exc, _HiddenWrapper):
-        return _HIDDEN_WRAPPER.format(exc)
-    if type(exc) is ValueError and any(_opaque_decorator(link) for link in reached):
-        return _OPAQUE_DECORATOR
-    if type(exc) is ValueError and str(exc) == _WALK_LIMIT:
-        return _TOO_MANY_WRAPPERS
-    return f"the function it runs cannot be inspected ({type(exc).__name__})"
-
-
-def _wrapper_refusal(tool: FunctionTool, schema: FuncSchema) -> Optional[str]:
-    """Why a callable on the way to the tool's code could run with a value no policy
-    judged, or None.
-
-    The SDK reads a ``functools.wraps`` wrapper as the function it wraps, prepares the
-    arguments for that function's parameters and passes them to the wrapper, by position
-    where it can. So every callable the call reaches (the kernel's ``reached_parameters``
-    walk) must either take exactly the parameters the SDK prepared for, or forward
-    ``*args`` and ``**kwargs`` and name none of its own. A wrapper that adds a parameter
-    runs it at a default that is in no schema; one that takes a parameter of the function
-    leaves the function at its own default; one that reorders them swaps the values.
-
-    The walk reads the callable, what ``__wrapped__`` leads to, the function a
-    ``functools.lru_cache`` wrapper calls, a bound method's function, a callable object's
-    ``__call__`` and the callable a ``functools.partialmethod`` holds (:func:`_steps`).
-    Three kinds of callable are refused wherever they stand among those:
+    The questions are asked of every callable :func:`_reached_callables` finds: the
+    callable, what ``__wrapped__`` leads to, the function a ``functools.lru_cache`` wrapper
+    calls and the one it names, a bound method's function, a callable object's ``__call__``
+    and the callable a ``functools.partialmethod`` holds (:func:`_steps`). Three kinds are
+    refused wherever they stand among those:
 
     - a ``functools.singledispatch`` function or a ``singledispatchmethod``, with or
       without an implementation registered: which implementation runs is chosen at call
       time, and one can be registered between the moment a call is judged and the moment
       it runs (the SDK judges every call of a model turn before any tool body runs);
     - a ``weakref.proxy``: reading ``__wrapped__`` from it reads the attribute of the
-      object it stands for, so the walk would step past that object, and a dispatcher
-      behind a proxy would not be asked;
+      object it stands for, so a walk would step past that object, and a dispatcher behind
+      a proxy would not be asked;
     - a callable that is or carries a ``functools.partialmethod``: ``inspect`` reads the
-      parameters of the callable the partialmethod holds as the tool's own, and neither
-      it nor the kernel's walk reads what is under that callable (the walk refuses one
-      it finds, with ``PartialMethodSignature``). That is what
-      reading a partialmethod from a class gives, and from an object when the callable
-      it holds has no ``__get__``. Over a plain function read from an object it gives a
-      ``functools.partial``, which the SDK refuses itself.
+      parameters of the callable the partialmethod holds as the tool's own.
 
-    The questions are asked of every callable :func:`_reached_callables` finds; a
-    callable they cannot be asked of is refused, and a cache whose function cannot be
-    told (``UnreadCache``, raised by the kernel's ``cache_target`` in :func:`_steps`) is
-    refused with the reason the kernel's walk gets for it. A function a wrapper holds in
-    a closure, a global or an attribute is not among them. The kernel's walk refuses the
-    shapes of that its docstrings list (``HiddenWrapper``), and what it raises is turned
-    into a reason by :func:`_unread_reason`."""
-    get_callable = getattr(tool.on_invoke_tool, "_get_wrapped_callable", None)
-    func = get_callable() if callable(get_callable) else None
+    A callable they cannot be asked of is refused, and so is a tool with more callables on
+    the way than the questions are asked of. A cache whose function cannot be told
+    (``UnreadCache``, raised by the kernel's ``cache_target`` in :func:`_steps`) is the
+    kernel's refusal and gets the kernel's reason. The kernel asks each of the three as
+    well (:func:`_kernel_refusal`); these are the copies that stay in this package until
+    the kernel release that moves them."""
     try:
         reached, complete = _reached_callables(func)
         dispatches = any(_is_dispatcher(link) for link in reached)
         proxied = any(type(link) in weakref.ProxyTypes for link in reached)
         partialmethod = any(_held_partialmethod(link) is not None for link in reached)
-    except _UnreadCache:
-        return _UNREAD_CACHE
+    except _UnreadCache as refused:
+        return refusal_reason(refused, call_style=_CALL["call_style"])
     except Exception as exc:  # noqa: BLE001, a callable the gate cannot question is refused
         return _DISPATCH_NOT_READ.format(type(exc).__name__)
     if dispatches:
@@ -978,49 +747,94 @@ def _wrapper_refusal(tool: FunctionTool, schema: FuncSchema) -> Optional[str]:
         return _PARTIALMETHOD_REFUSED
     if not complete:
         return _TOO_MANY_WRAPPERS
-    try:
-        if not callable(func):
-            raise TypeError("the invoker does not expose the function it wraps")
-        levels = _reached_parameters(func)
-    except Exception as exc:  # noqa: BLE001, a callable the gate cannot read is refused
-        return _unread_reason(exc, reached)
-    try:
-        kept = _kept_receiver(reached)
-    except Exception as exc:  # noqa: BLE001, a callable the gate cannot question is refused
-        return _DISPATCH_NOT_READ.format(type(exc).__name__)
-    if kept is not None:
-        return kept
-    declared = [(p.name, p.kind) for p in schema.signature.parameters.values()]
-    for level in levels:
-        own = [(p.name, p.kind) for p in level.values()]
-        named = [name for name, kind in own if kind not in _VARIADIC]
-        if named and own != declared:
-            known = {name for name, _ in declared}
-            name = next((n for n in named if n not in known), named[0])
-            return (
-                f"a function the call reaches takes `{name}` in a way the tool does not "
-                "declare (a wrapper that adds a parameter of its own, or takes or reorders "
-                "the function's), so it could run with a value no policy judged. A wrapper "
-                "must forward `*args, **kwargs` and name no parameter of its own."
-            )
     return None
+
+
+def _kernel_refusal(func: Any, takes_context: bool, names: list[str]) -> Optional[str]:
+    """Why no call to ``func`` can be judged, by the kernel's reading of it, or None.
+
+    Whether a call can be judged is the kernel's answer
+    (``recusal.invocation.judged_parameters``), asked the way the SDK calls the tool
+    (``_CALL``, and one leading argument where the SDK's own schema says the first
+    parameter is its run context), and the reason for a refusal is the kernel's
+    (``refusal_reason``), whole and alone: what was found, how to remove the cause, and
+    what a call by position does where that matters. It names parameters, never a value.
+    The gate holds no rule and no reason of its own for a wrapper on the way.
+
+    ``names`` are the parameters the SDK passes a value for, in the order of the
+    signature it built its schema from (:func:`_judged_names`). The kernel's verdict is
+    about the parameters the function shows now, so the two are held to each other: the
+    same names, in the same order, or the tool is refused. The values are named by the
+    SDK's schema and never by a guess."""
+    try:
+        parameters = judged_parameters(func, (), leading=1 if takes_context else 0, **_CALL)
+    except Exception as refused:  # noqa: BLE001, every refusal of the kernel's is one here
+        return refusal_reason(refused, call_style=_CALL["call_style"])
+    if [name for name, _ in parameters] != names:
+        return _OTHER_PARAMETERS
+    return None
+
+
+def _schema_changed(func: Any, schema: FuncSchema) -> bool:
+    """Whether the function now shows another signature than the one the SDK's schema
+    keeps of it from when the tool was made.
+
+    The SDK fills each call from that kept signature, a value by position or by keyword
+    as its parameter's kind there says (``FuncSchema.to_call_args``), and the kernel's
+    verdict is about the kinds the function shows now. 0.2.5 held every level it read to
+    the SDK's signature, name and kind; the kernel holds them to the function as it
+    stands. So the two are held to each other here: ``function_schema`` builds the kept
+    signature with ``inspect.signature(func)``, and the same call now builds the one it
+    is compared with, whole; no parameter of either is read here. ``inspect.signature``
+    evaluates no annotation and builds no model, so no code of the tool's annotations
+    runs for this and no warning of the SDK's model building is raised. A function whose
+    signature cannot be built now has changed.
+
+    Asked of a routine only (a function, a method, a built-in), whose signature the SDK
+    reads as it is. Of a callable object the SDK builds its schema from an adapter of its
+    own (``agents/tool.py``, the branch after ``inspect.isroutine(func) or
+    inspect.isclass(func)``), so the two cannot be compared this way, and a kind that
+    changes on one after the tool was made is not held here."""
+    if not inspect.isroutine(func):
+        return False
+    try:
+        now = inspect.signature(func)
+    except Exception:  # noqa: BLE001, no signature of the function as it stands
+        return True
+    return now != schema.signature
 
 
 def _tool_refusal(tool: FunctionTool) -> Optional[str]:
     """Why no call to this function tool could be judged, or None if calls can be.
 
+    Asked in this order: that the tool was built by ``function_tool``, and that it has no
+    variadic parameter (:func:`_judged_names`); the SDK's own rule for a parameter model
+    it prepares without running the tool's code (:func:`_unprepared_parameters`) and the
+    keys of a mapping parameter (:func:`_mapping_keys_refusal`), both read from the SDK's
+    model; the three questions this gate still asks of the callables on the way
+    (:func:`_dispatch_refusal`); the kernel's reading of the function
+    (:func:`_kernel_refusal`); and that the function still shows, by name and kind, the
+    signature the SDK's schema kept of it when the tool was made (:func:`_schema_changed`).
+
     ``gate_tools`` raises with this when the tool is gated, so a tool the gate would refuse
     on every call is found when the agent is built; the guardrail asks again on every call."""
     try:
         schema = _sdk_schema(tool)
-        _judged_names(schema)
+        positional, keyword = _judged_names(schema)
     except TypeError as exc:
         return str(exc)
-    return (
-        _unprepared_parameters(schema)
-        or _mapping_keys_refusal(schema)
-        or _wrapper_refusal(tool, schema)
+    why = _unprepared_parameters(schema) or _mapping_keys_refusal(schema)
+    if why is not None:
+        return why
+    func = _wrapped_callable(tool)
+    if func is None:
+        return _NO_FUNCTION
+    why = _dispatch_refusal(func) or _kernel_refusal(
+        func, bool(schema.takes_context), [*positional, *keyword]
     )
+    if why is None and _schema_changed(func, schema):
+        return _OTHER_PARAMETERS
+    return why
 
 
 _AGENT_TOOL_NOT_READ = (

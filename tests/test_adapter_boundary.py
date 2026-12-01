@@ -699,6 +699,20 @@ FRAMEWORK: list = [
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
+        "_schema_changed",
+        ".signature",
+        "the signature the SDK's schema kept when the tool was made, compared whole",
+        "3fdbfcb2561a49833bc8e1df38f7b9809e26801f3ff71660f4fc558fa6d4d513",
+    ),
+    (
+        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
+        "_schema_changed",
+        "signature()",
+        "the SDK's own call that built the kept signature (function_schema), made again",
+        "3fdbfcb2561a49833bc8e1df38f7b9809e26801f3ff71660f4fc558fa6d4d513",
+    ),
+    (
+        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_sdk_schema",
         "getclosurevars()",
         "the SDK's own argument-preparation function (its schema)",
@@ -736,9 +750,11 @@ FRAMEWORK: list = [
 
 #: Today's inventory of what moves into the kernel: ``(path, function, construct,
 #: moves_in)``. ``0.18.0`` for the copies of rules R0 to R5b, K and H, their reasons and
-#: the completion of values (``recusal-google-adk`` and ``recusal-openai`` have none
-#: left); ``0.19.0``, the later MINOR of decision D7, for the
-#: dispatch, proxy, partialmethod and walk duplicates.
+#: the completion of values (``recusal-google-adk``, ``recusal-openai`` and
+#: ``recusal-openai-agents`` have none left); ``0.19.0``, the later MINOR of decision D7,
+#: for the dispatch, proxy, partialmethod and walk duplicates, and for the two readings
+#: the kernel of 0.18.0 does not answer alone (how a tool is declared, for
+#: ``recusal-openai``; whether a parameter is variadic, for ``recusal-openai-agents``).
 TRANSITIONS: list = [
     ("adapters/crewai/src/recusal_crewai/_gate.py", "<module>._DECLARED", "'__code__'", "0.18.0"),
     (
@@ -811,27 +827,15 @@ TRANSITIONS: list = [
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
-        "<module>._POSITIONAL",
-        "POSITIONAL_ONLY",
-        "0.18.0",
-    ),
-    (
-        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
-        "<module>._POSITIONAL",
-        "POSITIONAL_OR_KEYWORD",
-        "0.18.0",
-    ),
-    (
-        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "<module>._VARIADIC",
         "VAR_KEYWORD",
-        "0.18.0",
+        "0.19.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "<module>._VARIADIC",
         "VAR_POSITIONAL",
-        "0.18.0",
+        "0.19.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
@@ -885,60 +889,24 @@ TRANSITIONS: list = [
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_judged_names",
         ".kind",
-        "0.18.0",
+        "0.19.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_judged_names",
         ".signature",
-        "0.18.0",
+        "0.19.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_judged_names",
         "KEYWORD_ONLY",
-        "0.18.0",
+        "0.19.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_judged_names",
         "VAR_POSITIONAL",
-        "0.18.0",
-    ),
-    (
-        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
-        "_kept_receiver",
-        "'__wrapped__'",
-        "0.18.0",
-    ),
-    (
-        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
-        "_kept_receiver",
-        ".__func__",
-        "0.18.0",
-    ),
-    (
-        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
-        "_kept_receiver",
-        ".kind",
-        "0.18.0",
-    ),
-    (
-        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
-        "_kept_receiver",
-        "ismethod()",
-        "0.18.0",
-    ),
-    (
-        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
-        "_kept_receiver",
-        "signature()",
-        "0.18.0",
-    ),
-    (
-        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
-        "_opaque_decorator",
-        "signature()",
         "0.19.0",
     ),
     (
@@ -967,18 +935,6 @@ TRANSITIONS: list = [
     ),
     ("adapters/openai-agents/src/recusal_openai_agents/_gate.py", "_steps", ".__func__", "0.19.0"),
     ("adapters/openai-agents/src/recusal_openai_agents/_gate.py", "_steps", "ismethod()", "0.19.0"),
-    (
-        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
-        "_wrapper_refusal",
-        ".kind",
-        "0.18.0",
-    ),
-    (
-        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
-        "_wrapper_refusal",
-        ".signature",
-        "0.18.0",
-    ),
     ("adapters/openai/src/recusal_openai/_gate.py", "_cached", ".__func__", "0.19.0"),
     ("adapters/openai/src/recusal_openai/_gate.py", "_cached", "ismethod()", "0.19.0"),
     ("adapters/openai/src/recusal_openai/_gate.py", "_declared", ".__func__", "0.19.0"),
@@ -1356,10 +1312,6 @@ TRANSITION_HASHES: dict = {
     ): "4cb0067cf37b0a8cad46d0bab934ef0ec741764fb11c47c1220e29dbf3eaefcd",
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
-        "<module>._POSITIONAL",
-    ): "36805a5356eed86e87ec4062155ebd2645a5b2a1db205ad2fb12e6c2dab18844",
-    (
-        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "<module>._VARIADIC",
     ): "c20065964d08105dbcfd938e0cc0b4ea024b57bce269c4e7a422c46e2562eb3e",
     (
@@ -1384,24 +1336,12 @@ TRANSITION_HASHES: dict = {
     ): "f44a5c7ac1d82eb8e8f606915edce77d0ddb2863b4bc511b7132ff231baaa9c5",
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
-        "_kept_receiver",
-    ): "a8d6ad8c8813b65964544627d892bf8b664417dd559d6e42da4d44e09816d83f",
-    (
-        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
-        "_opaque_decorator",
-    ): "7a1734134d5828b6d368d4a87a1aa6de8feb84e8bba165cd886c08e6bd5923b0",
-    (
-        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_singledispatch_wrapper_code",
     ): "fbc7317ba388f4aa3af372ac059dbfb646580bd8556db9b6aca961ad4ae266a3",
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_steps",
-    ): "f48bdb783f095b029aed63dfb3632bd1f318a196f308b5b25b05c2e2c8bd9510",
-    (
-        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
-        "_wrapper_refusal",
-    ): "1d8d6ed4deaf6fa9ba8f554db1a9e00465d4471182e708b64a06a74d5c9751d0",
+    ): "775443b809605a18bea4e316d8d5d598da4bc065bc50faa135f64e261aff62d3",
     (
         "adapters/openai/src/recusal_openai/_gate.py",
         "_cached",
@@ -1642,6 +1582,83 @@ def test_the_second_adapter_to_move_reads_a_tool_only_for_how_it_is_declared():
         for construct in constructs
     }
     assert found == {(p, f, c) for p, f, c, _m in left}
+
+
+def test_the_third_adapter_to_move_reads_a_tool_for_three_questions_and_a_variadic_parameter():
+    """``recusal-openai-agents`` requires ``recusal`` 0.18.0 and asks ``judged_parameters``
+    and ``refusal_reason``: its copies of rules R5b and K (``_kept_receiver``, the level
+    check of ``_wrapper_refusal``) and the reason texts for the kernel's refusals are
+    gone with the entries that allowed them, and so is ``_opaque_decorator``, which only
+    worded one of those reasons.
+
+    What is left of its inventory is dated 0.19.0, and no line of code of it was edited
+    since it was inventoried: one sentence of the docstring of ``_steps`` names the
+    function that now refuses what it raises, and its pinned hash was changed for that
+    sentence alone. The first part is what decision D7 leaves to the later MINOR: the walk
+    of the gate's own three questions (a single-dispatch function, a
+    ``functools.partialmethod``, a weak proxy). The second part is ``_judged_names`` with
+    ``_VARIADIC``, which reads the kinds of the signature the SDK's own schema keeps of
+    the tool, to refuse a variadic parameter and to name the values the SDK prepared by
+    position and by keyword. It was inventoried under 0.18.0 and is dated 0.19.0 here:
+    the kernel of 0.18.0 asks whether a parameter is variadic only together with three
+    questions this gate must not ask (``by_name``: a positional-only parameter, an
+    annotation outside the kernel's supported data types, a default outside the JSON
+    domain), since it judges the values as the SDK prepared them and 0.2.5 gates such
+    tools. The framework entries are the four functions that read the SDK's own
+    objects, none edited, and one that is new: ``_schema_changed`` compares the
+    signature the SDK's schema keeps of the tool with ``inspect.signature`` of the
+    function as it stands, the call the SDK built the kept one with, whole, and reads no
+    parameter of either. It holds a kind that
+    changes after the tool was made, which 0.2.5 refused by its own level check and the
+    kernel does not return."""
+    directory = "adapters/openai-agents/"
+    assert _floor(ADAPTERS / "openai-agents") >= (0, 18, 0)
+    gate = "adapters/openai-agents/src/recusal_openai_agents/_gate.py"
+    left = {entry for entry in TRANSITIONS if entry[0].startswith(directory)}
+    assert {entry[3] for entry in left} == {"0.19.0"}
+    assert {(function, construct) for _, function, construct, _ in left} == {
+        ("<module>._VARIADIC", "VAR_KEYWORD"),
+        ("<module>._VARIADIC", "VAR_POSITIONAL"),
+        ("_judged_names", ".kind"),
+        ("_judged_names", ".signature"),
+        ("_judged_names", "KEYWORD_ONLY"),
+        ("_judged_names", "VAR_POSITIONAL"),
+        ("_closure_value", ".__closure__"),
+        ("_closure_value", ".__code__"),
+        ("_closure_value", ".cell_contents"),
+        ("_closure_value", ".co_freevars"),
+        ("_dispatch_function", ".__code__"),
+        ("_dispatch_function", ".co_freevars"),
+        ("_dispatch_method", "ismethod()"),
+        ("_held_partialmethod", "getattr_static(a name that is not a literal)"),
+        ("_singledispatch_wrapper_code", ".__code__"),
+        ("_singledispatch_wrapper_code", ".co_consts"),
+        ("_singledispatch_wrapper_code", ".co_name"),
+        ("_steps", "'__wrapped__'"),
+        ("_steps", ".__func__"),
+        ("_steps", "ismethod()"),
+    }
+    assert {key[1] for key in TRANSITION_HASHES if key[0].startswith(directory)} == {
+        function for _, function, _, _ in left
+    }
+    framework = {(p, f, c) for p, f, c, _o, _h in FRAMEWORK if p.startswith(directory)}
+    assert {(function, construct) for _, function, construct in framework} == {
+        ("_agent_tool_adapter", "getattr(a name that is not a literal)"),
+        ("_agent_tool_adapter", "getclosurevars()"),
+        ("_parameter_fields", ".__func__"),
+        ("_schema_changed", ".signature"),
+        ("_schema_changed", "signature()"),
+        ("_sdk_schema", "getclosurevars()"),
+        ("_settings_reason", "getattr(a name that is not a literal)"),
+    }
+    found = {
+        (path, function, construct)
+        for (path, function), constructs in inventory().items()
+        if path.startswith(directory)
+        for construct in constructs
+    }
+    assert found == framework | {(p, f, c) for p, f, c, _m in left}
+    assert {path for path, _, _ in found} == {gate}
 
 
 def test_negative_control_a_signature_an_object_keeps_is_found():

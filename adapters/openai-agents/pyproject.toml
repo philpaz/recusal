@@ -33,16 +33,12 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # 0.17.1 is the first release whose walk refuses a bound argument a wrapper may keep
-    # where only a call by keyword would fail (`BoundArgumentKept`; this SDK calls by
-    # position, so beside 0.17.0 some such tools were gated and ran every value one place
-    # off), a held wrapper that takes a bound argument under another name than the
-    # function it hands the call to (`HiddenWrapper`), and a held chain of `__wrapped__`
-    # that comes back on itself; and whose refusal messages, which some reasons quote,
-    # advise no plain function that calls the refused one. 0.17.0 added `cache_target`, which this gate's
-    # own walk takes the step from a cache to what it calls with, and the classes
-    # `OpenDispatch`, `ProxiedCallable` and `WeakProxy` it imports.
-    "recusal>=0.17.1,<1",
+    # 0.18.0 is the first release with `judged_parameters` and `refusal_reason`, the
+    # kernel's one reading of a decorated tool and its one reason for each refusal, and
+    # with `POSITION`, the call style this gate asks them with: the gate holds no rule
+    # and no reason of its own for a wrapper on the way to a tool's function. With an
+    # older kernel the package does not import.
+    "recusal>=0.18.0,<1",
     # The lower bound is the version the pinned CI lane tests; the weekly latest lane
     # (.github/workflows/compat.yml) tests the newest release.
     "openai-agents>=0.24.0,<1",
