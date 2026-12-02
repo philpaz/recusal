@@ -750,11 +750,15 @@ FRAMEWORK: list = [
 
 #: Today's inventory of what moves into the kernel: ``(path, function, construct,
 #: moves_in)``. ``0.18.0`` for the copies of rules R0 to R5b, K and H, their reasons and
-#: the completion of values (``recusal-google-adk``, ``recusal-openai`` and
-#: ``recusal-openai-agents`` have none left); ``0.19.0``, the later MINOR of decision D7,
-#: for the dispatch, proxy, partialmethod and walk duplicates, and for the two readings
-#: the kernel of 0.18.0 does not answer alone (how a tool is declared, for
-#: ``recusal-openai``; whether a parameter is variadic, for ``recusal-openai-agents``).
+#: the completion of values (``recusal-google-adk``, ``recusal-openai``,
+#: ``recusal-openai-agents`` and ``recusal-pydantic-ai`` have none left); ``0.19.0``, the
+#: later MINOR of decision D7, for the dispatch, proxy, partialmethod and walk
+#: duplicates, and for the readings the kernel of 0.18.0 does not answer alone (how a
+#: tool is declared, for ``recusal-openai``; whether a parameter is variadic, for
+#: ``recusal-openai-agents``; for ``recusal-pydantic-ai``, which names a callable on the
+#: way fills otherwise than from the arguments, whether one takes ``*args`` or
+#: ``**kwargs`` where a tool is given its schema by hand, and which of the function's
+#: parameters are positional-only or its ``*args``).
 TRANSITIONS: list = [
     ("adapters/crewai/src/recusal_crewai/_gate.py", "<module>._DECLARED", "'__code__'", "0.18.0"),
     (
@@ -942,136 +946,6 @@ TRANSITIONS: list = [
     ("adapters/openai/src/recusal_openai/_gate.py", "_declared", "ismethod()", "0.19.0"),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "<module>._DECLARED",
-        "'__code__'",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "<module>._DECLARED",
-        "'__signature__'",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "<module>._DECLARED",
-        "'__text_signature__'",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "<module>._UNDECLARE",
-        "'__code__'",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "<module>._UNDECLARE",
-        "'__signature__'",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "<module>._UNDECLARE",
-        "'__text_signature__'",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_another_signature",
-        ".default",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_another_signature",
-        ".kind",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_another_signature",
-        "signature()",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_as_bound",
-        "POSITIONAL_OR_KEYWORD",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_base_alone",
-        "'__wrapped__'",
-        "0.19.0",
-    ),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_binds", "ismethod()", "0.18.0"),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_bound_over_a_wrapper",
-        "'__wrapped__'",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_bound_over_a_wrapper",
-        ".kind",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_bound_over_a_wrapper",
-        "POSITIONAL_ONLY",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_bound_over_a_wrapper",
-        "VAR_KEYWORD",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_bound_past_a_wrapper",
-        ".__func__",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_bound_past_a_wrapper",
-        ".default",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_bound_past_a_wrapper",
-        ".kind",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_bound_past_a_wrapper",
-        "POSITIONAL_ONLY",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_bound_past_a_wrapper",
-        "VAR_POSITIONAL",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_bound_past_a_wrapper",
-        "ismethod()",
-        "0.18.0",
-    ),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_cached", "'__wrapped__'", "0.18.0"),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_cached", ".__func__", "0.18.0"),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_cached", "ismethod()", "0.18.0"),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_calls_through_an_object",
         ".kind",
         "0.19.0",
@@ -1084,39 +958,33 @@ TRANSITIONS: list = [
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_carried_cause",
+        "_carried_through_an_object",
         "'__wrapped__'",
-        "0.19.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_descriptor_cause",
-        "ismethod()",
         "0.19.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_filled_otherwise",
         ".__func__",
-        "0.18.0",
+        "0.19.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_filled_otherwise",
         "getattr_static(a name that is not a literal)",
-        "0.18.0",
+        "0.19.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_filled_otherwise",
         "ismethod()",
-        "0.18.0",
+        "0.19.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_filled_otherwise",
         "signature()",
-        "0.18.0",
+        "0.19.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
@@ -1124,25 +992,14 @@ TRANSITIONS: list = [
         "'__wrapped__'",
         "0.19.0",
     ),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_kinds", ".kind", "0.19.0"),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_keyword_past_a_parameter",
-        ".kind",
-        "0.18.0",
+        "_kinds",
+        "POSITIONAL_ONLY",
+        "0.19.0",
     ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_keyword_past_a_parameter",
-        "KEYWORD_ONLY",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_keyword_past_a_parameter",
-        "POSITIONAL_OR_KEYWORD",
-        "0.18.0",
-    ),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_kind_differs", ".kind", "0.18.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_kinds", "VAR_POSITIONAL", "0.19.0"),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_object_call",
@@ -1155,38 +1012,18 @@ TRANSITIONS: list = [
         "ismethod()",
         "0.19.0",
     ),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_opaque", ".default", "0.18.0"),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_opaque", ".kind", "0.18.0"),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_opaque",
-        "POSITIONAL_ONLY",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_opaque",
-        "POSITIONAL_OR_KEYWORD",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_opaque",
-        "VAR_POSITIONAL",
-        "0.18.0",
-    ),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_positional", ".kind", "0.18.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_positional", ".kind", "0.19.0"),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_positional",
         "POSITIONAL_ONLY",
-        "0.18.0",
+        "0.19.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_positional",
         "POSITIONAL_OR_KEYWORD",
-        "0.18.0",
+        "0.19.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
@@ -1194,39 +1031,19 @@ TRANSITIONS: list = [
         "'__func__'",
         "0.19.0",
     ),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_shape", ".kind", "0.18.0"),
     ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_steps", "'__wrapped__'", "0.19.0"),
     ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_steps", ".__func__", "0.19.0"),
     ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_steps", "ismethod()", "0.19.0"),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_variadic", ".kind", "0.18.0"),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_variadic", "VAR_KEYWORD", "0.18.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_variadic", ".kind", "0.19.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_variadic", "VAR_KEYWORD", "0.19.0"),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_variadic",
         "VAR_POSITIONAL",
-        "0.18.0",
+        "0.19.0",
     ),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_view", "'__wrapped__'", "0.18.0"),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_view", "signature()", "0.18.0"),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_with_defaults",
-        ".default",
-        "0.18.0",
-    ),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_with_defaults", ".kind", "0.18.0"),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_with_defaults",
-        "POSITIONAL_ONLY",
-        "0.18.0",
-    ),
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_with_defaults",
-        "VAR_POSITIONAL",
-        "0.18.0",
-    ),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_view", "'__wrapped__'", "0.19.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_view", "signature()", "0.19.0"),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_without_its_own_wrapped",
@@ -1352,76 +1169,28 @@ TRANSITION_HASHES: dict = {
     ): "552c777c932f00cf414ed684636f66c01314ebdc6a9d102d96e097fed462279e",
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "<module>._DECLARED",
-    ): "e15e7c5eb03ca41e3f1b91e7c5da64c6f56e49710f3ad36a9a45d6994acf85d7",
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "<module>._UNDECLARE",
-    ): "9811727cdf8979f31424a2a7a2d342020923f9ad1ed33c92ce0880030b4a4d07",
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_another_signature",
-    ): "fa653f9592c273596e3e2a652159e6bcd603bf7fabb447b65d29149247595925",
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_as_bound",
-    ): "9fda2e75c8e4f888758655245bd2220b069492735085fd3197747df2cb9deba7",
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_base_alone",
-    ): "ad1e24117d2d4d53b9b6f7ff07f5b97f59594b1b0fcebeb7a4b618c6f74d8bc6",
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_binds",
-    ): "deebbc21e03393dfbce430c872c1c878c9328c7e62fe397f57ebd05881e2adab",
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_bound_over_a_wrapper",
-    ): "e635cc65dba0748fffe8c29ebbb5dc9e3cdc6d6674ef2d944ca3e52dd49d7e4f",
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_bound_past_a_wrapper",
-    ): "cad22ab390d5dff63617dfd8d8123f0f2f6c02e2b58aa786262a757bca374767",
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_cached",
-    ): "cc7ad36933ef17fe8b35cc72556dcb927aeadc357e14c44f4926f85447c2a654",
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_calls_through_an_object",
     ): "b82a1b56d12f2ce32eba2a5aff55f8e236b48ca5d10581fbe80b8a8c5d4a4dc5",
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_carried_cause",
-    ): "c7ac1d4c489a7ef4e8fccf1d9b90395e6856ec88efd5b0ca7096dd2dff2fb2c8",
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_descriptor_cause",
-    ): "0bdf01591bcbc47523bdfa41f0db42823788b646c6a996c0dcaa330620cc2f09",
+        "_carried_through_an_object",
+    ): "19e586228c8dbd164b8a2440f7755f8354bc2ece3830dfe9fb70e9aab5602cc7",
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_filled_otherwise",
-    ): "09cbc29061734886970288aea853e709871e841c962c2d340a87bae781aba76f",
+    ): "7622515fb11ab23039a5c95a39160b17af376c1419834310bf72ad20afb590e1",
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_holds_wrapped",
     ): "2032b53625b79282079d803744ce67898378e2101d9071e815b0b77474434fb0",
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_keyword_past_a_parameter",
-    ): "336b3dce3c8bfe50167f63b8ccf38e717a5a05acf9cf3f230cd8f112d7dc5bc7",
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_kind_differs",
-    ): "84eff9a5dccdcfb97b990afa022db940a9e1b005f86d56c2c20b3cb1f687626b",
+        "_kinds",
+    ): "20d15a62ff6cd42b7f514d9d883868c1ad84510c75ec2b451f2c3607d3af6245",
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_object_call",
     ): "2697d6ee6b6718b6e7132c32d975e6dfa71a85914fd06aa421f617fa6830e3cd",
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_opaque",
-    ): "20d90997c31e1ea62df8437f4bf5f5973696347cbae5ccdc3771391ccd18dd19",
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_positional",
@@ -1430,10 +1199,6 @@ TRANSITION_HASHES: dict = {
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_same_callable",
     ): "7b0b66cd947d99790677ce34a1b2a124423250db47529eedd09c2c37f6f50881",
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_shape",
-    ): "8cc7d4ddc65aa12d784d05e62f43a62e4c876c3175ea6a0c43ba72bc3010b61d",
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_steps",
@@ -1446,10 +1211,6 @@ TRANSITION_HASHES: dict = {
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_view",
     ): "947eb400f22c3a5f0ce2189e8d69a3b8cb6e57cd4ba330cd01b2cea5aef1a637",
-    (
-        "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
-        "_with_defaults",
-    ): "8c8406ef7dd5358e336a5d0d66156e1276a20b9d08773473a4f467735ec791f8",
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_without_its_own_wrapped",
@@ -1650,6 +1411,96 @@ def test_the_third_adapter_to_move_reads_a_tool_for_three_questions_and_a_variad
         ("_schema_changed", "signature()"),
         ("_sdk_schema", "getclosurevars()"),
         ("_settings_reason", "getattr(a name that is not a literal)"),
+    }
+    found = {
+        (path, function, construct)
+        for (path, function), constructs in inventory().items()
+        if path.startswith(directory)
+        for construct in constructs
+    }
+    assert found == framework | {(p, f, c) for p, f, c, _m in left}
+    assert {path for path, _, _ in found} == {gate}
+
+
+def test_the_fourth_adapter_to_move_reads_a_tool_only_for_what_the_kernel_does_not_answer():
+    """``recusal-pydantic-ai`` requires ``recusal`` 0.18.0 and asks ``judged_parameters``
+    and ``refusal_reason``: its copies of rules R1 to R5b and K (``_opaque``,
+    ``_opaque_wrapper``, ``_as_bound``, ``_bound_past_a_wrapper``,
+    ``_bound_over_a_wrapper``, ``_keyword_past_a_parameter``, ``_another_signature``,
+    ``_unreadable_step``), the completion of values from the levels it read
+    (``_with_defaults``, now completed from what the kernel gives) and the reason texts
+    for the kernel's refusals (``_walk_reason``, ``_declared_reason``, ``_DECLARED``,
+    ``_UNDECLARE``) are gone with the entries that allowed them, and so are the walk
+    duplicates nothing calls any more (``_descriptor_cause``, ``_base_alone``).
+
+    What is left of its inventory is dated 0.19.0. Two functions with an entry are new
+    (``_kinds``, ``_carried_through_an_object``; ``_variadic_by_hand`` is new too, with no
+    construct of the list), and one kept function is edited (``_filled_otherwise``, whose
+    walk that raises now refuses where it let the call through); every other one is as
+    it was inventoried. The kernel of 0.18.0 gives the names and defaults of the
+    parameters a judged call fills and nothing else of the levels on the way, and three
+    questions this gate asks after the kernel has read the tool need more: which names a
+    callable on the way fills otherwise than from the arguments (the run context, the
+    object of a method, a value a ``functools.partial`` binds by position), which the
+    arguments may then not give (``_filled_otherwise``, with the walk it reads, ``_view``
+    and ``_steps``, and ``_variadic``, ``_positional`` and ``_without_its_own_wrapped``
+    under them); whether a callable on the way takes ``*args`` or ``**kwargs`` where the
+    tool was given its schema by hand (``_variadic``); and which of the function's own
+    parameters are positional-only and which is its ``*args`` (``_kinds``: 0.2.2 asked it
+    inside ``_with_defaults``). And one question the kernel of 0.18.0 reads past: a
+    callable object on the way whose own ``__call__`` takes ``*args`` or ``**kwargs`` and
+    names nothing it wraps (``_calls_through_an_object``, with ``_object_call`` and
+    ``_holds_wrapped``, dated 0.19.0 already), asked of the tool's walk and of the walk of
+    each name a ``functools.partial`` carries (``_carried_through_an_object``, which asks
+    what 0.2.2's ``_carried_cause`` asked of those names): under a cache named again for
+    another function, or behind a carried name, the kernel reads such an object, and the
+    function behind it ran a default no policy judged. ``_view``, ``_variadic``,
+    ``_positional`` and ``_filled_otherwise`` were inventoried under 0.18.0 and are dated
+    0.19.0 here, for those questions alone. ``_steps``, ``_without_its_own_wrapped`` and
+    ``_same_callable`` were dated 0.19.0 already. The framework entries are the three
+    functions that read Pydantic AI's own objects, none edited."""
+    directory = "adapters/pydantic-ai/"
+    assert _floor(ADAPTERS / "pydantic-ai") >= (0, 18, 0)
+    gate = "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py"
+    left = {entry for entry in TRANSITIONS if entry[0].startswith(directory)}
+    assert {entry[3] for entry in left} == {"0.19.0"}
+    assert {(function, construct) for _, function, construct, _ in left} == {
+        ("_calls_through_an_object", ".kind"),
+        ("_calls_through_an_object", "VAR_POSITIONAL"),
+        ("_carried_through_an_object", "'__wrapped__'"),
+        ("_filled_otherwise", ".__func__"),
+        ("_filled_otherwise", "getattr_static(a name that is not a literal)"),
+        ("_filled_otherwise", "ismethod()"),
+        ("_filled_otherwise", "signature()"),
+        ("_kinds", ".kind"),
+        ("_kinds", "POSITIONAL_ONLY"),
+        ("_kinds", "VAR_POSITIONAL"),
+        ("_holds_wrapped", "'__wrapped__'"),
+        ("_object_call", ".__func__"),
+        ("_object_call", "ismethod()"),
+        ("_positional", ".kind"),
+        ("_positional", "POSITIONAL_ONLY"),
+        ("_positional", "POSITIONAL_OR_KEYWORD"),
+        ("_same_callable", "'__func__'"),
+        ("_steps", "'__wrapped__'"),
+        ("_steps", ".__func__"),
+        ("_steps", "ismethod()"),
+        ("_variadic", ".kind"),
+        ("_variadic", "VAR_KEYWORD"),
+        ("_variadic", "VAR_POSITIONAL"),
+        ("_view", "'__wrapped__'"),
+        ("_view", "signature()"),
+        ("_without_its_own_wrapped", "'__signature__'"),
+        ("_without_its_own_wrapped", "'__wrapped__'"),
+    }
+    assert {key[1] for key in TRANSITION_HASHES if key[0].startswith(directory)} == {
+        function for _, function, _, _ in left
+    }
+    framework = {(p, f, c) for p, f, c, _o, _h in FRAMEWORK if p.startswith(directory)}
+    assert {(function, construct) for _, function, construct in framework} == {
+        ("_attributes", "getattr(a name that is not a literal)"),
+        ("_changes_arguments", "getattr(a name that is not a literal)"),
+        ("_rewriter_after", "getattr(a name that is not a literal)"),
     }
     found = {
         (path, function, construct)

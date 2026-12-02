@@ -12,7 +12,8 @@ with each adapter's move to ``judge_tool``: ``tests/conformance/adapter_layer.py
 what it holds, and each adapter that has moved has a file of its own for it, which runs
 in that adapter's pinned lane (``tests/test_reading_conformance_google_adk.py`` is the
 first, ``tests/test_reading_conformance_openai.py`` the second,
-``tests/test_reading_conformance_openai_agents.py`` the third).
+``tests/test_reading_conformance_openai_agents.py`` the third,
+``tests/test_reading_conformance_pydantic_ai.py`` the fourth).
 """
 
 import functools

@@ -67,7 +67,7 @@ def test_each_thing_the_note_calls_new_is_in_the_repository():
     for claim in (
         "is refused where it could run the judged values one place off",
         "Refused although it runs correctly: the same wrapper handing the context on",
-        "One adapter passes a run context ahead of the judged values",
+        "Two adapters pass a run context ahead of the judged values",
     ):
         assert claim in flat, claim
 
@@ -112,7 +112,7 @@ def test_each_thing_the_note_calls_new_is_in_the_repository():
             assert invocation.judge_tool(tool, call_style=style, leading=1) is None
     with pytest.raises(TypeError):
         drops_over_needs("context", "t", 5)
-    # the third: the one adapter that hands the kernel a leading argument, by the
+    # the third: the two adapters that hand the kernel a leading argument, by the
     # registry and the adapters' own wiring
     import test_adapter_conformance as registry
 
@@ -121,10 +121,11 @@ def test_each_thing_the_note_calls_new_is_in_the_repository():
         for path in (ROOT / "adapters").glob("*/src/*/_gate.py")
         if "leading=1" in path.read_text(encoding="utf-8")
     ]
-    assert leading == ["openai-agents"], leading
-    assert "openai_agents" in registry.ADAPTERS
-    pyproject = (ROOT / "adapters" / "openai-agents" / "pyproject.toml").read_text(encoding="utf-8")
-    assert '"recusal>=0.18.2,<1"' in pyproject
+    assert sorted(leading) == ["openai-agents", "pydantic-ai"], leading
+    assert "openai_agents" in registry.ADAPTERS and "pydantic_ai" in registry.ADAPTERS
+    for directory in ("openai-agents", "pydantic-ai"):
+        pyproject = (ROOT / "adapters" / directory / "pyproject.toml").read_text(encoding="utf-8")
+        assert '"recusal>=0.18.2,<1"' in pyproject, directory
     # what the note says the changelog lists is there, in the section it links
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     section = changelog.split(f"## [{_version()}]", 1)[1].split("\n## [", 1)[0]

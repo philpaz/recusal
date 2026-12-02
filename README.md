@@ -67,10 +67,11 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 >   signature is the same. A pass-through (`def wrapper(*args, **kwargs)`) is read, and
 >   so is the restating wrapper over a function that gives no parameter after the
 >   context a default, where dropping the context fails the call.
-> - **One adapter passes a run context ahead of the judged values:
->   `recusal-openai-agents`.** Its 0.2.7, prepared and not released, requires 0.18.2.
->   No other adapter hands the kernel a leading argument, so no other adapter's
->   verdicts change.
+> - **Two adapters pass a run context ahead of the judged values:
+>   `recusal-openai-agents` and `recusal-pydantic-ai`.** Its 0.2.7 requires 0.18.2, and
+>   so does `recusal-pydantic-ai` 0.2.3, prepared and not released, the first of that
+>   package to hand the kernel a leading argument. No other adapter hands the kernel a
+>   leading argument, so no other adapter's verdicts change.
 >
 > Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.18.2
 > differs from 0.18.1 in `recusal.invocation` and the version string; the adapters

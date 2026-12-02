@@ -74,20 +74,22 @@ jobs:
           - runtime: pydantic_ai
             python-version: "3.11"
             packages: "pydantic-ai-slim"
-            tests: "tests/test_pydantic_ai_gate.py tests/test_pydantic_ai_audit.py tests/test_compat_pydantic_ai.py tests/test_adapter_conformance.py"
+            tests: "tests/test_pydantic_ai_gate.py tests/test_pydantic_ai_audit.py tests/test_compat_pydantic_ai.py tests/test_adapter_conformance.py tests/test_reading_conformance_pydantic_ai.py tests/test_differential_pydantic_ai.py"
           - runtime: pydantic_ai
             python-version: "3.12"
             packages: "pydantic-ai-slim"
-            tests: "tests/test_pydantic_ai_gate.py tests/test_pydantic_ai_audit.py tests/test_compat_pydantic_ai.py tests/test_adapter_conformance.py"
+            tests: "tests/test_pydantic_ai_gate.py tests/test_pydantic_ai_audit.py tests/test_compat_pydantic_ai.py tests/test_adapter_conformance.py tests/test_reading_conformance_pydantic_ai.py tests/test_differential_pydantic_ai.py"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # every tag: the google_adk rows run tests/test_differential_google_adk.py, which
           # reads the released gate out of git at recusal-google-adk-v0.2.2, the
           # openai_api rows tests/test_differential_openai.py, which reads it at
-          # recusal-openai-v0.2.3, and the openai_agents rows
+          # recusal-openai-v0.2.3, the openai_agents rows
           # tests/test_differential_openai_agents.py, which reads it at
-          # recusal-openai-agents-v0.2.5
+          # recusal-openai-agents-v0.2.5, and the pydantic_ai rows
+          # tests/test_differential_pydantic_ai.py, which reads it at
+          # recusal-pydantic-ai-v0.2.2
           fetch-depth: 0
           persist-credentials: false  # no job here pushes; the default keeps a live token in .git
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

@@ -5239,21 +5239,22 @@ USERS = {
         "judged_parameters",
         "refusal_reason",
     },
+    # moved with ``recusal-pydantic-ai`` 0.2.3, the fourth adapter: the verdict, the
+    # parameters and the reason are the kernel's; ``reached_callables``, ``own_parameters``,
+    # ``cache_target`` and ``DeclaredSignature`` are for the walk of the three questions it
+    # asks after the kernel has read the tool (a name a callable on the way fills
+    # otherwise, a variadic callable on a tool given its schema by hand, two kinds of the
+    # function's own parameters), which stays in the package until the kernel answers them
     "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py": {
-        "BoundArgumentKept",
         "DeclaredSignature",
-        "DispatchedAtCallTime",
-        "HiddenWrapper",
-        "OpenDispatch",
-        "PartialMethodSignature",
-        "ProxiedCallable",
-        "UnreadCache",
-        "WeakProxy",
+        "KEYWORD",
         "cache_target",
         "detached",
         "json_data",
+        "judged_parameters",
         "own_parameters",
         "reached_callables",
+        "refusal_reason",
     },
 }
 

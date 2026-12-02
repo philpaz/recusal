@@ -66,6 +66,18 @@ def _sha(args):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _kernel_reason(function, takes_ctx=False):
+    """The reason the kernel gives for a tool it refuses, asked as the gate asks it (by
+    keyword, one leading argument where the tool takes the run context), or None where it
+    reads the tool. From 0.2.3 that is the gate's reason, whole and alone."""
+    from recusal import invocation
+
+    found = invocation.judge_tool(
+        function, (), call_style=invocation.KEYWORD, leading=1 if takes_ctx else 0
+    )
+    return None if found is None else found[1]
+
+
 THREE = [
     ("echo", {"text": "hello"}, "c1"),
     ("run_sql", {"sql": DELETE}, "c2"),
@@ -716,7 +728,8 @@ class TestPydanticAiAudit:
         single-dispatch function with a registered implementation, and a value a partial
         binds past a naming wrapper are refused before the policy by both audited forms:
         nothing runs, the policy is not asked, and each refusal is exactly one entry, bound
-        to the call as the model sent it, with a reason that carries none of its text."""
+        to the call as the model sent it, with a reason that carries none of its text. From
+        0.2.3 the reason is the kernel's, whole."""
         import functools
 
         ran, asked = [], []
@@ -769,14 +782,17 @@ class TestPydanticAiAudit:
         assert ran == [] and asked == [] and len(log.entries) == 3
         entries = self.by_id(log)
         causes = {
-            "c1": "names `table` and also forwards, over a function that takes `*args`",
-            "c2": "the implementation that runs is chosen at call time",
-            "c3": "binds a value by position past a wrapper that names a parameter (`table`)",
+            "c1": _kernel_reason(delete_rows),
+            "c2": _kernel_reason(lookup),
+            "c3": _kernel_reason(purge),
         }
+        assert "names `table` and also forwards, over a function that takes `*args`" in causes["c1"]
+        assert causes["c2"].startswith("the function that runs is chosen at call time")
         for name, sent, call_id in calls:
             outcome, reason = responses[call_id]
             entry = entries[call_id]
-            assert outcome == "failed" and causes[call_id] in reason
+            assert outcome == "failed" and causes[call_id] is not None
+            assert reason == f"Recusal refused `{name}` [FAIL]: {causes[call_id]}"
             assert reason.startswith(f"Recusal refused `{name}` [FAIL]")
             assert entry["action"]["decision"] == "deny" and entry["decision"] == "FAIL"
             assert entry["action"]["reason"] == reason and "MARKER" not in reason
@@ -792,7 +808,8 @@ class TestPydanticAiAudit:
         over a wrapper that takes a parameter as another kind, a partial keyword that names
         a positional-only parameter, a bound value a wrapper can keep while the rest move up
         a place, and ``register(object)`` in the base's place. Nothing runs, the policy is
-        not asked, and each is exactly one entry with none of the model's text."""
+        not asked, and each is exactly one entry with none of the model's text. From 0.2.3
+        the reason is the kernel's, whole."""
         import functools
 
         ran, asked = [], []
@@ -869,16 +886,14 @@ class TestPydanticAiAudit:
         )
         assert ran == [] and asked == [] and len(log.entries) == len(calls)
         entries = self.by_id(log)
-        causes = {
-            "c1": "takes `limit` as a positional or keyword parameter where the function takes",
-            "c2": "a `functools.partial` binds `limit` by keyword, and the function this tool runs",
-            "c3": "binds a value by position past a wrapper that names a parameter (`tenant`)",
-            "c4": "registered beside its base one or in its place",
-        }
+        causes = {call_id: _kernel_reason(tool) for (_, _, call_id), tool in zip(calls, tools)}
+        assert "takes `limit` as a positional or keyword parameter where" in causes["c1"]
+        assert causes["c4"].startswith("the function that runs is chosen at call time")
         for name, sent, call_id in calls:
             outcome, reason = responses[call_id]
             entry = entries[call_id]
-            assert outcome == "failed" and causes[call_id] in reason
+            assert outcome == "failed" and causes[call_id] is not None
+            assert reason == f"Recusal refused `{name}` [FAIL]: {causes[call_id]}"
             assert reason.startswith(f"Recusal refused `{name}` [FAIL]")
             assert entry["action"]["decision"] == "deny" and entry["decision"] == "FAIL"
             assert entry["action"]["reason"] == reason and "MARKER" not in reason
@@ -894,7 +909,7 @@ class TestPydanticAiAudit:
         position over a wrapper that names a parameter, a partial named with
         ``functools.update_wrapper``, and a bound positional-only parameter beside
         ``**extra``. Nothing runs, the policy is not asked, and each is exactly one entry
-        with none of the model's text."""
+        with none of the model's text. From 0.2.3 the reason is the kernel's, whole."""
         import functools
 
         ran, asked = [], []
@@ -953,15 +968,14 @@ class TestPydanticAiAudit:
         )
         assert ran == [] and asked == [] and len(log.entries) == 3
         entries = self.by_id(log)
-        causes = {
-            "c1": "binds a value by position past a wrapper that names a parameter (`tenant`)",
-            "c2": "was named with `functools.update_wrapper` or `functools.wraps`",
-            "c3": "binds the positional-only parameter `tenant` of a function that also takes",
-        }
+        causes = {call_id: _kernel_reason(tool) for (_, _, call_id), tool in zip(calls, tools)}
+        assert "was named with `functools.update_wrapper` or `functools.wraps`" in causes["c2"]
+        assert "binds the positional-only parameter `tenant` of a function" in causes["c3"]
         for name, sent, call_id in calls:
             outcome, reason = responses[call_id]
             entry = entries[call_id]
-            assert outcome == "failed" and causes[call_id] in reason
+            assert outcome == "failed" and causes[call_id] is not None
+            assert reason == f"Recusal refused `{name}` [FAIL]: {causes[call_id]}"
             assert reason.startswith(f"Recusal refused `{name}` [FAIL]")
             assert entry["action"]["decision"] == "deny" and entry["decision"] == "FAIL"
             assert entry["action"]["reason"] == reason and "MARKER" not in reason
@@ -970,10 +984,13 @@ class TestPydanticAiAudit:
         assert "MARKER" not in log_path.read_text(encoding="utf-8")
 
     @ROUTES
-    def test_a_class_tool_a_hook_supplied_is_recorded_as_completed(self, example, log, via_hooks):
-        """Where a hook supplies a class tool's arguments in place of validation, the entry is
-        bound to the arguments with the class's own default written out, which is what the
-        policy judged and what the class is called with."""
+    def test_a_class_tool_a_hook_supplied_is_one_recorded_deny(self, example, log, via_hooks):
+        """Where a hook supplies a class tool's arguments in place of validation, 0.2.2 bound
+        the entry to the arguments with the class's own default written out, which is what
+        the policy judged and what the class was called with. The kernel of 0.18 refuses a
+        class registered as a tool ("a class is not inspected as a callable"), so from 0.2.3
+        the call is refused before the policy: one entry, bound to the call as the model
+        sent it, with the kernel's reason."""
         import dataclasses
 
         from pydantic_ai import Agent, Tool
@@ -1010,9 +1027,14 @@ class TestPydanticAiAudit:
             capabilities=[Hooks(before_tool_validate=skip_validation), gate],
         ).run_sync("go")
         (entry,) = log.entries
-        assert judged == [{"table": "t", "force": True}] and ran == [("t", True)]
-        assert entry["action"]["decision"] != "deny" and entry["decision"] == "PASS"
-        assert entry["action"]["input_sha256"] == _sha({"table": "t", "force": True})
+        # 0.2.2 read it; the kernel refuses a class registered as a tool
+        reason = _kernel_reason(Purge)
+        assert reason is not None and reason.startswith("a class is not inspected as a callable")
+        assert judged == [] and ran == []
+        assert entry["action"]["decision"] == "deny" and entry["decision"] == "FAIL"
+        assert entry["action"]["reason"] == f"Recusal refused `purge` [FAIL]: {reason}"
+        assert [f["check"] for f in entry["failures"]] == ["recusal_unjudgeable_input"]
+        assert entry["action"]["input_sha256"] == _sha({"table": "t"})
 
     def test_output_functions_that_share_a_name_are_one_recorded_deny_each_time(self, example, log):
         """Two output functions of one name: each attempt the model makes is refused before

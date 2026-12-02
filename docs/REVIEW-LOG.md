@@ -1166,6 +1166,78 @@ merged in [#292](https://github.com/philpaz/recusal/pull/292). 0.2.2 is prepared
 continues: its package page states the open items below.
 [Package](../adapters/pydantic-ai/README.md).
 
+**0.2.3, prepared.** `recusal-pydantic-ai` 0.2.2 is released (tag
+`recusal-pydantic-ai-v0.2.2`, 2026-11-28). 0.2.3 requires `recusal` 0.18.2 and is the
+fourth adapter moved to the kernel's one reading of a tool (`judged_parameters`,
+`refusal_reason`), after `recusal-google-adk` 0.2.3, `recusal-openai` 0.2.4 and
+`recusal-openai-agents` 0.2.6; it is not released until its tag says so. It is not a
+review round, and the change as it stands has had no review. The gate asks the kernel by
+keyword, with one leading argument where Pydantic AI's schema says the function takes the
+run context, and does not ask by name: Pydantic AI validates the arguments against the
+schema it built before the hook runs, and asking by name would refuse tools 0.2.2 gates
+(a variadic, a positional-only or an unannotated parameter, a `Literal`, `Any`, a union,
+`Field(default_factory=list)`). What 0.2.3 newly refuses is stated on the package page as
+seven families, each generated in full by
+[`tools/differential/pydantic_ai.py`](../tools/differential/pydantic_ai.py), which
+compares the released 0.2.2 with 0.2.3 through Pydantic AI's real agent run and fails on
+a tool 0.2.2 refused that 0.2.3 reads, on any difference in what is judged or run, on a
+member of a family that is not as the page says, and on a call newly refused for a cause
+the page does not list. What was checked while it was prepared is in the changelog entry
+for 0.2.3, under Unreleased.
+
+Left for the kernel, and not done; nothing of the kernel is changed with 0.2.3:
+
+- Three questions this gate asks after the kernel has read a tool, which the kernel of
+  0.18.0 does not answer: which names a callable on the way fills otherwise than from
+  the arguments (the run context, the object of a method, a value a `functools.partial`
+  binds by position), which the arguments may then not give (`_filled_otherwise`);
+  whether a callable on the way takes `*args` or `**kwargs` where a tool is given its
+  schema by hand (`_variadic_by_hand`, new, over 0.2.2's `_variadic`); and which of the
+  function's parameters are positional-only and which is its `*args` (`_kinds`, new:
+  0.2.2 asked it inside `_with_defaults`), since `judged_parameters` returns names and
+  defaults and no kinds. The code kept is 0.2.2's, with the walk it reads (`_view`,
+  `_steps`) and the helpers under it, but `_filled_otherwise`, whose walk that raises
+  now refuses the call where 0.2.2 let it through, and the two new functions. It was
+  inventoried under 0.18.0 in
+  [`tests/test_adapter_boundary.py`](../tests/test_adapter_boundary.py) and is dated
+  0.19.0 with this change: whoever plans the later MINOR should give the kernel these
+  questions, or confirm the date.
+- A cache named again for another function over a callable object whose `__call__`
+  takes `*args` and `**kwargs` and that names nothing it wraps
+  (`functools.wraps(shown)(functools.lru_cache(Timed(hidden)))`) is read by
+  `judge_tool` at either call style, with or without `by_name`, and the function behind
+  it runs a default no policy judged. 0.2.2 refused it by a question of its own
+  (`_calls_through_an_object`), which 0.2.3 keeps, unedited, dated 0.19.0. The first
+  form of 0.2.3 dropped it and read the tool; the move of this package's tests to the
+  kernel's reasons found it (case G1 of
+  `test_r13b_a_forwarding_object_at_the_end_of_the_walk_is_refused`). An independent
+  review of that form found the same object behind the name a `functools.partial`
+  carries as `__wrapped__` read as well (`functools.update_wrapper(functools.partial(
+  helper), Timed(fn))`, which ran `dry_run=True` judged without it), and five
+  neighbours of it; 0.2.2 refused each with `_carried_cause`, and 0.2.3 refuses each
+  again, by `_carried_through_an_object`, dated 0.19.0. The kernel should take over the
+  question for a forwarding callable object that names nothing it wraps, wherever its
+  walk meets one, the names a partial carries included; until it does, this package
+  keeps both functions, and the differential's carried-name family holds them.
+- A wrapper that names the run context's place and forwards the rest (`def
+  wrapper(ctx, *args, **kwargs): return fn(ctx, *args, **kwargs)`), under any name, is
+  refused by rule K although it runs correctly; 0.2.2 read it, and its page stated it
+  as read.
+  The same for a wrapper that names the function's first parameter and forwards the
+  rest where neither has a default for it.
+- A class registered as the tool (a dataclass, which Pydantic AI calls with the
+  validated arguments) is refused: the kernel does not read a class as a callable.
+  0.2.2 read it by the signature Pydantic AI validates against.
+- With `recusal` 0.18.2, rule L refuses a wrapper that restates the parameters of a
+  function that takes the run context first (0.2.2 read it, and one that drops the
+  context ran each judged value one place off); the package page states it as the
+  context-restating family. What rule L does not see stays open, held by
+  `test_open_a_run_context_dropped_where_rule_l_does_not_look`: a held wrapper that
+  names nothing as `__wrapped__` and drops the context, which runs each value one
+  place off, and a drop in a wrapper's body behind `*args` and `**kwargs`, whose call
+  fails with a `TypeError`.
+- The limits the package page states as open, which the differential counts as such.
+
 **The rounds.** Eleven rounds have a commit each on `review-history/pydantic-ai`, after
 the first commit. A twelfth found the open items below, and a thirteenth, read-only,
 reviewed the adapter beside `recusal` 0.16.0.

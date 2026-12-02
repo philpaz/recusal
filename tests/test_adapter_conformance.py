@@ -183,8 +183,9 @@ class Adapter:
     #: with it and drives every row through the route's real entry point
     #: (``tests/conformance/adapter_layer.py``; ``recusal-google-adk`` moved first,
     #: ``tests/test_reading_conformance_google_adk.py``, ``recusal-openai`` second,
-    #: ``tests/test_reading_conformance_openai.py``, and ``recusal-openai-agents`` third,
-    #: ``tests/test_reading_conformance_openai_agents.py``).
+    #: ``tests/test_reading_conformance_openai.py``, ``recusal-openai-agents`` third,
+    #: ``tests/test_reading_conformance_openai_agents.py``, and ``recusal-pydantic-ai``
+    #: fourth, ``tests/test_reading_conformance_pydantic_ai.py``).
     #: The arguments a route passes ahead of the judged ones follow the tool (a run
     #: context: Pydantic AI's ``takes_ctx``, the Agents SDK's ``takes_context``).
     call_style: dict[str, str] = field(default_factory=dict)
@@ -202,7 +203,13 @@ class Adapter:
     #: it would refuse tools 0.2.5 gates. The gate keeps its own refusal of a variadic
     #: parameter, read from the SDK's schema (``_judged_names``), until the kernel asks
     #: that question alone; ``tests/test_reading_conformance_openai_agents.py`` holds
-    #: both halves. Nothing reads an entry before its adapter moves.
+    #: both halves. The Pydantic AI routes are ``False`` too (``recusal-pydantic-ai``
+    #: 0.2.3): Pydantic AI validates the arguments against the schema it built from the
+    #: function before the hook runs, and that gate reads and judges a variadic, a
+    #: positional-only and an unannotated parameter, a ``Literal``, an ``Any``, a union
+    #: and ``Field(default_factory=list)`` as 0.2.2 did, so asking by name would refuse
+    #: tools 0.2.2 gates; ``tests/test_reading_conformance_pydantic_ai.py`` holds it.
+    #: Nothing reads an entry before its adapter moves.
     by_name: dict[str, bool] = field(default_factory=dict)
     #: route -> the call style of a single-input ``Tool`` on that route (LangGraph and
     #: LangChain): it is called with its one value by position, where a structured tool
@@ -987,8 +994,10 @@ def test_every_route_names_the_call_style_its_framework_uses():
     # the four adapters that carry such rules today name ``by_name`` for every route
     for name in ("openai_agents", "openai_responses", "google_adk", "pydantic_ai"):
         assert set(ADAPTERS[name].by_name) == set(ADAPTERS[name].routes), name
-    # the Agents SDK routes do not ask by name: the gate judges what the SDK prepared
+    # the Agents SDK and Pydantic AI routes do not ask by name: each gate judges what its
+    # framework prepared and validated
     assert not any(ADAPTERS["openai_agents"].by_name.values())
+    assert not any(ADAPTERS["pydantic_ai"].by_name.values())
     for name in ("langgraph", "langchain"):
         assert ADAPTERS[name].single_input_call_style == dict.fromkeys(
             ADAPTERS[name].routes, POSITION

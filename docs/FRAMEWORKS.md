@@ -495,9 +495,15 @@ tool hook: output functions and `Choices` picks before they run, calls handed to
 application (with the application's handler given to the gate, `deferred=handler`), and
 defaults a function would fill in itself; and it refuses what it cannot hold to the policy
 (a toolset that runs other tools' calls itself, a tool the provider runs, another capability
-that answers deferred calls, a realtime session). The package's
-[README](../adapters/pydantic-ai/README.md) is the full account, with what the gate does
-not see. `Hooks(before_tool_execute=recusal_before_tool_execute(policy))`
+that answers deferred calls, a realtime session). Since 0.2.3 whether the wrappers on
+the way to a tool's function can be judged is the kernel's answer, which is why the package
+requires `recusal>=0.18.2` (0.18.2 for rule L, which refuses a wrapper restating a run
+context's place): the gate asks `recusal.invocation.judged_parameters` the way
+Pydantic AI calls a tool (by keyword, with one leading argument where the tool takes the
+run context) and passes on the kernel's reason for a refusal (`refusal_reason`); the
+package page states the decorators that reading newly refuses as seven families. The
+package's [README](../adapters/pydantic-ai/README.md) is the full account, with what the
+gate does not see. `Hooks(before_tool_execute=recusal_before_tool_execute(policy))`
 is the tool hook alone as a plain function, with no ordering of its own. An agent called from
 inside a tool function runs under its own capabilities and needs its own gate; the tests show
 the miss and both fixes. Offline (a scripted `FunctionModel`, no key), Python 3.11+, tested

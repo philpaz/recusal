@@ -447,6 +447,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # every tag: tests/test_differential_pydantic_ai.py reads the released gate
+          # out of git at recusal-pydantic-ai-v0.2.2 and compares this one with it. A
+          # fork whose tags were not pushed fails that test here, by design, and skips
+          # it everywhere else.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -456,7 +461,7 @@ jobs:
           python -m pip install --require-hashes -r requirements/adapter-pydantic-ai.txt
           python -m pip install --no-deps -e .
       - name: Test Pydantic AI example and its surface probe
-        run: pytest -q tests/test_pydantic_ai_gate.py tests/test_pydantic_ai_audit.py tests/test_compat_pydantic_ai.py tests/test_adapter_conformance.py
+        run: pytest -q tests/test_pydantic_ai_gate.py tests/test_pydantic_ai_audit.py tests/test_compat_pydantic_ai.py tests/test_adapter_conformance.py tests/test_reading_conformance_pydantic_ai.py tests/test_differential_pydantic_ai.py
 
   pydantic-ai-example-py312:
     name: Pydantic AI example (Python 3.12)
@@ -464,6 +469,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # every tag: tests/test_differential_pydantic_ai.py reads the released gate
+          # out of git at recusal-pydantic-ai-v0.2.2 and compares this one with it. A
+          # fork whose tags were not pushed fails that test here, by design, and skips
+          # it everywhere else.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -473,7 +483,7 @@ jobs:
           python -m pip install --require-hashes -r requirements/adapter-pydantic-ai.txt
           python -m pip install --no-deps -e .
       - name: Test Pydantic AI example and its surface probe
-        run: pytest -q tests/test_pydantic_ai_gate.py tests/test_pydantic_ai_audit.py tests/test_compat_pydantic_ai.py tests/test_adapter_conformance.py
+        run: pytest -q tests/test_pydantic_ai_gate.py tests/test_pydantic_ai_audit.py tests/test_compat_pydantic_ai.py tests/test_adapter_conformance.py tests/test_reading_conformance_pydantic_ai.py tests/test_differential_pydantic_ai.py
 
   # The adapter packages under adapters/ are separate distributions from the kernel. The
   # example jobs above run the adapter's code from the tree; this job proves the artifact:

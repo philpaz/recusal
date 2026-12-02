@@ -52,63 +52,32 @@ def test_pinned_version_is_explicit_in_example_docs_and_ci():
     assert ci.count("requirements/adapter-pydantic-ai.txt") == 4
 
 
-def test_the_package_requires_the_kernel_that_walks_every_callable():
-    """The gate reads a decorated tool with the kernel's walk (``reached_parameters``, and
-    ``reached_callables`` beside it) and gives a reason of its own for each refusal the
-    walk makes by a class of its own. ``OpenDispatch``, ``ProxiedCallable``,
-    ``WeakProxy``, ``reached_callables`` and ``DeclaredSignature.declared`` are new in
-    ``recusal`` 0.17.0, and beside 0.16.0 the walk does not refuse a weak proxy or a
-    single-dispatch function with nothing registered, which ran a value no policy judged
-    (review round thirteen). Beside 0.17.0 the walk reads a held wrapper whose chain of
-    ``__wrapped__`` comes back on itself as reaching nothing, and one with a parameter of
-    its own ran it, judged without it; and its messages advise calling the refused
-    function from a plain function, which the reasons the gate gives after the kernel's
-    words no longer correct. The floor is 0.17.1, stated in the package and in its README,
-    and the kernel in this tree is at or past it and refuses such a chain."""
-    import functools
-
+def test_the_package_requires_the_kernel_that_owns_the_reading_of_a_tool():
+    """From 0.2.3 the gate asks the kernel whether a call to a decorated tool can be judged
+    and which parameters a judged call fills (``judged_parameters``), and passes on the
+    kernel's reason for a refusal (``refusal_reason``): both are new in ``recusal``
+    0.18.0, with the call styles a route names (``KEYWORD``, ``POSITION``); 0.18.2 adds
+    rule L, which refuses a wrapper restating a run context's place. The floor is
+    0.18.2, stated in the package and in its README, and the kernel in this tree is at or
+    past it. The package refuses to import beside an older kernel, with an error that
+    names the floor (``tests/test_reading_conformance_pydantic_ai.py``)."""
     import recusal
     from recusal import invocation
 
-    floor = "0.17.1"
+    floor = "0.18.2"
     pyproject = (ROOT / "adapters" / "pydantic-ai" / "pyproject.toml").read_text(encoding="utf-8")
     readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
     assert f'"recusal>={floor},<1"' in pyproject
-    for older in ("0.14", "0.15", "0.16", "0.17.0"):
+    for older in ("0.14", "0.15", "0.16", "0.17", "0.18.0", "0.18.1"):
         assert f"recusal>={older}" not in pyproject and f"recusal>={older}" not in readme
     assert f"`recusal>={floor}`" in readme
-    for name in (
-        "reached_parameters",
-        "reached_callables",
-        "cache_target",
-        "DeclaredSignature",
-        "OpenDispatch",
-        "ProxiedCallable",
-        "WeakProxy",
-    ):
+    for name in ("judged_parameters", "refusal_reason", "judge_tool", "KEYWORD", "POSITION"):
         assert hasattr(invocation, name), name
-    assert hasattr(invocation.DeclaredSignature("__signature__"), "declared")
 
     def parts(version):
         return tuple(int(part) for part in version.split("."))
 
     assert parts(recusal.__version__) >= parts(floor)
-
-    # what 0.17.1 refuses and 0.17.0 read: a held wrapper whose `__wrapped__` names itself
-    def fetch(table, limit=10):
-        return "ok"
-
-    def helper(*args, dry_run=False, **kwargs):
-        return fetch(*args, **kwargs)
-
-    helper.__wrapped__ = helper
-
-    @functools.wraps(fetch)
-    def outer(*args, **kwargs):
-        return helper(*args, **kwargs)
-
-    with pytest.raises(invocation.HiddenWrapper):
-        invocation.reached_parameters(outer)
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="Pydantic AI requires Python 3.11+")
@@ -134,6 +103,18 @@ class TestPydanticAiGate:
         module = importlib.import_module("recusal_pydantic_ai._gate")
         assert "adapters" in Path(module.__file__).parts, module.__file__
         return module
+
+    @staticmethod
+    def _kernel_reason(function, takes_ctx=False):
+        """The reason the kernel gives for a tool it refuses, asked as the gate asks it (by
+        keyword, one leading argument where the tool takes the run context), or None where
+        it reads the tool. From 0.2.3 that is the gate's reason, whole and alone."""
+        from recusal import invocation
+
+        found = invocation.judge_tool(
+            function, (), call_style=invocation.KEYWORD, leading=1 if takes_ctx else 0
+        )
+        return None if found is None else found[1]
 
     @staticmethod
     def three_calls():
@@ -1908,19 +1889,28 @@ class TestPydanticAiGate:
             d.forwards(d.forwards(d.forwards(inner))),
             restated,
             all_required,
-            names_a_required_one,
-            names_above_a_forwarder,
-            d.forwards(names_above_a_forwarder),
             d.forwards(restated),
         ):
             ctx = self._ctx_for(function)
             assert adapter._with_defaults(ctx, "t", dict(validated)) == (validated, None)
             # arguments that reached the hook without validation: the defaults are added
             assert adapter._with_defaults(ctx, "t", {"table": "x"}) == (completed, None)
+        # 0.2.2 read a wrapper that forwards and names a parameter with no default on either
+        # side; the kernel's rule K refuses it, although it runs correctly (the family "a
+        # forwarding wrapper that names a parameter" on the package page)
+        for function in (
+            names_a_required_one,
+            names_above_a_forwarder,
+            d.forwards(names_above_a_forwarder),
+        ):
+            reason = self._kernel_reason(function)
+            assert reason is not None and "takes `table` in a way the tool does not show" in reason
+            ctx = self._ctx_for(function)
+            assert adapter._with_defaults(ctx, "t", dict(validated)) == (validated, reason)
         assert adapter._with_defaults(self._ctx_for(inner), "other", {}) == ({}, None)
         assert adapter._with_defaults(SimpleNamespace(), "t", {}) == ({}, None)
         assert adapter._with_defaults(self._ctx_for(inner), "t", "text") == ("text", None)
-        assert adapter._function_of(self._ctx_for(None), "t") == (None, False, True)
+        assert adapter._function_of(self._ctx_for(None), "t") == (None, None)
 
         def with_context(ctx=None, table: str = "x") -> str:
             return "ok"
@@ -2199,7 +2189,9 @@ class TestPydanticAiGate:
         assert "and its function takes `args` as a variadic parameter" in by_hand(proxy)[1]
         assert "give the function named parameters" in by_hand(proxy)[1]
         assert "its function takes `args` as a variadic parameter" in by_hand(only_positional)[1]
-        assert "and its function takes `options` as a variadic parameter" in by_hand(named)[1]
+        # a wrapper that names `table` over a function taking `**options`: the kernel
+        # refuses it before the variadic is asked about (0.2.2 gave the variadic reason)
+        assert by_hand(named)[1] == self._kernel_reason(named) is not None
         reason = by_hand(d.forwards(inner))[1]
         assert "a wrapper around its function takes `args` as a variadic parameter" in reason
         assert "restate the function's parameters in the wrapper" in reason
@@ -2266,22 +2258,28 @@ class TestPydanticAiGate:
             named.__doc__ = "Transfer."
             return named
 
-        for build, sent in (
-            (lambda: d.forwards(Counted(fast_path(transfer))), {"account": "x", "amount": 5}),
-            (lambda: Counted(fast_path(transfer)), {"account": "x", "amount": 5}),
-            (lambda: bound_first(d.forwards(Counted(fast_path(transfer)))), {"amount": 5}),
+        # under a positional partial the kernel's words name no cause: it says a callable
+        # on the way cannot be read (0.2.2 named the `__get__` there with its own words)
+        for build, sent, named in (
+            (lambda: d.forwards(Counted(fast_path(transfer))), {"account": "x", "amount": 5}, 1),
+            (lambda: Counted(fast_path(transfer)), {"account": "x", "amount": 5}, 1),
+            (lambda: bound_first(d.forwards(Counted(fast_path(transfer)))), {"amount": 5}, 0),
         ):
             ran.clear(), seen.clear()
+            tool = build()
             agent = example.Agent(
                 self._model_calling(example, "transfer", sent),
-                tools=[build()],
+                tools=[tool],
                 capabilities=[example.RecusalGate(lambda n, a: seen.append(dict(a)) or [])],
             )
             answers = example.responses_of(agent.run_sync("go"))
             assert ran == [] and seen == []
-            # the cause, not "cannot be inspected" (review of 0.2.1, F8)
-            assert "an object whose class defines `__get__`" in answers["c1"][1]
-            assert "give its class no `__get__`" in answers["c1"][1]
+            # the cause, not "cannot be inspected" (review of 0.2.1, F8): the kernel's reason
+            reason = self._kernel_reason(tool)
+            assert reason is not None
+            assert answers["c1"][1] == f"Recusal refused `transfer`: {reason}"
+            cause = "is an object whose class defines `__get__`" if named else "cannot be read"
+            assert reason.startswith(f"a callable on the way {cause}"), reason
             assert "cannot be inspected" not in answers["c1"][1]
 
     def test_a_function_that_declares_its_own_signature_is_refused(self, example, adapter):
@@ -2299,19 +2297,22 @@ class TestPydanticAiGate:
             return inner(*args, **kwargs)
 
         traced.__signature__ = inspect.signature(inner)
+        reason = self._kernel_reason(traced)
+        assert reason is not None and "carries a `__signature__`" in reason
         for validated in (True, False):
             ctx = self._ctx_for(traced, validated=validated)
-            same, reason = adapter._with_defaults(ctx, "t", {"table": "x"})
-            assert same == {"table": "x"} and "declares a signature of its own" in reason
+            assert adapter._with_defaults(ctx, "t", {"table": "x"}) == ({"table": "x"}, reason)
 
-    def test_a_function_that_cannot_be_walked_is_refused_unless_nothing_can_wrap_it(
+    def test_a_function_that_cannot_be_walked_is_refused_and_so_is_a_class(
         self, example, adapter, monkeypatch
     ):
-        """When the kernel cannot walk the callable, nothing under it has been read. Only a
-        class or a builtin, which wraps nothing and whose own signature Pydantic AI
-        validates against, is let through, and only for a validated tool. Its arguments
-        are completed from that signature like any other's: a hook can hand them in in
-        place of validation."""
+        """When the kernel cannot walk the callable, nothing under it has been read, and the
+        tool is refused with the kernel's reason. A class registered as a tool is refused
+        by the kernel too ("a class is not inspected as a callable"), validated or not.
+        0.2.2 let a class through for a validated tool, read from the signature Pydantic AI
+        validates against, and completed its arguments from it; the kernel of 0.18 refuses
+        it. Where the kernel reads a tool and the gate's second reading of the callables on
+        the way fails, the gate refuses it with its own reason."""
         import logging
 
         class Report:
@@ -2328,27 +2329,26 @@ class TestPydanticAiGate:
             def __init__(self, title: str, pages: int = 1):
                 self.title = title
 
-        args = {"title": "x"}
-        full = {"title": "x", "pages": 1}
-        assert adapter._with_defaults(self._ctx_for(Report), "t", dict(full)) == (full, None)
-        assert adapter._with_defaults(self._ctx_for(Report), "t", dict(args)) == (full, None)
-        same, reason = adapter._with_defaults(self._ctx_for(Logged), "t", dict(args))
-        assert same == args and "parameter `log`" in reason and "not plain data" in reason
-        same, reason = adapter._with_defaults(self._ctx_for(Unsigned), "t", dict(args))
-        assert same == args and "cannot be inspected" in reason
-
-        # a class that says it wraps something is not one level: `inspect.signature` reads
-        # past it, and the callables cannot be laid beside the levels
+        # a class that says it wraps something is refused the same way
         class Wrapping:
             def __init__(self, title: str, pages: int = 1):
                 self.title = title
 
         Wrapping.__wrapped__ = Report
-        same, reason = adapter._with_defaults(self._ctx_for(Wrapping), "t", dict(args))
-        assert same == args and "cannot be inspected" in reason
-        by_hand = self._ctx_for(Report, validated=False)
-        same, reason = adapter._with_defaults(by_hand, "t", dict(args))
-        assert same == args and "cannot be inspected" in reason
+        args = {"title": "x"}
+        full = {"title": "x", "pages": 1}
+        # 0.2.2 read `Report` (validated) and completed its arguments; the kernel refuses a
+        # class registered as a tool. `Logged` was refused by 0.2.2 for its default that is
+        # not plain data, and `Unsigned` and `Wrapping` as uninspectable: the kernel
+        # refuses each first, as a class.
+        for kind in (Report, Logged, Unsigned, Wrapping):
+            reason = self._kernel_reason(kind)
+            assert reason is not None
+            assert reason.startswith("a class is not inspected as a callable"), reason
+            for validated in (True, False):
+                ctx = self._ctx_for(kind, validated=validated)
+                for sent in (args, full):
+                    assert adapter._with_defaults(ctx, "t", dict(sent)) == (sent, reason)
 
         def tool(table: str, mode: str = "hard") -> str:
             return "ok"
@@ -2358,7 +2358,7 @@ class TestPydanticAiGate:
 
         monkeypatch.setattr(adapter, "_reached_callables", unreadable)
         same, reason = adapter._with_defaults(self._ctx_for(tool), "t", {"table": "x"})
-        assert same == {"table": "x"} and "cannot be inspected" in reason
+        assert same == {"table": "x"} and reason == adapter._UNREAD
 
     def test_the_completed_arguments_are_what_the_hook_hands_back(self, example):
         """The hook returns the arguments it judged, so the function is called with the
@@ -2430,7 +2430,9 @@ class TestPydanticAiGate:
         it was given by name. A wrapper that forwards and also names a parameter matched it
         by name alone: ``wrapper(dst, *args, **kwargs)`` over ``copy_file(src, dst,
         *flags)`` was judged with ``dst`` under ``/tmp`` and wrote to the path sent as
-        ``src``. Such a wrapper is transparent only where the two cannot differ."""
+        ``src``. Each such wrapper is refused with the kernel's reason. 0.2.2 read such a
+        wrapper where the two cannot differ; the kernel refuses that too (rule K: a wrapper
+        that names a parameter otherwise than the tool shows)."""
         import functools
 
         def copy_file(src: str, dst: str, *flags: str) -> str:
@@ -2556,10 +2558,11 @@ class TestPydanticAiGate:
                 ctx = self._ctx_for(function, validated=validated)
                 same, reason = adapter._with_defaults(ctx, "t", {"table": "x"})
                 assert same == {"table": "x"}, function
+                assert reason == self._kernel_reason(function), (function, reason)
                 assert cause in reason, (function, reason)
 
-        # transparent: the leading required parameters, in order, and a required
-        # keyword-only one, over a function Pydantic AI calls by keyword
+        # read by 0.2.2 as transparent: the leading required parameters, in order, and a
+        # required keyword-only one, over a function Pydantic AI calls by keyword
         @functools.wraps(plain)
         def first(table, **kwargs):
             return plain(table, **kwargs)
@@ -2593,10 +2596,18 @@ class TestPydanticAiGate:
             forwards_args_above,
             d.forwards(forwards_args_above),
         ):
-            assert adapter._with_defaults(self._ctx_for(function), "t", dict(sent)) == (sent, None)
+            # 0.2.2 read each of these; the kernel refuses a wrapper that names a parameter
+            # and forwards the rest (rule K: "takes `X` in a way the tool does not show")
+            reason = self._kernel_reason(function)
+            assert reason is not None and "in a way the tool does not show" in reason, function
+            assert adapter._with_defaults(self._ctx_for(function), "t", dict(sent)) == (
+                sent,
+                reason,
+            )
 
         # the wrapper that names more stands under the forwarding one, which keeps what it
-        # names: every such call fails, so allowing the stack runs nothing unjudged
+        # names: every such call fails, so 0.2.2 allowed the stack as running nothing
+        # unjudged
         ran = []
 
         def target(table: str, limit: int, *, flag: bool) -> str:
@@ -2611,8 +2622,11 @@ class TestPydanticAiGate:
         def keeps_what_it_names(table, *args, **kwargs):
             return hands_on(*args, **kwargs)
 
+        # 0.2.2 read it; the kernel refuses it (rule K, a wrapper that names a parameter)
         ctx = self._ctx_for(keeps_what_it_names)
-        assert adapter._with_defaults(ctx, "t", dict(sent)) == (sent, None)
+        reason = self._kernel_reason(keeps_what_it_names)
+        assert reason is not None and "in a way the tool does not show" in reason
+        assert adapter._with_defaults(ctx, "t", dict(sent)) == (sent, reason)
         with pytest.raises(TypeError):
             keeps_what_it_names(**sent)
         assert ran == []
@@ -2732,9 +2746,12 @@ class TestPydanticAiGate:
         self, example, adapter
     ):
         """Pydantic AI passes the run context positionally and first, so for a
-        context-taking tool the first positional parameter of every level is the context:
-        a wrapper that calls it ``context`` or ``run_ctx``, or takes it positional-only, was
-        refused as taking a parameter of its own."""
+        context-taking tool the first positional parameter of every level is the context.
+        A wrapper that calls it ``context`` or ``run_ctx``, or takes it positional-only, was
+        refused as taking a parameter of its own before 0.2.2, and 0.2.2 read it; the
+        kernel of 0.18 refuses it again, with its own reason (rule K: a wrapper that names
+        the run context otherwise than the tool shows, or names it and forwards the rest),
+        although it runs correctly. A wrapper that forwards everything is still read."""
         import functools
 
         from pydantic_ai import Tool
@@ -2764,11 +2781,14 @@ class TestPydanticAiGate:
 
         wrappers = (another_name, restated, positional_only, names_one_after_it)
         for function in wrappers:
+            # 0.2.2 read each for a context-taking tool; the kernel refuses it (rule K)
             ctx = self._ctx_for(function, takes_ctx=True)
-            completed = {"table": "x", "limit": 10}
-            assert adapter._with_defaults(ctx, "t", {"table": "x"}) == (completed, None)
-            # only for a context-taking tool: elsewhere the same parameter is the wrapper's own
+            reason = self._kernel_reason(function, takes_ctx=True)
+            assert reason is not None and "in a way the tool does not show" in reason
+            assert adapter._with_defaults(ctx, "t", {"table": "x"}) == ({"table": "x"}, reason)
+            # elsewhere the same parameter is the wrapper's own, refused as such
             reason = adapter._with_defaults(self._ctx_for(function), "t", {"table": "x"})[1]
+            assert reason == self._kernel_reason(function)
             assert reason is not None and "a wrapper around the function" in reason
 
         # the context is the first positional parameter, not any first parameter
@@ -2777,7 +2797,9 @@ class TestPydanticAiGate:
             return lookup(*args, **kwargs)
 
         ctx = self._ctx_for(keyword_first, takes_ctx=True)
-        assert "takes `retries`" in adapter._with_defaults(ctx, "t", {"table": "x"})[1]
+        reason = adapter._with_defaults(ctx, "t", {"table": "x"})[1]
+        assert reason == self._kernel_reason(keyword_first, takes_ctx=True)
+        assert reason is not None and "takes `retries`" in reason
 
         # a first positional parameter that carries the name of another parameter of the
         # function is that parameter: a wrapper above can hand it the value by keyword, and
@@ -2838,8 +2860,9 @@ class TestPydanticAiGate:
             (
                 names_the_context,
                 "names `context` and also forwards, over a function that takes `*args` or a "
-                "positional-only parameter: Pydantic AI passes such a function's values by "
-                "position, so `context` can be handed",
+                "positional-only parameter: the values of such a function before its `*args`, "
+                "and its positional-only ones, are passed by position, so `context` can be "
+                "handed",
             ),
             (
                 restates_above,
@@ -2860,11 +2883,18 @@ class TestPydanticAiGate:
             reason = adapter._with_defaults(
                 self._ctx_for(function, takes_ctx=True), "t", {"table": "x"}
             )[1]
+            assert reason == self._kernel_reason(function, takes_ctx=True), (function, reason)
             assert reason is not None and cause in reason, (function, reason)
             assert "`ctx`" not in reason or function is names_table_first, reason
-        for function in (forwards_everything, names_it_again, logs_above):
+        ctx = self._ctx_for(forwards_everything, takes_ctx=True)
+        assert adapter._with_defaults(ctx, "t", {"table": "x", "limit": 1})[1] is None
+        for function in (names_it_again, logs_above):
+            # 0.2.2 read each; the kernel refuses a wrapper that names the run context and
+            # forwards the rest (rule K)
             ctx = self._ctx_for(function, takes_ctx=True)
-            assert adapter._with_defaults(ctx, "t", {"table": "x", "limit": 1})[1] is None
+            reason = self._kernel_reason(function, takes_ctx=True)
+            assert reason is not None and "in a way the tool does not show" in reason
+            assert adapter._with_defaults(ctx, "t", {"table": "x", "limit": 1})[1] == reason
 
         # the function's own context parameter is read the same way, positional-only or not:
         # a function that takes only its context by position is still called by keyword
@@ -2875,10 +2905,13 @@ class TestPydanticAiGate:
         def names_its_context(context, *args, **kwargs):
             return context_only_by_position(context, *args, **kwargs)
 
+        # 0.2.2 read it; the kernel refuses it (rule K, it names the run context `context`)
         ctx = self._ctx_for(names_its_context, takes_ctx=True)
-        completed = {"table": "x", "limit": 10}
-        assert adapter._with_defaults(ctx, "t", {"table": "x"}) == (completed, None)
+        reason = self._kernel_reason(names_its_context, takes_ctx=True)
+        assert reason is not None and "takes `context` in a way the tool does not show" in reason
+        assert adapter._with_defaults(ctx, "t", {"table": "x"}) == ({"table": "x"}, reason)
 
+        # in a real run each wrapper 0.2.2 read is refused before the policy, and runs nothing
         for function in wrappers:
             ran.clear(), seen.clear()
             agent = example.Agent(
@@ -2886,8 +2919,10 @@ class TestPydanticAiGate:
                 tools=[Tool(function, name="lookup", takes_ctx=True)],
                 capabilities=[example.RecusalGate(lambda n, a: seen.append(dict(a)) or [])],
             )
-            agent.run_sync("go")
-            assert seen == [{"table": "t", "limit": 10}] and ran == [("t", 10)], function
+            answers = example.responses_of(agent.run_sync("go"))
+            assert seen == [] and ran == [], function
+            reason = self._kernel_reason(function, takes_ctx=True)
+            assert answers["c1"] == ("failed", f"Recusal refused `lookup`: {reason}"), answers
 
     def test_a_wrapper_that_restates_the_keyword_variadic_too_is_transparent(
         self, example, adapter
@@ -2968,7 +3003,7 @@ class TestPydanticAiGate:
         0.17.0, this package's floor, refuses it (``OpenDispatch``: an implementation can
         be registered between the walk and the call), and the reason is one of its own,
         which never says that an implementation is registered (0.2.0 gave the reason for a
-        function it cannot read)."""
+        function it cannot read). From 0.2.3 each reason is the kernel's, whole."""
         import functools
         import types
 
@@ -2996,12 +3031,14 @@ class TestPydanticAiGate:
             def only_base(self, key, deep=False):
                 return "base"
 
-        chosen = "the implementation that runs is chosen at call time"
+        chosen = "the function that runs is chosen at call time by the type of an argument"
         sent = {"key": "k"}
 
         def with_only_its_base(function):
             reason = adapter._with_defaults(self._ctx_for(function), "t", dict(sent))[1]
-            assert reason == adapter._OPEN_DISPATCH, (function, reason)
+            assert reason == self._kernel_reason(function), (function, reason)
+            assert reason.startswith("a single-dispatch function"), reason
+            assert "has nothing registered but its base" in reason
             assert chosen not in reason and "cannot be inspected" not in reason
 
         with_only_its_base(lookup)
@@ -3027,8 +3064,8 @@ class TestPydanticAiGate:
             for validated in (True, False):
                 ctx = self._ctx_for(function, validated=validated)
                 same, reason = adapter._with_defaults(ctx, "t", dict(sent))
-                assert same == sent and chosen in reason, (function, reason)
-                assert "single-dispatch function" in reason
+                assert same == sent and reason == self._kernel_reason(function), function
+                assert reason.startswith(chosen) and "single-dispatch function" in reason
         # with only its base: never the sentence that says an implementation is registered
         for function in (only_base, d.forwards(only_base), Service().only_base):
             reason = adapter._with_defaults(self._ctx_for(function), "t", dict(sent))[1]
@@ -3060,12 +3097,12 @@ class TestPydanticAiGate:
             return "replacement"
 
         assert len(replaced.registry) == 1
-        in_place = "registered beside its base one or in its place"
         for function in (replaced, d.forwards(replaced), Replaced().lookup):
             for validated in (True, False):
                 ctx = self._ctx_for(function, validated=validated)
                 same, reason = adapter._with_defaults(ctx, "t", dict(sent))
-                assert same == sent and chosen in reason and in_place in reason, function
+                assert same == sent and reason == self._kernel_reason(function), function
+                assert reason.startswith(chosen), (function, reason)
 
         # a callable that only has attributes of those names is not a single-dispatch
         # function: the real one keeps a `mappingproxy` and a `dispatch` it can call
@@ -3137,17 +3174,23 @@ class TestPydanticAiGate:
             capabilities=[example.RecusalGate(policy)],
         )
         answers = example.responses_of(agent.run_sync("go"))
-        assert seen == [] and ran == [] and answers["c1"][1].endswith(adapter._OPEN_DISPATCH)
+        reason = self._kernel_reason(only_base)
+        assert seen == [] and ran == []
+        assert answers["c1"] == ("failed", f"Recusal refused `only_base`: {reason}")
 
-        # a stack with more callables than the gate reads, or one it cannot read, is refused
-        monkeypatch.setattr(adapter, "_STEP_LIMIT", 2)
+        # a stack with more callables than the kernel reads is refused, with its reason
+        # (0.2.2 counted them with a limit of its own, `_STEP_LIMIT`; the kernel's is `_STEPS`)
+        from recusal import invocation
+
+        monkeypatch.setattr(invocation, "_STEPS", 2)
 
         def plain(key: int, deep: bool = False) -> str:
             return "plain"
 
         stacked = d.forwards(d.forwards(plain))
         reason = adapter._with_defaults(self._ctx_for(stacked), "t", dict(sent))[1]
-        assert "cannot be inspected" in reason
+        assert reason is not None and reason == self._kernel_reason(stacked)
+        assert reason.startswith("too many callables to read")
         with_only_its_base(only_base)
 
     # --- the refusals the kernel's walk makes by name are reported as what they are ---------
@@ -3201,18 +3244,22 @@ class TestPydanticAiGate:
         self, example, adapter
     ):
         """A decorator that applies another wrapper inside itself: the policy would judge
-        ``timeout=9999`` and the function run with its own ``5``. The reason says what the
-        kernel found, names the parameter and never a value, and says what to do."""
+        ``timeout=9999`` and the function run with its own ``5``. The reason is the
+        kernel's: it says what the kernel found, names the parameter and never a value, and
+        says what to do."""
+        from recusal import invocation
+
         ran, seen = [], []
         fetch = self._hidden_wrapper(ran)
         sent = {"url": "u", "timeout": 9999}
+        kernel = self._kernel_reason(fetch)
+        assert kernel is not None
         for validated in (True, False):
             ctx = self._ctx_for(fetch, validated=validated)
             same, reason = adapter._with_defaults(ctx, "t", dict(sent))
-            assert same == sent
-            assert "holds a second wrapper of that function" in reason
+            assert same == sent and reason == kernel
             assert "`timeout` is taken by a wrapper and by the function it wraps" in reason
-            assert reason.endswith(adapter._PLAIN)
+            assert reason.endswith(invocation._BODY_NOT_READ)
             assert "cannot be inspected" not in reason
             assert "30" not in reason and "9999" not in reason
 
@@ -3225,26 +3272,25 @@ class TestPydanticAiGate:
             tools=[fetch],
             capabilities=[example.RecusalGate(policy)],
         )
-        agent.run_sync("go")
+        answers = example.responses_of(agent.run_sync("go"))
         assert seen == [] and ran == []
+        assert answers["c1"] == ("failed", f"Recusal refused `fetch`: {kernel}")
 
-    def test_a_dispatcher_only_the_kernel_finds_gets_the_same_reason(
-        self, example, adapter, monkeypatch
-    ):
-        """The gate looks for a single-dispatch function on the steps it reads itself, and
-        the kernel's walk raises for one before those are asked. Either way the reason is
-        the one for a single-dispatch function, not for a function that cannot be
-        inspected; with the gate's own check off, the kernel's finding is reported the
-        same."""
+    def test_a_dispatcher_only_the_kernel_finds_gets_the_same_reason(self, example, adapter):
+        """0.2.2 looked for a single-dispatch function on the steps it read itself, beside
+        the kernel's walk. From 0.2.3 the gate has no check of its own: the kernel finds
+        it, and the reason is the kernel's one for a single-dispatch function, not for a
+        function that cannot be inspected."""
+        from recusal import invocation
+
         lookup = self._dispatching()
-        chosen = "the implementation that runs is chosen at call time"
-        for own_check in (True, False):
-            if not own_check:
-                monkeypatch.setattr(adapter, "_dispatches", lambda step: False)
-            reason = adapter._with_defaults(self._ctx_for(lookup), "t", {"key": "k"})[1]
-            assert chosen in reason and "single-dispatch function" in reason
-            assert reason.endswith(adapter._BRANCH)
-            assert "cannot be inspected" not in reason
+        chosen = "the function that runs is chosen at call time by the type of an argument"
+        reason = adapter._with_defaults(self._ctx_for(lookup), "t", {"key": "k"})[1]
+        assert reason == self._kernel_reason(lookup)
+        assert reason.startswith(chosen) and "single-dispatch function" in reason
+        assert reason.endswith(f"{invocation._DISPATCH_REMEDY} {invocation._BODY_NOT_READ}")
+        assert "cannot be inspected" not in reason
+        assert not hasattr(adapter, "_dispatches")
 
     @staticmethod
     def _unread_cache(monkeypatch):
@@ -3274,50 +3320,56 @@ class TestPydanticAiGate:
 
         tool = self._unread_cache(monkeypatch)
         reason = adapter._with_defaults(self._ctx_for(tool), "t", {"url": "u"})[1]
+        assert reason is not None and reason == self._kernel_reason(tool)
         assert reason.startswith(
-            "a cache on the function this tool runs cannot be read: a `functools.lru_cache` "
-            "wrapper names one function as `__wrapped__` and calls another"
+            "a `functools.lru_cache` wrapper names one function as `__wrapped__` and calls another"
         )
         # the kernel's own advice, which 0.17.1 rewrote
         assert invocation._REWRAPPED_CACHE.rsplit("; ", 1)[-1] in reason
         assert "holds a second wrapper" not in reason
-        assert adapter._UnreadCache is invocation.UnreadCache
 
     def test_the_walk_refusals_are_the_kernels_own_classes_and_an_unknown_one_still_refuses(
         self, example, adapter, monkeypatch
     ):
-        """The gate imports the kernel's classes and asks with ``isinstance``; 0.2.0 looked
-        them up by name, beside a stand-in for ``recusal`` 0.15.0, which had none of them,
-        and the floor is now 0.17.0. And a refusal the gate does not know by its class still
-        refuses, as any other failure of the walk."""
+        """0.2.2 imported the kernel's classes and asked with ``isinstance`` to choose a
+        reason of its own; 0.2.0 looked them up by name. From 0.2.3 the gate asks for none
+        of them: every refusal of the kernel's is one, and its reason is the kernel's
+        ``refusal_reason``, whole. So a refusal of a class the gate never names still
+        refuses, with the kernel's reason for it."""
+        import functools
+
         from recusal import invocation
 
-        for name in (
-            "BoundArgumentKept",
-            "DeclaredSignature",
-            "DispatchedAtCallTime",
-            "HiddenWrapper",
-            "OpenDispatch",
-            "PartialMethodSignature",
-            "ProxiedCallable",
-            "UnreadCache",
-            "WeakProxy",
-        ):
-            assert getattr(adapter, "_" + name) is getattr(invocation, name), name
+        assert not hasattr(adapter, "_NAMED_REFUSALS")
         assert not hasattr(adapter, "_walk_refusal") and not hasattr(adapter, "_NotInThisKernel")
         # ``OpenDispatch`` is not a ``DispatchedAtCallTime`` in the kernel, and the reason for
         # it does not say that an implementation is registered
         assert not issubclass(invocation.OpenDispatch, invocation.DispatchedAtCallTime)
-        assert "registered beside its base" not in adapter._OPEN_DISPATCH
 
-        monkeypatch.setattr(adapter, "_NAMED_REFUSALS", ())
-        monkeypatch.setattr(adapter, "_dispatches", lambda step: False)
+        @functools.singledispatch
+        def only_base(key: int, /, deep: bool = False) -> str:
+            return "base"
+
+        reason = adapter._with_defaults(self._ctx_for(only_base), "t", {"key": 1})[1]
+        assert reason is not None and reason == self._kernel_reason(only_base)
+        assert "registered beside its base" not in reason
+
+        class Unknown(ValueError):
+            """A refusal of a class the gate does not know."""
+
+        def raises(*args, **kwargs):
+            raise Unknown("a refusal of a later kernel")
+
+        monkeypatch.setattr(adapter, "judged_parameters", raises)
         for function, sent in (
             (self._hidden_wrapper([]), {"url": "u", "timeout": 9999}),
             (self._dispatching(), {"key": "k"}),
         ):
             same, reason = adapter._with_defaults(self._ctx_for(function), "t", dict(sent))
-            assert same == sent and "cannot be inspected" in reason
+            assert same == sent and reason is not None
+            assert reason == invocation.refusal_reason(
+                Unknown("a refusal of a later kernel"), call_style=invocation.KEYWORD
+            )
 
     def test_a_partialmethod_over_a_callable_object_is_refused(self, example, adapter):
         """Review round twelve, F1. ``functools.partialmethod`` over a callable object (a
@@ -3326,7 +3378,8 @@ class TestPydanticAiGate:
         parameters less what is bound, so one level was read and nothing under the object.
         Q1: judged ``table='orders'``, ran ``'customers'``. Q2: a default never judged.
         D1: judged ``{'limit': 5}``, ran ``table='archive'``. A kernel later than 0.15.1
-        refuses the three as a function that cannot be inspected. Over a plain function
+        refuses the three as a function that cannot be inspected; from 0.2.3 the reason is
+        the kernel's for a ``partialmethod`` (``PartialMethodSignature``). Over a plain function
         the same ``partialmethod`` is a ``functools.partial`` of the bound function, read
         in full as before."""
         import functools
@@ -3391,12 +3444,10 @@ class TestPydanticAiGate:
             for validated in (True, False):
                 ctx = self._ctx_for(function, validated=validated)
                 same, reason = adapter._with_defaults(ctx, "t", dict(sent))
-                assert same == sent and reason == adapter._PARTIALMETHOD, (function, reason)
-                assert "is a `functools.partialmethod` over a callable" in reason
-                assert "put the partialmethod over a plain function" in reason
-                assert reason.endswith(adapter._PLAIN)
+                assert same == sent and reason == self._kernel_reason(function), function
+                assert reason.startswith(invocation._PARTIALMETHOD), reason
+                assert reason.endswith(invocation._BODY_NOT_READ)
                 assert unread not in reason
-        assert adapter._PartialMethodSignature is invocation.PartialMethodSignature
 
         # over a plain function: read in full, completed, not refused
         assert type(repo.plain) is functools.partial
@@ -3439,10 +3490,13 @@ class TestPydanticAiGate:
         parameters swapped ran them swapped, one with a ``dry_run=False`` of its own ran it,
         and a cache named again over a wrapper with a parameter of its own ran that
         parameter at its default. 0.17.0 refuses a proxy anywhere on the way, and 0.2.0 said
-        of it that the function "cannot be inspected". The reason says what was found and
-        what to register, also for a proxy of a plain function, which runs correctly."""
+        of it that the function "cannot be inspected". The reason is the kernel's: it says
+        what was found and what to register, also for a proxy of a plain function, which
+        runs correctly."""
         import functools
         import weakref
+
+        from recusal import invocation
 
         ran = []
 
@@ -3493,17 +3547,25 @@ class TestPydanticAiGate:
             (two, {"sql": "s"}),
         ):
             ran.clear()
+            reason = self._kernel_reason(weakref.proxy(direct))
+            # on Python 3.11 `inspect.signature` supports no proxy of a callable object,
+            # and there the kernel refuses with its words for what `inspect.signature`
+            # raised
+            openings = (invocation._WEAK_PROXY,)
+            if sys.version_info < (3, 12):
+                openings += ("a callable on the way cannot be read: `inspect.signature`",)
+            assert reason is not None and reason.startswith(openings), reason
             seen, answer = self._run_tool(example, weakref.proxy(direct), args, name="two")
             assert seen == [] and ran == [], (direct, seen, ran)
-            assert answer[0] == "failed" and answer[1].endswith(adapter._WEAK_PROXY), answer
+            assert answer == ("failed", f"Recusal refused `two`: {reason}"), answer
             assert "cannot be inspected" not in answer[1]
         # and the registered dispatcher behind a partial of a proxy
         shapes = (functools.partial(weakref.proxy(lookup)), weakref.proxy(lookup))
         for shape in shapes:
             reason = adapter._with_defaults(self._ctx_for(shape), "t", {"sql": "s"})[1]
-            assert reason == adapter._WEAK_PROXY, (shape, reason)
-        assert "register the function itself" in adapter._WEAK_PROXY
-        assert "a proxy of a plain function runs correctly" in adapter._WEAK_PROXY
+            assert reason == self._kernel_reason(shape), (shape, reason)
+            assert reason.startswith(invocation._WEAK_PROXY), (shape, reason)
+        assert "register the function itself" in invocation._WEAK_PROXY
 
     def test_r13_a_dispatcher_given_an_implementation_after_the_check_is_refused(
         self, example, adapter
@@ -3536,12 +3598,14 @@ class TestPydanticAiGate:
 
             return lookup(*args, **kwargs)
 
+        reason = self._kernel_reason(tool)
+        assert reason is not None
         for _turn in range(2):
             seen, answer = self._run_tool(example, tool, {"table": "t"}, name="lookup")
             assert seen == [] and ran == [] and registered == [], (seen, ran)
-            assert answer[1].endswith(adapter._OPEN_DISPATCH), answer
-        assert "registered beside its base" not in adapter._OPEN_DISPATCH
-        assert "nothing registered but its base" in adapter._OPEN_DISPATCH
+            assert answer == ("failed", f"Recusal refused `lookup`: {reason}"), answer
+        assert "registered beside its base" not in reason
+        assert "nothing registered but its base" in reason
 
     def test_r13_a_callable_that_answers_for_another_object_is_refused(self, example, adapter):
         """A class-based decorator that keeps the function in an attribute and answers every
@@ -3584,9 +3648,9 @@ class TestPydanticAiGate:
 
         tool = Forwards(logged(f))
         reason = adapter._with_defaults(self._ctx_for(tool), "t", {"table": "t"})[1]
-        assert reason.startswith(adapter._PROXIED), reason
+        assert reason is not None and reason == self._kernel_reason(tool), reason
         assert "answers for `__wrapped__` without holding one" in reason
-        assert "`functools.update_wrapper(self, fn)` in its `__init__`" in reason
+        assert "`functools.update_wrapper(self, fn)` in the `__init__`" in reason
         assert "cannot be inspected" not in reason
         seen, answer = self._run_tool(example, Forwards(logged(f)), {"table": "t"})
         assert seen == [] and ran == [] and answer[0] == "failed"
@@ -3602,7 +3666,7 @@ class TestPydanticAiGate:
         default where the way from it to the function passed a class-based decorator, a
         callable object, a partial that carries a ``__wrapped__``, a weak proxy, a cache
         named again or a second held wrapper (p1 rows 10a, 10c and 11). The kernel's walk
-        in 0.17.0 refuses each, and the gate says a decorator holds a second wrapper."""
+        in 0.17.0 refuses each, and the reason the model reads is the kernel's."""
         import functools
         import weakref
 
@@ -3677,16 +3741,20 @@ class TestPydanticAiGate:
             tools.append((held_via(how), {"sql": "s"}))
         for tool, args in tools:
             ran.clear()
+            reason = self._kernel_reason(tool)
+            assert reason is not None, tool
             seen, answer = self._run_tool(example, tool, args, name="f")
             assert seen == [] and ran == [], (tool, seen, ran)
-            assert "holds a second wrapper of that function" in answer[1], answer
+            assert answer == ("failed", f"Recusal refused `f`: {reason}"), answer
 
     def test_r13_the_reason_for_a_declared_signature_names_what_is_declared(self, example, adapter):
         """0.2.0 refused a function with a ``__text_signature__`` as one that "declares a
         signature of its own (`__signature__`)" (p1 row 5b, p8 b), and an object that shows
         a ``__code__`` the same way. ``recusal`` 0.17.0 names the attribute it found
-        (``DeclaredSignature.declared``), and the reason names it."""
+        (``DeclaredSignature.declared``), and the reason, the kernel's, names it."""
         import functools
+
+        from recusal import invocation
 
         def text(table, limit=10, purge=True):
             return "ok"
@@ -3719,15 +3787,15 @@ class TestPydanticAiGate:
             (functools.partial(text), "`__text_signature__`"),
         ):
             reason = adapter._with_defaults(self._ctx_for(tool), "t", {"table": "t"})[1]
+            assert reason is not None and reason == self._kernel_reason(tool), (tool, reason)
             assert declared in reason, (tool, reason)
             others = {"`__text_signature__`", "`__signature__`", "`__code__`"} - {declared}
             assert not any(other in reason for other in others), (tool, reason)
-            assert reason.endswith(adapter._PLAIN)
-        # raised as code written for 0.16.0 raises it: no attribute is named
-        bare = adapter._declared_reason(adapter._DeclaredSignature())
-        assert "declares a signature of its own, so" in bare
+            assert reason.endswith(invocation._BODY_NOT_READ)
+        reason = self._kernel_reason(text)
         seen, answer = self._run_tool(example, text, {"table": "t"}, name="text")
-        assert seen == [] and "`__text_signature__`" in answer[1]
+        assert seen == [] and answer == ("failed", f"Recusal refused `text`: {reason}")
+        assert "`__text_signature__`" in answer[1]
 
     def test_r13_the_callables_beside_the_levels_are_the_kernels(self, example, adapter):
         """0.2.0 laid a walk of its own beside the kernel's levels and refused a stack where
@@ -3774,7 +3842,8 @@ class TestPydanticAiGate:
             ran.clear()
             seen, answer = self._run_tool(example, tool, {"table": "t"})
             assert seen == [{"table": "t", "limit": 10}] and ran == [("t", 10)], (seen, ran)
-        # refused by the gate's own rules, naming what each does
+        # refused by the kernel's rules (before 0.2.3 by the gate's own), naming what
+        # each does
         for tool, cause in (
             (logged(functools.update_wrapper(functools.partial(f, limit=7), f)), "keyword-only"),
             (own_mode(functools.update_wrapper(functools.partial(f), f)), "takes `mode`"),
@@ -3795,8 +3864,9 @@ class TestPydanticAiGate:
         ran.clear()
         seen, answer = self._run_tool(example, sub, {"table": "t"})
         assert seen == [] and ran == [] and answer[0] == "failed"
-        # what the gate's own rules ask of each callable is asked of what a cache named
-        # again calls, and of what a partial's own ``__wrapped__`` names further in
+        # the callables the gate reads for the names the arguments may not give
+        # (``_steps``) include what a cache named again calls, and what a partial's own
+        # ``__wrapped__`` names further in
         called = own_mode(f)
         steps = adapter._steps(functools.wraps(f)(functools.lru_cache()(called)))
         assert any(step is called for step in steps) and any(step is f for step in steps)
@@ -3963,10 +4033,12 @@ class TestPydanticAiGate:
         for read, refused in ((stacked(15), stacked(16)), (functions(31), functions(32))):
             assert adapter._with_defaults(self._ctx_for(read), "t", {"table": "t"})[1] is None
             reason = adapter._with_defaults(self._ctx_for(refused), "t", {"table": "t"})[1]
-            assert "cannot be inspected" in reason
+            assert reason is not None and reason == self._kernel_reason(refused)
+            assert reason.startswith("too many wrappers to inspect"), reason
         readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
         flat = " ".join(readme.split())
-        assert "30 function decorators deep" in flat and "15 class-based ones" in flat
+        # the depth past which the kernel refuses a stack is the kernel's, stated so
+        assert "and a stack deeper than its walk reads" in flat
 
     # --- the review of 0.2.1 before its release ---------------------------------------------
 
@@ -4008,15 +4080,20 @@ class TestPydanticAiGate:
                 return "ok"
 
         service = Service()
+        reason = self._kernel_reason(service.query)
+        assert reason is not None
+        assert reason.startswith(
+            "a decorator on the method this tool runs names a positional parameter of its own"
+        )
         seen, answer = self._run_tool(example, service.query, {"table": "t", "limit": 5})
         assert seen == [] and ran == [] and answer[0] == "failed", (seen, ran)
-        assert "a bound method hands its object in by position" in answer[1]
+        assert answer[1] == f"Recusal refused `f`: {reason}"
         seen, answer = self._run_tool(example, service.cached, {"table": "t", "limit": 5})
         assert seen == [{"table": "t", "limit": 5}] and ran == [("Service", "t", 5)]
         readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
         flat = " ".join(readme.split())
-        assert "counts as the wrapper it calls" in flat
-        assert "as one that names the parameters of `f`" in flat
+        # the method decorator a cache named again stands for is the restating family's
+        assert "over a method, refused where a parameter of the method has a default" in flat
 
     def test_pai022_a_cache_named_again_over_a_wraps_forwarder_on_a_method_is_refused(
         self, example, adapter
@@ -4085,10 +4162,15 @@ class TestPydanticAiGate:
                 return "ok"
 
         service = Service()
+        reason = self._kernel_reason(service.defaulted)
+        assert reason is not None
+        assert reason.startswith(
+            "a decorator on the method this tool runs names a positional parameter of its own"
+        )
         seen, answer = self._run_tool(example, service.defaulted, {"table": "t"}, name="q")
         assert seen == [] and ran == [] and answer[0] == "failed", (seen, ran, answer)
-        assert "a bound method hands its object in by position" in answer[1]
-        assert "the function's `limit` has a default" in answer[1]
+        assert answer[1] == f"Recusal refused `q`: {reason}"
+        assert "`limit`, which has a default, runs at it" in reason
         assert self._ungated(example, service.defaulted, {"table": "t"}) == ("success", "ok")
         assert ran == [("defaulted", "t", 10)]
         ran.clear()
@@ -4105,8 +4187,153 @@ class TestPydanticAiGate:
         assert "on a method as on a plain function" not in flat
         assert "whatever the wrapper under the cache takes" not in flat
         assert "leave out the `functools.wraps(fn)` above the cache" not in flat
-        assert "is itself a `functools.wraps(fn)` forwarder" in flat
-        assert "apply `functools.lru_cache` to the method itself" in flat
+        # the method decorator a cache named again stands for is the restating family's
+        assert "over a method, refused where a parameter of the method has a default" in flat
+
+    @staticmethod
+    def _carried_shapes():
+        """A class-based decorator that keeps the function and names nothing it wraps,
+        reached through the name a ``functools.partial`` carries (``__wrapped__``), and the
+        five neighbours of it the review of 0.2.3 found: the name leads to a
+        ``functools.lru_cache`` of the object, to its bound ``__call__``, to a
+        ``functools.partial`` of it, to a forwarder that names the object as
+        ``__wrapped__``, and a chain of two carried names to the object. Each records what
+        the function under the object ran with."""
+        import functools
+
+        ran = []
+
+        def purge(table: str, limit: int = 10, dry_run: bool = False) -> str:
+            ran.append({"table": table, "limit": limit, "dry_run": dry_run})
+            return "ok"
+
+        class Timed:
+            def __init__(self, fn):
+                self.fn = fn
+
+            def __call__(self, *args, **kwargs):
+                return self.fn(*args, **kwargs)
+
+        def calling(target):
+            def helper(*args, **kwargs):
+                return target(*args, **kwargs)
+
+            return helper
+
+        def carrying(target):
+            carried = functools.partial(calling(target))
+            carried.__wrapped__ = target
+            carried.__name__ = carried.__qualname__ = "purge"
+            return carried
+
+        def timed():
+            return Timed(functools.partial(purge, dry_run=True))
+
+        def named_forwarder():
+            target = timed()
+            forwarder = calling(target)
+            forwarder.__wrapped__ = target
+            return forwarder
+
+        def reproducer():
+            target = timed()
+            tool = functools.update_wrapper(functools.partial(calling(target)), target)
+            tool.__name__ = tool.__qualname__ = "purge"
+            return tool
+
+        shapes = {
+            "update_wrapper(partial(helper), Timed)": reproducer,
+            "carried name to lru_cache(Timed)": lambda: carrying(functools.lru_cache(timed())),
+            "carried name to Timed.__call__": lambda: carrying(timed().__call__),
+            "carried name to partial(Timed)": lambda: carrying(functools.partial(timed())),
+            "carried name to a forwarder naming Timed": lambda: carrying(named_forwarder()),
+            "two carried names to Timed": lambda: carrying(carrying(timed())),
+        }
+        return shapes, ran
+
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            "update_wrapper(partial(helper), Timed)",
+            "carried name to lru_cache(Timed)",
+            "carried name to Timed.__call__",
+            "carried name to partial(Timed)",
+            "carried name to a forwarder naming Timed",
+            "two carried names to Timed",
+        ],
+    )
+    def test_review_a_forwarding_object_behind_a_carried_name_is_refused(self, example, shape):
+        """Found by the review of 0.2.3 as first prepared, which dropped 0.2.2's walk of the
+        names a partial carries (``_carried_cause``): ``_view`` hands the kernel the
+        partial without its name, so the object behind the name was not among the
+        callables the gate asks about, and the kernel reads it. The model's
+        ``{"args": [], "table": "prod"}`` was judged and the function ran ``dry_run=True``,
+        which no policy judged. 0.2.2 refused each of these, and 0.2.3 does again, with
+        0.2.2's reason (``_carried_through_an_object``), through both forms of the gate."""
+        from pydantic_ai import Tool
+
+        shapes, ran = self._carried_shapes()
+        args = {"args": [], "table": "prod"}
+        for gate in ("capability", "hooks"):
+            seen = []
+
+            def policy(name, judged, seen=seen):
+                seen.append(dict(judged))
+                return []
+
+            capabilities = (
+                [example.RecusalGate(policy)]
+                if gate == "capability"
+                else [
+                    example.Hooks(before_tool_execute=example.recusal_before_tool_execute(policy))
+                ]
+            )
+            ran.clear()
+            tool = Tool(shapes[shape](), name="q")
+            agent = example.Agent(
+                self._model_calling(example, "q", args), tools=[tool], capabilities=capabilities
+            )
+            outcome, reason = example.responses_of(agent.run_sync("go"))["c1"]
+            assert seen == [] and ran == [] and outcome == "failed", (shape, gate, seen, ran)
+            assert reason.startswith(
+                "Recusal refused `q`: the function this tool runs is reached through a callable "
+                "object whose own `__call__` takes `*args` and `**kwargs` and that names nothing "
+                "it wraps"
+            ), reason
+            # with no gate the same call runs the value no policy judged
+            ran.clear()
+            plain = example.Agent(self._model_calling(example, "q", args), tools=[tool])
+            plain.run_sync("go")
+            assert ran == [{"table": "prod", "limit": 10, "dry_run": True}], (shape, ran)
+        readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
+        flat = " ".join(readme.split())
+        assert "and of the walk of each name a `functools.partial` carries as `__wrapped__`" in flat
+
+    def test_review_a_walk_that_cannot_be_read_for_filled_names_refuses(
+        self, example, adapter, monkeypatch
+    ):
+        """``_filled_otherwise`` reads every callable on the way for the names it fills
+        otherwise than from the arguments. Where that walk raises, the call is refused
+        (``_UNREAD``); up to the first form of 0.2.3 it let the call through. Forced here
+        by a walk that raises, on a tool whose arguments give a name its ``**kwargs``
+        takes, which is when the walk is read."""
+
+        def lookup(ctx, table: str, **more: int) -> str:
+            return "ok"
+
+        ctx = self._ctx_for(lookup, takes_ctx=True)
+        assert adapter._with_defaults(ctx, "t", {"table": "t", "other": 1})[1] is None
+
+        def raises(function):
+            raise ValueError("cannot be walked")
+
+        monkeypatch.setattr(adapter, "_steps", raises)
+        assert adapter._with_defaults(ctx, "t", {"table": "t", "other": 1}) == (
+            {"table": "t", "other": 1},
+            adapter._UNREAD,
+        )
+        # with no name for `**more` the walk is not read, and the call is judged
+        assert adapter._with_defaults(ctx, "t", {"table": "t"})[1] is None
 
     def test_r13b_a_forwarding_object_at_the_end_of_the_walk_is_refused(self, example, adapter):
         """F2, in 0.2.0 too. A class-based decorator that keeps the function in an attribute
@@ -4117,8 +4344,8 @@ class TestPydanticAiGate:
         kernel's walk ends at that ``__call__``. Judged ``{'table': 'prod'}``, it ran
         ``dry_run=True``, a keyword the partial binds, and a partial subclass's own
         ``force=True``. Refused: the walk ends in a callable object's own ``__call__`` that
-        takes ``*args`` or ``**kwargs``. The two remedies the reason gives, followed, run
-        as judged."""
+        takes ``*args`` or ``**kwargs``. From 0.2.3 the reason is the kernel's. The two
+        remedies 0.2.2's reason gave, followed, run as judged."""
         import functools
 
         from pydantic_ai import RunContext, Tool
@@ -4170,6 +4397,11 @@ class TestPydanticAiGate:
             ran.clear()
             return self._run_tool(example, Tool(fn, name="q", takes_ctx=True), {"table": "prod"})
 
+        def refused(fn, answer, takes_ctx=True):
+            reason = self._kernel_reason(fn, takes_ctx=takes_ctx)
+            assert reason is not None, fn
+            return answer == ("failed", f"Recusal refused `q`: {reason}")
+
         for fn in (
             logged(Traced(named(functools.partial(purge), purge))),
             logged(Traced(named(functools.partial(purge, dry_run=False), purge))),
@@ -4177,9 +4409,7 @@ class TestPydanticAiGate:
         ):
             seen, answer = run(fn)
             assert seen == [] and ran == [] and answer[0] == "failed", (seen, ran)
-            assert "reached through a callable object whose own `__call__` takes" in answer[1]
-            assert "`*args` and `**kwargs`" in answer[1]
-            assert "`functools.update_wrapper(self, fn)`" in answer[1]
+            assert refused(fn, answer), answer
         # the same object reached through the name a partial of a forwarding helper carries,
         # which the gate hands the kernel without (the review's generator: limit ran 7)
         target = Traced(named(functools.partial(purge, limit=7), purge))
@@ -4191,7 +4421,7 @@ class TestPydanticAiGate:
         carrying.__wrapped__ = target
         seen, answer = run(carrying)
         assert seen == [] and ran == [] and answer[0] == "failed", (seen, ran)
-        assert "reached through a callable object whose own `__call__` takes" in answer[1]
+        assert refused(carrying, answer), answer
 
         # the confirmation review of 0.2.1 (G1): the same object under a partial is laid down
         # as a partial of its bound `__call__`, and a cache named again can call it from the
@@ -4234,7 +4464,18 @@ class TestPydanticAiGate:
             tool = Tool(fn, name="q", takes_ctx=ctx_taking)
             seen, answer = self._run_tool(example, tool, {"table": "prod"})
             assert seen == [] and ran == [] and answer[0] == "failed", (seen, ran)
-            assert "reached through a callable object whose own `__call__` takes" in answer[1]
+            if ctx_taking:
+                assert refused(fn, answer, ctx_taking), answer
+            else:
+                # G1: a cache named again over a forwarding object that names nothing it
+                # wraps. The kernel of 0.18.0 reads it (judged without `cascade`, which ran
+                # at its default), so the gate keeps 0.2.2's own question for it
+                # (`_calls_through_an_object`, unedited) and refuses with its own reason
+                assert self._kernel_reason(fn, takes_ctx=False) is None
+                assert answer[1].startswith(
+                    "Recusal refused `q`: the function this tool runs is reached through a "
+                    "callable object whose own `__call__` takes `*args` and `**kwargs`"
+                ), answer
 
         # H1: a `__wrapped__` slot that is declared and never set names nothing: the class
         # shows the slot, and a lookup on the object falls to `__getattr__`. Set, it names
@@ -4258,14 +4499,22 @@ class TestPydanticAiGate:
                 self.fn = fn
                 self.__wrapped__ = fn
 
-        seen, answer = run(logged(Slotted(named(functools.partial(purge), purge))))
-        assert seen == [] and ran == [] and answer[0] == "failed", (seen, ran)
-        assert "reached through a callable object whose own `__call__` takes" in answer[1]
+        # `_holds_wrapped`, which the gate's own question for a forwarding object asks:
+        # a slot that is declared and never set names nothing; set, it names the function
         assert not adapter._holds_wrapped(Slotted(purge))
         assert adapter._holds_wrapped(SlottedSet(purge))
-        seen, _ = run(logged(SlottedSet(purge)))
-        assert seen == [{"table": "prod", "limit": 10, "dry_run": True}]
-        assert ran == [("purge", "prod", 10, True)]
+        slotted = logged(Slotted(named(functools.partial(purge), purge)))
+        seen, answer = run(slotted)
+        assert seen == [] and ran == [] and answer[0] == "failed", (seen, ran)
+        assert refused(slotted, answer), answer
+        # set, the slot names the function and the object is read through it, and then
+        # shows the function's own signature, the run context's place with it: rule L of
+        # `recusal` 0.18.2 refuses that restating level over a function that takes the run
+        # context, although it runs correctly (the context-restating family); 0.2.2 read it
+        set_slot = logged(SlottedSet(purge))
+        seen, answer = run(set_slot)
+        assert seen == [] and ran == [] and answer[0] == "failed", (seen, ran)
+        assert refused(set_slot, answer), answer
         # G1b: a chain of names carried by partials is followed to its end
         middle = functools.partial(helper)
         middle.__wrapped__ = Traced(named(functools.partial(purge), purge))
@@ -4273,17 +4522,56 @@ class TestPydanticAiGate:
         outer.__wrapped__ = middle
         seen, answer = run(outer)
         assert seen == [] and ran == [] and answer[0] == "failed", (seen, ran)
-        assert "reached through a callable object whose own `__call__` takes" in answer[1]
+        assert refused(outer, answer), answer
+        # the carried name and G1b again, with an object that answers no other attribute
+        # (no `__getattr__`), over a function that takes no run context: the kernel refuses
+        # `Traced` as a callable that answers for another object (and the shapes above,
+        # over a run context, for a context no place of the shown signature fills), and
+        # reads these; the gate's own walk of each carried name refuses them, with 0.2.2's
+        # reason for a forwarding object
+        callable_object = (
+            "Recusal refused `q`: the function this tool runs is reached through a callable "
+            "object whose own `__call__` takes `*args` and `**kwargs`"
+        )
+
+        def plain_purge(table: str, limit: int = 10, dry_run: bool = True):
+            """Purge rows."""
+            ran.append(("purge", table, limit, dry_run))
+            return "ok"
+
+        plain_target = Timed(functools.partial(plain_purge, limit=7))
+
+        def plain_helper(*args, **kwargs):
+            return plain_target(*args, **kwargs)
+
+        plain_carrying = named(functools.partial(plain_helper), plain_purge)
+        plain_carrying.__wrapped__ = plain_target
+        plain_middle = functools.partial(plain_helper)
+        plain_middle.__wrapped__ = Timed(functools.partial(plain_purge))
+        plain_outer = named(functools.partial(plain_helper), plain_purge)
+        plain_outer.__wrapped__ = plain_middle
+        for fn in (plain_carrying, plain_outer):
+            assert self._kernel_reason(fn) is None, fn
+            ran.clear()
+            seen, answer = self._run_tool(
+                example, Tool(fn, name="q"), {"args": [], "table": "prod"}
+            )
+            assert seen == [] and ran == [] and answer[0] == "failed", (seen, ran)
+            assert answer[1].startswith(callable_object), answer
         # remedy one: the object names what it calls, over a function or an untyped partial
         seen, _ = run(logged(Named(named(functools.partial(untyped, dry_run=False), untyped))))
         assert seen == [{"table": "prod", "limit": 10, "dry_run": False}]
         assert ran == [("purge", "prod", 10, False)]
-        seen, _ = run(logged(Named(purge)))
-        assert seen == [{"table": "prod", "limit": 10, "dry_run": True}]
-        assert ran == [("purge", "prod", 10, True)]
+        # over the function itself, the named object shows the function's own signature,
+        # the run context's place with it: rule L of `recusal` 0.18.2 refuses that
+        # restating level, although it runs correctly (the context-restating family);
+        # 0.2.2 read it. Over a partial the partial's signature is shown, and it is read
+        named_over_purge = logged(Named(purge))
+        seen, answer = run(named_over_purge)
+        assert seen == [] and ran == [] and answer[0] == "failed", (seen, ran)
+        assert refused(named_over_purge, answer), answer
         # over a partial of an annotated function the partial needs the function's
-        # annotations too, as the reason says, or Pydantic AI cannot build the tool (G3)
-        assert "give the partial the function's `__annotations__`" in answer[1]
+        # annotations too, as 0.2.2's reason said, or Pydantic AI cannot build the tool (G3)
         typed = named(functools.partial(purge, dry_run=False), purge)
         typed.__annotations__ = dict(purge.__annotations__)
         seen, _ = run(logged(Named(typed)))
@@ -4435,26 +4723,24 @@ class TestPydanticAiGate:
         that function directly: the confirmation review found that declaring every
         parameter and passing each on to the decorated stack raised a second value where
         the stack fixes one itself. Each remedy below is followed as written and runs as
-        judged."""
+        judged. From 0.2.3 every such reason is the kernel's, and is held here to the same:
+        it never says to call what was refused from a plain function and register that
+        one, and it says the gate never reads a plain function's body."""
         import functools
         import inspect
 
+        from recusal import invocation
+
         ran = []
-        for text in (
-            adapter._PLAIN,
-            adapter._BRANCH,
-            adapter._KERNEL_REMEDY,
-            adapter._DISPATCHED,
-            adapter._OPEN_DISPATCH,
-            adapter._PARTIALMETHOD,
-            adapter._PROXIED_REMEDY,
-            adapter._DESCRIPTOR,
-            adapter._WEAK_PROXY,
-        ):
-            assert "call it from a plain function" not in text
-            assert "register that one" not in text
-            if "a plain function that" in text or "plain function as the tool" in text:
-                assert "does not read its body" in text or "its body is not read" in text
+
+        def refused_by_the_kernel(function):
+            """The gate's reason for ``function``, which is the kernel's, held to F5."""
+            reason = adapter._with_defaults(self._ctx_for(function), "t", {"table": "t"})[1]
+            assert reason is not None and reason == self._kernel_reason(function), function
+            assert "call it from a plain function" not in reason
+            assert "register that one" not in reason
+            assert reason.endswith(invocation._BODY_NOT_READ), reason
+            return reason
 
         # A: single-dispatch; the remedy is one plain function that branches on the type
         @functools.singledispatch
@@ -4472,6 +4758,9 @@ class TestPydanticAiGate:
                 ran.append(("int", key, limit, purge))
             return "ok"
 
+        reason = adapter._with_defaults(self._ctx_for(lookup), "t", {"key": 3})[1]
+        assert reason == self._kernel_reason(lookup) and invocation._DISPATCH_REMEDY in reason
+        assert reason.endswith(invocation._BODY_NOT_READ)
         seen, _ = self._run_tool(example, branching, {"key": 3}, name="q")
         assert seen == [{"key": 3, "limit": 10, "purge": True}] and ran == [("int", 3, 10, True)]
 
@@ -4503,20 +4792,10 @@ class TestPydanticAiGate:
             return wipe(table, limit=limit)
 
         for fixed in (False, True):
-            decorated = audited(wipe, fixed)
-            reason = adapter._with_defaults(self._ctx_for(decorated), "t", {"table": "t"})[1]
-            assert reason.endswith(adapter._PLAIN)
+            refused_by_the_kernel(audited(wipe, fixed))
             ran.clear()
             seen, _ = self._run_tool(example, wipe_tool, {"table": "t"}, name="q")
             assert seen == [{"table": "t", "limit": 10}] and ran == [("wipe", "t", 10)]
-
-        assert "calls that function directly, not the decorated one" in adapter._PLAIN
-        assert "passes each on by name" not in adapter._PLAIN
-        # after the kernel's words, which since recusal 0.17.1 never advise a plain
-        # function: offered beside the kernel's advice or where it names none
-        assert adapter._KERNEL_REMEDY == (
-            "Otherwise, or where no remedy is named above, " + adapter._PLAIN
-        )
 
         # the generic reason, for a stack deeper than the walk reads: the same remedy
         def forwards(fn):
@@ -4529,8 +4808,8 @@ class TestPydanticAiGate:
         deep = wipe
         for _ in range(32):
             deep = forwards(deep)
-        reason = adapter._with_defaults(self._ctx_for(deep), "t", {"table": "t"})[1]
-        assert "cannot be inspected" in reason and reason.endswith(adapter._PLAIN)
+        reason = refused_by_the_kernel(deep)
+        assert reason.startswith("too many wrappers to inspect"), reason
 
         # C: a declared signature; the remedy is to delete it
         def drop(table: str, limit: int = 10, cascade: bool = True) -> str:
@@ -4541,8 +4820,8 @@ class TestPydanticAiGate:
         drop.__signature__ = inspect.Signature(
             list(inspect.signature(drop).parameters.values())[:2]
         )
-        reason = adapter._with_defaults(self._ctx_for(drop), "t", {"table": "t"})[1]
-        assert "delete the `__signature__`" in reason
+        reason = refused_by_the_kernel(drop)
+        assert "Delete the `__signature__`" in reason
         del drop.__signature__
         ran.clear()
         seen, _ = self._run_tool(example, drop, {"table": "t"}, name="q")
@@ -4586,16 +4865,14 @@ class TestPydanticAiGate:
 
             return wrapper
 
-        reason = adapter._with_defaults(self._ctx_for(Answers(logged(fetch))), "t", {"table": "t"})[
-            1
-        ]
-        assert reason.startswith(adapter._PROXIED)
-        assert "functools.update_wrapper(self, fn)" in reason and adapter._PLAIN in reason
-        reason = adapter._with_defaults(self._ctx_for(Answers(mode(fetch))), "t", {"table": "t"})[1]
-        assert reason.endswith(adapter._PLAIN)
+        reason = refused_by_the_kernel(Answers(logged(fetch)))
+        assert "answers for `__wrapped__` without holding one" in reason
+        assert "functools.update_wrapper(self, fn)" in reason
+        refused_by_the_kernel(Answers(mode(fetch)))
         ran.clear()
         seen, answer = self._run_tool(example, Named(mode(fetch)), {"table": "t"}, name="q")
         assert seen == [] and ran == [] and "takes `mode`" in answer[1]
+        assert answer[1] == f"Recusal refused `q`: {self._kernel_reason(Named(mode(fetch)))}"
 
         def fetch_tool(table: str, limit: int = 10) -> str:
             """Fetch: the innermost function, called directly."""
@@ -4606,7 +4883,7 @@ class TestPydanticAiGate:
 
         # E: an object that shows a `__code__`; the remedy is update_wrapper(self, fn)
         ran.clear()
-        reason = adapter._with_defaults(self._ctx_for(Answers(fetch)), "t", {"table": "t"})[1]
+        reason = refused_by_the_kernel(Answers(fetch))
         assert "`__code__`" in reason and "functools.update_wrapper(self, fn)" in reason
         seen, _ = self._run_tool(example, Named(fetch), {"table": "t"}, name="q")
         assert seen == [{"table": "t", "limit": 10}] and ran == [("fetch", "t", 10)]
@@ -4624,8 +4901,8 @@ class TestPydanticAiGate:
             def __get__(self, instance, owner=None):
                 return self if instance is None else functools.partial(self, instance)
 
-        reason = adapter._with_defaults(self._ctx_for(Bound(fetch)), "t", {"table": "t"})[1]
-        assert reason == adapter._DESCRIPTOR
+        reason = refused_by_the_kernel(Bound(fetch))
+        assert "an object whose class defines `__get__`" in reason
         ran.clear()
         seen, _ = self._run_tool(example, Counted(fetch), {"table": "t"}, name="q")
         assert seen == [{"table": "t", "limit": 10}] and ran == [("fetch", "t", 10)]
@@ -4638,15 +4915,11 @@ class TestPydanticAiGate:
             ran.append(("ordinary", table, limit, extra))
             return "ok"
 
-        reason = adapter._with_defaults(
-            self._ctx_for(functools.partial(listed, limit=77)), "t", {"table": "t"}
-        )[1]
+        reason = refused_by_the_kernel(functools.partial(listed, limit=77))
         # Python 3.11 shows no signature for such a partial, and the walk refuses it as
-        # one that cannot be inspected; from 3.12 the gate's own rule names the cause
+        # one that cannot be read; from 3.12 the kernel's rule names the cause
         if sys.version_info >= (3, 12):
-            assert "make that parameter positional-or-keyword" in reason
-        else:
-            assert "cannot be inspected" in reason and reason.endswith(adapter._PLAIN)
+            assert "make that parameter positional-or-keyword" in reason, reason
         made = functools.partial(ordinary, limit=77)
         made.__name__ = made.__qualname__ = "q"
         ran.clear()
@@ -4656,8 +4929,9 @@ class TestPydanticAiGate:
         # H: a weak proxy; the remedy is the function itself
         import weakref
 
-        reason = adapter._with_defaults(self._ctx_for(weakref.proxy(fetch)), "t", {"table": "t"})[1]
-        assert reason == adapter._WEAK_PROXY and "register the function itself" in reason
+        reason = refused_by_the_kernel(weakref.proxy(fetch))
+        assert reason.startswith(invocation._WEAK_PROXY)
+        assert "register the function itself" in reason
         ran.clear()
         seen, _ = self._run_tool(example, fetch, {"table": "t"}, name="q")
         assert seen == [{"table": "t", "limit": 10}] and ran == [("fetch", "t", 10)]
@@ -4673,10 +4947,9 @@ class TestPydanticAiGate:
         parameter. A wrapper on the way that takes it and forwards the rest need not hand it
         on: ``partial(scoped(purge), "acme")`` was judged with ``{"limit": 5}`` and ran
         ``table="prod"``, the default of the parameter the partial was read as filling.
-        Refused unless a wrapper that keeps the value fails the call."""
+        Refused unless a wrapper that keeps the value fails the call. From 0.2.3 the reason
+        is the kernel's, whole."""
         import functools
-
-        from recusal import invocation
 
         ran, seen = [], []
         d = self._decorators()
@@ -4749,54 +5022,32 @@ class TestPydanticAiGate:
         def restated_required(table, limit=10):
             return required(table, limit)
 
-        past = (
-            "a bound method hands its object in by position past a wrapper that names a "
-            "positional parameter: "
-        )
         # A partial that binds by position is not read by what a wrapper's body would do
         # at all: any wrapper under it that names a parameter refuses the call (the eleventh
         # review round; `test_a_partial_that_binds_by_position_admits_no_naming_wrapper`).
-        over = (
-            "a `functools.partial` binds a value by position past a wrapper that names a "
-            "parameter (`{}`): which parameter the value fills, and what each wrapper then "
-            "keeps, cannot be read; bind it by keyword, or " + adapter._PLAIN
-        )
-        # the reason says what is true of the parameter it names: the bound value may not
-        # reach it, or it is one more parameter taken by position
-        reaches = past + "whether that value reaches the function's `{}`, or the function runs on"
-        by_position = (
-            past + "the function's `{}` is taken by position as well, so if the wrapper keeps"
-        )
         service = Service()
-        for function, cause in (
-            (functools.partial(scoped(purge), "acme"), over.format("tenant")),
-            (functools.partial(restated, "acme"), over.format("table")),
-            (functools.partial(d.forwards(scoped(purge)), "acme"), over.format("tenant")),
-            (functools.partial(scoped(listed), "acme"), over.format("tenant")),
-            (functools.partial(scoped(only_listed), "acme"), over.format("tenant")),
-            (d.forwards(functools.partial(scoped(purge), "acme")), over.format("tenant")),
-            (service.remove, by_position.format("ids")),
-            (service.positional, by_position.format("table")),
-            (service.adapted, reaches.format("table")),
-            (service.gathered, reaches.format("ids")),
-            (Called(), reaches.format("table")),
-            (functools.partial(scoped(three), "acme", "users"), over.format("tenant")),
+        for function in (
+            functools.partial(scoped(purge), "acme"),
+            functools.partial(restated, "acme"),
+            functools.partial(d.forwards(scoped(purge)), "acme"),
+            functools.partial(scoped(listed), "acme"),
+            functools.partial(scoped(only_listed), "acme"),
+            d.forwards(functools.partial(scoped(purge), "acme")),
+            service.remove,
+            service.positional,
+            service.adapted,
+            service.gathered,
+            Called(),
+            functools.partial(scoped(three), "acme", "users"),
             # also where a wrapper that kept the value would fail the call: no reasoning
             # about a wrapper's body is made under a partial that binds by position
-            (functools.partial(scoped(required), "acme"), over.format("tenant")),
+            functools.partial(scoped(required), "acme"),
         ):
+            kernel = self._kernel_reason(function)
+            assert kernel is not None, function
             for validated in (True, False):
                 ctx = self._ctx_for(function, validated=validated)
-                same, reason = adapter._with_defaults(ctx, "t", {"limit": 5})
-                assert same == {"limit": 5}, function
-                # the kernel refuses a bound object a wrapper takes under another name
-                # before this gate's own rule is asked, in its own words
-                kernels = (
-                    cause.startswith(reaches.split("{}")[0])
-                    and "an argument bound on the way" in reason
-                    and "runs at a default no policy judged" in reason
-                )
-                assert cause in reason or kernels, (function, reason)
+                assert adapter._with_defaults(ctx, "t", {"limit": 5}) == ({"limit": 5}, kernel)
         past_a_wrapper = "by position past a wrapper"
         # not refused: no wrapper names anything, or the object's own rule holds
         for function in (
@@ -4808,6 +5059,7 @@ class TestPydanticAiGate:
             functools.partial(Wrapping(purge), "acme"),
         ):
             reason = adapter._with_defaults(self._ctx_for(function), "t", {"limit": 5})[1]
+            assert reason == self._kernel_reason(function), (function, reason)
             assert reason is None or past_a_wrapper not in reason, (function, reason)
         completed = adapter._with_defaults(self._ctx_for(service.query), "t", {"table": "x"})
         assert completed == ({"table": "x", "limit": 10}, None)
@@ -4966,44 +5218,26 @@ class TestPydanticAiGate:
             def lookup(self, ctx, table: str = "x") -> str:
                 return "ok"
 
-        moves_up = (
-            past + "the function's `{}` has a default, so if the wrapper keeps that value and"
-        )
-        for function, cause, takes_ctx in (
-            (functools.partial(keeps(purge_rows), "acme"), over.format("tenant"), False),
-            (functools.partial(restated_required, "acme"), over.format("table"), False),
-            (functools.partial(written_alike, "acme"), over.format("table"), False),
-            (restates_above, over.format("tenant"), False),
-            (two_partials, over.format("tenant"), False),
-            (functools.partial(keeps(all_required), "acme"), over.format("tenant"), False),
-            (functools.partial(restated_all_required, "acme"), over.format("table"), False),
-            (
-                functools.partial(Wrapping(keeps_named(keyword_default)), "acme"),
-                over.format("tenant"),
-                False,
-            ),
-            (Taking().optional_context, moves_up.format("ctx"), True),
-            (restated_methods.defaulted, moves_up.format("limit"), False),
-            (functools.partial(restated_methods.all_defaulted, 5), moves_up.format("first"), False),
-            (behind_a_keyword, moves_up.format("second"), False),
+        for function, takes_ctx in (
+            (functools.partial(keeps(purge_rows), "acme"), False),
+            (functools.partial(restated_required, "acme"), False),
+            (functools.partial(written_alike, "acme"), False),
+            (restates_above, False),
+            (two_partials, False),
+            (functools.partial(keeps(all_required), "acme"), False),
+            (functools.partial(restated_all_required, "acme"), False),
+            (functools.partial(Wrapping(keeps_named(keyword_default)), "acme"), False),
+            (Taking().optional_context, True),
+            (restated_methods.defaulted, False),
+            (functools.partial(restated_methods.all_defaulted, 5), False),
+            (behind_a_keyword, False),
         ):
-            # since recusal 0.17.1 the kernel's own walk refuses some of these first, for a
-            # doubt a call by position does not settle; the tool is refused either way
-            try:
-                invocation.reached_parameters(function, ("ctx",) if takes_ctx else ())
-                kernel = None
-            except invocation.BoundArgumentKept as refused:
-                kernel = str(refused)
+            kernel = self._kernel_reason(function, takes_ctx=takes_ctx)
+            assert kernel is not None, function
             for validated in (True, False):
                 ctx = self._ctx_for(function, takes_ctx=takes_ctx, validated=validated)
                 same, reason = adapter._with_defaults(ctx, "t", {"limit": 5})
-                assert same == {"limit": 5}, function
-                if kernel is not None and cause not in reason:
-                    assert kernel in reason, (function, reason)
-                    continue
-                assert cause in reason, (function, reason)
-                if cause.startswith(past):
-                    assert "each moves up a place and the call does not fail" in reason
+                assert same == {"limit": 5} and reason == kernel, (function, reason)
 
         class Twice:
             # two pass-through decorators over a cached method: the cache wrapper's level
@@ -5022,19 +5256,33 @@ class TestPydanticAiGate:
             (Cached().decorated, False),
             (Cached().optional_context, True),
             (Twice().two, False),
-            (NamesTheContext().lookup, True),
             (restated_methods.required, False),
             (functools.partial(restated_methods.none_defaulted, 5), False),
-            # a callable object above the method binds itself, which is one more value in
-            # the count; `dry` is keyword-only and leaves no gap
-            (Wrapping(restated_methods.keyword_default), False),
         ):
             ctx = self._ctx_for(function, takes_ctx=takes_ctx)
             assert adapter._with_defaults(ctx, "t", {"limit": 5, "dry": True})[1] is None, function
+        # 0.2.2 read these two; the kernel refuses each. The first names the run context
+        # and forwards the rest (rule K); in the second a callable object above the method
+        # binds itself, one more value in the count, and the method decorator names a
+        # positional parameter past which the keyword-only `dry` with its default is left
+        # (rules R3/R4)
+        for function, takes_ctx, begins in (
+            (NamesTheContext().lookup, True, "a function the call reaches takes `ctx`"),
+            (
+                Wrapping(restated_methods.keyword_default),
+                False,
+                "a decorator on the method this tool runs names a positional parameter of its own",
+            ),
+        ):
+            kernel = self._kernel_reason(function, takes_ctx=takes_ctx)
+            assert kernel is not None and kernel.startswith(begins), (function, kernel)
+            ctx = self._ctx_for(function, takes_ctx=takes_ctx)
+            assert adapter._with_defaults(ctx, "t", {"limit": 5, "dry": True})[1] == kernel
 
         tool = functools.partial(keeps(purge_rows), "acme")
         tool.__name__ = tool.__qualname__ = "purge_rows"
         tool.__doc__ = "Purge rows."
+        kernel = self._kernel_reason(tool)
         for capabilities in (
             [example.RecusalGate(lambda n, a: seen.append(dict(a)) or [])],
             [
@@ -5052,11 +5300,13 @@ class TestPydanticAiGate:
                 capabilities=capabilities,
             )
             answers = example.responses_of(agent.run_sync("go"))
-            assert ran == [] and seen == [] and over.format("tenant") in answers["c1"][1]
+            assert ran == [] and seen == []
+            assert answers["c1"] == ("failed", f"Recusal refused `purge_rows`: {kernel}")
 
         tool = functools.partial(scoped(purge), "acme")
         tool.__name__ = tool.__qualname__ = "purge"
         tool.__doc__ = "Purge."
+        kernel = self._kernel_reason(tool)
         for capabilities in (
             [example.RecusalGate(lambda n, a: seen.append(dict(a)) or [])],
             [
@@ -5074,7 +5324,8 @@ class TestPydanticAiGate:
                 capabilities=capabilities,
             )
             answers = example.responses_of(agent.run_sync("go"))
-            assert ran == [] and seen == [] and over.format("tenant") in answers["c1"][1]
+            assert ran == [] and seen == []
+            assert answers["c1"] == ("failed", f"Recusal refused `purge`: {kernel}")
 
     # --- tenth review round (2026-11-22) ------------------------------------------------------
 
@@ -5085,7 +5336,8 @@ class TestPydanticAiGate:
         ``delete_rows(table, *ids, limit=10)`` is refused alone and was allowed behind
         ``partial(delete_rows, table="orders")``: judged ``limit=500``, ran ``ids=(500,)``
         and ``limit=10``. The levels under such a partial are read without its keywords
-        too, so a stack refused without the partial is refused with it."""
+        too, so a stack refused without the partial is refused with it. From 0.2.3 the
+        reason is the kernel's."""
         import functools
 
         ran, seen = [], []
@@ -5119,6 +5371,7 @@ class TestPydanticAiGate:
             "keyword parameter where the function takes it as a keyword-only one"
         )
         alone = adapter._with_defaults(self._ctx_for(delete_rows), "t", {"table": "x"})[1]
+        assert alone == self._kernel_reason(delete_rows)
         assert other_kind.format("limit") in alone
         for function, cause, takes_ctx in (
             (functools.partial(delete_rows, table="orders"), other_kind.format("limit"), False),
@@ -5130,6 +5383,7 @@ class TestPydanticAiGate:
                 ctx = self._ctx_for(function, takes_ctx=takes_ctx, validated=validated)
                 same, reason = adapter._with_defaults(ctx, "t", {"limit": 500})
                 assert same == {"limit": 500} and cause in reason, (function, reason)
+                assert reason == self._kernel_reason(function, takes_ctx=takes_ctx)
 
         # a keyword-only partial over a wrapper that is transparent without it stays allowed,
         # with the bound value judged as the default it is
@@ -5147,14 +5401,17 @@ class TestPydanticAiGate:
         def names_the_first(table, **kwargs):
             return plain(table, **kwargs)
 
+        # 0.2.2 read this one too; the kernel refuses a wrapper that names a parameter and
+        # forwards the rest (rule K), with or without a keyword partial above it
+        names_flag = functools.partial(names_the_first, flag=True)
+        kernel = self._kernel_reason(names_flag)
+        assert kernel is not None and "takes `table` in a way the tool does not show" in kernel
+        sent = {"table": "x", "limit": 1}
+        assert adapter._with_defaults(self._ctx_for(names_flag), "t", dict(sent)) == (sent, kernel)
+
         d = self._decorators()
         for function, sent, completed in (
             (functools.partial(restated, limit=5), {"table": "x"}, {"table": "x", "limit": 5}),
-            (
-                functools.partial(names_the_first, flag=True),
-                {"table": "x", "limit": 1},
-                {"table": "x", "limit": 1, "flag": True},
-            ),
             (
                 functools.partial(d.forwards(plain), limit=7),
                 {"table": "x", "flag": False},
@@ -5171,6 +5428,7 @@ class TestPydanticAiGate:
         orders = functools.partial(delete_rows, table="orders")
         orders.__name__ = orders.__qualname__ = "delete_orders"
         orders.__doc__ = "Delete order rows."
+        kernel = self._kernel_reason(orders)
         for capabilities in (
             [example.RecusalGate(policy)],
             [example.Hooks(before_tool_execute=example.recusal_before_tool_execute(policy))],
@@ -5183,6 +5441,7 @@ class TestPydanticAiGate:
             )
             answers = example.responses_of(agent.run_sync("go"))
             assert ran == [] and seen == [] and other_kind.format("limit") in answers["c1"][1]
+            assert answers["c1"] == ("failed", f"Recusal refused `delete_orders`: {kernel}")
 
     def test_a_partial_keyword_that_does_not_reach_its_parameter_is_refused(self, example, adapter):
         """``functools.partial(fetch, limit=77)`` over ``fetch(table, limit=10, /, **extra)``:
@@ -5219,7 +5478,6 @@ class TestPydanticAiGate:
         # positional-only parameter ("has incorrect arguments"): the gate refuses such a
         # tool as one it cannot inspect, and Pydantic AI refuses to build it at all.
         inspected = sys.version_info >= (3, 12)
-        uninspectable = "cannot be inspected, so the values it would run with cannot be read"
         for tool, cause, takes_ctx in (
             (functools.partial(fetch, limit=77), whose.format(function, "positional-only"), False),
             (
@@ -5246,8 +5504,12 @@ class TestPydanticAiGate:
             for validated in (True, False):
                 ctx = self._ctx_for(tool, takes_ctx=takes_ctx, validated=validated)
                 same, reason = adapter._with_defaults(ctx, "t", {"table": "t"})
-                expected = cause if inspected or "positional-only" not in cause else uninspectable
-                assert same == {"table": "t"} and expected in reason, (tool, reason)
+                if inspected or "positional-only" not in cause:
+                    assert same == {"table": "t"} and cause in reason, (tool, reason)
+                else:
+                    # Python 3.11 shows no signature for such a partial: the kernel's reason
+                    kernel = self._kernel_reason(tool, takes_ctx=takes_ctx)
+                    assert same == {"table": "t"} and reason == kernel, (tool, reason)
 
         # a keyword that names a parameter a keyword reaches is the default it looks like
         def by_keyword(table: str, /, limit: int = 10, **extra: int) -> str:
@@ -5288,11 +5550,14 @@ class TestPydanticAiGate:
                 assert whose.format(function, "positional-only") in answers["c1"][1]
                 assert "5000" not in answers["c1"][1]
 
-    def test_a_class_tool_is_completed_when_a_hook_supplies_its_arguments(self, example):
-        """A class used as the tool function is read by the signature Pydantic AI validates
-        against. Where a ``before_tool_validate`` hook skipped validation, nothing had
-        filled its defaults in: judged ``{"table": "t"}``, ran ``force=True``. The default
-        is completed and judged, for both forms of the gate."""
+    def test_a_class_tool_is_refused_also_when_a_hook_supplies_its_arguments(self, example):
+        """A class used as the tool function was read by 0.2.2 by the signature Pydantic AI
+        validates against. Where a ``before_tool_validate`` hook skipped validation,
+        nothing had filled its defaults in: judged ``{"table": "t"}``, ran ``force=True``,
+        and 0.2.2 completed the default and judged it. The kernel of 0.18 refuses a class
+        registered as a tool ("a class is not inspected as a callable"), so from 0.2.3 the
+        call is refused before any policy, with the kernel's reason, for both forms of the
+        gate, with validation or without."""
         import dataclasses
 
         from pydantic_ai import Tool
@@ -5313,6 +5578,8 @@ class TestPydanticAiGate:
         async def skip_validation(ctx, *, call, tool_def, args):
             raise SkipToolValidation(dict(args))
 
+        reason = self._kernel_reason(Purge)
+        assert reason is not None and reason.startswith("a class is not inspected as a callable")
         for refuses_force in (True, False):
             policy = (
                 self._deny_force(seen)
@@ -5333,9 +5600,10 @@ class TestPydanticAiGate:
                         tools=[Tool(Purge, name="purge", description="d")],
                         capabilities=capabilities,
                     )
-                    agent.run_sync("go")
-                    assert seen == [("purge", {"table": "t", "force": True})]
-                    assert ran == ([] if refuses_force else [("t", True)])
+                    answers = example.responses_of(agent.run_sync("go"))
+                    # 0.2.2 read it; the kernel refuses a class registered as a tool
+                    assert seen == [] and ran == []
+                    assert answers["c1"] == ("failed", f"Recusal refused `purge`: {reason}")
 
     def test_output_functions_that_share_a_name_are_refused(self, example, adapter):
         """The policy is given an output function's name, and Pydantic AI gives each output
@@ -5534,7 +5802,8 @@ class TestPydanticAiGate:
         read as a transparent stack: judged ``{"limit": 5}``, ran ``table="archive"``. Seven
         rounds reasoned about whether a wrapper that kept the value would fail the call; the
         rule is now about shape alone. Under a partial that binds by position there may be
-        only wrappers that take nothing but ``*args`` and ``**kwargs``."""
+        only wrappers that take nothing but ``*args`` and ``**kwargs``. From 0.2.3 the
+        reason is the kernel's, and names the wrapper's parameter."""
         import functools
 
         ran, seen = [], []
@@ -5602,11 +5871,6 @@ class TestPydanticAiGate:
         def names_the_context(context, *args, **kwargs):
             return with_context(context, *args, **kwargs)
 
-        over = (
-            "a `functools.partial` binds a value by position past a wrapper that names a "
-            "parameter (`{}`): which parameter the value fills, and what each wrapper then "
-            "keeps, cannot be read; bind it by keyword, or " + adapter._PLAIN
-        )
         tagged = functools.partial(scoped(default_table(purge)), "acme")
         tagged.note = "an attribute keeps functools from merging two partials"
         for function, named, takes_ctx in (
@@ -5626,11 +5890,13 @@ class TestPydanticAiGate:
             (functools.partial(tagged, limit=5), "tenant", False),
             (functools.partial(functools.partial(restated, limit=5), "acme"), "table", False),
         ):
+            kernel = self._kernel_reason(function, takes_ctx=takes_ctx)
+            assert kernel is not None and f"`{named}`" in kernel, (function, kernel)
             for validated in (True, False):
                 ctx = self._ctx_for(function, takes_ctx=takes_ctx, validated=validated)
                 same, reason = adapter._with_defaults(ctx, "t", {"limit": 5})
                 assert same == {"limit": 5}, function
-                assert reason == over.format(named), (function, reason)
+                assert reason == kernel, (function, reason)
 
         # allowed, and read as before: the value is bound over the function itself, or over
         # wrappers that take only `*args` and `**kwargs`
@@ -5671,6 +5937,8 @@ class TestPydanticAiGate:
         ):
             tool.__name__ = tool.__qualname__ = name
             tool.__doc__ = "Purge rows."
+            kernel = self._kernel_reason(tool)
+            assert kernel is not None and f"`{named}`" in kernel, (tool, kernel)
             for capabilities in (
                 [example.RecusalGate(no_archive)],
                 [
@@ -5686,7 +5954,8 @@ class TestPydanticAiGate:
                     capabilities=capabilities,
                 )
                 answers = example.responses_of(agent.run_sync("go"))
-                assert ran == [] and seen == [] and over.format(named) in answers["c1"][1]
+                assert ran == [] and seen == []
+                assert answers["c1"] == ("failed", f"Recusal refused `{name}`: {kernel}")
                 assert "users" not in answers["c1"][1]
 
     def test_a_cache_above_a_partial_does_not_reopen_what_is_refused_under_it(
@@ -5722,10 +5991,11 @@ class TestPydanticAiGate:
                 if cache:
                     function = functools.lru_cache(maxsize=None)(function)
                 reason = adapter._with_defaults(self._ctx_for(function), "t", {"limit": 5})[1]
-                assert reason is not None and "names a parameter (`tenant`)" in reason, (
+                assert reason is not None and reason == self._kernel_reason(function), (
                     cache,
                     keyword,
                 )
+                assert "`tenant`" in reason, (cache, keyword, reason)
 
         class Repo:
             @d.forwards
@@ -5753,12 +6023,12 @@ class TestPydanticAiGate:
         def written_alike(table: str, limit: int = 10) -> str:
             return alike(table, limit)
 
-        levels, callables = adapter._view(functools.lru_cache(written_alike), True)
+        cached = functools.lru_cache(written_alike)
+        levels, callables = adapter._view(cached, True)
         assert [dict(level) for level in levels][0] == dict(levels[1]) == dict(levels[2])
-        assert [adapter._cached(function) for function in callables] == [True, False, False]
-        assert len(adapter._written(levels, callables)) == 2
-        cached_method = Repo().two.__wrapped__.__wrapped__
-        assert adapter._cached(cached_method) and not adapter._cached(Repo().two)
+        # the cache's own level is read as the function it calls, so the stack is judged
+        ctx = self._ctx_for(cached)
+        assert adapter._with_defaults(ctx, "t", {"table": "x"}) == (completed, None)
 
     def test_the_signature_pydantic_ai_reads_must_be_the_function_the_call_reaches(
         self, example, adapter
@@ -5768,7 +6038,8 @@ class TestPydanticAiGate:
         against and builds the positional call from, follows it PAST the partial, while the
         walk reads the partial: ``update_wrapper(partial(insert, "acme"), insert)`` was
         judged ``tenant="DROP TABLE"`` and ran ``tenant="acme", rows=("DROP TABLE", "a")``.
-        Refused, and for every validated tool the two readings must be the same parameters."""
+        Refused, and for every validated tool the two readings must be the same parameters.
+        From 0.2.3 the kernel refuses each, and the reason is the kernel's."""
         import functools
 
         ran, seen = [], []
@@ -5787,16 +6058,20 @@ class TestPydanticAiGate:
         def by_keyword(tenant: str, *, limit: int = 10) -> str:
             return "ok"
 
-        named = "was named with `functools.update_wrapper` or `functools.wraps`"
-        another = (
-            "the signature Pydantic AI reads for this tool (`inspect.signature`, which follows "
-            "`__wrapped__`) is not that of the function the call reaches"
+        # the kernel's words for each: a partial named that way, a bound argument a
+        # wrapper takes under its own name, and a wrapper (the partial read through the
+        # name it carries) whose parameter differs from the function's
+        named = (
+            "a `functools.partial` that binds a value by position was named with "
+            "`functools.update_wrapper` or `functools.wraps`"
         )
+        bound = "an argument bound on the way"
+        another = "a wrapper around the function this tool runs"
         logged = d.forwards(insert)
         for function, cause in (
             (functools.update_wrapper(functools.partial(insert, "acme"), insert), named),
             (functools.wraps(insert)(functools.partial(insert, "acme")), named),
-            (functools.update_wrapper(functools.partial(logged, "acme"), logged), named),
+            (functools.update_wrapper(functools.partial(logged, "acme"), logged), bound),
             (functools.update_wrapper(functools.partial(fetch, "acme"), fetch), named),
             (d.forwards(functools.update_wrapper(functools.partial(fetch, "acme"), fetch)), named),
             # a keyword partial named that way: Pydantic AI shows, and fills in, the
@@ -5809,8 +6084,10 @@ class TestPydanticAiGate:
         ):
             sent = {"tenant": "x", "rows": ["a"]}
             same, reason = adapter._with_defaults(self._ctx_for(function), "t", dict(sent))
-            assert same == sent and cause in reason, (function, reason)
-            assert "set `__name__` and `__qualname__` on the partial instead" in reason
+            assert same == sent and reason == self._kernel_reason(function), (function, reason)
+            assert reason.startswith(cause), (function, reason)
+            if cause is named:
+                assert "set `__name__` and `__qualname__` on the partial" in reason
 
         # the same partials with the name set by hand are read as what they are
         by_hand = functools.partial(fetch, limit=77)
@@ -5825,33 +6102,23 @@ class TestPydanticAiGate:
             {"tenant": "a", "limit": 10},
             None,
         )
-        # the invariant is about validated tools: a tool given its schema by hand is not
-        # called from a signature, and is completed from the partial as it is
+        # a tool given its schema by hand is not called from a signature, and 0.2.2
+        # completed it from the partial as it is; the kernel refuses it as it refuses the
+        # validated one (rule K: read through the name the partial carries, the partial is
+        # a wrapper that gives `limit` a default that is not the function's own)
         keyword = functools.update_wrapper(functools.partial(fetch, limit=77), fetch)
+        kernel = self._kernel_reason(keyword)
+        assert kernel is not None and kernel.startswith(another), kernel
         ctx = self._ctx_for(keyword, validated=False)
-        assert adapter._with_defaults(ctx, "t", {"tenant": "a", "table": "t"}) == (completed, None)
-
-        # each way the two readings can differ
-        assert adapter._another_signature(lambda table=1: None, {}) is not None
-        for function in (
-            lambda table: None,  # a default
-            lambda other=1: None,  # a name
-            lambda *, table=1: None,  # a kind
-            lambda table=1, more=2: None,  # one more
-            lambda table=True: None,  # 1 and True are not the same default
-        ):
-            read = adapter._view(lambda table=1: None, True)[0][-1]
-            assert adapter._another_signature(function, read) is not None, function
-        read = adapter._view(lambda table=1: None, True)[0][-1]
-        assert adapter._another_signature(lambda table=1: None, read) is None
-        # no signature to hold against the walk is not agreement
-        assert adapter._another_signature(object(), {}) is not None
+        sent = {"tenant": "a", "table": "t"}
+        assert adapter._with_defaults(ctx, "t", dict(sent)) == (sent, kernel)
 
         def no_drop_rows(name, args):
             seen.append(dict(args))
             return []
 
         tool = functools.update_wrapper(functools.partial(insert, "acme"), insert)
+        kernel = self._kernel_reason(tool)
         for capabilities in (
             [example.RecusalGate(no_drop_rows)],
             [example.Hooks(before_tool_execute=example.recusal_before_tool_execute(no_drop_rows))],
@@ -5864,8 +6131,10 @@ class TestPydanticAiGate:
             )
             answers = example.responses_of(agent.run_sync("go"))
             assert ran == [] and seen == [] and named in answers["c1"][1]
+            assert answers["c1"] == ("failed", f"Recusal refused `insert`: {kernel}")
             assert "DROP" not in answers["c1"][1]
         tool = functools.update_wrapper(functools.partial(fetch, limit=77), fetch)
+        kernel = self._kernel_reason(tool)
         ran.clear(), seen.clear()
         agent = example.Agent(
             self._model_calling(example, "fetch", {"tenant": "a", "table": "t"}),
@@ -5874,6 +6143,7 @@ class TestPydanticAiGate:
         )
         answers = example.responses_of(agent.run_sync("go"))
         assert ran == [] and seen == [] and another in answers["c1"][1]
+        assert answers["c1"] == ("failed", f"Recusal refused `fetch`: {kernel}")
 
     def test_a_bound_positional_only_parameter_beside_keywords_is_refused(self, example, adapter):
         """``partial(fetch, "acme")`` over ``fetch(tenant, /, table, **extra)``: an argument
@@ -5947,11 +6217,14 @@ class TestPydanticAiGate:
             assert ran == [] and seen == [] and lands.format("tenant") in answers["c1"][1]
             assert "evil" not in answers["c1"][1]
 
-    def test_a_keyword_partial_of_a_class_is_read_like_the_class(self, example, adapter):
+    def test_a_keyword_partial_of_a_class_is_refused_like_the_class(self, example, adapter):
         """``functools.partial(Ticket, queue="billing")`` over a dataclass was allowed until
         the tenth round's second reading of the levels under a keyword partial walked the
-        class and refused it as one that cannot be inspected. The class is read there as it
-        is everywhere else, by the signature Pydantic AI validates against."""
+        class and refused it as one that cannot be inspected. 0.2.2 read the class there as
+        it did everywhere else, by the signature Pydantic AI validates against. The kernel
+        of 0.18 refuses a class registered as a tool ("a class is not inspected as a
+        callable"), and a partial of one with it, so from 0.2.3 each is refused with the
+        kernel's reason."""
         import dataclasses
         import functools
 
@@ -5973,27 +6246,35 @@ class TestPydanticAiGate:
         billing = functools.partial(Ticket, queue="billing")
         billing.__name__ = billing.__qualname__ = "billing_ticket"
         billing.__doc__ = "A billing ticket."
-        completed = {"title": "t", "queue": "billing", "urgent": False}
-        ctx = self._ctx_for(billing)
-        assert adapter._with_defaults(ctx, "t", {"title": "t"}) == (completed, None)
-        # still for a validated tool only, and not behind a value bound by position
-        for function, validated in ((billing, False), (functools.partial(Ticket, "t"), True)):
+        # 0.2.2 read the first (validated) and completed it; the kernel refuses it as it
+        # refuses the class. 0.2.2 refused the other two as uninspectable
+        for function, validated in (
+            (billing, True),
+            (billing, False),
+            (functools.partial(Ticket, "t"), True),
+        ):
+            kernel = self._kernel_reason(function)
+            assert kernel is not None, function
+            assert kernel.startswith("a class is not inspected as a callable"), kernel
             ctx = self._ctx_for(function, validated=validated)
-            assert "cannot be inspected" in adapter._with_defaults(ctx, "t", {})[1]
+            assert adapter._with_defaults(ctx, "t", {"title": "t"}) == ({"title": "t"}, kernel)
 
         agent = example.Agent(
             self._model_calling(example, "billing_ticket", {"title": "t"}),
             tools=[Tool(billing, name="billing_ticket", description="d")],
             capabilities=[example.RecusalGate(lambda n, a: seen.append(dict(a)) or [])],
         )
-        agent.run_sync("go")
-        assert seen == [completed] and made == [("t", "billing", False)]
+        answers = example.responses_of(agent.run_sync("go"))
+        assert seen == [] and made == []
+        kernel = self._kernel_reason(billing)
+        assert answers["c1"] == ("failed", f"Recusal refused `billing_ticket`: {kernel}")
 
     def test_a_wrapper_parameter_before_the_run_context_is_its_own(self, example, adapter):
         """For a context-taking tool a wrapper's first positional parameter is read as the
         run context whatever it is called. ``wrapper(tenant, ctx, *, table, **extra)`` then
         had two parameters under the context's name, and the first, which is the wrapper's
-        own, was read by nothing."""
+        own, was read by nothing. A wrapper that names the context otherwise, which 0.2.2
+        read, is refused by the kernel (rule K)."""
         import functools
 
         def lookup(ctx, *, table: str, **extra: str) -> str:
@@ -6009,9 +6290,14 @@ class TestPydanticAiGate:
 
         ctx = self._ctx_for(tenant_first, takes_ctx=True)
         reason = adapter._with_defaults(ctx, "t", {"table": "x"})[1]
-        assert "takes `tenant`, which is not a named parameter of the function" in reason
+        assert reason is not None and reason == self._kernel_reason(tenant_first, takes_ctx=True)
+        assert "`tenant`" in reason, reason
+        # 0.2.2 read it; the kernel refuses a wrapper that names the run context otherwise
+        # than the tool shows (rule K)
+        kernel = self._kernel_reason(context_under_another_name, takes_ctx=True)
+        assert kernel is not None and "takes `context` in a way the tool does not show" in kernel
         ctx = self._ctx_for(context_under_another_name, takes_ctx=True)
-        assert adapter._with_defaults(ctx, "t", {"table": "x"}) == ({"table": "x"}, None)
+        assert adapter._with_defaults(ctx, "t", {"table": "x"}) == ({"table": "x"}, kernel)
 
     @pytest.mark.parametrize("form", ["innermost", "wrapped_gate", "hooks_subclass"])
     def test_an_output_changed_after_the_gate_is_refused(self, example, form):
@@ -6265,10 +6551,11 @@ class TestPydanticAiGate:
         ``{'table': 't', 'limit': 3}`` (0.2.1 through a real agent run: a helper that names
         itself, two that name each other, a ``functools.partial`` that names itself). The
         walk of 0.17.1 refuses such a chain, whatever it runs; this package requires it.
-        The reason passes the kernel's words on, and then the remedy the gate reads. The
-        remedy the page gives, to name the function it wraps once, is read: a helper that
-        only passes its arguments on runs as judged, and one with a parameter of its own is
-        refused, naming it. The plain function of the reason runs as judged."""
+        From 0.2.3 the reason is the kernel's, whole: its words, its remedy, and that the
+        gate never reads a plain function's body. The remedy the page gives, to name the
+        function it wraps once, is read: a helper that only passes its arguments on runs as
+        judged, and one with a parameter of its own is refused, naming it. A plain function
+        with the innermost function's parameters runs as judged."""
         import functools
 
         from recusal import invocation
@@ -6345,10 +6632,12 @@ class TestPydanticAiGate:
             with pytest.raises(invocation.HiddenWrapper):
                 invocation.reached_parameters(tool)
             ran.clear()
+            reason = self._kernel_reason(tool)
             seen, answer = self._run_tool(example, tool, {"table": "t", "limit": 3}, name="q")
             assert seen == [] and ran == [] and answer[0] == "failed", (decorate, seen, ran)
+            assert reason is not None and answer[1] == f"Recusal refused `q`: {reason}"
             assert invocation._HIDDEN_WRAPPER in answer[1]
-            assert answer[1].endswith(adapter._KERNEL_REMEDY)
+            assert answer[1].endswith(invocation._BODY_NOT_READ)
 
         # the remedy the page gives: name the function it wraps, once
         def named_once(fn, own):
@@ -6373,10 +6662,12 @@ class TestPydanticAiGate:
         seen, answer = self._run_tool(example, named_once(purge, False), {"table": "t"}, name="q")
         assert seen == [{"table": "t", "limit": 10}] and ran == [("purge", "t", 10)]
         ran.clear()
-        seen, answer = self._run_tool(example, named_once(purge, True), {"table": "t"}, name="q")
+        own = named_once(purge, True)
+        seen, answer = self._run_tool(example, own, {"table": "t"}, name="q")
         assert seen == [] and ran == [] and "`dry_run`" in answer[1]
+        assert answer[1] == f"Recusal refused `q`: {self._kernel_reason(own)}"
 
-        # the reason's own remedy: a plain function with the innermost function's
+        # 0.2.2's own remedy: a plain function with the innermost function's
         # parameters and defaults, which calls that function directly
         def purge_tool(table: str, limit: int = 10) -> str:
             """Purge rows."""
@@ -6389,7 +6680,8 @@ class TestPydanticAiGate:
         readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
         flat = " ".join(readme.split())
         assert "whose chain of `__wrapped__` comes back on itself" in flat
-        assert "name the function it wraps, once" in flat
+        # a held wrapper is the kernel's refusal, stated so
+        assert "a second wrapper a decorator holds that could do the same" in flat
 
     def test_pai022_what_recusal_0_17_1_refuses_although_it_runs_correctly(self, example, adapter):
         """The walk of ``recusal`` 0.17.1 no longer settles a doubt about the object of a
@@ -6400,9 +6692,9 @@ class TestPydanticAiGate:
         under another name and hands it on, also over a classmethod's ``cls``; a method
         under ``functools.wraps(f)`` that hands its object on to a function with another
         name for that place, by position or by keyword, or passes a value of its own there,
-        where that parameter has no default. Each runs correctly without the gate. The
-        reason passes the kernel's words on, whose advice comes last, and then the remedy
-        the gate reads; each remedy, followed as written, runs as judged."""
+        where that parameter has no default. Each runs correctly without the gate. From
+        0.2.3 the reason is the kernel's, whole, whose advice comes last; each remedy,
+        followed as written, runs as judged."""
         import functools
 
         from recusal import invocation
@@ -6497,16 +6789,13 @@ class TestPydanticAiGate:
             ran.clear()
             seen, answer = self._run_tool(example, tool, dict(sent), name="q")
             assert seen == [] and ran == [] and answer[0] == "failed", (tool, seen, ran)
-            # since ``recusal`` 0.18.0 the kernel's advice says itself where it removes
-            # the cause, and no longer holds the words this gate adds its note after
-            assert answer[1] == (
-                "Recusal refused `q`: the function this tool runs cannot be read: "
-                f"{kept.value}. {adapter._KERNEL_REMEDY}"
-            )
-            assert adapter._RENAME_NOTE not in answer[1]
+            # the kernel's reason, whole and alone, after the gate's frame
+            reason = self._kernel_reason(tool)
+            assert reason is not None and isinstance(kept.value, invocation.BoundArgumentKept)
+            assert answer[1] == f"Recusal refused `q`: {reason}"
             assert f"is taken by a wrapper as `{taken}`" in answer[1]
             assert f"`{filled}`, the last they would fill, has no default" in answer[1]
-            assert invocation._RENAMED_REMEDY in answer[1]
+            assert invocation._RENAMED_REMEDY.split(". ")[0] in answer[1]
             # it runs correctly without the gate
             ran.clear()
             assert self._ungated(example, tool, dict(sent)) == ("success", "ok")
@@ -6543,7 +6832,7 @@ class TestPydanticAiGate:
 
         # or register the function the wrapper calls itself, with every parameter it takes
         # (the model then sends the place the object filled, and it is judged); the plain
-        # function of the gate's own remedy is the same function here
+        # function of 0.2.2's own remedy is the same function here
         for tool, sent, correct in (
             (naming, {"owner": "o", "user": "u"}, ("naming", "str", "u")),
             (search, {"tenant": "acme", "query": "q"}, ("search", "acme", "q")),
@@ -6583,14 +6872,8 @@ class TestPydanticAiGate:
 
         readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
         flat = " ".join(readme.split())
-        assert "New with 0.2.2, which requires `recusal` 0.17.1" in flat
-        assert "the tool takes a parameter that is not keyword-only" in flat
-        for shape in (
-            "`def wrapper(this, *args, **kwargs): return method(this, *args, **kwargs)`",
-            "`return naming(self, *args, **kwargs)` over `def naming(owner, user)`",
-            "`search(*args, tenant=self.tenant, **kwargs)`, over `def search(tenant, query)`",
-        ):
-            assert shape in flat, shape
+        # the advice for a renamed object, followed, is stated where it leads
+        assert "`as_self` written as the kernel's reason for a renamed object advises" in flat
 
     def test_pai022_the_rename_advice_where_another_wrapper_keeps_the_object_is_stated(
         self, example, adapter
@@ -6604,9 +6887,9 @@ class TestPydanticAiGate:
         ``ctx`` for a tool that takes the run context): Pydantic AI hands the values in by
         keyword, so they do not run one place off. No signature tells ``keeper`` from a
         method decorator that hands the object on, so this is stated and not refused: the
-        page says it, and the reason, after the kernel's advice, says that the advice
-        removes the cause only where no other wrapper keeps the object, and to register
-        the function itself there, which runs as judged."""
+        page says it, and the reason, the kernel's since 0.2.3, says that its advice
+        removes the cause only where no other wrapper keeps the object; registering the
+        function itself there runs as judged."""
         import functools
         import types
 
@@ -6663,8 +6946,7 @@ class TestPydanticAiGate:
         # and what the call then does, and this gate adds no note of its own after it
         qualified = "removes the cause only where no other wrapper on the way takes the object"
         assert qualified in answer[1]
-        assert adapter._RENAME_NOTE not in answer[1]
-        assert answer[1].endswith(adapter._KERNEL_REMEDY)
+        assert answer[1] == f"Recusal refused `q`: {self._kernel_reason(service.before)}"
 
         # the advice followed as written: read, and the call raises out of the run
         seen = []
@@ -6693,16 +6975,10 @@ class TestPydanticAiGate:
         )
         assert seen == [{"query": "q", "limit": 5}] and ran == [("find", "Service", "q", 5)]
 
-        # a held wrapper's rename advice gets the same note
-        assert any(advice in invocation._HELD_RENAMED for advice in adapter._RENAME_ADVICE)
-        # since ``recusal`` 0.18.0 the advice for a bound argument says itself where it
-        # removes the cause, in other words than the ones this gate adds its note after
-        assert not any(advice in invocation._RENAMED_REMEDY for advice in adapter._RENAME_ADVICE)
-
         readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
         flat = " ".join(readme.split())
         assert "`@as_self @keeper def find(self, query, limit=5)`" in flat
-        assert "so they do not run one place off" in flat
+        assert "Pydantic AI hands the values in by keyword, so its call raises `TypeError`" in flat
 
     def test_pai022_the_advice_after_the_kernels_words_followed_literally_is_judged_or_refused(
         self, example, adapter, monkeypatch
@@ -6710,9 +6986,10 @@ class TestPydanticAiGate:
         """Where a reason passes the kernel's words on (a held wrapper, a callable that
         answers for another object, a cache whose function cannot be told; a bound
         argument above), they end with the kernel's advice, which since ``recusal`` 0.17.1
-        removes the cause and is never to call the refused function from a plain function,
-        and the gate's remedy follows. Each, followed as written, runs as judged or is
-        refused, and nothing runs that was not judged."""
+        removes the cause and is never to call the refused function from a plain function;
+        from 0.2.3 the reason is the kernel's, whole, and no remedy of the gate's follows.
+        Each remedy, followed as written, runs as judged or is refused, and nothing runs
+        that was not judged."""
         import functools
         import types
 
@@ -6757,7 +7034,7 @@ class TestPydanticAiGate:
         assert seen == [] and ran == [] and answer[0] == "failed"
         assert "is a leading parameter of a wrapper a decorator holds" in answer[1]
         assert "Give the held wrapper's parameter the name the function has" in answer[1]
-        assert answer[1].endswith(adapter._KERNEL_REMEDY)
+        assert answer[1] == f"Recusal refused `q`: {self._kernel_reason(service.renamed)}"
         # the kernel's first remedy: the name the function has, handed on by position; the
         # held wrapper then takes the object as the function does, which is refused too
         seen, answer = self._run_tool(example, service.as_self, {"query": "q"}, name="q")
@@ -6821,9 +7098,10 @@ class TestPydanticAiGate:
             ran.clear()
             seen, answer = self._run_tool(example, Answers(inner), {"table": "t"}, name="q")
             assert seen == [] and ran == [] and answer[0] == "failed"
+            assert answer[1] == f"Recusal refused `q`: {self._kernel_reason(Answers(inner))}"
             if runs:
                 # over a wrapper with a parameter of its own the held rule speaks first
-                assert answer[1].startswith(f"Recusal refused `q`: {adapter._PROXIED}")
+                assert "answers for `__wrapped__` without holding one" in answer[1]
                 assert "register the object it calls itself" in answer[1]
             for followed in (inner, Named(inner)):
                 ran.clear()
@@ -6834,11 +7112,12 @@ class TestPydanticAiGate:
                     assert seen == [] and ran == [] and "takes `mode`" in answer[1]
 
         # a cache whose function cannot be told (`UnreadCache`): register the function
-        # itself, without the cache, or the plain function of the gate's remedy
+        # itself, without the cache, or the plain function of 0.2.2's remedy
         tool = self._unread_cache(monkeypatch)
         reason = adapter._with_defaults(self._ctx_for(tool), "t", {"url": "u"})[1]
         assert invocation._REWRAPPED_CACHE in reason
-        assert reason.endswith(adapter._KERNEL_REMEDY)
+        assert reason == self._kernel_reason(tool)
+        assert reason.endswith(invocation._BODY_NOT_READ)
         target = tool.__wrapped__
         assert adapter._with_defaults(self._ctx_for(target), "t", {"url": "u"}) == (
             {"url": "u", "timeout": 5},
@@ -6853,10 +7132,12 @@ class TestPydanticAiGate:
         has for that place and does not hand it on is read as one that does, and runs the
         default of a wrapper under it that no policy judged. The page's example until 0.2.2
         took the object as ``tenant``, which the kernel's walk refuses (``BoundArgumentKept``,
-        beside 0.17.0 too); with ``table`` it is read, judged ``{'limit': 5}``, and ran
-        ``table='archive'``. The same stack behind a ``functools.partial`` that binds by
-        position is refused, and so are the shapes that take the object under another
-        name, also by keyword."""
+        beside 0.17.0 too); with ``table`` 0.2.2 read it, judged ``{'limit': 5}``, and it
+        ran ``table='archive'``. The kernel of 0.18 refuses that one too (rules R3/R4: a
+        method decorator that names a positional parameter past which a keyword-only
+        default is left), so from 0.2.3 it is refused with the kernel's reason. The same
+        stack behind a ``functools.partial`` that binds by position is refused, and so are
+        the shapes that take the object under another name, also by keyword."""
         import functools
 
         from recusal import invocation
@@ -6917,25 +7198,33 @@ class TestPydanticAiGate:
                 return "ok"
 
         repo = Repo()
+        # 0.2.2 read it and ran the unjudged default; the kernel refuses it (R3/R4)
+        kernel = self._kernel_reason(repo.purge)
+        assert kernel is not None
+        assert kernel.startswith(
+            "a decorator on the method this tool runs names a positional parameter of its own"
+        ), kernel
         seen, answer = self._run_tool(example, repo.purge, {"limit": 5}, name="q")
-        assert seen == [{"limit": 5}] and ran == [("purge", "archive", 5)], (seen, ran)
+        assert seen == [] and ran == [], (seen, ran)
+        assert answer == ("failed", f"Recusal refused `q`: {kernel}"), answer
         for tool, sent in ((repo.purge_tenant, {"limit": 5}), (repo.act, {"table": "t"})):
             with pytest.raises(invocation.BoundArgumentKept):
                 invocation.reached_parameters(tool)
             ran.clear()
             seen, answer = self._run_tool(example, tool, dict(sent), name="q")
             assert seen == [] and ran == [] and answer[0] == "failed", (tool, seen, ran)
+            assert answer[1] == f"Recusal refused `q`: {self._kernel_reason(tool)}"
 
         def purge_rows(table, *, limit=100):
             return "purged"
 
         bound = functools.partial(keeps("table")(default_table(purge_rows)), "acme")
         reason = adapter._with_defaults(self._ctx_for(bound), "t", {"limit": 5})[1]
-        assert reason is not None and "binds a value by position past a wrapper" in reason
+        assert reason is not None and reason == self._kernel_reason(bound)
 
         readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
         flat = " ".join(readme.split())
-        assert "under the very name the function has for that place" in flat
+        assert "under the name the method has for its first place" in flat
         assert "`def wrapper(table, *args, **kwargs): return fn(*args, **kwargs)`" in flat
         assert "puts the object in `tenant`" not in flat
 
@@ -6944,7 +7233,7 @@ class TestPydanticAiGate:
     ):
         """The page lists where an object on the way names what it wraps: in its own
         dictionary, as a plain attribute of its class, in a slot that is set, or from a
-        property (``_holds_wrapped`` reads each without ``__getattr__``). The class
+        property (the kernel reads each without ``__getattr__``). The class
         attribute was left out of the page until 0.2.2. A forwarding object over a
         ``functools.partial`` of a context-taking tool that names the partial in each of
         the four places is read and runs as judged; one that names nothing is refused."""
@@ -7014,23 +7303,25 @@ class TestPydanticAiGate:
 
         for make in (in_class, in_dict, in_slot, from_property):
             held = make(named(functools.partial(purge)))
+            # read without `__getattr__`, by the gate's own question for a forwarding object
             assert adapter._holds_wrapped(held), make
             tool = Tool(logged(held), name="q", takes_ctx=True)
             ran.clear()
             seen, answer = self._run_tool(example, tool, {"table": "prod"})
             assert seen == [{"table": "prod", "limit": 10, "dry_run": True}], (make, answer)
             assert ran == [("prod", 10, True)]
-        tool = Tool(logged(Forwards(named(functools.partial(purge)))), name="q", takes_ctx=True)
+        nothing = logged(Forwards(named(functools.partial(purge))))
+        tool = Tool(nothing, name="q", takes_ctx=True)
         ran.clear()
         seen, answer = self._run_tool(example, tool, {"table": "prod"})
-        assert seen == [] and ran == [] and "names nothing it wraps" in answer[1]
+        kernel = self._kernel_reason(nothing, takes_ctx=True)
+        assert seen == [] and ran == [] and kernel is not None
+        assert answer == ("failed", f"Recusal refused `q`: {kernel}"), answer
 
         readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
         flat = " ".join(readme.split())
-        assert (
-            "in its own dictionary, as a plain attribute of its class, in a slot that is set, "
-            "or from a property" in flat
-        )
+        # the remedy the gate's own reason gives for a forwarding object
+        assert "Give the object a `__wrapped__` that names what it calls" in flat
 
 
 def _kernel_refuses_the_receiver(tool):

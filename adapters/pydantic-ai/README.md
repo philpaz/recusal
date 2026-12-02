@@ -45,17 +45,18 @@ Install it from PyPI:
 pip install recusal-pydantic-ai
 ```
 
-Requires Python 3.11+ (Pydantic AI's minimum), `recusal>=0.17.1` and
+Requires Python 3.11+ (Pydantic AI's minimum), `recusal>=0.18.2` and
 `pydantic-ai-slim>=2.67.0`. It is tested on every pull request against exactly
-`pydantic-ai-slim==2.67.0`, and weekly against the newest release. From 0.2.2 the floor
-is `recusal` 0.17.1, whose walk refuses a wrapper a decorator holds whose chain of
-`__wrapped__` comes back on itself: beside 0.17.0, which 0.2.1 allowed, such a held
-wrapper with a `dry_run=False` of its own ran it, judged without it. The refusal messages
-of 0.17.1 no longer advise calling the refused function from a plain function, and the
-reasons this gate gives after the kernel's words rely on that. From 0.2.1 the floor was
-`recusal` 0.17.0, whose walk refuses a `weakref.proxy` on the way and a single-dispatch
-function with nothing registered: beside 0.16.0, which 0.2.0 allowed, both ran a value no
-policy judged. See "Refused although it runs correctly" below for what each floor costs.
+`pydantic-ai-slim==2.67.0`, and weekly against the newest release. From 0.2.3 the floor
+is `recusal` 0.18.2. 0.18.0 is the first kernel that owns the reading of a decorated tool
+(`judged_parameters`, `refusal_reason`), and 0.18.2 adds rule L, which refuses a wrapper
+that restates the parameters of a function that takes the run context first where it
+could run the judged values one place off: this gate asks with one leading argument
+where Pydantic AI passes the run context. The gate keeps none of the rules the kernel
+now holds for a wrapper, and asks only the questions the kernel does not answer (below);
+beside an older kernel the package does not import, with an error that names the
+floor. Some decorated tools 0.2.2 read are refused by 0.2.3: see "Newly
+refused in 0.2.3" below.
 
 The package ships inline types (`py.typed`) for your editor and type checker. From 0.1.2
 every function signature in it is annotated.
@@ -91,391 +92,276 @@ placed inside a `WrapperCapability`, which does not pass the gate's position on.
 same holds for output functions and `before_output_process`. A hook bundled before the
 gate, in the same list or behind the same wrapper, runs before it and is not refused.
 
-**A decorated tool must be transparent.** Python fills a default in when a function is
+**A decorated tool is read by the kernel.** Python fills a default in when a function is
 called, after every hook, and a decorated tool is several functions: Pydantic AI builds
-the tool's schema from the innermost one and calls the outermost. Its validation fills
-in the innermost function's defaults, so the policy sees those. A wrapper on the way
-that has a parameter of its own is read by nothing, and whether its value reaches the
-function under it depends on the wrapper's body, which cannot be read. So all four forms
-of the gate (the two capabilities and the two hook functions) read the stack from the
-callable Pydantic AI calls down to the innermost function, as Python hands the call on
-(a wrapper's `__wrapped__`, a bound method's function, a callable object's `__call__`,
-the function of a `functools.partial`, whatever `__wrapped__` the partial itself
-carries), and each wrapper on it must be
-one of these (the wrappers under a `functools.partial` that binds keywords are held to
-this twice, as the partial shows them and as they are written, because a partial with a
-keyword shows every later parameter as keyword-only and would make a wrapper that takes
-a parameter as another kind than the function look like one that restates it):
+the tool's schema from the signature `inspect.signature` shows (it follows
+`__wrapped__`) and calls the outermost function. Whether a call to such a stack can be
+judged, and which parameters a judged call fills with which defaults, is the kernel's
+answer since 0.2.3 (`recusal.invocation.judged_parameters`, in `recusal` 0.18.0), and the
+reason for a refusal is the kernel's (`refusal_reason`), whole and alone: what was
+found, how to remove the cause, and why a plain function that calls the refused one is
+no remedy. This gate holds none of the kernel's rules for a wrapper and gives no reason
+of its own for a refusal of the kernel's; the questions it still asks itself, after the
+kernel has read a tool, are listed below.
+In short, the kernel reads a wrapper that takes only `*args` and `**kwargs`, and one that
+restates the very parameters the tool shows, in its order, with its kinds and defaults;
+it refuses a wrapper that names a parameter otherwise (one of its own, another kind,
+order or default, or a parameter named before a forward), a method's object or a
+`functools.partial`'s positional argument that a wrapper on the way could keep, a second
+wrapper a decorator holds that could do the same, a declared signature, a
+single-dispatch function, a `weakref.proxy`, a `functools.partialmethod` over a callable
+object, a cache it cannot tell the function of, and a stack deeper than its walk reads.
+Some tools refused for these run correctly, and each rule finds exact shapes and not
+every one: the docstring of `judge_tool` in
+[`recusal/invocation.py`](https://github.com/philpaz/recusal/blob/main/recusal/invocation.py)
+lists its rules, and the changelog entry of `recusal` 0.18.0 what it does not find.
 
-- it takes only `*args` and `**kwargs` (a logging, timing, tracing or retry decorator
-  that passes everything through);
-- it restates the function's own named parameters: the same names, kinds and order,
-  each with no default or the function's own default. It has a fixed signature, or it
-  also restates the function's `**extra` under the same name; the second only over a
-  function that takes no `*args` and no positional-only parameter;
-- it forwards `**kwargs` and also names parameters (`def wrapper(table, **kwargs)`),
-  where a wrapper that kept one would fail the call, and where binding by name and by
-  position cannot differ. Each parameter it names is of the same kind as in the function
-  and has no default on either side; the positional ones are the function's first
-  parameters, in the function's order; and the function takes no `*args` and no
-  positional-only parameter, since Pydantic AI passes such a function's values by
-  position. Such a wrapper may forward `*args` as well
-  (`def wrapper(table, *args, **kwargs)`) only while no wrapper above it on the stack
-  names more positional parameters than it does: one above could pass them on by
-  position. A wrapper under it that names more does not count.
+**What the gate hands the kernel.** Pydantic AI calls a function tool through
+`FunctionSchema.call` (`pydantic_ai/_function_schema.py`, lines 92 to 118 in
+`pydantic-ai-slim` 2.67.0 and 164 to 190 in 2.77.0): `_call_args` passes the run context
+first, by position, where the schema says the function takes it (`takes_ctx`); then, by
+position, each parameter of `positional_fields`, which `_add_field` fills with every
+positional-only parameter and, where the function takes `*args`, every
+positional-or-keyword parameter before it (lines 334 to 340 in 2.67.0, 555 to 561 in
+2.77.0); then the items of `*args`; and every other value by keyword. That is the
+kernel's `KEYWORD`, with one leading argument where the schema says the function takes
+the run context (`@agent.tool`, `Tool(..., takes_ctx=True)`, or a first parameter
+annotated `RunContext`) and none otherwise. `by_name` is not asked: it asks four
+questions of each parameter of the tool's own together (a variadic one, a
+positional-only one, an annotation outside the kernel's supported data types, a default
+outside the JSON domain), and each would refuse tools 0.2.2 gates and this page lists
+as gated: a `Literal`, `Any`, a union, an `Annotated` description, a parameter with no
+annotation, `*args`, `**kwargs`, a positional-only parameter and
+`Field(default_factory=list)`. Pydantic AI validates the arguments against the schema it
+built before the hook runs, so the policy judges what the function receives, and a value
+that is not data is refused when it is detached for the policy.
 
-For a tool that takes the run context, a wrapper's first positional parameter is the
-context, whatever the wrapper calls it (`def wrapper(context, *args, **kwargs)`), unless
-it has the name of another parameter of the function. The context counts as the
-function's first parameter in these rules, so a wrapper that names it and forwards is
-refused over a function that takes `*args` or a positional-only parameter after the
-context. A logging wrapper of that form above one that restates the function's
-parameters is an ordinary pair and is not refused; under it, it is.
+**Questions the gate asks after the kernel has read a tool**, each answered from
+Pydantic AI's own schema for the tool or by 0.2.2's code for it (unedited, but that a
+walk which cannot be read for the filled names now refuses, and that the walk of each
+name a partial carries is asked in a function of its own), since the kernel of 0.18.0
+does not answer them, or reads past one (`docs/REVIEW-LOG.md` records each for the
+kernel):
 
-Anything else is refused before the policy runs, with a reason that says what the
-wrapper does and names the parameter: a wrapper with a keyword of its own
-(`def wrapper(*args, retries=3, **kwargs)`), a parameter it takes as another kind than
-the function does (`def wrapper(*args, table, **kwargs)` over `def f(table, limit=10)`
-takes `table` keyword-only), a default that differs from the function's, a parameter
-left out or reordered. Give such a wrapper its setting when it is built
-(`@retrying(times=3)`) and not as a parameter of the wrapper itself. The wrapper
-`beartype` generates has keywords of its own and is refused by this rule: register a
-plain function in its place, as below.
-
-**A plain function in its place.** Where this page or a refusal says to register a plain
-function in place of what was refused, the gate judges that function's parameters and
-does not read its body or what it calls. So give it the parameters of the function that
-does the work (the innermost one, under every decorator), with the same defaults, and
-have it call that function directly, not the decorated one: what a decorator did is then
-the plain function's to do in its body. A plain function that calls the decorated stack
-instead runs whatever the stack fills in itself, unjudged: a decorator that holds a
-wrapper with `dry_run=False` of its own runs that default, and where the decorator fixes
-`dry_run` itself, a plain function that passes `dry_run` on as well makes the call fail
-with a second value for it. Where a remedy is named that the gate reads (register the
-function itself, `functools.update_wrapper(self, fn)`, delete a declared signature, bind
-by keyword), prefer it. Also refused:
-
-- **A callable that declares a signature of its own**: a `__signature__`, a
-  `__text_signature__` that is not the interpreter's, or an object that shows a
-  `__code__` while a call runs its `__call__`. `inspect.signature` can read each in
-  place of the parameters Python binds, so those cannot be read. The reason names which
-  of the three was found (before 0.2.1 it named `__signature__` for all three). The
-  decorators the `decorator` library builds do this, and so does Pydantic AI's own
-  `tavily_search_tool` when it is given a search setting
-  to fix (`tavily_search_tool(client=client, include_domains=[...])`). Build that tool
-  without the fixed setting and hold the model to the value in your policy, which is
-  given each search argument the model can set, or call the Tavily client from a plain
-  function of your own that has the fixed value in its body (that value is then not
-  judged: it is your constant). Otherwise delete the declaration, so the parameters
-  Python binds are read.
-- **A decorator that cannot be inspected**: a class-based decorator that is also a
-  descriptor, such as `cachetools.cached`, a `functools.lru_cache` or `functools.cache`
-  wrapper under a `functools.partial`, or a stack deeper than the kernel's walk reads.
-  The walk reads the tool and at most 31 callables after it: a function decorator is
-  one, and a class-based decorator built with `functools.update_wrapper` is two (what
-  it names as `__wrapped__` and its own `__call__`). So under one function wrapper a
-  stack is read 30 function decorators deep, or 15 class-based ones, and a deeper one
-  is refused. Give a descriptor's class no `__get__`, take a cache out from under the
-  partial, or shorten the stack; otherwise register a plain function in its place, as
-  above. The reason for a descriptor says that cause (before 0.2.1 it said "cannot be
-  inspected").
+- **A name the arguments give for a parameter a callable on the way fills otherwise**:
+  the run context Pydantic AI passes first, a value a `functools.partial` binds by
+  position, the object of a method. Pydantic AI validates such a name into the
+  function's `**kwargs`, and Python would refuse the call as a second value for the
+  parameter (`def lookup(ctx, table, **more)` with the model's `ctx`). Refused as an
+  answer the model reads; leave that name out of the arguments.
+- **For a tool given its schema by hand, a callable on the way that takes `*args` or
+  `**kwargs`** (below, under "Defaults are judged").
 - **A callable object on the way whose `__call__` takes `*args` or `**kwargs` and that
-  names nothing it wraps.** The kernel's walk passes through a callable object that names
-  nothing as `__wrapped__` and reads its `__call__`; what that `__call__` hands the call
-  to is not read. A class-based decorator that keeps the function in an attribute and
-  answers every other attribute from it with `__getattr__`, over a `functools.partial`,
-  on a tool that takes the run context, was judged `{"table": "prod"}` and ran the
-  function's `dry_run=True`, which nothing showed: Pydantic AI took `*args` for the
-  context and the model's keys into `**kwargs`. In 0.2.0 too. Every level of the walk is
-  asked, so the same object is refused under a `functools.partial`, as what a cache
-  named again for another function calls, and behind the `__wrapped__` that a tool which
-  is a `functools.partial` carries, along a chain of such names to its end. An object
-  names what it wraps where it holds a `__wrapped__` that is not None, read without
-  `__getattr__`: in its own dictionary, as a plain attribute of its class, in a slot that
-  is set, or from a property. A
-  `__wrapped__` slot that is declared and never set names nothing (a lookup on the object
-  then falls to `__getattr__`), and such an object is refused too. Give the
-  object a `__wrapped__` that names what it calls (`functools.update_wrapper(self, fn)`
-  in its `__init__`). Where that is a `functools.partial` of an annotated function, give
-  the partial the function's annotations too (`p.__annotations__ =
-  dict(f.__annotations__)`), or Pydantic AI cannot build the tool. Otherwise register a
-  plain function in its place, as above.
-- **A `weakref.proxy`**, as the tool or anywhere on the way to the function. A proxy
-  shows the attributes and the class of the object it stands for and is not that
-  object, so what a call to it runs cannot be told: beside `recusal` 0.16.0 a proxy of
-  a class-based decorator whose `__call__` takes the tool's two parameters swapped ran
-  them swapped, one whose `__call__` has a `dry_run=False` of its own ran it, and a
-  proxy of a cache named again over a wrapper with a parameter of its own ran that
-  parameter at its default. Refused with a reason that says so. Register the function
-  itself, not a proxy of it.
-- **A callable that answers for another object.** The ordinary case is a class-based
-  decorator that keeps the function in an attribute (`self.fn = fn`) and answers every
-  other attribute from it with `__getattr__`: over a function that names a
-  `__wrapped__` of its own (any `functools.wraps` decorator, any `functools.lru_cache`)
-  it answers `__wrapped__` with what that function wraps, and the walk would step past
-  the function it calls. Also an object whose `__class__` is not its type, where it
-  holds no `__wrapped__` of its own or its own `__call__` takes parameters by name. The
-  reason passes on what the kernel found. Call `functools.update_wrapper(self, fn)` in
-  the decorator's `__init__` and it is read to the end; otherwise register a plain
-  function in its place, as above.
-- **A decorator that holds a second wrapper of the function.** A decorator that applies
-  another `functools.wraps` wrapper of the same function inside itself and calls that
-  one, from its closure, by a module global it names, from a class-based decorator's
-  instance, or by way of a class-based decorator, a callable object, a
-  `functools.partial` that carries a `__wrapped__`, a weak proxy, a cache named again
-  or a second held wrapper: `functools.wraps` points past the inner wrapper, so it is
-  not read like one applied directly. Refused where the inner wrapper takes a parameter
-  of its own, and where it takes the tool's parameters in another order (beside
-  `recusal` 0.16.0 one that took them swapped ran them swapped: judged `sql=''`,
-  `force=True`; ran `sql=True`, `force=''`). The reason names the parameters. Refused
-  too, since `recusal` 0.17.1, where a callable the decorator holds names a chain of
-  `__wrapped__` that comes back on itself, which 0.17.0 read as reaching nothing: one
-  with a `dry_run=False` of its own ran it, judged without it. Register a plain function
-  in its place, as above. Not found, by design
-  of the kernel's walk: an inner wrapper held any other way, among them a plain
-  function or a lambda that names nothing as `__wrapped__`, a callable object's
-  `__call__` that names nothing, a wrapper held in a container, a slot or a non-callable
-  object, and a wrapper built on its first use (the 0.17.0 entry of the
-  [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md) lists them all,
-  under "Still not found, by design").
-- **A `functools.partialmethod` over a callable object**: refused, with a reason that
-  says so and what to do. Over a plain function the same `partialmethod` is read in
-  full.
-- **Four decorator shapes the kernel's walk reads through.** A decorator written as
-  `functools.wraps(f)(functools.partial(helper, f))`; `@functools.wraps(f)` above
-  `@functools.lru_cache` above another wrapper (the cache names `f` and calls the
-  wrapper); a class-based decorator written inside the decorator, whose `__call__`
-  calls a second wrapper the decorator built, or one at module level whose `__call__`
-  names that wrapper as a global; and a method that delegates to a free function under
-  `functools.wraps` of it and keeps its object, where the free function's first
-  parameter has a default. The kernel reads the second and the third like the same
-  decorator written with a nested function, so a wrapper with a parameter of its own is
-  refused, naming the parameter, and one that only passes its arguments on is accepted,
-  whatever the cache calls. On a method with a positional parameter that has a default,
-  the second is refused where the wrapper under the cache is itself a
-  `functools.wraps(fn)` forwarder (`@functools.wraps(fn) def wrapper(*args, **kwargs)`):
-  this gate counts it as a wrapper that names the method's parameters (see "The object of
-  a bound method" below). The same forwarder written without `functools.wraps`
-  (`@functools.wraps(fn) @functools.lru_cache def wrapper(*args, **kwargs)`) is read and
-  runs as judged. This gate has a rule of its own for the
-  first (a partial that binds by position and carries a name, see below), and refuses
-  it. The kernel's walk refuses the fourth (`BoundArgumentKept`), and since `recusal`
-  0.17.1 also where that first parameter has no default and the tool takes a parameter
-  that is not keyword-only. Not found: a wrapper that takes
-  the bound object under the same name as the first parameter of the function it wraps
-  and does not hand it on (see "A method whose decorators were written for free
-  functions" below). A cache whose function cannot be told from what it refers to is
-  refused, not read: apply the cache to the function itself. For the others, register a
-  plain function in their place, as above.
-- **A single-dispatch function** (`functools.singledispatch`, or the callable a
-  `singledispatchmethod` hands out). With an implementation registered beside its base
-  one, or in its place (`register(object)`), the implementation that runs is chosen at
-  call time, by the type of an argument, so its parameters and defaults cannot be read.
-  With nothing registered but its base, an implementation can be registered on it at
-  any moment, also between the check and the call: beside `recusal` 0.16.0 a wrapper
-  that registered one on its first use ran its `purge=True` for the very call that was
-  judged without it. Both are refused, each with a reason of its own. Register one plain
-  function as the tool, declaring every parameter any implementation takes, and branch on
-  the type inside its body: a single-dispatch function called from a plain function is
-  not read, so an implementation registered later runs there with defaults no policy saw
-  (before 0.2.1 the reason said to call the dispatcher from a plain function, which does
-  exactly that). A function that only has attributes
-  called `registry` and `dispatch` is not taken for one. (Pydantic AI cannot run a
-  `functools.singledispatchmethod` as a tool built from its signature. Given its schema
-  by hand, one is refused by this rule.)
-- **A `functools.partial` that binds a value by position over a wrapper that names a
-  parameter.** The partial's own signature, which is what Pydantic AI and the gate
-  read, drops the leading parameter of every wrapper under it, and that parameter's
-  default with it: `functools.partial(scoped(default_table(purge)), "acme")` with
-  `def wrapper(tenant, *args, **kwargs)` over `def wrapper(table="archive", *, limit=100)`
-  looks like a stack that names nothing, and ran `table="archive"` with the policy
-  handed `{"limit": 5}`. The gate does not reason about what such a wrapper's body
-  would do. Under a partial that binds by position there may be only wrappers that
-  take nothing but `*args` and `**kwargs` (and other partials); a wrapper there that
-  names any parameter of its own, of any kind and name, with or without a default, the
-  run context included, refuses the call, whether or not a body that kept the value
-  would fail. So `functools.partial(scoped(purge), "acme")` is refused for any
-  `scoped` whose wrapper names `tenant`. Bind the value by keyword, or register a plain
-  function in its place, as above. A value bound by position
-  directly over the function, or over wrappers that only forward, is read as the
-  function's leading parameter and is not refused. A value a `functools.partial` binds
-  by position is not shown to the policy: it is your application's constant, not the
-  model's, and the policy is handed the parameters left to the model.
-  `functools.partial(plain, "fixed")` over `def plain(table, limit=10)` is judged as
-  `{"limit": 10}` and runs `table="fixed"`. (The tool is handed the dict the policy
-  judged, and with `table` in it the call would fail on a second value for `table`.)
-  A value it binds by keyword is the
-  default of the parameter it names, and is shown and judged, as below. Write a policy
-  that needs the bound value against a plain function that takes it as a parameter, or
-  bind it by keyword. A name the model sends that the function the tool shows does not
-  take, and that a callable on the way takes for a value it gets otherwise, is refused:
-  a parameter the partial fills by position, the run context's name (`ctx`), the
-  object of a bound method or a classmethod under whatever name the function or a
-  wrapper on the way gives it (`self`, `svc`, `cls`). Where the function takes
-  `**kwargs`, Pydantic AI accepts such a name, and the call fails on a second value for
-  the parameter; before 0.2.1 the `TypeError` left the run as an exception. Two more
-  refusals of such a partial:
-  one that was named with `functools.update_wrapper` or `functools.wraps` (see the next
-  point), and one that binds a positional-only parameter of a function that also takes
-  `**kwargs` (`functools.partial(fetch, "acme")` over `def fetch(tenant, /, table,
-  **extra)`): an argument sent as `tenant` is not a duplicate to Python, it lands in
-  `**extra` while the function runs the bound value.
-- **A signature Pydantic AI reads that is not the function the call reaches.** Pydantic
-  AI validates the arguments against `inspect.signature` of the callable it is given,
-  and decides from it which values to pass by position. That reading follows
-  `__wrapped__`; the gate reads what Python binds. For every tool built from its
-  signature the two must be the same parameters (names, kinds, order and defaults), or
-  the call is refused. The case that differs is a partial named the standard-library
-  way, `functools.update_wrapper(functools.partial(insert, "acme"), insert)`: the
-  signature is then the function's own, with the parameter the partial fills still in
-  it, and `insert(tenant, *rows)` ran `tenant="acme"` with the model's `tenant` as its
-  first row. A keyword partial named that way is refused too: Pydantic AI would show,
-  and fill in, the function's default in place of the value the partial binds. Set
-  `__name__` and `__qualname__` on the partial instead, or register a plain function in
-  its place, as above.
-- **The object of a bound method past a wrapper that names a positional parameter**
-  (`def wrapper(self, *args, **kwargs)`). The object is read as filling the function's
-  leading parameter, and the wrapper may keep it. Refused where a wrapper that kept it
-  might not fail the call: that parameter of the function has a default; the function
-  takes `*args` or a positional-only parameter after it; or the values after it can be
-  passed on by position and move up a place, with a default to fill the gap they
-  leave. The last is counted: a wrapper on the stack that names positional parameters
-  beyond the object can pass that many on by position (the run context of a
-  context-taking tool is one such value, and so is a value a partial binds), and the
-  call is refused when the last parameter of the function they reach has a default. A
-  `functools.lru_cache` or `functools.cache` wrapper applied to the function it names
-  keeps nothing and does not count as such a wrapper; one named again for another
-  function (`functools.wraps(f)` above the cache) counts as the wrapper it calls, and
-  where that wrapper is itself a `functools.wraps(f)` forwarder (`def wrapper(*args,
-  **kwargs)`), as one that names the parameters of `f`. Before
-  0.2.1, in 0.2.0 too, it did not: a method decorated with `functools.wraps(fn)` above
-  `functools.lru_cache` above `def wrapper(self, table, limit=10): return fn(table,
-  limit)` was judged `{"table": "t", "limit": 5}` and ran `self="t"`, `table=5`,
-  `limit=10`. So a method decorator that restates the method's parameters
-  (`def wrapper(self, table, limit=10)`) over a method with a positional parameter that
-  has a default is refused. That refusal is conservative: no wrapper body that passes
-  the object on can misuse such a stack, and it is the price of not reading bodies. An
-  ordinary method decorator (`def wrapper(self, *args, **kwargs)`) over a method whose
-  other parameters are named and not positional-only is not refused; under a cache named
-  again it is, where it is a `functools.wraps` forwarder and a positional parameter of
-  the method has a default.
-- **A keyword a `functools.partial` binds that does not reach the parameter it names**:
-  `functools.partial(fetch, limit=77)` over `def fetch(table, limit=10, /, **extra)`.
-  Python does not bind a keyword to a positional-only parameter, so `**extra` takes
-  the 77, `limit` runs on its own default, and the partial no longer shows `limit` at
-  all. Refused when a keyword names a positional-only or variadic parameter of the
-  function or of a wrapper under the partial.
+  names nothing it wraps** (no `__wrapped__`): what it hands the call to, and the
+  defaults that runs with, cannot be read. Asked of every callable the walk of the
+  tool passes through, and of the walk of each name a `functools.partial` carries as
+  `__wrapped__`, to the end of a chain of such names. The kernel of 0.18.0 reads such an
+  object where a cache named again for another function stands above it
+  (`functools.wraps(shown)(functools.lru_cache(Timed(hidden)))`) and where it stands
+  behind the name a partial carries (`functools.update_wrapper(functools.partial(helper),
+  Timed(fn))`), and the function behind it ran a default no policy judged; 0.2.2 refused
+  each, and so does 0.2.3, with 0.2.2's reason. An object behind a forwarder named for
+  another function is not reached, and is read (stated as open, below). Give the object
+  a `__wrapped__` that names what it calls (`functools.update_wrapper(self, fn)` in its
+  `__init__`; over a `functools.partial` of an annotated function, give the partial the
+  function's `__annotations__` too, or Pydantic AI cannot build the tool).
 - **A value for the function's `*args` that is not a list.** Pydantic AI hands the
-  function its items one by one, so a string would reach it letter by letter.
-  Validation makes the value a list; another one reaches the gate only where a hook of
-  yours skips validation (`SkipToolValidation`) or answers a validation error.
+  function its items one by one; validation makes the value a list, and only a hook of
+  yours that skipped validation can hand the gate a string or a dict.
+- **A positional-only parameter left out**, and **a default that is not plain data**
+  (below, under "Defaults are judged").
 
-**Refused although it runs correctly.** The gate reads parameters, not bodies, so some
-tools that run as judged are refused, each with a reason that says what to write
-instead. New with 0.2.2, which requires `recusal` 0.17.1: the walk of 0.17.1 refuses
-these, and the walk of 0.17.0, beside which 0.2.1 can be installed, read them (each was
-checked through this gate: 0.2.1 beside 0.17.0 ran it as judged):
+**Where the gate sits.** Pydantic AI runs a tool call through `wrap_tool_execute`, which
+calls `before_tool_execute`, the tool, then `after_tool_execute` (`_run_execute_hooks` in
+`pydantic_ai/tool_manager.py`, lines 726 to 789 in 2.67.0; in 2.77.0 the same, with the
+inner part in `_run_execution_lifecycle`, lines 801 to 876). The gate's
+`before_tool_execute` is the last one dispatched, and the arguments it returns are the
+ones the tool runs with. What runs after it and could change a call is held: another
+capability's `before_tool_execute` dispatched after it refuses the call (see the
+`innermost` position above), and so does a toolset that runs other tools' calls itself
+(below). A capability's `wrap_tool_execute` runs before the gate, and whatever arguments
+it hands on are the ones the gate judges; one that calls the handler again has the gate
+judge each call. What a hook does after the tool ran (`after_tool_execute`,
+`on_tool_execute_error`) changes no argument, and is outside what the gate holds, as is
+what the function and its decorators do in their own bodies (see "What the gate does not
+see").
 
-- a method decorator whose wrapper takes the object under another name than the method
-  has for it and hands it on (`def wrapper(this, *args, **kwargs): return method(this,
-  *args, **kwargs)` over `def find(self, query)`), or takes it as `self` over the `cls`
-  of a classmethod, where the tool takes a parameter that is not keyword-only: take the
-  object under the name the method has for it and hand it on by position, where no other
-  wrapper on the way keeps it (see "A method whose decorators were written for free
-  functions"), and otherwise register the function itself;
-- a method decorator, or a method under `functools.wraps(f)`, that hands its object on
-  to a function that has another name for that place, by position or by keyword
-  (`return naming(self, *args, **kwargs)` over `def naming(owner, user)`, `return
-  fn(*args, owner=self, **kwargs)` over `def act(owner, table, **extra)`), or that passes
-  a value of its own in that place (`return search(self.tenant, *args, **kwargs)`, or
-  `search(*args, tenant=self.tenant, **kwargs)`, over `def search(tenant, query)`),
-  where that parameter has no default and the tool takes a parameter that is not
-  keyword-only (0.17.0 refused these where it has one): register the function itself,
-  with every parameter it takes;
-- a decorator that holds a callable whose chain of `__wrapped__` comes back on itself (a
-  helper with `helper.__wrapped__ = helper`, two helpers that name each other, an object
-  or a `functools.partial` that names itself), whatever it runs: name the function it
-  wraps, once.
+**Newly refused in 0.2.3, as seven families.** Moving to the kernel's reading refuses
+some decorated tools 0.2.2 read. Under 0.2.2 some of them ran a value no policy judged
+or a judged value under another name, and others ran correctly or raised; the counts are
+below. Each family is generated in full by
+[`tools/differential/pydantic_ai.py`](https://github.com/philpaz/recusal/blob/main/tools/differential/pydantic_ai.py),
+which counts as a finding a member that is not as this page states it, a call newly
+refused for a cause this page does not list, and a call of its generated stacks newly
+refused where this page states no condition of the cause's family that the call meets.
+No tool 0.2.2 refused is read by 0.2.3.
 
-New with 0.2.1, which requires `recusal` 0.17.0: the walk of 0.17.0 refuses these, and
-the walk of 0.16.0, beside which 0.2.0 can be installed, read them (the first two, and a
-single-dispatch function nothing is registered on, were checked through this gate: as it
-stood before 0.2.1, beside 0.16.0, it ran them as judged):
+- **A restating wrapper**: a `functools.wraps` wrapper with a fixed signature of its own
+  (generated as `recusal-openai`'s page states the family: the function's order or
+  another, its kinds or all keyword-only or all positional, its defaults or another or
+  none, every parameter or one left out, over functions and methods). Read only where it
+  restates the function's parameters exactly; over a method, refused where a parameter
+  of the method has a default, also when restated exactly, since the object goes past
+  the wrapper by position into a place the wrapper names (`def wrapper(self, table, *,
+  limit=10)`). Write the wrapper as `def wrapper(self, *args, **kwargs): return fn(self,
+  *args, **kwargs)`. A wrapper that names the object and the parameter after it and
+  forwards the rest (`def wrapper(self, table, *args, **kwargs)`, a naming forwarder
+  below) is refused for this cause too where a class-based decorator lies between it and
+  a method with a keyword-only default; it runs correctly.
+- **A held wrapper**: a method decorator whose wrapper calls a second wrapper of the
+  method that it holds in its closure or in a module global its code names, where that
+  one names the method as `__wrapped__` (`functools.wraps`, or the attribute set by
+  hand) and takes the object by name, under the method's own name for it or another:
+  refused whatever it names after the object and whether it hands the object on or not.
+  A held wrapper that takes `*args` and `**kwargs` alone is read; one that names nothing
+  as `__wrapped__`, or that the decorator keeps in an attribute of an object, is read
+  whatever it takes (stated as open, below). Give the held wrapper `*args` and
+  `**kwargs` alone, the object taken in `*args` with the rest, or register the method
+  without the decorator. Over a function that takes the run context first, the context
+  is such an argument, which Pydantic AI passes ahead of the judged values: a decorator
+  whose wrapper hands on `*args` and `**kwargs` and whose code names a module global
+  `functools.wraps` function that takes the context first and names a parameter after it
+  (`def _audit(ctx, table)`, wrapped) is refused, alone or with another decorator,
+  although it runs correctly (the table's `ctx-names-a-helper`). So is a method whose
+  own code, under a decorator, names a module global `functools.wraps` function that
+  takes `self` first and names a parameter after it, whatever function that one wraps;
+  it runs correctly too (the table's `innermost-names-held`).
+- **A held object**: a decorator that holds an object named for the function with
+  `functools.update_wrapper`, whose `__call__` is not a plain method of its class (a
+  `staticmethod`, another callable object), where an argument is bound on the way or
+  passed ahead of the judged values: on a method, on a function or a method that takes
+  the run context first, which Pydantic AI passes ahead of them (alone, under another
+  decorator or over one, as `passthrough(held_static_call(f))` in the
+  differential's names), and on a plain function with a class-based decorator in the
+  same stack. Otherwise, over a plain function, it is read; where what the held object
+  runs has a parameter of its own, that parameter runs at its default (stated as open,
+  below).
+- **A held count**: a decorator whose code names more `functools.wraps` functions than
+  the kernel reads in one walk (about 512), on a method or under a class-based
+  decorator. Over a plain function with nothing bound on the way the kernel does not
+  look, and the tool is read whatever the count.
+- **A naming forwarder**: a wrapper that names the first parameter of the function and
+  forwards the rest, `def wrapper(table, **kwargs)` over `def lookup(table, limit=10)`,
+  and `def wrapper(ctx, *args, **kwargs)` over a function or a method that takes the run
+  context first, under the function's name for that place or another (0.2.2 read a
+  wrapper's first positional parameter as the run context whatever it was called). Over
+  a method, so too a wrapper that names the object and the parameter after it and
+  forwards the rest (`def wrapper(self, table, *args, **kwargs)`). Over a function that
+  takes the run context first, so too a wrapper that takes the context's place under
+  another name than the function's and names parameters after it, with `*args` and
+  `**kwargs` after them or without, cached or not (`def wrapper(self, table, *args,
+  **kwargs)`, `def wrapper(self, table, limit=10)`, `def wrapper(self, table, limit)`,
+  `def wrapper(self, table, *, limit=10)`); one that takes that place under the
+  function's own name and restates its parameters is the context restating wrapper
+  below. Refused whether it hands the value on or not. Write the wrapper as `def
+  wrapper(*args, **kwargs): return fn(*args, **kwargs)`, which reads the context in
+  `args[0]` where it needs it.
+- **A class**: a class registered as the tool, which Pydantic AI calls with the
+  validated arguments to build an object (a dataclass, whose fields Pydantic AI reads
+  the types of). The kernel does not read a class as a callable. Register a function
+  that takes the same parameters and builds the object in its body.
+- **A context restating wrapper**: a `functools.wraps` wrapper that restates the
+  parameters of a function that takes the run context first, the context's place with
+  them (`def wrapper(ctx, table, limit=10)` over `def lookup(ctx, table, limit=10)`),
+  and hands the context on or passes the judged values on without it; alone, under a
+  pass-through or over one. Refused by rule L of `recusal` 0.18.2 where a value a
+  wrapper that drops the context leaves without a place has a default to run at (a
+  positional default after the context, or a keyword-only one), whatever the body does:
+  one that hands the context on is refused too, although it runs correctly. Read where
+  none has, over a function that gives no parameter a default: the wrapper that hands
+  the context on runs as judged, and the one that drops it fails the call with a
+  `TypeError`. 0.2.2 read the members over a function with no keyword-only parameter,
+  and those that drop the context ran each judged value one place off (judged `{"table":
+  "t", "limit": 5}`, ran the context's place as `"t"`, `table` as `5` and `limit` at its
+  default). Write the wrapper as `def wrapper(*args, **kwargs): return fn(*args,
+  **kwargs)`. Rule L refuses one more shape over such a function, which this package's
+  own tests hold (`SlottedSet(purge)`, `Named(purge)`) and the generated sets do not: a
+  class-based decorator named for the function (`functools.update_wrapper(self, fn)`, or
+  a `__wrapped__` slot it sets) that answers every other attribute from it
+  (`__getattr__`), so that it shows the function's code and its level reads as the
+  function's own signature, the context's place with it. It is refused where a default
+  is left as above, although it runs correctly; 0.2.2 read it. Without `__getattr__`
+  such a decorator is read.
 
-- a `weakref.proxy` of a plain function, as the tool or anywhere on the way: register
-  the function itself;
-- the class-based decorator above that keeps the function in an attribute and answers
-  every other attribute with `__getattr__`, over a function that names a `__wrapped__`
-  (any `functools.wraps` decorator, any `functools.lru_cache`), and any other proxy
-  that answers `__wrapped__` only from `__getattr__`: call
-  `functools.update_wrapper(self, fn)` in its `__init__`, or give it a `__wrapped__`
-  attribute that names what it calls. (Over a plain function such a decorator shows
-  that function's `__code__` and is refused as a declared signature, as it was before
-  0.2.1 under a reason that named `__signature__`);
-- an object whose `__class__` is not its type, where it holds no `__wrapped__` of its
-  own, or holds one and its own `__call__` takes parameters by name: register a plain
-  function in its place, as above;
-- a single-dispatch function or method that nothing is ever registered on, as the
-  tool, under a wrapper, or held by a wrapper: register one plain function that branches
-  on the type, as above;
-- a decorator that holds a `functools.wraps` wrapper that takes the tool's parameters
-  in another order and is called by keyword, or one that takes only a later parameter
-  of the tool in the first place: give the held wrapper the tool's parameters in the
-  tool's order, or by keyword only;
-- a decorator that holds a `weakref.proxy` of a callable the walk does not otherwise
-  reach (a helper among them): hold the callable itself;
-- a decorator that holds a cache named again for another function, or one that names
-  nothing, where the cache calls anything but a plain function on the way to the tool's
-  function;
-- a decorator whose held values lead along a chain 32 callables long or more, or to more
-  than 16,384 callables.
+Each family's members that hand every value on are refused although they run
+correctly; the families above say what to write instead. An eighth family is generated
+to show that nothing in it changed: **A named partial**, a `functools.partial` on the
+way, named for the function or not, alone, under a pass-through or over one, or held in
+the closure of a pass-through, over functions and methods (as `recusal-openai`'s page
+states it). 0.2.3 refuses exactly the members 0.2.2 refused. (Pydantic AI makes no tool
+of a partial that is itself the tool: it has no `__name__`.) A ninth is generated for
+the same reason, after the review of 0.2.3 as first prepared found members of it read:
+**A carried name**, a `functools.partial` of a forwarding helper named for the tool
+that carries, as `__wrapped__`, a class-based decorator over `functools.partial(purge,
+dry_run=True)`: the decorator itself, a `functools.lru_cache` of it, its bound
+`__call__`, a `functools.partial` of it, a forwarder that names it as `__wrapped__` or a
+forwarder named for another function, behind one carried name or a chain of two, the
+decorator naming nothing it wraps or named for what it calls. Where the decorator names
+nothing it wraps and is reached, the tool is refused, as 0.2.2 refused it; behind a
+forwarder named for another function it is not reached and is read, which runs
+`dry_run=True` judged without it (stated as open, below). A decorator named for what it
+calls is read where Pydantic AI makes a tool of it, and runs the `dry_run` the partial
+under it binds (the limit stated below for a value a `functools.partial` binds).
 
-New with 0.2.1 by rules of this gate's own, found by the reviews of 0.2.1 before its
-release:
-
-- a callable object anywhere on the way whose `__call__` takes `*args` or `**kwargs`,
-  names nothing it wraps and passes every argument on (the forwarding class-based
-  decorator above, over a `functools.partial`, under one, or called by a cache named
-  again), also where the model sends every parameter and the call runs as judged: give
-  the object a `__wrapped__` (`functools.update_wrapper(self, fn)`, and over a partial
-  of an annotated function the function's annotations on the partial);
-- a method decorator named again above a cache (`functools.wraps(fn)` above
-  `functools.lru_cache`) whose wrapper under the cache is itself a `functools.wraps(fn)`
-  forwarder (`def wrapper(*args, **kwargs)`), over a method with a positional parameter
-  that has a default: the gate counts that forwarder as a wrapper that names the
-  method's parameters, as it counts one that restates them and hands the object on (the
-  page said so of the second alone until 0.2.2). Write the forwarder under the cache
-  without `functools.wraps` (`@functools.wraps(fn) @functools.lru_cache def
-  wrapper(*args, **kwargs)`), or apply `functools.lru_cache` to the method itself: each
-  is read and runs as judged.
-
-Refused before 0.2.1 too, and still: a declared signature that matches the real
-parameters; a facade method that does hand its bound object on, where the parameter its
-object would fill has a default (`BoundArgumentKept`); a
-method decorator that restates the method's parameters over a method whose positional
-parameter has a default (see above); and every wrapper with a parameter of its own,
-whatever its body does with it. For each, register a plain function in its place, as
-above: it calls the innermost function directly, and the gate judges its parameters and
-does not read its body.
-
-No longer refused in 0.2.1: a stack in which a `functools.partial` that binds nothing
-and is named with `functools.update_wrapper` stands under another wrapper
-(`logged(functools.update_wrapper(functools.partial(f), f))`), and `functools.wraps(f)`
-above `functools.lru_cache` above a wrapper of `f` that only passes its arguments on,
-which the gate before 0.2.1 refused as "cannot be inspected" beside `recusal` 0.17.0,
-and 0.16.0 too: it laid a walk of its own beside the kernel's and refused where the two
-counts differed. It now reads the callables the kernel's walk reads
-(`reached_callables`), and each such stack is read, or refused for what it is.
+**Measured against 0.2.2** by `python tools/differential/pydantic_ai.py --summary`,
+which reads the released gate out of git at the tag `recusal-pydantic-ai-v0.2.2` and
+puts each call to both gates through Pydantic AI's real agent run, on a fresh tool,
+through both forms of the gate (`RecusalGate` and `recusal_before_tool_execute`), beside
+`recusal` 0.18.2: the 58 rows of the kernel's shared table of decorator shapes, 210,600
+calls of generated stacks of one to three decorators (36 decorators over 9 functions,
+each called with every parameter given and with a default left out), 14,448 calls of
+stacks of one and two decorators (42 decorators) over 4 functions that take the run
+context first, 5,328 calls of stacks of one and two decorators over 2 functions with a
+positional-only parameter, 3,850 calls of the nine families (1,224 of the restating
+wrappers, 1,386 of the held wrappers, 240 of the held objects, 18 of the held counts,
+712 of the named partials, 186 of the naming forwarders, 12 of the classes, 24 of the
+carried names and 48 of the context restating wrappers), and every call the adapter's
+own test files put to the gate. Refused by 0.2.2 and read by 0.2.3: 0 in every set,
+beside both versions. Read by both and judged otherwise, run otherwise than before, or
+run otherwise than on an agent that is not gated: 0. Read by both and running a value no
+policy judged outside the limits this page states as open: 0. Newly refused for a cause
+this page does not list, or a member of a family not as stated: 0. Every count is the
+same through both forms of the gate. Beside `pydantic-ai-slim` 2.67.0, 0.2.3 newly
+refuses 15 rows of the table (10 ran as judged, 1 raised and 4 ran a value no policy
+judged under 0.2.2), 3,721 of the generated calls (700 ran as judged, 1,013 raised and
+2,008 ran a value no policy judged), 2,148 of the calls over a run context (644 ran as
+judged, 956 raised and 548 ran a value no policy judged), 148 of the calls over a
+positional-only parameter (32 ran as judged, 18 raised and 98 ran a value no policy
+judged) and 336 of the calls of the families (158 ran as judged, 108 raised and 70 ran a
+value no policy judged). Read by both: 19 rows, 3,464 generated calls, 346 calls over a
+run context, 174 calls over a positional-only parameter and 1,228 calls of the families.
+Pydantic AI makes no tool of 4 rows, 5,776 generated calls, 344 calls over a run
+context, 148 calls over a positional-only parameter and 374 calls of the families, which
+reach neither gate. Beside `pydantic-ai-slim` 2.77.0, 0.2.3 newly refuses 15 rows of the
+table (10 ran as judged, 1 raised and 4 ran a value no policy judged under 0.2.2), 3,721
+of the generated calls (700 ran as judged, 1,013 raised and 2,008 ran a value no policy
+judged), 2,148 of the calls over a run context (644 ran as judged, 956 raised and 548
+ran a value no policy judged), 148 of the calls over a positional-only parameter (32 ran
+as judged, 18 raised and 98 ran a value no policy judged) and 336 of the calls of the
+families (158 ran as judged, 108 raised and 70 ran a value no policy judged). Read by
+both: 19 rows, 3,464 generated calls, 346 calls over a run context, 174 calls over a
+positional-only parameter and 1,228 calls of the families. Pydantic AI makes no tool of
+4 rows, 5,776 generated calls, 344 calls over a run context, 148 calls over a
+positional-only parameter and 374 calls of the families, which reach neither gate. The
+adapter's own test files, the `tests` part of the same `--summary` line (no test file
+holds these counts), beside each version: 1,058 checks of a call: 458 read by both and
+judged alike, 516 refused by both, 84 newly refused, in 50 test cases (2 of them while
+the test had replaced a name of the gate's module, which forces the refusal), and none
+left out of the comparison. `tests/test_differential_pydantic_ai.py` runs the short form
+(the table, the stacks of one and two decorators, the stacks over a run context and over
+a positional-only parameter, and the families) in the Pydantic AI jobs of `ci.yml` and
+the Pydantic AI rows of `compat.yml`, which fetch every tag; the full run is
+`RECUSAL_DIFFERENTIAL_FULL=1`.
 
 **Defaults are judged.** A default of the innermost function that the arguments leave
 out is added, judged, and passed to the function written out. For a tool built from its
 signature Pydantic AI's validation has already done that. A tool given its schema by
 hand (`Tool.from_schema`) is not validated, and a hook of yours can hand arguments in
 in place of validation (`SkipToolValidation`), so there the gate completes whatever was
-left out. A value a `functools.partial` binds by keyword is the default of the
-parameter it names. A class used as the tool function is completed from the signature
-Pydantic AI validates against, also behind a partial that binds keywords. Two more
-refusals follow from it:
+left out. The defaults are the ones the kernel gives for the parameters a judged call
+fills (`judged_parameters`), which are the ones the signature Pydantic AI reads shows; a
+value a `functools.partial` binds by keyword is the default of the parameter it names.
+Two more refusals follow from it:
 
 - **A default that is not plain data** (a logger, a client, a sentinel object) cannot be
   shown to a policy. For a tool given its schema by hand the refusal names the
@@ -661,44 +547,19 @@ path.
   itself where the kernel's walk does not find the inner one (see "A decorator that
   holds a second wrapper" above): the policy judged the arguments, and what the code
   does with them is its own.
-- **What a class used as a tool function does when it is built.** The gate reads the
-  signature Pydantic AI validates the class against and completes the arguments from
-  it. It does not read `__init__`, `__new__` or a metaclass themselves, so none of
-  these is seen: a decorator on one of them with a parameter of its own; a `__new__`
-  that shows fewer parameters than `__init__` (`def __new__(cls, table, **kwargs)`
-  beside `def __init__(self, table, force=False, **kwargs)` is judged without `force`); a
-  declared `__signature__` that leaves a defaulted parameter of `__init__` out; a
-  metaclass `__call__` that takes other parameters than `__init__` does.
-- **A method whose decorators were written for free functions.** For a bound method the
-  object is read as filling the leading parameter of the function, and the rules above
-  assume each wrapper under it takes the object first, as `def wrapper(self, *args,
-  **kwargs)` does. A method without `self` under a decorator that takes the object under
-  the very name the function has for that place and does not hand it on is not told
-  apart from one that does: `class Repo` with `@scoped @default_table def purge(table, *,
-  limit=100)`, where `scoped` has `def wrapper(table, *args, **kwargs): return
-  fn(*args, **kwargs)` and `default_table` has `def wrapper(table="archive", *,
-  limit=100)`, runs `table="archive"`, the wrapper's own default, with the policy handed
-  `{"limit": 5}`. A wrapper above `scoped` that takes the object under another name and
-  hands it on (`def wrapper(this, *args, **kwargs): return fn(this, *args, **kwargs)`)
-  does not change that: the stack is still read, and runs the same. Where the decorator
-  that does not hand the object on takes it under another name (`def
-  wrapper(tenant, *args, **kwargs)`, or `self` and then `fn(*args, owner=self,
-  **kwargs)` over `def act(owner, table, **extra)`), the kernel's walk refuses the stack
-  (`BoundArgumentKept`) where the place the object would fill has a default, and since
-  `recusal` 0.17.1 also where it has none and the tool takes a parameter that is not
-  keyword-only, which 0.17.0 read (Pydantic AI then ran the call, or failed it for want
-  of the value). The same stacks behind a
-  `functools.partial` that binds by position are refused. With `self` the same holds: a
-  method decorator that takes the object as `self` and does not hand it on (`keeper`,
-  `def wrapper(self, *args, **kwargs): return fn(*args, **kwargs)`) is read. The kernel's
-  advice for a wrapper that takes the object under another name, to take it under the
-  function's name and hand it on by position, leads here where such a keeper is also on
-  the way: `@as_self @keeper def find(self, query, limit=5)`, `as_self` being the renamed
-  wrapper written as advised, is read, judged `{"query": "q", "limit": 7}`, and its call
-  raises `TypeError` (missing `self`, or `ctx` for a tool that takes the run context) out
-  of `run_sync`. Pydantic AI hands the values in by keyword, so they do not run one place
-  off. The reason for such a refusal says this after the kernel's advice, and to
-  register the function itself there.
+- **A method decorator that takes the object and does not hand it on.** `def
+  wrapper(self, *args, **kwargs): return fn(*args, **kwargs)` has the signature of one
+  that hands the object on, and is read, as by 0.2.2: Pydantic AI hands the values in by
+  keyword, so its call raises `TypeError` (missing `self`, or `ctx` for a tool that
+  takes the run context) out of the run and nothing of the tool runs. The same holds
+  where another wrapper above it takes the object under the method's own name and hands
+  it on (`@as_self @keeper def find(self, query, limit=5)`, `as_self` written as the
+  kernel's reason for a renamed object advises). A decorator written for free functions
+  that takes the object under the name the method has for its first place and does not
+  hand it on (`class Repo` with `@scoped @default_table def purge(table, *,
+  limit=100)`, `scoped` being `def wrapper(table, *args, **kwargs): return fn(*args,
+  **kwargs)`), which 0.2.2 read and ran at `default_table`'s own `table="archive"`, is
+  refused by the kernel since 0.2.3.
 - **An output validator.** A function registered with `@agent.output_validator` runs on
   the model's output, plain text and plain structured output included, and is not
   judged: the gate judges output functions. Behind an output function it is handed
@@ -726,7 +587,9 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 
 ## Status
 
-**In-depth review under way.** Its fixes so far are released in 0.2.2, and the review continues. Recusal is a Beta (`0.x`) open-source project in active
+**In-depth review under way.** Its fixes so far are released in 0.2.2, and the review continues. 0.2.3,
+which moves the reading of a decorated tool to the kernel, has not been through a
+review round. Recusal is a Beta (`0.x`) open-source project in active
 development: it is not a finished or certified security product, and it is provided under
 Apache-2.0 without warranty.
 [What the reviews are, and where every adapter stands](https://github.com/philpaz/recusal#project-status).
@@ -738,8 +601,8 @@ test of this package. A held wrapper whose chain of `__wrapped__` comes back on 
 which beside 0.17.0 ran a parameter of its own unjudged, is closed in 0.2.2 by its floor,
 `recusal` 0.17.1. These are stated and not changed:
 
-- A value a `functools.partial` binds by position is not shown to the policy (see
-  above), and neither is a keyword it binds that names no parameter of the function and
+- A value a `functools.partial` binds by position is not shown to the policy, and
+  neither is a keyword it binds that names no parameter of the function and
   lands in its `**kwargs`, when the model leaves that name out: then the application's
   constant runs. The model can send the same name (`functools.partial(extra, mode="x")`
   over `def extra(table, limit=10, **more)`, and the model sends `mode="evil"`): its value
@@ -754,6 +617,28 @@ which beside 0.17.0 ran a parameter of its own unjudged, is closed in 0.2.2 by i
 - Not covered by round thirteen: MCP toolsets, durable execution, tools the provider
   runs, realtime sessions, `run_stream_events`, any Python but 3.12, and mutation
   testing of the gate.
+
+**Open, as limits the differential states** (each is read by 0.2.2 and by 0.2.3, and
+runs otherwise than judged; `tools/differential/pydantic_ai.py` counts any other stack
+that does as a finding): a held wrapper that names nothing as `__wrapped__`, or that a
+decorator keeps in an attribute of an object, where the kernel does not look; a
+wrapper's own parameter that a held object runs at its default; a method decorator
+that takes the object and does not hand it on (above, under "What the gate does not
+see"), or that drops a positional argument in its body; a wrapper that restates the
+function's parameters and passes them on in another order in its body; a
+`functools.partial` that a pass-through holds in its closure and that names nothing as
+what it wraps, which is read whatever it binds; a forwarding callable object the gate's
+walk does not reach as an object (behind a forwarder named for another function, or as
+its bound `__call__` under a cache named for another function), where a default of the
+function under it runs; and a held wrapper that names nothing as `__wrapped__` and
+passes the judged values on without the run context (`def inner(ctx, table, limit=10):
+return fn(table, limit)`, held in the closure of a pass-through), which rule L does not
+see, and which runs each one place off. A wrapper that drops the run context in its
+body behind `*args` and `**kwargs` (`return fn(*args[1:], **kwargs)`) is read too; since
+Pydantic AI hands the judged values in by keyword, its call fails with a `TypeError` and
+nothing of the tool runs. A wrapper that restates the parameters and drops the context
+is not open any more: since 0.2.3 with `recusal` 0.18.2 it is refused (the context
+restating family above).
 
 **Help make it better.** Read the code, test this adapter against your own stack and tell
 us what you find. Reviews, bug reports and pull requests are all welcome:
