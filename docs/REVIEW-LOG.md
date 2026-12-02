@@ -1166,12 +1166,12 @@ merged in [#292](https://github.com/philpaz/recusal/pull/292). 0.2.2 is prepared
 continues: its package page states the open items below.
 [Package](../adapters/pydantic-ai/README.md).
 
-**0.2.3, prepared.** `recusal-pydantic-ai` 0.2.2 is released (tag
+**0.2.3.** `recusal-pydantic-ai` 0.2.2 is released (tag
 `recusal-pydantic-ai-v0.2.2`, 2026-11-28). 0.2.3 requires `recusal` 0.18.2 and is the
 fourth adapter moved to the kernel's one reading of a tool (`judged_parameters`,
 `refusal_reason`), after `recusal-google-adk` 0.2.3, `recusal-openai` 0.2.4 and
-`recusal-openai-agents` 0.2.6; it is not released until its tag says so. It is not a
-review round, and the change as it stands has had no review. The gate asks the kernel by
+`recusal-openai-agents` 0.2.6. It is not a review round; the change was reviewed
+before release. The gate asks the kernel by
 keyword, with one leading argument where Pydantic AI's schema says the function takes the
 run context, and does not ask by name: Pydantic AI validates the arguments against the
 schema it built before the hook runs, and asking by name would refuse tools 0.2.2 gates
@@ -1916,8 +1916,8 @@ a seventh found the open items.
     `__call__` is not a plain method, over a plain function with nothing bound on the
     way.
 
-- 0.2.7, beside `recusal` 0.18.2, prepared and not released. It is not a review round,
-  and the change as it stands has had no review.
+- 0.2.7, beside `recusal` 0.18.2, released (tag `recusal-openai-agents-v0.2.7`,
+  2026-12-02). It is not a review round; the change was reviewed before release.
   - Closed, stated as open in 0.2.6 and gated by 0.2.5 and 0.2.6: a restating wrapper
     that drops the run context, which ran every judged value one place off. The kernel's
     rule L refuses it, and the wrapper of the same signature that hands the context on,

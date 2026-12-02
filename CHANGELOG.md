@@ -109,8 +109,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `recusal-google-adk` 0.2.3, `recusal-openai` 0.2.4 and `recusal-openai-agents` 0.2.6. A
   PATCH release of the adapter, as theirs were. Prepared on `pydantic-ai-slim` 2.67.0 and
   2.77.0, each shape with a real tool through Pydantic AI's own `Tool`, `Agent` and
-  `Agent.run`. Not released until its tag says so. It is not reviewed: the change as it
-  stands has had no review.
+  `Agent.run`. The change was reviewed before release.
   - **The floor is `recusal>=0.18.2`** (0.2.2: `>=0.17.1`). 0.18.0 is the first kernel
     that owns the reading of a decorated tool, and 0.18.2 adds rule L, which refuses a
     wrapper that restates the parameters of a function that takes the run context first
