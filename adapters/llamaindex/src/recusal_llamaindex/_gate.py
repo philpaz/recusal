@@ -114,6 +114,14 @@ class FunctionNotHandedOut(TypeError, AttributeError):
     ``hasattr`` and ``inspect.getmembers`` work on a gated tool."""
 
 
+def _unknown(names: list[str]) -> str:
+    """The reason for arguments the tool does not take. The model wrote their names, and the
+    reason is on the audit log, so only a few that could be a parameter's name are shown."""
+    shown = [name for name in names if name.isidentifier() and len(name) <= 40][:5]
+    more = f" and {len(names) - len(shown)} more" if len(names) > len(shown) else ""
+    return f"unknown parameter(s) {shown!r}{more}"
+
+
 def _unjudgeable(tool_name: str, detail: str, proposal: dict, record: dict[str, Any]) -> str:
     """The reason for a call refused before any policy runs. With recording arguments the
     refusal is one entry on the log, bound to the arguments as they were proposed."""
@@ -247,7 +255,7 @@ class GatedFunctionTool(FunctionTool):
             return refused("LlamaIndex cannot pass a parameter named `self`")
         unknown = sorted(set(given) - {name for name, _ in parameters})
         if unknown:
-            return refused(f"unknown parameter(s) {unknown!r}")
+            return refused(_unknown(unknown))
         values: dict[str, Any] = {}
         for name, default in parameters:
             values[name] = given.get(name, default)

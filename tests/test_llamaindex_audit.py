@@ -117,6 +117,28 @@ def test_an_argument_the_model_names_self_is_refused_and_on_the_record(made, rou
     assert ran == [] and [e["action"]["decision"] for e in log.entries] == ["deny"]
 
 
+def test_names_the_model_invents_are_bounded_in_the_reason_and_on_the_log(made):
+    tool, log, ran = made
+    invented = {"card 4111-1111 " + "z" * 100_000: 1, "x" * 41: 1, "tabel": 1}
+    output = tool.call(table="t", ctx=object(), **invented)
+    assert "unknown parameter(s) ['tabel'] and 2 more" in output.content and ran == []
+    assert "4111" not in json.dumps(log.entries) and len(json.dumps(log.entries)) < 5_000
+
+
+def test_an_argument_named_self_is_recorded_when_the_tool_is_called_as_a_function(made):
+    tool, log, ran = made
+    assert tool(**{"table": "t", "self": "x"}, ctx=object()).is_error
+    assert ran == [] and len(log.entries) == 1
+
+
+def test_control_is_a_dict():
+    def write(table: str) -> str:
+        return table
+
+    with pytest.raises(TypeError, match="control"):
+        audited_tool(FunctionTool.from_defaults(fn=write), no_hard, AuditLog(), control="v1")  # type: ignore[arg-type]
+
+
 def test_a_sink_that_fails_refuses_the_call_and_the_record_ends_in_a_deny(tmp_path):
     ran = []
 

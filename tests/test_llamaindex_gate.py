@@ -203,11 +203,20 @@ def test_any_other_subclass_of_a_container_is_refused():
     class Other(dict):
         pass
 
+    class OtherList(list):
+        pass
+
     def write(options: dict[str, int]) -> str:
         raise AssertionError("ran")
 
     tool = gated_tool(FunctionTool.from_defaults(fn=write), lambda name, invocation: [])
     assert tool.call(options=Other(a=1)).is_error
+
+    def tags(names: list[str]) -> str:
+        raise AssertionError("ran")
+
+    tool = gated_tool(FunctionTool.from_defaults(fn=tags), lambda name, invocation: [])
+    assert tool.call(names=OtherList(["a"])).is_error
 
 
 def test_a_tool_with_a_parameter_named_self_is_refused():
@@ -216,3 +225,34 @@ def test_a_tool_with_a_parameter_named_self_is_refused():
     tool = gated_tool(FunctionTool.from_defaults(fn=namespace["write"]), lambda name, given: [])
     output = tool.call(table="t")
     assert output.is_error and "`self`" in output.content
+
+
+def test_a_parameter_whose_default_is_none_is_converted_before_judgment():
+    """``"on"`` is judged as the True that ``validate_call`` would make of it."""
+    from typing import Optional
+
+    from pydantic import validate_call
+
+    ran = []
+
+    @validate_call
+    def wipe(force: Optional[bool] = None) -> str:
+        ran.append(force)
+        return "ok"
+
+    def policy(name, invocation):
+        if invocation["force"] is True:
+            return [Finding.fail("no_force", severity=Severity.CRITICAL, message="no force")]
+        return []
+
+    tool = gated_tool(FunctionTool.from_defaults(fn=wipe), policy)
+    assert "no force" in tool.call(force="on").content and ran == []
+    assert not tool.call().is_error and ran == [None]
+
+
+def test_a_tool_that_needs_the_context_is_refused_without_it():
+    def write(ctx: Context, table: str) -> str:
+        raise AssertionError("ran")
+
+    tool = gated_tool(FunctionTool.from_defaults(fn=write), lambda name, invocation: [])
+    assert "Context is required" in tool.call(table="t").content

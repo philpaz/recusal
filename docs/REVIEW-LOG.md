@@ -2,7 +2,7 @@
 
 This is the record of the in-depth review of each Recusal package, round by round: what
 each round found, what changed, what is still open, and where you can help. It covers
-2026-11-19 to 2026-12-01, the date of the newest change it describes.
+2026-11-19 to 2026-12-03, the date of the newest change it describes.
 
 The threat model is in two parts. The model is untrusted: everything it produces is input
 to the gate. The application's own code is trusted but ordinary: a decorator around a
@@ -975,6 +975,25 @@ in the changelog entry for 0.2.0.
   refused. Run the tests against a newer ADK and tell us which kinds should be judged.
 - The scripts of this package's review are not in the repository. A corpus or a mutation
   script for it would give it a section in [REVIEW.md](REVIEW.md).
+
+## `recusal-llamaindex`
+
+**Where it stands.** In review. The first release is 0.1.0, and the review continues. The gate
+it is built on is @Varma0604's
+([#311](https://github.com/philpaz/recusal/pull/311)). Both rounds below are of
+[#376](https://github.com/philpaz/recusal/pull/376), and neither found a refused call that ran.
+
+- **Audit route** (2026-12-03, commit `b149dc1`). A call with an argument the model named `self`
+  was refused with no entry on the log, and `ReActAgent` had every list and object it sent
+  refused, because LlamaIndex parses them into types of its own. Both are fixed. A test now
+  holds that a policy which changes its input changes neither the call nor the record.
+- **The package** (2026-12-03, commit `c8576f8`). Beside `recusal` 0.18.2, a sink that fails after
+  an allow was written left the refused call on the log as allowed, so the package requires
+  0.19.0. Names of arguments the model invented went into the reason on the log whole, and are
+  now bounded. Tests were added where a weakened gate still passed.
+
+Not covered yet: real model providers, LlamaIndex packages other than `llama-index-core`, and a
+comparison with a released version, since there is none.
 
 ## `recusal-openai`
 

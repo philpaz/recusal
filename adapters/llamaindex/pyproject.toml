@@ -33,9 +33,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # 0.18.2 is the first release whose reading of a tool (`judged_parameters`,
-    # `refusal_reason`) the gate is tested with.
-    "recusal>=0.18.2,<1",
+    # 0.19.0 is the first release whose audit log ends in a deny when a sink fails after an
+    # allow was written. Beside an older kernel that refused call stays on the log as allowed.
+    "recusal>=0.19.0,<1",
     # The lower bound is the version the pinned CI lane tests; the weekly latest lane
     # (.github/workflows/compat.yml) tests the newest release. The upper bound is the next
     # minor: LlamaIndex is before 1.0, and the gate builds on FunctionTool's own attributes.

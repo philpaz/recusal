@@ -72,6 +72,10 @@ The gate this package is built on is the work of
 [@Varma0604](https://github.com/Varma0604) (Mouli Varma Sagi), in
 [#311](https://github.com/philpaz/recusal/pull/311).
 
+**Which tools it can judge.** Each parameter needs a plain type: `str`, `int`, `float`, `bool`,
+`Optional` of one, `list[T]` or `dict[str, T]`. A tool that uses `Annotated`, `Literal` or
+`Field(...)`, or leaves a parameter without a type, is refused when it is called, with the reason.
+
 ## What is gated
 
 Only the tools you wrap, when they are called through `call` or `acall`. `FunctionAgent` and
@@ -94,7 +98,7 @@ still tells the model that content was loaded.
 
 The values the function is called with: defaults and `partial_params` filled in, and each value
 converted to the type the function declares. A value that does not validate is refused, naming
-the parameter only. A value in the call replaces the same name in `partial_params`, as in
+the parameter only: `null` for `top_k: int = 5`, for example. A value in the call replaces the same name in `partial_params`, as in
 LlamaIndex. The host's workflow `Context` is never shown to the policy, and the same parameter
 given as plain data, which a model could have written, is refused.
 
@@ -120,8 +124,10 @@ tool = audited_tool(FunctionTool.from_defaults(fn=run_sql), policy, log)
 ```
 
 Each call of the tool, allowed or refused, is on a hash-chained log with a fingerprint of its
-arguments, never the arguments. If the log cannot be written, the call is refused. An entry has
-no call ID, because LlamaIndex does not pass one to the tool. A call to a tool you did not wrap,
+arguments, never the arguments. The reason of a refusal can show a few names of arguments the
+tool does not take. If the log cannot be written, the call is refused. An entry has
+no call ID, because LlamaIndex does not pass one to the tool. A tool that waits for an event
+(`ctx.wait_for_event`) is run again by LlamaIndex, so it is judged, and recorded, each time. A call to a tool you did not wrap,
 or to one the agent does not have, is not on the log.
 
 **Beyond the gate.** This gate judges the tool calls the framework routes through it;
