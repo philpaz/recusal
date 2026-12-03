@@ -23,7 +23,7 @@ body:
       label: What kind of addition is this?
       options:
         - A new check (data/action → Finding)
-        - A new adapter (Verdict → some framework's allow/deny)
+        - An improvement to an existing adapter
         - A new failure-taxonomy class
         - A docs/example improvement
         - Something that changes the core (please justify carefully)

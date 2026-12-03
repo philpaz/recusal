@@ -155,7 +155,7 @@ framework packages and constrains their resolved versions, so an adapter's upper
 cannot silently lower the framework version under test. This is upstream drift detection;
 it does not extend the **Tested** support versions named in the README.
 
-Adding a runtime follows the checklist in
+What every supported runtime has is listed in
 [`CONTRIBUTING.md`](CONTRIBUTING.md#adding-a-runtime). Where to ask for help is in
 [`SUPPORT.md`](SUPPORT.md).
 

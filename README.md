@@ -106,9 +106,7 @@ the **no**.
 The core is plain Python with no dependencies, so it gates any agent loop that lets you
 check a tool call before it runs. Each row says how far that is proved today: **Tested**
 means a runnable example with its own tests in this repository's CI. **Coming** links
-the pull request or claimed issue where the work is happening, or the pull request that
-brought in a draft adapter that is not released yet. **Wanted** links an open
-issue nobody has taken yet: comment there to pick it up.
+the issue or pull request for work that is planned or under way.
 
 <!-- works-with:start -->
 | Runtime | Status | Where |
@@ -139,8 +137,8 @@ issue nobody has taken yet: comment there to pick it up.
 | OpenAI Codex CLI, `PreToolUse` hook | Coming | [#290](https://github.com/philpaz/recusal/issues/290) |
 <!-- works-with:end -->
 
-xAI documents its Grok API as using the same request formats as OpenAI's, so #81 is
-also where Grok support will start. Want a runtime that isn't listed? Open an issue.
+The adapter packages cover the frameworks in this table. No more are planned for now, so
+that each one gets the care it needs.
 
 **What no local gate can see.** Some tools run on the model provider's servers, such as
 hosted web search, a hosted code interpreter or hosted MCP. Those calls never pass

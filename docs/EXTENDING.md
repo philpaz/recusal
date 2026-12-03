@@ -102,7 +102,7 @@ put its decisions on an audit log, pass `audit=`, `surface=` and the framework's
 as `tool_use_id=`; the tested gates each do this in an `examples/<runtime>_audit.py`
 companion, described in
 [`ARCHITECTURE.md`](ARCHITECTURE.md#how-a-gate-puts-its-decision-on-the-record). The full
-list of what a runtime contribution includes is in
+list of what each tested runtime has is in
 [`CONTRIBUTING.md`](../CONTRIBUTING.md#adding-a-runtime).
 
 ## 4. Custom severities / policy tiers
@@ -163,5 +163,5 @@ to `ask-human` rather than be guessed; add markers for the ones your system shou
 - Don't put a model call inside a check or the verdict path. Evidence-gathering can use a
   model (upstream); adjudication must stay deterministic, or you lose the whole point.
 - Don't make the core do I/O. Checks read data you pass in; they don't fetch it.
-- Don't grow the kernel. New capability = new check or new adapter, never a change to
+- Don't grow the kernel. New capability = new check, never a change to
   `compute_verdict`.

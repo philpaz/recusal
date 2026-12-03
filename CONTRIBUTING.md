@@ -141,10 +141,10 @@ table and the jobs in `.github/workflows/ci.yml` ever disagree.
 
 ## Adding a runtime
 
-Every agent framework Recusal supports joins the same way, so "Tested" in the README's
-[Works with](README.md#works-with) table means the same thing for each one. Comment on
-the runtime's issue first; the maintainer will share what is already known about its
-hook and its traps. A runtime PR is done when it has all of these:
+Recusal's adapters cover the frameworks in the README's
+[Works with](README.md#works-with) table, and no more are planned for now. Help with those is
+very welcome. This is what each one has, so that "Tested" means the same thing for all of
+them, and what a change to one keeps:
 
 1. **The example.** `examples/<runtime>_gate.py`, offline and deterministic (no model,
    no API key), following the rules for examples above. Take the signature check, the
