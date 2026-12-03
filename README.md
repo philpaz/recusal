@@ -1014,10 +1014,16 @@ Thank you to the people who have made Recusal better:
 - [@jdotc1](https://github.com/jdotc1) (Jeff): standalone smoke tests for the audit and
   classifier demos, and the examples index with the test that keeps it complete, in
   [#149](https://github.com/philpaz/recusal/pull/149) and
-  [#150](https://github.com/philpaz/recusal/pull/150).
+  [#150](https://github.com/philpaz/recusal/pull/150); and the property tests for how an
+  audit log's last record ends, the tenant-scoped HTTP policy and the audit-log recovery
+  recipe, in [#330](https://github.com/philpaz/recusal/pull/330),
+  [#331](https://github.com/philpaz/recusal/pull/331) and
+  [#332](https://github.com/philpaz/recusal/pull/332).
 - [@Varma0604](https://github.com/Varma0604) (Mouli Varma Sagi): the `.editorconfig` and the
   test that keeps its line length equal to Ruff's, in
-  [#178](https://github.com/philpaz/recusal/pull/178).
+  [#178](https://github.com/philpaz/recusal/pull/178); and the gate for LlamaIndex tools that
+  the coming `recusal-llamaindex` is built on, in
+  [#311](https://github.com/philpaz/recusal/pull/311).
 - [@ZYZ666-RGB](https://github.com/ZYZ666-RGB) (yuzhou): Hypothesis property tests for
   the MCP name helpers, in [#183](https://github.com/philpaz/recusal/pull/183).
 - [@hananbahi527](https://github.com/hananbahi527): complete type annotations and strict
@@ -1027,7 +1033,10 @@ Thank you to the people who have made Recusal better:
   [#303](https://github.com/philpaz/recusal/pull/303); and the check that the
   wheel of every adapter installs, runs and type-checks on its minimum Python as well as
   on 3.12, in [#310](https://github.com/philpaz/recusal/pull/310) and
-  [#320](https://github.com/philpaz/recusal/pull/320).
+  [#320](https://github.com/philpaz/recusal/pull/320); and the `recusal audit repair` command
+  and `recusal audit verify --print-head`, in
+  [#365](https://github.com/philpaz/recusal/pull/365) and
+  [#372](https://github.com/philpaz/recusal/pull/372).
 - [@noqt](https://github.com/noqt): the weekly lane that smoke-tests each installed adapter
   wheel against the newest framework release, in
   [#268](https://github.com/philpaz/recusal/pull/268).

@@ -21,6 +21,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
   truncated. Tests cover refusal shapes, the lock, a log that changes during the repair,
   backup and truncation errors, verification failure, and a successful subsequent append.
   Thanks to @hananbahi527 for the command.
+- **`recusal audit verify --print-head`: the verified head as `COUNT:HASH`
+  ([#350](https://github.com/philpaz/recusal/issues/350)).** One line and nothing else, in
+  the form `--expect-head` takes, printed only for a log that verifies. Thanks to
+  @hananbahi527 for the work (#372).
 
 ### Changed
 

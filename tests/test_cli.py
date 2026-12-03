@@ -447,12 +447,14 @@ def test_audit_verify_printed_head_round_trips_and_detects_append(tmp_path):
     assert rc == 0
     assert anchor == f"3:{log.last_hash}\n"
     assert _audit_verify(path, expect_head=anchor.strip())[0] == 0
+    assert _audit_verify(path, expect_head=anchor.strip() + "\r")[0] == 0
 
     verdict = compute_verdict([Finding.ok("probe", severity="CRITICAL")])
     log.append(verdict, action={"i": 3})
     rc, output = _audit_verify(path, expect_head=anchor.strip(), print_head=True)
     assert rc == 1
     assert anchor not in output
+    assert "length mismatch" in output and "changed while" not in output
 
 
 def test_audit_verify_print_head_binds_output_to_verified_snapshot(tmp_path, monkeypatch):

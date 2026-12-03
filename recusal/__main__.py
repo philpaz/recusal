@@ -852,8 +852,12 @@ def verdict_command(
 
 
 def _parse_expect_head(text: str) -> Tuple[int, str]:
-    """Parse an external head anchor formatted ``COUNT:HASH``."""
-    count_text, sep, head = text.partition(":")
+    """Parse an external head anchor formatted ``COUNT:HASH``.
+
+    Space around it is dropped: a head saved to a file on Windows ends in a carriage return
+    that a shell's ``$(cat head.txt)`` keeps.
+    """
+    count_text, sep, head = text.strip().partition(":")
     if not sep or not count_text.isdigit() or not head:
         raise ValueError(f"--expect-head must be COUNT:HASH, got {text!r}")
     return int(count_text), head
@@ -912,7 +916,7 @@ def audit_verify_command(
     if print_head and verification_head is None:
         verification_head = snapshot_head
     intact, problems = _verify_audit_file(log_path, expected_head=verification_head)
-    if print_head and expected is not None and expected != snapshot_head:
+    if print_head and intact and verification_head != snapshot_head:
         intact = False
         problems.append("audit log changed while it was being verified")
 
