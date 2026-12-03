@@ -83,7 +83,7 @@ stopped near 1,000 levels up to Python 3.13, where it does so only up to 3.12, s
 3.13 the bound refuses settings 0.18.0 wrote (200 MB for 9,990 levels). Each now says
 so. The text as corrected has not been reviewed.
 
-`recusal` 0.18.2 is prepared, not merged and not released. It changes
+`recusal` 0.18.2 was released on 2026-12-01. It changes
 `recusal.invocation` by one rule of `judge_tool`, rule L: the rules R3 and R4, which
 refuse a wrapper that names a positional parameter past a method's object where a place
 it could leave without a value has a default to run at, are asked of the arguments a

@@ -252,7 +252,7 @@ class _Receipt:
     record sets :data:`_RECEIPT` around the append, and ``correcting`` for the correction."""
 
     def __init__(self) -> None:
-        self.log: Optional["AuditLog"] = None
+        self.log: Any = None
         self.seq: Optional[int] = None
         self.reached: List["AuditSink"] = []
         self.correcting = False
@@ -309,6 +309,7 @@ def _record(
             return "deny", refused
     finally:
         _RECEIPT.reset(token)
+        receipt.log = receipt  # no log: a task a sink started keeps this context
     return decision, reason
 
 
@@ -322,7 +323,7 @@ def _correct(
 ) -> None:
     """Follow a committed entry the caller was not given with the deny it was. The sink that
     failed is not asked again: one that times out would hold the decision up twice, and a
-    hook has a time limit of its own."""
+    hook has a time limit of its own. The sinks that took the entry are."""
     verdict = compute_verdict(
         [Finding.fail("recusal_audit_unavailable", severity="CRITICAL", message=detail)]
     )

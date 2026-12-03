@@ -9,6 +9,7 @@ closed, the hook denies) while the local record remains; a log that fails strict
 verification, or misses its anchor, refuses to open at all.
 """
 
+import contextvars
 import io
 import json
 import threading
@@ -156,6 +157,85 @@ def test_the_deny_after_a_sink_failure_reaches_the_sinks_that_took_the_first_ent
     assert before.entries == load(path)
     assert failing.calls == 1  # not asked again: a sink that times out holds a hook up once
     assert after.entries == []
+
+
+def test_a_sink_that_fails_on_the_correction_does_not_keep_it_from_the_next(tmp_path):
+    class FailsSecond(RecorderSink):
+        def write(self, entry):
+            if self.entries:
+                raise RuntimeError("down")
+            super().write(entry)
+
+    first, second = FailsSecond(), RecorderSink()
+    audit = AuditLog(path=str(tmp_path / "audit.jsonl"), sinks=[first, second, FailingSink()])
+    assert _decide(audit)[0] == "deny"
+    assert [e["action"]["decision"] for e in second.entries] == ["defer", "deny"]
+
+
+def test_the_correction_names_the_entry_it_corrects_and_ends_with_the_call(tmp_path):
+    failing = FailingSink(fail_times=1)
+    recorder = RecorderSink()
+    audit = AuditLog(path=str(tmp_path / "audit.jsonl"))
+    _decide(audit)
+    audit = AuditLog(path=audit.path, sinks=[recorder, failing])
+    assert _decide(audit)[0] == "deny"
+    assert load(audit.path)[2]["action"]["supersedes_seq"] == 1
+    assert _decide(audit)[0] == "defer"
+    audit.append(_verdict(True))
+    assert failing.calls == 3 and len(recorder.entries) == 4  # both are asked again after it
+
+
+def test_a_task_a_sink_started_writes_to_every_sink(tmp_path):
+    kept = []
+
+    class Keeps:
+        def write(self, entry):
+            kept.append(contextvars.copy_context())
+
+    failing = FailingSink(fail_times=1)
+    audit = AuditLog(path=str(tmp_path / "audit.jsonl"), sinks=[Keeps(), failing])
+    _decide(audit)
+    kept[0].run(audit.append, _verdict(True))
+    assert failing.calls == 2
+
+
+def test_an_append_that_wrote_nothing_is_not_corrected(tmp_path, monkeypatch):
+    audit = AuditLog(path=str(tmp_path / "audit.jsonl"))
+    calls = []
+
+    def tail(path):
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError("busy")
+        return real(path)
+
+    real = recusal.audit._tail_state
+    monkeypatch.setattr("recusal.audit._tail_state", tail)
+    assert _decide(audit)[0] == "deny"
+    assert load(audit.path) == []
+
+
+def test_a_flush_that_fails_and_succeeds_on_close_is_corrected(tmp_path, monkeypatch):
+    real = open
+    failed = []
+
+    def opens(path, mode="r", **kwargs):
+        fh = real(path, mode, **kwargs)
+        if mode == "a" and not failed:
+            failed.append(True)
+            flush = fh.flush
+
+            def once():
+                fh.flush = flush
+                raise OSError("no space")
+
+            fh.flush = once
+        return fh
+
+    monkeypatch.setattr("recusal.audit.open", opens, raising=False)
+    audit = AuditLog(path=str(tmp_path / "audit.jsonl"))
+    assert _decide(audit)[0] == "deny"
+    assert [e["action"]["decision"] for e in load(audit.path)] == ["defer", "deny"]
 
 
 def test_an_in_memory_log_is_corrected_too():

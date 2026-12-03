@@ -162,7 +162,9 @@ class AuditSink(Protocol):
       a sink must tolerate a seq gap, never assume it saw every attempt.
     - Where that local entry says the call may run, ``decide`` and the hook follow it with
       one that says deny and names it (``action.supersedes_seq``). It goes to the local
-      record and to the sinks that took the first entry, not to the one that failed.
+      record and to the sinks that took the first entry, not to the one that failed. A
+      log of your own that hands entries to several logs, retries them or writes on another
+      thread is outside this: it answers for its own record.
     """
 
     def write(self, entry: Dict[str, Any]) -> None:
@@ -558,14 +560,21 @@ class AuditLog:
                         terminate_first = True  # whitespace with no newline: same boundary
                     entry = self._build(verdict, next_seq, last_hash, action, actor, ts)
                     line = _line(entry)
-                    with open(self.path, "a", encoding="utf-8") as fh:
-                        if terminate_first:
-                            fh.write("\n")
-                        fh.write(line + "\n")
-                        fh.flush()
-                        self._committed(next_seq)
-                        if self._fsync:
-                            os.fsync(fh.fileno())
+                    try:
+                        with open(self.path, "a", encoding="utf-8") as fh:
+                            if terminate_first:
+                                fh.write("\n")
+                            fh.write(line + "\n")
+                            fh.flush()
+                            if self._fsync:
+                                os.fsync(fh.fileno())
+                    except OSError:
+                        # a failed sync leaves the entry in the file, and so can a failed
+                        # flush, which closing the file tries again
+                        if _tail_state(self.path)[1] == entry["hash"]:
+                            self._committed(next_seq)
+                        raise
+                    self._committed(next_seq)
                     self._deliver(line)
                 self._next_seq = next_seq + 1
                 self.last_hash = entry["hash"]
@@ -593,10 +602,16 @@ class AuditLog:
         receipt = _RECEIPT.get()
         if receipt is None or receipt.log is not self:
             receipt = None
-        correcting = receipt is not None and receipt.correcting
-        for sink in tuple(receipt.reached) if receipt and correcting else self._sinks:
+        if receipt is not None and receipt.correcting:
+            for sink in receipt.reached:
+                try:
+                    sink.write(_decoded(line))
+                except Exception:  # noqa: BLE001, the sinks after it must still hear the deny
+                    pass
+            return
+        for sink in self._sinks:
             sink.write(_decoded(line))  # its own copy: see AuditSink
-            if receipt is not None and not correcting:
+            if receipt is not None:
                 receipt.reached.append(sink)
 
 

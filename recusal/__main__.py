@@ -962,14 +962,16 @@ def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
         return offset, fragment, too_large
     for piece in fragment.split(b"\r"):
         text = piece.decode("utf-8-sig", errors="replace").strip()
-        for start in {0, *(found.start() for found in re.finditer(r'\{\s*"seq"', text))}:
+        # the writer's opening: its first place is the record's own, never one nested in it
+        opening = re.search(r'\{"seq": \d+, "timestamp"', text)
+        for start in {0, opening.start() if opening else 0}:
             try:
                 record, _ = json.JSONDecoder().raw_decode(text, start)
             except json.JSONDecodeError:
                 continue
             except (ValueError, RecursionError):
                 return offset, fragment, too_large
-            if isinstance(record, dict) and (start == 0 or "hash" in record):
+            if isinstance(record, dict):
                 return (
                     offset,
                     fragment,

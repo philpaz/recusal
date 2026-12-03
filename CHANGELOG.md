@@ -1901,11 +1901,11 @@ adapter needs a release with it. The plugin's vendored copy is regenerated.
   denied the call, as documented, and the entry on record still said `allow` or `defer`. A
   second entry now follows it with the deny, the reason and `supersedes_seq`, the `seq` of
   the entry it corrects. It goes to the local log and to the sinks that took the first
-  entry. The sink that failed is not asked again, so it may hold the first entry alone. If
-  the second entry cannot be written either, the call is still denied and the first entry
-  stands alone.
-- **`recusal audit repair` keeps a complete record that stray bytes come before**, and the
-  error for an incomplete final record names the command.
+  entry, so a slow one among those is waited for twice: give a hook's registered timeout
+  room for it. The sink that failed is not asked again, so it may hold the first entry
+  alone. If the second entry cannot be written either, the call is still denied and the
+  first entry stands alone.
+- **The error for an incomplete final record names `recusal audit repair`.**
 
 ## [0.18.2] - 2026-12-01
 

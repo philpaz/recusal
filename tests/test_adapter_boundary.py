@@ -748,6 +748,7 @@ FRAMEWORK: list = [
     ),
 ]
 
+#: Entries written before 0.19.0 was released say "dated 0.19.0" for what is 0.20.0 here.
 #: Today's inventory of what moves into the kernel: ``(path, function, construct,
 #: moves_in)``. ``0.18.0`` for the copies of rules R0 to R5b, K and H, their reasons and
 #: the completion of values (``recusal-google-adk``, ``recusal-openai``,
