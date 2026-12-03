@@ -11,9 +11,30 @@ workflow-agent execution route that calls a `FunctionTool` through `acall()`. Th
 has an offline regression test for that pinned shared route; it does not yet claim
 coverage for every agent, integration, or provider route.
 That route overwrites a caller-supplied context name with its host `Context` before the
-tool runs; the adapter never exposes that host value to the policy. Direct FunctionTool
-calls preserve their values rather than coercing them, so the policy and function see the
-same types on that surface.
+tool runs; the adapter never exposes that host value to the policy. The same
+parameter given as plain data, which a model could have written, is refused.
+
+Whether a tool can be judged is the Recusal kernel's one reading of it
+(`recusal.invocation.judged_parameters`), the one the released adapters use. Each judged
+parameter is annotated `str`, `int`, `float`, `bool`, `Optional` of one, `list[T]` or
+`dict[str, T]`. Any other tool is refused when it is called, with the reason: `Annotated`,
+`Literal`, a `Field(...)` default, a parameter with no annotation, `functools.partial`, and an
+annotation that does not resolve at run time among them.
+
+Values are converted to the declared types before the policy is asked, and the gate calls the
+tool with exactly what the policy judged. A value that does not validate is refused, naming
+the parameter only. What a decorator's own code then does is the tool's code, which no gate
+reads: `pydantic.validate_call` with a `config` that strips or lowercases text changes the
+value after judgment, a wrapper that calls the function without `functools.wraps` can pass it
+other values, and `validate_call` rejects the `None` of a parameter declared `str = None`.
+
+A gated tool does not hand out its function: `fn`, `async_fn`, `to_langchain_tool` and
+`to_langchain_structured_tool` raise a `TypeError`, and so does building an
+`OnDemandLoaderTool` from it. `real_fn` still returns the function, because LlamaIndex reads
+its signature there; calling that is not gated. `LoadAndSearchToolSpec` is not supported: a
+refused load runs nothing, and LlamaIndex still tells the model that content was loaded.
+`CodeActAgent` is **not covered**: it runs the code
+the model writes with the functions your executor was given, which no tool wrapper sees.
 
 LlamaIndex creates a tool-call ID at its workflow dispatch layer, but does not pass that
 ID to `FunctionTool.call()` or `acall()` in this version. This draft therefore does not

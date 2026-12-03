@@ -5,21 +5,94 @@ callback cannot enforce a policy. ``gated_tool`` instead returns a FunctionTool 
 whose ``call`` and ``acall`` methods prepare the arguments before delegating to the stock
 implementation. Only wrappers returned by this factory are covered; hosted tools and
 unwrapped FunctionTools are outside this adapter's boundary.
+
+Whether a tool can be judged, and the parameters a call of it fills, is the kernel's one
+reading (``recusal.invocation.judged_parameters``), asked the way LlamaIndex calls a tool.
 """
 
 from __future__ import annotations
 
-import copy
 import inspect
-from typing import Any, Callable, List, Sequence
+from typing import Any, Callable, List, NoReturn, Sequence, get_type_hints
 
 from llama_index.core.tools import FunctionTool
+from llama_index.core.tools.function_tool import async_to_sync, sync_to_async
 from llama_index.core.tools.types import ToolOutput
+from pydantic import TypeAdapter, ValidationError
 
 from recusal import decide
-from recusal.invocation import detached, json_data, reached_parameters, unsupported_signature
+from recusal.invocation import KEYWORD, detached, judged_parameters, refusal_reason
 
 Policy = Callable[[str, dict], List[Any]]
+
+#: How LlamaIndex calls a tool, which is what the kernel is asked with: ``FunctionTool.call``
+#: and ``acall`` run ``fn(*args, **all_kwargs)``, and this gate refuses a call that has
+#: positional arguments, so every value goes by keyword. The workflow ``Context`` is among
+#: those keywords, under its parameter's name, so it is a name to skip and no leading
+#: argument.
+_CALL: dict[str, Any] = {"call_style": KEYWORD, "leading": 0, "by_name": True}
+
+#: What a FunctionTool keeps that a call of it uses. Copied by name into a tool of the gate's
+#: own, so an attribute set on the source object (a ``call`` of its own, say) is left behind.
+_KEPT = (
+    "_real_fn",
+    "_fn",
+    "_async_fn",
+    "requires_context",
+    "ctx_param_name",
+    "_metadata",
+    "_callback",
+    "_async_callback",
+)
+
+#: What parsed model output is made of. An agent puts its own ``Context`` in the context
+#: parameter; a value of one of these types there can be the model's.
+_DATA = (dict, list, str, int, float, bool, type(None))
+
+
+async def _nothing() -> None:
+    """Only its wrapper's code object is read."""
+
+
+#: The two wrappers LlamaIndex puts around a tool's function to give it the other calling
+#: form, and the name under which each holds that function.
+_FORMS = (
+    (sync_to_async(lambda: None).__code__, "fn"),  # type: ignore[attr-defined]
+    (async_to_sync(_nothing).__code__, "func_async"),  # type: ignore[attr-defined]
+)
+
+
+def _own_function(fn: Any) -> Any:
+    """The application's function that ``fn`` runs: ``fn``, or what LlamaIndex wrapped."""
+    for code, name in _FORMS:
+        if getattr(fn, "__code__", None) is code:
+            return fn.__closure__[code.co_freevars.index(name)].cell_contents
+    return fn
+
+
+def _converted(function: Any, values: dict[str, Any], unset: set[str]) -> dict[str, Any]:
+    """``values`` converted to the types the function declares, less the ``unset`` ones.
+
+    LlamaIndex passes the model's values as they are, and a plain ``pydantic.validate_call``
+    would convert them after judgment: ``"on"`` judged, ``True`` run. Raises ``ValueError``
+    naming the parameter and never its value.
+    """
+    hints = get_type_hints(inspect.unwrap(function), include_extras=True)
+    made = {}
+    for name, value in values.items():
+        if name not in unset:
+            declared: TypeAdapter[Any] = TypeAdapter(hints[name])
+            try:
+                value = declared.validate_python(value)
+            except ValidationError:
+                raise ValueError(f"`{name}` does not validate against its type") from None
+        made[name] = value
+    return made
+
+
+class FunctionNotHandedOut(TypeError, AttributeError):
+    """A gated tool was asked for its function. Also an ``AttributeError``, so that
+    ``hasattr`` and ``inspect.getmembers`` work on a gated tool."""
 
 
 class GatedFunctionTool(FunctionTool):
@@ -27,116 +100,147 @@ class GatedFunctionTool(FunctionTool):
 
     Context is host input rather than model input and is deliberately omitted from policy
     evidence. Positional arguments are refused because a policy cannot judge them by name.
-    A function whose signature, wrappers, defaults, or binding cannot be reproduced is
-    refused before its policy or body runs.
+    A function the kernel does not read is refused before its policy or body runs.
     """
 
     def __init__(self, source: FunctionTool, policy: Policy) -> None:
         if type(source) is not FunctionTool:
             raise TypeError("gated_tool supports a stock llama_index FunctionTool only")
-        real_fn = source.real_fn
-        function_args: dict[str, Any]
-        if inspect.iscoroutinefunction(real_fn):
-            function_args = {"async_fn": real_fn}
-        else:
-            function_args = {"fn": real_fn}
-        super().__init__(
-            metadata=source.metadata,
-            callback=source._callback,
-            async_callback=source._async_callback,
-            partial_params=copy.deepcopy(source.partial_params),
-            **function_args,
-        )
+        # LlamaIndex reads a tool's ``_fn`` in places (``OnDemandLoaderTool``), so the function
+        # is kept by a stock tool of the gate's own and not by this object
+        inner = FunctionTool.__new__(FunctionTool)
+        for name in _KEPT:
+            setattr(inner, name, getattr(source, name))
+        inner.partial_params = {}  # the gate fills these in, and defaults, before judgment
+        inner._field_defaults = {}
+        self._recusal_inner = inner
+        self._metadata = source.metadata
+        self.requires_context = source.requires_context
+        self.ctx_param_name = source.ctx_param_name
+        self.partial_params = dict(source.partial_params)
         self._recusal_policy = policy
         self._recusal_gated = True
 
+    def _hands_out_no_function(self) -> NoReturn:
+        raise FunctionNotHandedOut(
+            "a gated tool does not hand out its function, which would run unjudged; "
+            "call the tool itself"
+        )
+
+    @property
+    def real_fn(self) -> Callable[..., Any]:
+        """The function, whose signature LlamaIndex reads here. Calling it is not gated."""
+        return self._recusal_inner.real_fn
+
+    @property
+    def fn(self) -> Callable[..., Any]:
+        """Refused: the function alone runs without the policy."""
+        self._hands_out_no_function()
+
+    @property
+    def async_fn(self) -> Callable[..., Any]:
+        """Refused, as ``fn`` is."""
+        self._hands_out_no_function()
+
+    @property
+    def _fn(self) -> Callable[..., Any]:  # type: ignore[override]
+        self._hands_out_no_function()
+
+    @property
+    def _async_fn(self) -> Callable[..., Any]:  # type: ignore[override]
+        self._hands_out_no_function()
+
+    def to_langchain_tool(self, **langchain_tool_kwargs: Any) -> Any:
+        """Refused: LangChain would run the function without the policy."""
+        self._hands_out_no_function()
+
+    def to_langchain_structured_tool(self, **langchain_tool_kwargs: Any) -> Any:
+        """Refused, as ``to_langchain_tool`` is."""
+        self._hands_out_no_function()
+
     def _refusal(self, reason: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> ToolOutput:
+        shown = {name: value for name, value in kwargs.items() if name != self.ctx_param_name}
         return ToolOutput(
-            content=f"Recusal refused `{self.metadata.get_name()}`: {reason}",
+            content=reason,
             tool_name=self.metadata.get_name(),
-            raw_input={"args": args, "kwargs": kwargs},
+            raw_input={"args": args, "kwargs": shown},
             raw_output=None,
             is_error=True,
         )
 
     def _prepare(
-        self, args: tuple[Any, ...], kwargs: dict[str, Any]
-    ) -> tuple[dict[str, Any] | None, str | None]:
+        self, function: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> tuple[dict[str, Any], str | None]:
+        """The keywords to run ``function`` with, and None; or the reason it is refused."""
+        tool_name = self.metadata.get_name()
+
+        def refused(detail: str) -> tuple[dict[str, Any], str]:
+            return {}, f"Recusal refused `{tool_name}`: {detail}"
+
         if args:
-            return (
-                None,
-                "positional arguments are unsupported; every argument must be judged by name",
+            return refused(
+                "positional arguments are unsupported; every argument must be judged by name"
             )
-
+        given = {**self.partial_params, **kwargs}
+        host: dict[str, Any] = {}
         context_name = self.ctx_param_name if self.requires_context else None
-        if (
-            context_name is not None
-            and context_name not in kwargs
-            and context_name not in self.partial_params
-        ):
-            return None, "Context is required for this tool"
+        if context_name is not None:
+            if context_name not in given:
+                return refused("Context is required for this tool")
+            host[context_name] = given.pop(context_name)
+            if isinstance(host[context_name], _DATA):
+                return refused(f"`{context_name}` is the host's Context and was given as data")
 
         try:
-            why = unsupported_signature(self.real_fn, skip=(context_name,) if context_name else ())
-            if why is not None:
-                return None, f"its signature cannot be judged ({why})"
-            levels = reached_parameters(self.real_fn)
-        except Exception as exc:  # the callable cannot be examined faithfully
-            return None, f"its signature cannot be judged ({type(exc).__name__})"
-
-        merged = {**self._field_defaults, **self.partial_params, **kwargs}
-        names = {}
-        for level in levels:
-            for name, parameter in level.items():
-                if name != context_name:
-                    names.setdefault(name, parameter)
-        unknown = sorted(set(merged) - set(names) - ({context_name} if context_name else set()))
+            parameters = judged_parameters(function, tuple(host), **_CALL)
+        except Exception as unread:  # noqa: BLE001, every refusal of the kernel's is one here
+            return refused(refusal_reason(unread, call_style=_CALL["call_style"]))
+        unknown = sorted(set(given) - {name for name, _ in parameters})
         if unknown:
-            return None, f"unknown parameter(s) {unknown!r}"
-
-        for name, parameter in names.items():
-            if name in merged:
-                continue
-            if parameter.default is parameter.empty:
-                return None, f"required parameter `{name}` was not supplied"
-            if not json_data(parameter.default):
-                return None, f"`{name}` has a default outside the JSON domain"
-            merged[name] = copy.deepcopy(parameter.default)
-
-        # Bind with the public signature too: it catches any framework-specific binding
-        # rule that the reached-callable walk did not express.
+            return refused(f"unknown parameter(s) {unknown!r}")
+        values: dict[str, Any] = {}
+        for name, default in parameters:
+            values[name] = given.get(name, default)
+            if values[name] is inspect.Parameter.empty:
+                return refused(f"required parameter `{name}` was not supplied")
+        # ``region: str = None``: the declared default, which its own type would not accept
+        unset = {name for name, default in parameters if default is None and values[name] is None}
         try:
-            inspect.signature(self.real_fn).bind(**merged)
-        except TypeError as exc:
-            return None, f"arguments do not bind to the tool ({exc})"
+            # the function gets a copy of its own, so nothing that still holds the caller's
+            # objects, a default or a partial parameter can change them after judgment
+            values = _converted(function, detached(values), unset)
+            judged = detached(values)
+        except (TypeError, ValueError) as exc:
+            return refused(str(exc))
+        except Exception as exc:  # noqa: BLE001, a preparation that fails is refused
+            return refused(f"the call cannot be prepared ({type(exc).__name__})")
 
-        evidence = {name: value for name, value in merged.items() if name != context_name}
         try:
-            decision, reason = decide(
-                self.metadata.get_name(), detached(evidence), self._recusal_policy, safe_errors=True
-            )
-        except Exception as exc:
-            return (
-                None,
-                f"failed closed (policy error): RECUSAL_POLICY_ERROR ({type(exc).__name__})",
+            decision, reason = decide(tool_name, judged, self._recusal_policy, safe_errors=True)
+        except Exception as exc:  # noqa: BLE001, a policy that raises must not open the gate
+            return refused(
+                f"failed closed (policy error): RECUSAL_POLICY_ERROR ({type(exc).__name__})"
             )
         if decision == "deny":
-            return None, reason
-        return merged, None
+            return {}, reason
+        return {**values, **host}, None
+
+    def __call__(self, *args: Any, **kwargs: Any) -> ToolOutput:
+        return self.call(*args, **kwargs)
 
     def call(self, *args: Any, **kwargs: Any) -> ToolOutput:
-        prepared, reason = self._prepare(args, kwargs)
+        inner = self._recusal_inner
+        prepared, reason = self._prepare(_own_function(inner._fn), args, kwargs)
         if reason is not None:
             return self._refusal(reason, args, kwargs)
-        assert prepared is not None
-        return super().call(**prepared)
+        return inner.call(**prepared)
 
     async def acall(self, *args: Any, **kwargs: Any) -> ToolOutput:
-        prepared, reason = self._prepare(args, kwargs)
+        inner = self._recusal_inner
+        prepared, reason = self._prepare(_own_function(inner._async_fn), args, kwargs)
         if reason is not None:
             return self._refusal(reason, args, kwargs)
-        assert prepared is not None
-        return await super().acall(**prepared)
+        return await inner.acall(**prepared)
 
 
 def gated_tool(tool: FunctionTool, policy: Policy) -> GatedFunctionTool:

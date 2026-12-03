@@ -80,7 +80,7 @@ def test_decorated_shape_that_hides_a_second_default_is_refused():
     output = gated_tool(FunctionTool.from_defaults(fn=fetch), policy).call(
         url="https://example.test"
     )
-    assert "signature cannot be judged" in output.content
+    assert "`timeout` is taken by a wrapper" in output.content
     assert ran == [] and seen == []
 
 
@@ -142,12 +142,11 @@ def test_policy_evidence_equals_what_the_function_receives():
 
     tool = gated_tool(FunctionTool.from_defaults(fn=scale), policy)
     tool.call(value="5")
-    # FunctionTool itself does not coerce this direct call: both policy and function see
-    # the same string. If a future LlamaIndex route validates/coerces first, this test must
-    # be extended at that route rather than assuming the direct surface did so.
-    assert seen == [{"value": "5", "mode": "hard"}]
-    assert ran == [{"value": "5", "mode": "hard"}]
-    assert type(seen[0]["value"]) is type(ran[0]["value"]) is str
+    # FunctionTool does not convert a direct call's values; the gate does, to the types the
+    # function declares, before the policy is asked: both see the same integer.
+    assert seen == [{"value": 5, "mode": "hard"}]
+    assert ran == [{"value": 5, "mode": "hard"}]
+    assert type(seen[0]["value"]) is type(ran[0]["value"]) is int
 
 
 def test_workflow_route_overwrites_model_supplied_context_before_policy():
