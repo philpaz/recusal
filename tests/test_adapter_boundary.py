@@ -751,7 +751,7 @@ FRAMEWORK: list = [
 #: Today's inventory of what moves into the kernel: ``(path, function, construct,
 #: moves_in)``. ``0.18.0`` for the copies of rules R0 to R5b, K and H, their reasons and
 #: the completion of values (``recusal-google-adk``, ``recusal-openai``,
-#: ``recusal-openai-agents`` and ``recusal-pydantic-ai`` have none left); ``0.19.0``, the
+#: ``recusal-openai-agents`` and ``recusal-pydantic-ai`` have none left); ``0.20.0``, the
 #: later MINOR of decision D7, for the dispatch, proxy, partialmethod and walk
 #: duplicates, and for the readings the kernel of 0.18.0 does not answer alone (how a
 #: tool is declared, for ``recusal-openai``; whether a parameter is variadic, for
@@ -773,24 +773,24 @@ TRANSITIONS: list = [
         "'__text_signature__'",
         "0.18.0",
     ),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "_next_callables", "'__wrapped__'", "0.19.0"),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "_next_callables", ".__func__", "0.19.0"),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "_next_callables", "ismethod()", "0.19.0"),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "_own_parameters", ".__func__", "0.19.0"),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "_own_parameters", ".__wrapped__", "0.19.0"),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "_own_parameters", "ismethod()", "0.19.0"),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "_own_parameters", "signature()", "0.19.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "_next_callables", "'__wrapped__'", "0.20.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "_next_callables", ".__func__", "0.20.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "_next_callables", "ismethod()", "0.20.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "_own_parameters", ".__func__", "0.20.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "_own_parameters", ".__wrapped__", "0.20.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "_own_parameters", "ismethod()", "0.20.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "_own_parameters", "signature()", "0.20.0"),
     (
         "adapters/crewai/src/recusal_crewai/_gate.py",
         "_refuse_declared_signature",
         "'__signature__'",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/crewai/src/recusal_crewai/_gate.py",
         "_refuse_partialmethod",
         "getattr(a name that is not a literal)",
-        "0.19.0",
+        "0.20.0",
     ),
     ("adapters/crewai/src/recusal_crewai/_gate.py", "_undeclared", ".kind", "0.18.0"),
     ("adapters/crewai/src/recusal_crewai/_gate.py", "_undeclared", "POSITIONAL_ONLY", "0.18.0"),
@@ -809,8 +809,8 @@ TRANSITIONS: list = [
     ),
     ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_fills_itself", "signature()", "0.18.0"),
     ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_hints", "get_type_hints()", "0.18.0"),
-    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_innermost", "'__wrapped__'", "0.19.0"),
-    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_innermost", ".__wrapped__", "0.19.0"),
+    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_innermost", "'__wrapped__'", "0.20.0"),
+    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_innermost", ".__wrapped__", "0.20.0"),
     ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_namespace", "'__globals__'", "0.18.0"),
     ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_single_input", ".kind", "0.18.0"),
     (
@@ -819,7 +819,7 @@ TRANSITIONS: list = [
         "POSITIONAL_OR_KEYWORD",
         "0.18.0",
     ),
-    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_stacked", "'__wrapped__'", "0.19.0"),
+    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_stacked", "'__wrapped__'", "0.20.0"),
     ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_variadic", ".kind", "0.18.0"),
     ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_variadic", "VAR_KEYWORD", "0.18.0"),
     ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_variadic", "VAR_POSITIONAL", "0.18.0"),
@@ -833,228 +833,228 @@ TRANSITIONS: list = [
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "<module>._VARIADIC",
         "VAR_KEYWORD",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "<module>._VARIADIC",
         "VAR_POSITIONAL",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_closure_value",
         ".__closure__",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_closure_value",
         ".__code__",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_closure_value",
         ".cell_contents",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_closure_value",
         ".co_freevars",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_dispatch_function",
         ".__code__",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_dispatch_function",
         ".co_freevars",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_dispatch_method",
         "ismethod()",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_held_partialmethod",
         "getattr_static(a name that is not a literal)",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_judged_names",
         ".kind",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_judged_names",
         ".signature",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_judged_names",
         "KEYWORD_ONLY",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_judged_names",
         "VAR_POSITIONAL",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_singledispatch_wrapper_code",
         ".__code__",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_singledispatch_wrapper_code",
         ".co_consts",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_singledispatch_wrapper_code",
         ".co_name",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_steps",
         "'__wrapped__'",
-        "0.19.0",
+        "0.20.0",
     ),
-    ("adapters/openai-agents/src/recusal_openai_agents/_gate.py", "_steps", ".__func__", "0.19.0"),
-    ("adapters/openai-agents/src/recusal_openai_agents/_gate.py", "_steps", "ismethod()", "0.19.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_cached", ".__func__", "0.19.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_cached", "ismethod()", "0.19.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_declared", ".__func__", "0.19.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_declared", ".__wrapped__", "0.19.0"),
-    ("adapters/openai/src/recusal_openai/_gate.py", "_declared", "ismethod()", "0.19.0"),
+    ("adapters/openai-agents/src/recusal_openai_agents/_gate.py", "_steps", ".__func__", "0.20.0"),
+    ("adapters/openai-agents/src/recusal_openai_agents/_gate.py", "_steps", "ismethod()", "0.20.0"),
+    ("adapters/openai/src/recusal_openai/_gate.py", "_cached", ".__func__", "0.20.0"),
+    ("adapters/openai/src/recusal_openai/_gate.py", "_cached", "ismethod()", "0.20.0"),
+    ("adapters/openai/src/recusal_openai/_gate.py", "_declared", ".__func__", "0.20.0"),
+    ("adapters/openai/src/recusal_openai/_gate.py", "_declared", ".__wrapped__", "0.20.0"),
+    ("adapters/openai/src/recusal_openai/_gate.py", "_declared", "ismethod()", "0.20.0"),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_calls_through_an_object",
         ".kind",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_calls_through_an_object",
         "VAR_POSITIONAL",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_carried_through_an_object",
         "'__wrapped__'",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_filled_otherwise",
         ".__func__",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_filled_otherwise",
         "getattr_static(a name that is not a literal)",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_filled_otherwise",
         "ismethod()",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_filled_otherwise",
         "signature()",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_holds_wrapped",
         "'__wrapped__'",
-        "0.19.0",
+        "0.20.0",
     ),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_kinds", ".kind", "0.19.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_kinds", ".kind", "0.20.0"),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_kinds",
         "POSITIONAL_ONLY",
-        "0.19.0",
+        "0.20.0",
     ),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_kinds", "VAR_POSITIONAL", "0.19.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_kinds", "VAR_POSITIONAL", "0.20.0"),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_object_call",
         ".__func__",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_object_call",
         "ismethod()",
-        "0.19.0",
+        "0.20.0",
     ),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_positional", ".kind", "0.19.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_positional", ".kind", "0.20.0"),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_positional",
         "POSITIONAL_ONLY",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_positional",
         "POSITIONAL_OR_KEYWORD",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_same_callable",
         "'__func__'",
-        "0.19.0",
+        "0.20.0",
     ),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_steps", "'__wrapped__'", "0.19.0"),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_steps", ".__func__", "0.19.0"),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_steps", "ismethod()", "0.19.0"),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_variadic", ".kind", "0.19.0"),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_variadic", "VAR_KEYWORD", "0.19.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_steps", "'__wrapped__'", "0.20.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_steps", ".__func__", "0.20.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_steps", "ismethod()", "0.20.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_variadic", ".kind", "0.20.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_variadic", "VAR_KEYWORD", "0.20.0"),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_variadic",
         "VAR_POSITIONAL",
-        "0.19.0",
+        "0.20.0",
     ),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_view", "'__wrapped__'", "0.19.0"),
-    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_view", "signature()", "0.19.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_view", "'__wrapped__'", "0.20.0"),
+    ("adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py", "_view", "signature()", "0.20.0"),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_without_its_own_wrapped",
         "'__signature__'",
-        "0.19.0",
+        "0.20.0",
     ),
     (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
         "_without_its_own_wrapped",
         "'__wrapped__'",
-        "0.19.0",
+        "0.20.0",
     ),
 ]
 
@@ -1277,7 +1277,7 @@ def test_a_transition_entry_is_the_function_as_it_was_inventoried():
 
 def test_every_transition_names_a_release_that_moves_it():
     for entry in TRANSITIONS:
-        assert entry[3] in ("0.18.0", "0.19.0"), entry
+        assert entry[3] in ("0.18.0", "0.20.0"), entry
 
 
 def test_the_adapter_that_moved_first_reads_no_tool():
@@ -1318,7 +1318,7 @@ def test_the_second_adapter_to_move_reads_a_tool_only_for_how_it_is_declared():
     ``functools.lru_cache``. Both look through a bound method and the wrappers that only
     pass a call on, a walk of the kind decision D7 leaves to the later MINOR, and the
     kernel of 0.18.0 answers neither question. ``_declared`` was inventoried under
-    0.18.0 and is dated 0.19.0 here, with ``_cached``: neither is a copy of rules R0 to
+    0.18.0 and is dated 0.20.0 here, with ``_cached``: neither is a copy of rules R0 to
     R5b, K or H, a reason text or a completion of values, which is what 0.18.0 moved."""
     directory = "adapters/openai/"
     assert _floor(ADAPTERS / "openai") >= (0, 18, 0)
@@ -1326,11 +1326,11 @@ def test_the_second_adapter_to_move_reads_a_tool_only_for_how_it_is_declared():
     left = {entry for entry in TRANSITIONS if entry[0].startswith(directory)}
     gate = "adapters/openai/src/recusal_openai/_gate.py"
     assert left == {
-        (gate, "_cached", ".__func__", "0.19.0"),
-        (gate, "_cached", "ismethod()", "0.19.0"),
-        (gate, "_declared", ".__func__", "0.19.0"),
-        (gate, "_declared", ".__wrapped__", "0.19.0"),
-        (gate, "_declared", "ismethod()", "0.19.0"),
+        (gate, "_cached", ".__func__", "0.20.0"),
+        (gate, "_cached", "ismethod()", "0.20.0"),
+        (gate, "_declared", ".__func__", "0.20.0"),
+        (gate, "_declared", ".__wrapped__", "0.20.0"),
+        (gate, "_declared", "ismethod()", "0.20.0"),
     }
     assert {key for key in TRANSITION_HASHES if key[0].startswith(directory)} == {
         (gate, "_cached"),
@@ -1352,7 +1352,7 @@ def test_the_third_adapter_to_move_reads_a_tool_for_three_questions_and_a_variad
     gone with the entries that allowed them, and so is ``_opaque_decorator``, which only
     worded one of those reasons.
 
-    What is left of its inventory is dated 0.19.0, and no line of code of it was edited
+    What is left of its inventory is dated 0.20.0, and no line of code of it was edited
     since it was inventoried: one sentence of the docstring of ``_steps`` names the
     function that now refuses what it raises, and its pinned hash was changed for that
     sentence alone. The first part is what decision D7 leaves to the later MINOR: the walk
@@ -1360,7 +1360,7 @@ def test_the_third_adapter_to_move_reads_a_tool_for_three_questions_and_a_variad
     ``functools.partialmethod``, a weak proxy). The second part is ``_judged_names`` with
     ``_VARIADIC``, which reads the kinds of the signature the SDK's own schema keeps of
     the tool, to refuse a variadic parameter and to name the values the SDK prepared by
-    position and by keyword. It was inventoried under 0.18.0 and is dated 0.19.0 here:
+    position and by keyword. It was inventoried under 0.18.0 and is dated 0.20.0 here:
     the kernel of 0.18.0 asks whether a parameter is variadic only together with three
     questions this gate must not ask (``by_name``: a positional-only parameter, an
     annotation outside the kernel's supported data types, a default outside the JSON
@@ -1376,7 +1376,7 @@ def test_the_third_adapter_to_move_reads_a_tool_for_three_questions_and_a_variad
     assert _floor(ADAPTERS / "openai-agents") >= (0, 18, 0)
     gate = "adapters/openai-agents/src/recusal_openai_agents/_gate.py"
     left = {entry for entry in TRANSITIONS if entry[0].startswith(directory)}
-    assert {entry[3] for entry in left} == {"0.19.0"}
+    assert {entry[3] for entry in left} == {"0.20.0"}
     assert {(function, construct) for _, function, construct, _ in left} == {
         ("<module>._VARIADIC", "VAR_KEYWORD"),
         ("<module>._VARIADIC", "VAR_POSITIONAL"),
@@ -1433,7 +1433,7 @@ def test_the_fourth_adapter_to_move_reads_a_tool_only_for_what_the_kernel_does_n
     ``_UNDECLARE``) are gone with the entries that allowed them, and so are the walk
     duplicates nothing calls any more (``_descriptor_cause``, ``_base_alone``).
 
-    What is left of its inventory is dated 0.19.0. Two functions with an entry are new
+    What is left of its inventory is dated 0.20.0. Two functions with an entry are new
     (``_kinds``, ``_carried_through_an_object``; ``_variadic_by_hand`` is new too, with no
     construct of the list), and one kept function is edited (``_filled_otherwise``, whose
     walk that raises now refuses where it let the call through); every other one is as
@@ -1450,20 +1450,20 @@ def test_the_fourth_adapter_to_move_reads_a_tool_only_for_what_the_kernel_does_n
     inside ``_with_defaults``). And one question the kernel of 0.18.0 reads past: a
     callable object on the way whose own ``__call__`` takes ``*args`` or ``**kwargs`` and
     names nothing it wraps (``_calls_through_an_object``, with ``_object_call`` and
-    ``_holds_wrapped``, dated 0.19.0 already), asked of the tool's walk and of the walk of
+    ``_holds_wrapped``, dated 0.20.0 already), asked of the tool's walk and of the walk of
     each name a ``functools.partial`` carries (``_carried_through_an_object``, which asks
     what 0.2.2's ``_carried_cause`` asked of those names): under a cache named again for
     another function, or behind a carried name, the kernel reads such an object, and the
     function behind it ran a default no policy judged. ``_view``, ``_variadic``,
     ``_positional`` and ``_filled_otherwise`` were inventoried under 0.18.0 and are dated
-    0.19.0 here, for those questions alone. ``_steps``, ``_without_its_own_wrapped`` and
-    ``_same_callable`` were dated 0.19.0 already. The framework entries are the three
+    0.20.0 here, for those questions alone. ``_steps``, ``_without_its_own_wrapped`` and
+    ``_same_callable`` were dated 0.20.0 already. The framework entries are the three
     functions that read Pydantic AI's own objects, none edited."""
     directory = "adapters/pydantic-ai/"
     assert _floor(ADAPTERS / "pydantic-ai") >= (0, 18, 0)
     gate = "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py"
     left = {entry for entry in TRANSITIONS if entry[0].startswith(directory)}
-    assert {entry[3] for entry in left} == {"0.19.0"}
+    assert {entry[3] for entry in left} == {"0.20.0"}
     assert {(function, construct) for _, function, construct, _ in left} == {
         ("_calls_through_an_object", ".kind"),
         ("_calls_through_an_object", "VAR_POSITIONAL"),

@@ -244,6 +244,8 @@ def test_a_directory_sync_that_fails_stops_the_repair_unless_unsupported(
         b'{"b": ' + b"7" * 5000 + b"}",
         b'{"b": 2}\x0c',
         b'\x0c{"b": 2}',
+        b'stray{"seq": 1, "hash": "h"}',
+        b'{"par{"seq": 1, "hash": "h"}',
         b'{"b": 2}\xc2\xa0',
         b'{"b": 2}\x00\x00',
         b'{"b": 2},',
@@ -299,6 +301,8 @@ def test_an_error_syncing_the_truncated_log_is_in_the_report(log, monkeypatch):
     _, payload = _repair(log)
     assert payload["repaired"] is True
     assert "truncation reported an error: I/O error" in payload["problems"]
+    for backup in log.parent.glob("*.damaged"):
+        backup.unlink()  # the clock may not have moved on since it was named
     log.write_bytes(DAMAGED)
     buf = io.StringIO()
     cli.audit_repair_command(str(log), stdout=buf)

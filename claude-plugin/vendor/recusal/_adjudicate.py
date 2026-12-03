@@ -16,13 +16,14 @@ function's history is in that file's.
 """
 
 from collections.abc import Mapping
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from .authorization import fingerprint as _strict_fingerprint
 from .evidence import Finding, Verdict, compute_verdict
 
 if TYPE_CHECKING:  # runtime never needs the import; the hook only calls audit.append
-    from .audit import AuditLog
+    from .audit import AuditLog, AuditSink
 
 # A policy maps a proposed tool call to evidence findings.
 Policy = Callable[[str, dict], List[Any]]
@@ -245,6 +246,21 @@ def _reset_control_identity(policy: Policy) -> None:
             pass
 
 
+class _Receipt:
+    """What one append left on record before it raised: the log that committed an entry and
+    its ``seq`` (None for none), and the sinks that took it. A caller that must correct the
+    record sets :data:`_RECEIPT` around the append, and ``correcting`` for the correction."""
+
+    def __init__(self) -> None:
+        self.log: Optional["AuditLog"] = None
+        self.seq: Optional[int] = None
+        self.reached: List["AuditSink"] = []
+        self.correcting = False
+
+
+_RECEIPT: ContextVar[Optional[_Receipt]] = ContextVar("recusal_audit_receipt", default=None)
+
+
 def _record(
     audit: "AuditLog",
     verdict: Verdict,
@@ -265,7 +281,8 @@ def _record(
 
     Returns the final ``(decision, reason)``: unchanged when the entry is written; a deny
     when it cannot be and ``fail_closed`` (the record is part of the control); unchanged
-    when it cannot be and the caller chose fail-open."""
+    when it cannot be and the caller chose fail-open. A deny that follows a committed entry
+    saying otherwise (a sink failed after the local write) is put on record as well."""
     action: Dict[str, Any] = {
         "surface": surface,
         "tool": tool_name,
@@ -276,17 +293,50 @@ def _record(
         action["input_sha256"] = input_sha256
     action.update(event_ids)
     action["control"] = _control_identity(policy, control)
+    receipt = _Receipt()
+    token = _RECEIPT.set(receipt)
     try:
         audit.append(verdict, action=action, actor=actor)
     except Exception as exc:  # noqa: BLE001 - an unwritable log must not go unnoticed
         if fail_closed:
             detail = _error_detail(exc, code=_AUDIT_UNAVAILABLE, safe_errors=safe_errors)
-            return (
-                "deny",
+            refused = (
                 f"Recusal failed closed: audit log unavailable ({detail}); "
-                "the record is part of the control",
+                "the record is part of the control"
             )
+            if receipt.seq is not None and decision != "deny":
+                _correct(audit, receipt, action, actor, refused, detail)
+            return "deny", refused
+    finally:
+        _RECEIPT.reset(token)
     return decision, reason
+
+
+def _correct(
+    audit: "AuditLog",
+    receipt: _Receipt,
+    action: Dict[str, Any],
+    actor: Optional[str],
+    reason: str,
+    detail: str,
+) -> None:
+    """Follow a committed entry the caller was not given with the deny it was. The sink that
+    failed is not asked again: one that times out would hold the decision up twice, and a
+    hook has a time limit of its own."""
+    verdict = compute_verdict(
+        [Finding.fail("recusal_audit_unavailable", severity="CRITICAL", message=detail)]
+    )
+    corrected = {
+        **action,
+        "decision": "deny",
+        "reason": reason,
+        "supersedes_seq": receipt.seq,
+    }
+    receipt.correcting = True
+    try:
+        audit.append(verdict, action=corrected, actor=actor)
+    except Exception:  # noqa: BLE001, the decision is a deny whether or not it is recorded
+        pass
 
 
 #: Control-identity fields the IMPLEMENTATION owns. Caller-supplied values for these are

@@ -10,8 +10,6 @@ PyPI. The links in it are followed by ``tests/test_markdown_links.py``.
 import re
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 WORDS = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
@@ -61,82 +59,36 @@ def test_the_opening_counts_the_adapters_that_exist():
     assert f"[{WORDS[len(adapters)].lower()} adapter packages]" in opening
 
 
-def test_each_thing_the_note_calls_new_is_in_the_repository():
-    note = _callout()
-    flat = " ".join(line.lstrip("> ") for line in note.splitlines())
+def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path):
+    flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
     for claim in (
-        "is refused where it could run the judged values one place off",
-        "Refused although it runs correctly: the same wrapper handing the context on",
-        "Two adapters pass a run context ahead of the judged values",
+        "`recusal audit repair` recovers an audit log that ends in an incomplete record",
+        "`recusal audit verify --print-head` prints the verified head",
+        "The audit log says deny where the caller was told deny",
     ):
         assert claim in flat, claim
 
-    import functools
+    from recusal import AuditLog, decide
+    from recusal.__main__ import main
+    from recusal.audit import load
 
-    from recusal import invocation
+    class Down:
+        def write(self, entry):
+            raise OSError("unavailable")
 
-    ran: list = []
-
-    def lookup(ctx, table: str, limit: int = 10) -> str:
-        ran.append((ctx, table, limit))
-        return "rows"
-
-    @functools.wraps(lookup)
-    def drops(ctx, table, limit=10):
-        return lookup(table, limit)
-
-    @functools.wraps(lookup)
-    def hands_on(ctx, table, limit=10):
-        return lookup(ctx, table, limit)
-
-    @functools.wraps(lookup)
-    def passes_through(*args, **kwargs):
-        return lookup(*args, **kwargs)
-
-    def needs(ctx, table: str, limit: int) -> str:
-        return "rows"
-
-    @functools.wraps(needs)
-    def drops_over_needs(ctx, table, limit):
-        return needs(table, limit)
-
-    # the first thing the note names: one place off, the last at its default, and refused
-    drops("context", "t", 5)
-    assert ran == [("t", 5, 10)]
-    for style in (invocation.KEYWORD, invocation.POSITION, None):
-        for tool in (drops, hands_on):
-            found = invocation.judge_tool(tool, call_style=style, leading=1)
-            assert found is not None and type(found[0]) is invocation.ObjectDropped
-        # the second: what is read
-        for tool in (passes_through, drops_over_needs):
-            assert invocation.judge_tool(tool, call_style=style, leading=1) is None
-    with pytest.raises(TypeError):
-        drops_over_needs("context", "t", 5)
-    # the third: the two adapters that hand the kernel a leading argument, by the
-    # registry and the adapters' own wiring
-    import test_adapter_conformance as registry
-
-    leading = [
-        path.parents[2].name
-        for path in (ROOT / "adapters").glob("*/src/*/_gate.py")
-        if "leading=1" in path.read_text(encoding="utf-8")
+    # the third thing the note names, on a log the first two are then run on
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(str(path), sinks=[Down()])
+    assert decide("Read", {}, lambda name, args: [], audit=log, surface="test")[0] == "deny"
+    assert [entry["action"]["decision"] for entry in load(str(path))] == ["defer", "deny"]
+    whole = path.read_bytes()
+    path.write_bytes(whole + b'{"seq": 2, "par')
+    assert main(["audit", "repair", str(path)]) == 0
+    assert path.read_bytes() == whole
+    assert [kept.read_bytes() for kept in tmp_path.glob("*.damaged")] == [
+        whole + b'{"seq": 2, "par'
     ]
-    assert sorted(leading) == ["openai-agents", "pydantic-ai"], leading
-    assert "openai_agents" in registry.ADAPTERS and "pydantic_ai" in registry.ADAPTERS
-    for directory in ("openai-agents", "pydantic-ai"):
-        pyproject = (ROOT / "adapters" / directory / "pyproject.toml").read_text(encoding="utf-8")
-        assert '"recusal>=0.18.2,<1"' in pyproject, directory
-    # what the note says the changelog lists is there, in the section it links
-    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    section = changelog.split(f"## [{_version()}]", 1)[1].split("\n## [", 1)[0]
-    flat_section = " ".join(section.split())
-    assert "A PATCH release" in flat_section
-    assert "### Security" in section
-    assert "rule L" in flat_section
-    assert "although it runs correctly" in flat_section
-    # what the note says of the kernel diff is what the changelog says it is
-    assert "in `recusal.invocation` and the version string" in flat
-    assert "the changed module is `recusal.invocation`" in flat_section
+    assert main(["audit", "verify", str(path), "--print-head"]) == 0
 
 
 def test_every_place_says_the_adapters_are_on_pypi_and_installs_them_by_name():

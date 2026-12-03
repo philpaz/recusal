@@ -947,7 +947,7 @@ def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
 
     Repaired only where the parser says the record is cut short. One it cannot finish
     reading (nested too deep, a number too long) may be complete, and so may a line the
-    strict verifier ends at a carriage return.
+    strict verifier ends at a carriage return, or a record that stray bytes come before.
     """
     offset, fragment = _tail_fragment(log_path)
     if not fragment.strip():
@@ -962,19 +962,21 @@ def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
         return offset, fragment, too_large
     for piece in fragment.split(b"\r"):
         text = piece.decode("utf-8-sig", errors="replace").strip()
-        try:
-            record, _ = json.JSONDecoder().raw_decode(text)
-        except json.JSONDecodeError:
-            continue
-        except (ValueError, RecursionError):
-            return offset, fragment, too_large
-        if isinstance(record, dict):
-            return (
-                offset,
-                fragment,
-                "audit log's last line holds a complete record and other bytes; nothing changed. "
-                "Correct its line endings, encoding or stray bytes, and do not truncate it",
-            )
+        for start in {0, *(found.start() for found in re.finditer(r'\{\s*"seq"', text))}:
+            try:
+                record, _ = json.JSONDecoder().raw_decode(text, start)
+            except json.JSONDecodeError:
+                continue
+            except (ValueError, RecursionError):
+                return offset, fragment, too_large
+            if isinstance(record, dict) and (start == 0 or "hash" in record):
+                return (
+                    offset,
+                    fragment,
+                    "audit log's last line holds a complete record and other bytes; nothing "
+                    "changed. Correct its line endings, encoding or stray bytes, and do not "
+                    "truncate it",
+                )
     return offset, fragment, ""
 
 

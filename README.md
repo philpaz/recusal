@@ -53,30 +53,19 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.18.2**
+> **New with 0.19.0**
 >
-> - **A wrapper that restates a function's parameters, a run context's place with
->   them, is refused where it could run the judged values one place off.** Where a
->   framework passes a run context first, by position (`leading` in `judge_tool`), a
->   `functools.wraps` wrapper with the function's own signature (`def wrapper(ctx,
->   table, limit=10)`) that passes the values on without the context ran each one place
->   off and the last at its default. The kernel now asks of such an argument the rules
->   it asks of a method's object:
->   [the entry](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0182---2026-12-01).
-> - **Refused although it runs correctly: the same wrapper handing the context on.** Its
->   signature is the same. A pass-through (`def wrapper(*args, **kwargs)`) is read, and
->   so is the restating wrapper over a function that gives no parameter after the
->   context a default, where dropping the context fails the call.
-> - **Two adapters pass a run context ahead of the judged values:
->   `recusal-openai-agents` and `recusal-pydantic-ai`.** Its 0.2.7 requires 0.18.2, and
->   so does `recusal-pydantic-ai` 0.2.3, prepared and not released, the first of that
->   package to hand the kernel a leading argument. No other adapter hands the kernel a
->   leading argument, so no other adapter's verdicts change.
+> - **`recusal audit repair` recovers an audit log that ends in an incomplete record.** It
+>   keeps a copy of the original first.
+> - **`recusal audit verify --print-head` prints the verified head**, in the form
+>   `--expect-head` takes.
+> - **The audit log says deny where the caller was told deny**, also where a sink failed
+>   after the first entry was written.
 >
-> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.18.2
-> differs from 0.18.1 in `recusal.invocation` and the version string; the adapters
-> are not part of its wheel. The full list is in the
-> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0182---2026-12-01).
+> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.19.0
+> differs from 0.18.2 in the audit log, the evaluator behind `decide`, the command line and
+> the version string. The full list is in the
+> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0190---2026-12-03).
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -580,8 +569,11 @@ its newline is terminated first, and a file ending in an incomplete record refus
 append (`AuditFramingError`, a deny in the hook) rather than fuse the new entry onto it.
 
 Any other runtime gets the same record from `decide`: `decide(tool_name, tool_input,
-policy, audit=log, surface="my_runtime.tool_gate", tool_use_id=call_id)` writes the same
-entry through the same recorder, with the same fail-closed rule. `surface` is required
+policy, audit=log, surface="my_runtime.tool_gate", tool_use_id=call_id,
+safe_errors=True)` writes the same entry through the same recorder, with the same
+fail-closed rule. `decide` runs nothing: execute the input it judged, not an object
+something else can change in between. `safe_errors=True` keeps the text of an unexpected
+exception out of the reason and the record. `surface` is required
 whenever `audit=` is passed and names the runtime that adjudicated, so every entry says
 where its decision was made; `claude_code.pretooluse` is reserved for the hook. Without
 `audit=`, `decide` is the same pure function it has always been.
@@ -597,7 +589,9 @@ remain in place; stop and investigate the verifier's findings before resuming.
 The external anchor is first-class: `AuditLog(..., sinks=[...])` mirrors every committed
 entry to any object with a `write(entry)` method (a WORM bucket, another host, a signer;
 `recusal.AuditSink` is the protocol), and a sink failure surfaces as a failed append, so
-the hook fails closed to a deny rather than adjudicating off the record. Each entry
+the hook fails closed to a deny rather than adjudicating off the record. The local log
+then holds a second entry with that deny, whose `supersedes_seq` names the first; the sink
+that failed is not asked again, so it may hold the first alone. Each entry
 carries its `seq` and `hash`, so a sink holds the head anchor `(seq + 1, hash)` directly.
 Each sink is handed a copy of its own, the entry as the file stores it, and `append`
 returns another to its caller: a sink that changes or keeps its copy, or a caller that
@@ -846,7 +840,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.18.2   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.19.0   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl

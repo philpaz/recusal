@@ -18,7 +18,14 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import recusal
-from recusal import AuditIntegrityError, AuditLog, AuditSink, Finding, compute_verdict
+from recusal import (
+    AuditIntegrityError,
+    AuditLog,
+    AuditSink,
+    Finding,
+    compute_verdict,
+    decide,
+)
 from recusal.audit import GENESIS, load, verify, verify_file
 from recusal.claude_code import run_pretooluse_hook
 
@@ -128,7 +135,91 @@ def test_a_failing_sink_fails_the_hook_closed_to_a_deny(tmp_path):
     stdin = io.StringIO(json.dumps({"tool_name": "Read", "tool_input": {"file_path": "x"}}))
     res = run_pretooluse_hook(lambda name, inp: [], audit=audit, stdin=stdin, stdout=out)
     assert res["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert len(load(path)) == 1  # denied to the agent, yet the adjudication is on record
+    first, final = load(path)  # the adjudication, and the deny the agent was given
+    assert first["action"]["decision"] == "defer"
+    assert final["action"]["decision"] == "deny" and final["decision"] == "FAIL"
+    assert final["action"]["supersedes_seq"] == first["seq"]
+    assert final["action"]["input_sha256"] == first["action"]["input_sha256"]
+    assert verify_file(path) == (True, [])
+
+
+def _decide(audit, policy=lambda name, args: [], **kwargs):
+    return decide("Read", {"file_path": "x"}, policy, audit=audit, surface="test", **kwargs)
+
+
+def test_the_deny_after_a_sink_failure_reaches_the_sinks_that_took_the_first_entry(tmp_path):
+    path = str(tmp_path / "audit.jsonl")
+    before, failing, after = RecorderSink(), FailingSink(), RecorderSink()
+    audit = AuditLog(path=path, sinks=[before, failing, after])
+    assert _decide(audit, allow_on_pass=True)[0] == "deny"
+    assert [e["action"]["decision"] for e in before.entries] == ["allow", "deny"]
+    assert before.entries == load(path)
+    assert failing.calls == 1  # not asked again: a sink that times out holds a hook up once
+    assert after.entries == []
+
+
+def test_an_in_memory_log_is_corrected_too():
+    audit = AuditLog(sinks=[FailingSink()])
+    assert _decide(audit)[0] == "deny"
+    assert [e["action"]["decision"] for e in audit.entries] == ["defer", "deny"]
+
+
+def test_nothing_is_added_where_the_record_already_agrees(tmp_path):
+    def refuses(name, args):
+        return [Finding.fail("no", severity="CRITICAL", message="no")]
+
+    denied = AuditLog(path=str(tmp_path / "denied.jsonl"), sinks=[FailingSink()])
+    assert _decide(denied, refuses)[0] == "deny"
+    assert len(load(denied.path)) == 1
+    opened = AuditLog(path=str(tmp_path / "open.jsonl"), sinks=[FailingSink()])
+    assert _decide(opened, fail_closed=False)[0] == "defer"
+    assert [e["action"]["decision"] for e in load(opened.path)] == ["defer"]
+    unwritable = AuditLog(path=str(tmp_path / "absent" / "audit.jsonl"))
+    assert _decide(unwritable)[0] == "deny"
+    assert load(unwritable.path) == []
+
+
+def test_the_correction_keeps_exception_text_out_where_asked(tmp_path):
+    audit = AuditLog(path=str(tmp_path / "audit.jsonl"), sinks=[FailingSink()])
+    _decide(audit, safe_errors=True)
+    assert "mirror store" not in json.dumps(load(audit.path))
+    assert "RECUSAL_AUDIT_UNAVAILABLE" in load(audit.path)[1]["action"]["reason"]
+
+
+def test_a_failed_fsync_after_the_write_is_corrected_too(tmp_path, monkeypatch):
+    def fails(fd):
+        raise OSError("disk error")
+
+    audit = AuditLog(path=str(tmp_path / "audit.jsonl"), fsync=True)
+    monkeypatch.setattr("recusal.audit.os.fsync", fails)
+    assert _decide(audit)[0] == "deny"
+    assert [e["action"]["decision"] for e in load(audit.path)] == ["defer", "deny"]
+
+
+def test_the_correction_goes_through_the_append_the_caller_supplied(tmp_path):
+    class Redacting(AuditLog):
+        def append(self, verdict, *, action=None, **kwargs):
+            return super().append(verdict, action={**action, "reason": "redacted"}, **kwargs)
+
+    audit = Redacting(path=str(tmp_path / "audit.jsonl"), sinks=[FailingSink()])
+    assert _decide(audit)[0] == "deny"
+    assert [e["action"]["reason"] for e in load(audit.path)] == ["redacted"] * 2
+
+
+def test_a_sink_that_appends_to_another_log_does_not_confuse_the_correction(tmp_path):
+    other = AuditLog(path=str(tmp_path / "other.jsonl"))
+    for _ in range(3):
+        other.append(_verdict(True))
+
+    class Copies:
+        def write(self, entry):
+            other.append(_verdict(True))
+            raise RuntimeError("mirror store unreachable")
+
+    audit = AuditLog(path=str(tmp_path / "audit.jsonl"), sinks=[Copies()])
+    assert _decide(audit)[0] == "deny"
+    assert load(audit.path)[1]["action"]["supersedes_seq"] == 0
+    assert len(load(other.path)) == 4
 
 
 def test_a_head_recording_sink_anchors_verification(tmp_path):

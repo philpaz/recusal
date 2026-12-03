@@ -97,7 +97,7 @@ def test_an_incomplete_tail_refuses_the_append_and_preserves_the_bytes(tmp_path,
     assert path.read_bytes() == good + PARTIAL  # nothing written, nothing truncated
     assert info.value.offset == len(good) and info.value.length == len(PARTIAL)
     assert isinstance(info.value, AuditIntegrityError)  # existing handlers still catch it
-    assert "truncate" in str(info.value) and "recusal audit verify" in str(info.value)
+    assert "recusal audit repair" in str(info.value)
     assert log.last_hash == json.loads(good)["hash"]  # the in-memory head did not advance
 
 

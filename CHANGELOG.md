@@ -9,23 +9,6 @@ All notable changes to this project are documented here. The format follows
 The adapter entries under this heading are not part of the `recusal` wheel: each
 adapter is a separate distribution on PyPI under its own version and tag.
 
-### Added
-
-- **`recusal audit repair <log>`: recover an audit log that ends in an incomplete record
-  ([#226](https://github.com/philpaz/recusal/issues/226)).** A new subcommand of the
-  `recusal` wheel, so a MINOR release of the kernel under `STABILITY.md`. It preserves the
-  original bytes in a timestamped, exclusive `.damaged` backup, removes only an incomplete
-  final record, and strictly verifies the remaining log. If verification fails, the
-  truncated file and backup stay in place for investigation. The append lock is held from
-  the backup to the end of verification, and the backup is on disk before the log is
-  truncated. Tests cover refusal shapes, the lock, a log that changes during the repair,
-  backup and truncation errors, verification failure, and a successful subsequent append.
-  Thanks to @hananbahi527 for the command.
-- **`recusal audit verify --print-head`: the verified head as `COUNT:HASH`
-  ([#350](https://github.com/philpaz/recusal/issues/350)).** One line and nothing else, in
-  the form `--expect-head` takes, printed only for a log that verifies. Thanks to
-  @hananbahi527 for the work (#372).
-
 ### Changed
 
 - **The draft LlamaIndex adapter reads a tool through the kernel** (`adapters/drafts/llamaindex`,
@@ -1887,6 +1870,42 @@ adapter is a separate distribution on PyPI under its own version and tag.
   - **The review tooling.** Three mutations of `tools/review/openai/mutate.py` named text
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
+
+## [0.19.0] - 2026-12-03
+
+A MINOR release of the kernel under `STABILITY.md`: it adds a subcommand and an option.
+Under `recusal/` the changed modules are `recusal.audit`, the evaluator behind `decide`,
+the command line and the version string. No check and no reading of a tool changes, so no
+adapter needs a release with it. The plugin's vendored copy is regenerated.
+
+### Added
+
+- **`recusal audit repair <log>`: recover an audit log that ends in an incomplete record
+  ([#226](https://github.com/philpaz/recusal/issues/226)).** It preserves the
+  original bytes in a timestamped, exclusive `.damaged` backup, removes only an incomplete
+  final record, and strictly verifies the remaining log. If verification fails, the
+  truncated file and backup stay in place for investigation. The append lock is held from
+  the backup to the end of verification, and the backup is on disk before the log is
+  truncated. Tests cover refusal shapes, the lock, a log that changes during the repair,
+  backup and truncation errors, verification failure, and a successful subsequent append.
+  Thanks to @hananbahi527 for the command.
+- **`recusal audit verify --print-head`: the verified head as `COUNT:HASH`
+  ([#350](https://github.com/philpaz/recusal/issues/350)).** One line and nothing else, in
+  the form `--expect-head` takes, printed only for a log that verifies. Thanks to
+  @hananbahi527 for the work (#372).
+
+### Fixed
+
+- **The audit log says deny where the caller was told deny.** Where a sink, or the disk
+  sync of `fsync=True`, failed after an entry was written, `decide` and the Claude Code hook
+  denied the call, as documented, and the entry on record still said `allow` or `defer`. A
+  second entry now follows it with the deny, the reason and `supersedes_seq`, the `seq` of
+  the entry it corrects. It goes to the local log and to the sinks that took the first
+  entry. The sink that failed is not asked again, so it may hold the first entry alone. If
+  the second entry cannot be written either, the call is still denied and the first entry
+  stands alone.
+- **`recusal audit repair` keeps a complete record that stray bytes come before**, and the
+  error for an incomplete final record names the command.
 
 ## [0.18.2] - 2026-12-01
 

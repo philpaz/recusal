@@ -281,7 +281,8 @@ tamper-evident, not tamper-proof. See `examples/audit_demo.py`.
 
 To record a tool-call gate's decisions, pass the log to the evaluator instead of
 appending by hand: `decide(tool_name, tool_input, policy, audit=audit,
-surface="my_runtime.tool_gate", tool_use_id=call_id)` writes the entry before it returns,
+surface="my_runtime.tool_gate", tool_use_id=call_id, safe_errors=True)` writes the entry
+before it returns,
 with a SHA-256 fingerprint of the input in place of the input, and turns an unwritable
 log into a deny. `run_pretooluse_hook(policy, audit=audit)` does the same for Claude Code.
 Every framework gate under `examples/` has an audited companion that does this for you:

@@ -73,7 +73,9 @@ Three rules hold on every row, and each gate's audit tests hold them:
   a deny with the finding `recusal_unjudgeable_input`, bound to the arguments as the model
   proposed them.
 - **The record is part of the control.** An unwritable log or a failing sink turns the
-  decision into a deny, and so does a recording callable that raises.
+  decision into a deny, and so does a recording callable that raises. Where an entry that
+  said otherwise was already written, a second one records the deny and names the first in
+  `supersedes_seq`.
 
 What a gate never sees is not on its log, and each companion file names it: a call the
 framework rejects before the hook runs (a validation failure in Pydantic AI, an unknown

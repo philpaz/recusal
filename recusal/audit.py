@@ -65,6 +65,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterator, List, Optional, Protocol, Sequence, Tuple
 
+from ._adjudicate import _RECEIPT
 from .evidence import Verdict
 
 if sys.platform == "win32":
@@ -115,8 +116,8 @@ class AuditFramingError(AuditIntegrityError):
     would join the two into one unreadable line, and the decision it records would be
     lost while the append reports success. So the append refuses, before any byte is
     written, and the damaged bytes are preserved for the operator. Recovery is explicit:
-    keep a copy of the file, remove the incomplete trailing bytes (truncate the file to
-    ``offset``), run ``recusal audit verify``, then resume. A complete final record that
+    ``recusal audit repair`` keeps a copy of the file, removes the incomplete trailing
+    bytes and verifies what is left, then resume. A complete final record that
     merely lost its terminator is not this error: ``append`` terminates it and continues.
     """
 
@@ -124,8 +125,7 @@ class AuditFramingError(AuditIntegrityError):
         message = (
             f"audit log {path!r} ends in an incomplete record ({length} byte(s) after "
             f"offset {offset} with no line terminator, not valid JSON); refusing to append "
-            "onto it. Keep a copy of the file, truncate it to that offset, verify with "
-            "`recusal audit verify`, then resume."
+            "onto it. Run `recusal audit repair` on it, which keeps a copy, then resume."
         )
         Exception.__init__(self, message)
         self.path = path
@@ -160,6 +160,9 @@ class AuditSink(Protocol):
       the caller fails closed (the hook wiring already turns that into a deny); the
       local entry remains on record, and a retry appends a NEW entry with a new seq -
       a sink must tolerate a seq gap, never assume it saw every attempt.
+    - Where that local entry says the call may run, ``decide`` and the hook follow it with
+      one that says deny and names it (``action.supersedes_seq``). It goes to the local
+      record and to the sinks that took the first entry, not to the one that failed.
     """
 
     def write(self, entry: Dict[str, Any]) -> None:
@@ -560,10 +563,10 @@ class AuditLog:
                             fh.write("\n")
                         fh.write(line + "\n")
                         fh.flush()
+                        self._committed(next_seq)
                         if self._fsync:
                             os.fsync(fh.fileno())
-                    for sink in self._sinks:
-                        sink.write(_decoded(line))  # its own copy: see AuditSink
+                    self._deliver(line)
                 self._next_seq = next_seq + 1
                 self.last_hash = entry["hash"]
                 if not self._retain:
@@ -575,9 +578,26 @@ class AuditLog:
             self._next_seq += 1
             self.entries.append(entry)
             self.last_hash = entry["hash"]
-            for sink in self._sinks:
-                sink.write(_decoded(line))  # its own copy: see AuditSink
+            self._committed(entry["seq"])
+            self._deliver(line)
             return _decoded(line)
+
+    def _committed(self, seq: int) -> None:
+        """Note for the caller's :class:`_Receipt`, if it set one, that an entry is on record."""
+        receipt = _RECEIPT.get()
+        if receipt is not None and receipt.log is None:
+            receipt.log, receipt.seq = self, seq
+
+    def _deliver(self, line: str) -> None:
+        """Hand a committed entry to each sink; a correction, to those that took the first."""
+        receipt = _RECEIPT.get()
+        if receipt is None or receipt.log is not self:
+            receipt = None
+        correcting = receipt is not None and receipt.correcting
+        for sink in tuple(receipt.reached) if receipt and correcting else self._sinks:
+            sink.write(_decoded(line))  # its own copy: see AuditSink
+            if receipt is not None and not correcting:
+                receipt.reached.append(sink)
 
 
 def _scan(path: str) -> Iterator[Dict[str, Any]]:
