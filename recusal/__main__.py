@@ -947,7 +947,8 @@ def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
 
     Repaired only where the parser says the record is cut short. One it cannot finish
     reading (nested too deep, a number too long) may be complete, and so may a line the
-    strict verifier ends at a carriage return, or a record that stray bytes come before.
+    strict verifier ends at a carriage return, or a record that stray bytes come before
+    (other than a record cut short past its own opening).
     """
     offset, fragment = _tail_fragment(log_path)
     if not fragment.strip():

@@ -309,7 +309,7 @@ def _record(
             return "deny", refused
     finally:
         _RECEIPT.reset(token)
-        receipt.log = receipt  # no log: a task a sink started keeps this context
+        receipt.log = False  # no log: a task a sink started keeps this context
     return decision, reason
 
 

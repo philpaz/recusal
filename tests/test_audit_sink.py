@@ -215,6 +215,22 @@ def test_an_append_that_wrote_nothing_is_not_corrected(tmp_path, monkeypatch):
     assert load(audit.path) == []
 
 
+def test_a_write_that_fails_leaves_no_entry_to_name(tmp_path, monkeypatch):
+    real = open
+    failed = []
+
+    def opens(path, mode="r", **kwargs):
+        if mode == "a" and not failed:
+            failed.append(True)
+            raise OSError("no space")
+        return real(path, mode, **kwargs)
+
+    monkeypatch.setattr("recusal.audit.open", opens, raising=False)
+    audit = AuditLog(path=str(tmp_path / "audit.jsonl"))
+    assert _decide(audit)[0] == "deny"
+    assert load(audit.path) == []
+
+
 def test_a_flush_that_fails_and_succeeds_on_close_is_corrected(tmp_path, monkeypatch):
     real = open
     failed = []

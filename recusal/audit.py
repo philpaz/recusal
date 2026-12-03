@@ -568,7 +568,7 @@ class AuditLog:
                             fh.flush()
                             if self._fsync:
                                 os.fsync(fh.fileno())
-                    except OSError:
+                    except Exception:
                         # a failed sync leaves the entry in the file, and so can a failed
                         # flush, which closing the file tries again
                         if _tail_state(self.path)[1] == entry["hash"]:

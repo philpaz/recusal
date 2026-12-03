@@ -1904,7 +1904,7 @@ adapter needs a release with it. The plugin's vendored copy is regenerated.
   entry, so a slow one among those is waited for twice: give a hook's registered timeout
   room for it. The sink that failed is not asked again, so it may hold the first entry
   alone. If the second entry cannot be written either, the call is still denied and the
-  first entry stands alone.
+  first entry stands alone; if only its disk sync fails, it is in the local log alone.
 - **The error for an incomplete final record names `recusal audit repair`.**
 
 ## [0.18.2] - 2026-12-01
