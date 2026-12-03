@@ -48,13 +48,11 @@ def _anchors():
     return {_slug(h) for h in re.findall(r"^#{1,6} (.+)$", README, re.M)}
 
 
-def test_table_parses_with_every_status():
+def test_every_row_of_the_table_is_tested():
     # guards the parser: an empty or partial parse must not pass by accident
     rows = _rows()
     assert len(rows) >= 8
-    statuses = {status for _, status, _ in rows}
-    assert statuses <= STATUSES
-    assert "Tested" in statuses and statuses - {"Tested"}, "expected Tested and other rows"
+    assert {status for _, status, _ in rows} == {"Tested"}
 
 
 def test_every_status_is_known():

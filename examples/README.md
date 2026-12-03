@@ -75,6 +75,7 @@ in its module docstring before running it; the Recusal core itself has no SDK de
 | [`crewai_gate.py`](crewai_gate.py) | `crewai==1.15.44` | CrewAI before/after hooks stop refused tool calls and return the gate's reason to the scripted model. |
 | [`crewai_audit.py`](crewai_audit.py) | `crewai==1.15.44` | The same hooks write an audit record for allowed and refused calls, and block a call if recording fails. |
 | [`llamaindex_gate.py`](llamaindex_gate.py) | `llama-index-core==0.14.25` | Each function tool of a LlamaIndex agent judges its call first and answers a refusal with the reason. |
+| [`llamaindex_prepared_call.py`](llamaindex_prepared_call.py) | `llama-index-core==0.14.25` | The same policy asked about a model's proposal and about the call that would run: only the second sees the tool's default. |
 | [`llamaindex_audit.py`](llamaindex_audit.py) | `llama-index-core==0.14.25` | The same tools write an audit record for allowed and refused calls, and refuse a call if recording fails. |
 | [`pydantic_ai_gate.py`](pydantic_ai_gate.py) | `pydantic-ai-slim==2.67.0` | A Pydantic AI capability judges each call in `before_tool_execute` and answers a refusal as a failed tool result; a delegated agent needs its own gate. The gate is the [`recusal-pydantic-ai`](../adapters/pydantic-ai) package; this file is the offline demonstration around it. |
 | [`pydantic_ai_audit.py`](pydantic_ai_audit.py) | `pydantic-ai-slim==2.67.0` | The same gate writes an audit record for allowed and refused calls, and denies a call if recording fails. |

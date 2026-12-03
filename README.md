@@ -13,6 +13,41 @@
 the unsafe or unapproved ones before the tool runs. No model makes that decision; your
 policy functions do.**
 
+```bash
+pip install recusal
+```
+
+```python
+from recusal import Finding, decide
+
+
+def policy(tool_name, args):
+    if tool_name == "refund" and args["amount"] > 100:
+        return [
+            Finding.fail("refund_limit", severity="CRITICAL", message="over 100 needs a person")
+        ]
+    return []
+
+
+decision, reason = decide("refund", {"order": "A-17", "amount": 500}, policy)
+print(decision)  # deny
+```
+
+**Which calls it sees:** the ones you pass to `decide`, and the ones that reach a hook or an
+adapter you have installed.
+
+**Why use an adapter:** the arguments a model writes are not always the ones that run. Here the
+model asks for a refund and gives no amount, and the tool's default is 500. The policy is the
+same in both rows: refunds over 100 need a person.
+
+| | The policy judged | Result |
+|---|---|---|
+| The proposal, checked by hand | `{"order": "A-17"}` | 500 refunded |
+| The call, checked by `recusal-llamaindex` | `{"order": "A-17", "amount": 500}` | Refused, nothing ran |
+
+[`examples/llamaindex_prepared_call.py`](https://github.com/philpaz/recusal/blob/main/examples/llamaindex_prepared_call.py)
+runs both, with no model or key.
+
 It drops into Claude Code as a hook, [MCP tool calls included](#mcp-tools-the-same-gate),
 and gates a Claude Messages API loop or any Python agent loop. For agent frameworks there
 are [nine adapter packages](#the-kernel-and-its-adapters), each tested against its
@@ -105,8 +140,7 @@ the **no**.
 
 The core is plain Python with no dependencies, so it gates any agent loop that lets you
 check a tool call before it runs. Each row says how far that is proved today: **Tested**
-means a runnable example with its own tests in this repository's CI. **Coming** links
-the issue or pull request for work that is planned or under way.
+means a runnable example with its own tests in this repository's CI.
 
 <!-- works-with:start -->
 | Runtime | Status | Where |
@@ -134,7 +168,6 @@ the issue or pull request for work that is planned or under way.
 | LlamaIndex audit trail | Tested | [`examples/llamaindex_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/llamaindex_audit.py) |
 | Pydantic AI `Agent`, capability and hook | Tested | [`examples/pydantic_ai_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/pydantic_ai_gate.py) |
 | Pydantic AI audit trail | Tested | [`examples/pydantic_ai_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/pydantic_ai_audit.py) |
-| OpenAI Codex CLI, `PreToolUse` hook | Coming | [#290](https://github.com/philpaz/recusal/issues/290) |
 <!-- works-with:end -->
 
 The adapter packages cover the frameworks in this table. No more are planned for now, so

@@ -256,3 +256,20 @@ def test_a_tool_that_needs_the_context_is_refused_without_it():
 
     tool = gated_tool(FunctionTool.from_defaults(fn=write), lambda name, invocation: [])
     assert "Context is required" in tool.call(table="t").content
+
+
+def test_the_comparison_on_the_readme_is_what_its_example_does():
+    from pathlib import Path
+
+    from examples import llamaindex_prepared_call as example
+
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    for run, judged, refunded in (
+        (example.by_hand, {"order": "A-17"}, [("A-17", 500)]),
+        (example.with_the_gate, {"order": "A-17", "amount": 500}, []),
+    ):
+        example.JUDGED.clear()
+        example.REFUNDED.clear()
+        run()
+        assert example.JUDGED == [judged] and example.REFUNDED == refunded
+        assert f"`{judged}`".replace("'", '"') in readme.split("\n## ", 1)[0]
