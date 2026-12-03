@@ -11,8 +11,9 @@ requires-python = ">=3.11"
 license = "Apache-2.0"
 authors = [{ name = "Philip Paz", email = "philip.paz@gmail.com" }]
 dependencies = [
-    "recusal>=0.15.0,<1",
+    "recusal>=0.18.2,<1",
     "llama-index-core>=0.14.25,<0.15.0",
+    "pydantic>=2,<3",
 ]
 
 [project.urls]

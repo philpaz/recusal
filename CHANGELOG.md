@@ -18,6 +18,15 @@ adapter is a separate distribution on PyPI under its own version and tag.
   failure, and a successful subsequent append. Thanks to @hananbahi527 for the work on
   [#226](https://github.com/philpaz/recusal/issues/226).
 
+### Changed
+
+- **The draft LlamaIndex adapter reads a tool through the kernel** (`adapters/drafts/llamaindex`,
+  not released). It asks `judged_parameters` and `refusal_reason` in `recusal.invocation`, as the
+  released adapters do, and converts each value to the type the function declares before the
+  policy is asked. The shared table of decorator shapes runs through LlamaIndex's own `call` and
+  `acall` routes on every pull request. The gate it builds on is @Varma0604's
+  ([#311](https://github.com/philpaz/recusal/pull/311)).
+
 ### Fixed
 
 - **`recusal-openai-agents` 0.2.5: function tools are gated beside `openai-agents` 0.26.1

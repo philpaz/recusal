@@ -11,9 +11,20 @@ workflow-agent execution route that calls a `FunctionTool` through `acall()`. Th
 has an offline regression test for that pinned shared route; it does not yet claim
 coverage for every agent, integration, or provider route.
 That route overwrites a caller-supplied context name with its host `Context` before the
-tool runs; the adapter never exposes that host value to the policy. Direct FunctionTool
-calls preserve their values rather than coercing them, so the policy and function see the
-same types on that surface.
+tool runs; the adapter never exposes that host value to the policy. The same
+parameter given as plain data, which a model could have written, is refused.
+
+Whether a tool can be judged is the Recusal kernel's one reading of it
+(`recusal.invocation.judged_parameters`), the one the released adapters use. Values are
+converted to the types the function declares before the policy is asked, and the function
+receives what the policy judged: LlamaIndex itself passes the model's values as they are,
+so a validating decorator such as `pydantic.validate_call` would otherwise convert them
+after judgment. A value that does not validate is refused, naming the parameter only.
+
+A gated tool does not hand out its function: `fn`, `async_fn`, `to_langchain_tool` and
+`to_langchain_structured_tool` raise a `TypeError`. `real_fn` still returns it, because
+LlamaIndex reads its signature there. `CodeActAgent` is **not covered**: it runs the code
+the model writes with the functions your executor was given, which no tool wrapper sees.
 
 LlamaIndex creates a tool-call ID at its workflow dispatch layer, but does not pass that
 ID to `FunctionTool.call()` or `acall()` in this version. This draft therefore does not
