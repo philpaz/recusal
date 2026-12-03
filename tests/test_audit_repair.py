@@ -241,8 +241,15 @@ def test_a_directory_sync_that_fails_stops_the_repair_unless_unsupported(
         b'\xef\xbb\xbf{"b": 2}',
         b'{"b": "\xff"}',
         b'{"b": ' + b"[" * 200_000 + b"]" * 200_000 + b"}",
+        b'{"b": ' + b"7" * 5000 + b"}",
+        b'{"b": 2}\x0c',
+        b'\x0c{"b": 2}',
+        b'{"b": 2}\xc2\xa0',
+        b'{"b": 2}\x00\x00',
+        b'{"b": 2},',
+        b'{"b": 2}{"par',
     ],
-    ids=["cr-then-partial", "cr", "bom", "not-utf8", "deep"],
+    ids=lambda tail: repr(tail[:14]),
 )
 def test_a_tail_that_may_hold_a_complete_record_is_left_alone(log, tail):
     log.write_bytes(b'{"a": 1}\n' + tail)
@@ -292,6 +299,10 @@ def test_an_error_syncing_the_truncated_log_is_in_the_report(log, monkeypatch):
     _, payload = _repair(log)
     assert payload["repaired"] is True
     assert "truncation reported an error: I/O error" in payload["problems"]
+    log.write_bytes(DAMAGED)
+    buf = io.StringIO()
+    cli.audit_repair_command(str(log), stdout=buf)
+    assert buf.getvalue().count("truncation reported an error: I/O error") == 1
 
 
 def test_a_symbolic_link_is_refused(log):
@@ -322,3 +333,17 @@ def test_a_backup_that_cannot_take_the_logs_group_stays_with_its_owner(log, monk
     monkeypatch.setattr(cli.os, "chown", _raises(PermissionError("group")))
     _, payload = _repair(log)
     assert stat.S_IMODE(os.stat(payload["backup"]).st_mode) == 0o600
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no directory sync")
+def test_a_log_in_a_directory_that_cannot_be_read_is_repaired(log, monkeypatch):
+    real_open = os.open
+
+    def open_(path, *args, **kwargs):
+        if os.path.isdir(path):
+            raise PermissionError("no read")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(cli.os, "open", open_)
+    _, payload = _repair(log)
+    assert payload["repaired"] is True

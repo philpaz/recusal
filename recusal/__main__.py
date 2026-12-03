@@ -933,16 +933,29 @@ def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
     offset, fragment = _tail_fragment(log_path)
     if not fragment.strip():
         return offset, fragment, "audit log has no incomplete final record to repair"
-    complete = "audit log ends in a complete JSON record; nothing changed"
-    for piece in (fragment, *fragment.split(b"\r")):
+    too_large = "audit log ends in a record too large to read; nothing changed"
+    try:
+        json.loads(fragment.decode("utf-8"))
+        return offset, fragment, "audit log ends in a complete JSON record; nothing changed"
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        pass
+    except (ValueError, RecursionError):
+        return offset, fragment, too_large
+    for piece in fragment.split(b"\r"):
+        text = piece.decode("utf-8-sig", errors="replace").strip()
         try:
-            record = json.loads(piece.decode("utf-8-sig", errors="replace"))
+            record, _ = json.JSONDecoder().raw_decode(text)
         except json.JSONDecodeError:
             continue
         except (ValueError, RecursionError):
-            return offset, fragment, "audit log ends in a record too large to read; nothing changed"
-        if piece is fragment or isinstance(record, dict):
-            return offset, fragment, complete
+            return offset, fragment, too_large
+        if isinstance(record, dict):
+            return (
+                offset,
+                fragment,
+                "audit log's last line holds a complete record and other bytes; nothing changed. "
+                "Correct its line endings, encoding or stray bytes, and do not truncate it",
+            )
     return offset, fragment, ""
 
 
@@ -1040,7 +1053,9 @@ def audit_repair_command(
         return emit(f"audit log not found: {log_path}", 2)
     if os.path.islink(log_path):
         # a writer's append lock is named for the path it was given
-        return emit("audit log is a symbolic link; repair the file it points to", 1)
+        return emit(
+            "audit log is a symbolic link; stop every writer, then repair the file it points to", 1
+        )
     try:
         offset, fragment, refusal = _incomplete_tail(log_path)
     except (OSError, MemoryError) as exc:
@@ -1092,7 +1107,7 @@ def audit_repair_command(
     if intact:
         return emit(f"{removed} passed{note}", 0, problems)
     return emit(
-        f"{removed} failed{note}; leave the truncated file in place and investigate the "
+        f"{removed} failed; leave the truncated file in place and investigate the "
         "reported problems: " + "; ".join(problems),
         1,
         problems,

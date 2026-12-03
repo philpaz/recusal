@@ -52,9 +52,11 @@ strictly verifies the remaining JSONL audit log. A healthy log or complete final
 record is left untouched. Exit 0 means the tail was removed and verification passed;
 exit 1 means the log was ineligible or verification failed; exit 2 means an
 operational error. The backup is written in full before anything is removed. On POSIX
-it is open to no more readers than the log; on Windows it takes its folder's access list.
-A symbolic link is refused: repair the file it points to. If verification fails after truncation, the backup and
-truncated log remain in place for investigation.
+it takes the log's group and mode (not its access list); on Windows it takes its folder's
+access list. If verification fails after truncation, the backup and truncated log remain in
+place for investigation. A symbolic link is refused: a writer's lock is named for the path
+the writer was given, so stop every writer and then repair the file the link points to. Do
+the same for a log that is written under two names.
 
 | Flag | What it does |
 |---|---|
