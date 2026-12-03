@@ -11,12 +11,16 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Added
 
-- `recusal audit repair <log>` preserves the original bytes in a timestamped, exclusive
-  `.damaged` backup, removes only an incomplete final record, and strictly verifies the
-  remaining log. If verification fails, the truncated file and backup stay in place for
-  investigation. Tests cover refusal shapes, backup and truncation errors, verification
-  failure, and a successful subsequent append. Thanks to @hananbahi527 for the work on
-  [#226](https://github.com/philpaz/recusal/issues/226).
+- **`recusal audit repair <log>`: recover an audit log that ends in an incomplete record
+  ([#226](https://github.com/philpaz/recusal/issues/226)).** A new subcommand of the
+  `recusal` wheel, so a MINOR release of the kernel under `STABILITY.md`. It preserves the
+  original bytes in a timestamped, exclusive `.damaged` backup, removes only an incomplete
+  final record, and strictly verifies the remaining log. If verification fails, the
+  truncated file and backup stay in place for investigation. The append lock is held from
+  the backup to the end of verification, and the backup is on disk, with the log's own
+  permissions, before the log is truncated. Tests cover refusal shapes, the lock, a log
+  that changes during the repair, backup and truncation errors, verification failure, and
+  a successful subsequent append. Thanks to @hananbahi527 for the command.
 
 ### Fixed
 

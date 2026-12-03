@@ -1023,7 +1023,7 @@ recusal audit repair audit.jsonl
 recusal audit repair audit.jsonl --json
 ```
 
-Before truncating, confirm the file still ends exactly at
+To truncate by hand instead, first confirm the file still ends exactly at
 `error.offset + error.length` bytes. If its size has changed since the refusal,
 stop and investigate rather than risk removing new data. The example creates
 the `.damaged` backup exclusively before checking and truncating; it does not

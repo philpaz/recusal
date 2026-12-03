@@ -168,7 +168,7 @@ def test_verdict_failed_closed_json_carries_the_flag(tmp_path):
     assert payload["failed_closed"] is True
 
 
-# --- audit verify ---------------------------------------------------------------------------
+# --- audit repair ---------------------------------------------------------------------------
 
 
 def test_audit_repair_incomplete_tail_backups_truncates_verifies_and_appends(tmp_path):
@@ -335,9 +335,9 @@ def test_audit_repair_truncation_failure_keeps_original_and_backup(tmp_path, mon
     assert path.read_bytes() == original
     backup = out.split("backup: ", 1)[1].split(";", 1)[0]
     assert open(backup, "rb").read() == original
-    assert path.read_bytes() == original
-    backup = out.split("backup: ", 1)[1].split(";", 1)[0]
-    assert open(backup, "rb").read() == original
+
+
+# --- audit verify ---------------------------------------------------------------------------
 
 
 def _make_log(tmp_path, n=3):

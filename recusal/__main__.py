@@ -46,19 +46,20 @@ standard library only, and nothing here participates in verdict computation.
 """
 
 import argparse
+import errno
 import json
 import os
 import re
 import shutil
+import stat
 import sys
 from datetime import datetime, timezone
-from typing import Any, Dict, List, NamedTuple, Optional, TextIO, Tuple
+from typing import Any, BinaryIO, Dict, List, NamedTuple, Optional, TextIO, Tuple
 
 from . import __version__
 from ._demo import SCENARIO_NAMES, list_scenarios, run_demo
 from .audit import (
     GENESIS,
-    AuditFramingError,
     _interprocess_lock,
     _tail_fragment,
 )
@@ -922,6 +923,66 @@ def audit_verify_command(
     return 0 if intact else 1
 
 
+def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
+    """Return ``(offset, fragment, refusal)``; an empty refusal means it can be repaired."""
+    offset, fragment = _tail_fragment(log_path)
+    if not fragment.strip():
+        return offset, fragment, "audit log has no incomplete final record to repair"
+    try:
+        json.loads(fragment.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return offset, fragment, ""
+    return offset, fragment, "audit log ends in a complete JSON record; nothing changed"
+
+
+def _sync_directory(path: str) -> None:
+    """Make a new file's directory entry durable, where the platform has a way to."""
+    if os.name == "nt":
+        return  # Windows gives no handle on a directory to sync
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+            raise  # those two say the filesystem has no directory sync
+    finally:
+        os.close(fd)
+
+
+def _write_damaged_backup(log_fh: BinaryIO, backup: str, size: int) -> None:
+    """Copy the ``size`` bytes of the open log to a new, durable file, or leave no file.
+
+    Created exclusively and readable by its owner alone, then given the log's own mode, so
+    the copy is never open to more readers than the log is.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(backup, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as backup_fh:
+            log_fh.seek(0)
+            shutil.copyfileobj(log_fh, backup_fh, 1024 * 1024)
+            if log_fh.tell() != size:
+                raise OSError("the audit log changed while it was being copied")
+            backup_fh.flush()
+            os.chmod(backup, stat.S_IMODE(os.fstat(log_fh.fileno()).st_mode))
+            os.fsync(backup_fh.fileno())
+        _sync_directory(os.path.dirname(os.path.abspath(backup)))
+    except BaseException:
+        try:
+            os.unlink(backup)
+        except OSError:
+            pass
+        raise
+
+
+def _verify_repaired(log_path: str) -> Tuple[bool, List[str]]:
+    """The strict verifier, with a log too large for memory reported as not verified."""
+    try:
+        return _verify_audit_file(log_path)
+    except MemoryError:
+        return False, ["not enough memory to verify the audit log"]
+
+
 def audit_repair_command(
     log_path: str,
     *,
@@ -930,15 +991,6 @@ def audit_repair_command(
 ) -> int:
     """Back up and remove only an incomplete final JSONL record, then verify."""
     out = stdout if stdout is not None else sys.stdout
-
-    def emit(payload: Dict[str, Any], message: str, code: int) -> int:
-        payload["exit_code"] = code
-        if as_json:
-            out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-        else:
-            out.write(message + "\n")
-        return code
-
     base: Dict[str, Any] = {
         "repaired": False,
         "offset": None,
@@ -947,115 +999,71 @@ def audit_repair_command(
         "verification": None,
         "problems": [],
     }
+
+    def emit(message: str, code: int, problems: Optional[List[str]] = None) -> int:
+        base["problems"] = [message] if problems is None else problems
+        base["exit_code"] = code
+        if as_json:
+            out.write(json.dumps(base, indent=2, sort_keys=True) + "\n")
+        else:
+            out.write(message + "\n")
+        return code
+
     if not os.path.exists(log_path):
-        base["problems"] = [f"audit log not found: {log_path}"]
-        return emit(base, base["problems"][0], 2)
+        return emit(f"audit log not found: {log_path}", 2)
     try:
-        with open(log_path, "rb") as source_fh:
-            original = source_fh.read()
-        offset, fragment = _tail_fragment(log_path)
-    except OSError as exc:
-        base["problems"] = [f"cannot read audit log: {exc}"]
-        return emit(base, base["problems"][0], 2)
-    if not fragment.strip():
-        reason = "audit log has no incomplete final record to repair"
-        base["problems"] = [reason]
-        return emit(base, reason, 1)
-    try:
-        json.loads(fragment.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError, RecursionError):
-        framing_error = AuditFramingError(log_path, offset, len(fragment))
-    else:
-        reason = "audit log ends in a complete JSON record; nothing changed"
-        base["problems"] = [reason]
-        return emit(base, reason, 1)
+        offset, fragment, refusal = _incomplete_tail(log_path)
+    except (OSError, MemoryError) as exc:
+        return emit(f"cannot read audit log: {str(exc) or 'out of memory'}", 2)
+    if refusal:
+        return emit(refusal, 1)
 
     base["offset"] = offset
-    base["tail_length"] = framing_error.length
+    base["tail_length"] = len(fragment)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     backup = f"{log_path}.{stamp}.damaged"
-    base["backup"] = backup
-    if os.path.lexists(backup):
-        reason = f"damaged backup already exists: {backup}; original log left untouched"
-        base["problems"] = [reason]
-        return emit(base, reason, 2)
-    backup_created = False
-    backup_complete = False
-    truncation_started = False
+    truncate_error: Optional[OSError] = None
+    step = "lock the audit log"
     try:
         with _interprocess_lock(log_path + ".lock"):
-            with open(log_path, "r+b") as repair_fh:
-                current = repair_fh.read()
-                if current != original or offset + len(fragment) != len(original):
-                    reason = "audit log changed during repair; original left untouched"
-                    base["problems"] = [reason]
-                    return emit(base, reason, 2)
-                with open(backup, "xb") as backup_fh:
-                    backup_created = True
-                    backup_fh.write(original)
-                    backup_fh.flush()
-                    os.fsync(backup_fh.fileno())
-                os.chmod(backup, os.stat(log_path).st_mode)
-                backup_complete = True
-                truncation_started = True
-                repair_fh.truncate(offset)
-                repair_fh.flush()
-                os.fsync(repair_fh.fileno())
-            base["repaired"] = True
-            intact, problems = _verify_audit_file(log_path)
-    except OSError as exc:
-        if not backup_complete:
-            try:
-                if backup_created and os.path.exists(backup):
-                    os.unlink(backup)
-            except OSError:
-                pass
-            base["problems"] = [f"could not create damaged backup {backup}: {exc}"]
-            return emit(base, base["problems"][0], 2)
-        if not truncation_started:
-            base["problems"] = [
-                f"backup created at {backup}, but repair stopped before truncation: {exc}"
-            ]
-            return emit(base, base["problems"][0], 2)
-        try:
-            base["repaired"] = os.path.getsize(log_path) == offset
-        except OSError:
-            base["repaired"] = False
-        if base["repaired"]:
-            intact, problems = _verify_audit_file(log_path)
-            base["verification"] = "passed" if intact else "failed"
-            base["problems"] = problems
-            if intact:
+            step = "open the audit log for repair"
+            with open(log_path, "r+b") as log_fh:
+                # the first look was outside the lock: a writer may have appended since
+                if _tail_fragment(log_path) != (offset, fragment):
+                    return emit("audit log changed during repair; original left untouched", 2)
+                step = f"create damaged backup {backup}"
+                _write_damaged_backup(log_fh, backup, offset + len(fragment))
+                base["backup"] = backup
+                try:
+                    log_fh.truncate(offset)
+                    log_fh.flush()
+                    os.fsync(log_fh.fileno())
+                except OSError as exc:
+                    truncate_error = exc
+            if truncate_error is not None and os.path.getsize(log_path) != offset:
                 return emit(
-                    base,
-                    f"removed incomplete tail at offset {offset}; backup: {backup}; "
-                    f"strict verification passed (truncation reported an error: {exc})",
-                    0,
+                    f"backup: {backup}; truncation failed: {truncate_error}",
+                    2,
+                    [f"could not truncate audit log: {truncate_error}"],
                 )
-            return emit(
-                base,
-                f"removed incomplete tail at offset {offset}; backup: {backup}; "
-                f"strict verification failed after truncation reported an error: {exc}; "
-                "leave the truncated file in place and investigate: " + "; ".join(problems),
-                1,
-            )
-        base["problems"] = [f"could not truncate audit log: {exc}"]
-        return emit(base, f"backup: {backup}; truncation failed: {exc}", 2)
+            base["repaired"] = True
+            intact, problems = _verify_repaired(log_path)
+    except (OSError, MemoryError) as exc:
+        reason = str(exc) or "out of memory"
+        if base["backup"] is None:
+            return emit(f"could not {step}: {reason}; original left untouched", 2)
+        return emit(f"backup: {backup}; repair did not finish: {reason}", 2)
 
     base["verification"] = "passed" if intact else "failed"
-    base["problems"] = problems
+    note = "" if truncate_error is None else f" (truncation reported an error: {truncate_error})"
+    removed = f"removed incomplete tail at offset {offset}; backup: {backup}; strict verification"
     if intact:
-        return emit(
-            base,
-            f"removed incomplete tail at offset {offset}; backup: {backup}; strict verification passed",
-            0,
-        )
+        return emit(f"{removed} passed{note}", 0, problems)
     return emit(
-        base,
-        f"removed incomplete tail at offset {offset}; backup: {backup}; strict verification failed; "
-        "leave the truncated file in place and investigate the reported problems: "
-        + "; ".join(problems),
+        f"{removed} failed{note}; leave the truncated file in place and investigate the "
+        "reported problems: " + "; ".join(problems),
         1,
+        problems,
     )
 
 
