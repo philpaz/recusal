@@ -231,3 +231,94 @@ def test_a_directory_sync_that_fails_stops_the_repair_unless_unsupported(
         _assert_untouched(log, payload)
     else:
         assert payload["repaired"] is True
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        b'{"b": 2}\r{"par',
+        b'{"b": 2}\r',
+        b'\xef\xbb\xbf{"b": 2}',
+        b'{"b": "\xff"}',
+        b'{"b": ' + b"[" * 200_000 + b"]" * 200_000 + b"}",
+    ],
+    ids=["cr-then-partial", "cr", "bom", "not-utf8", "deep"],
+)
+def test_a_tail_that_may_hold_a_complete_record_is_left_alone(log, tail):
+    log.write_bytes(b'{"a": 1}\n' + tail)
+    code, payload = _repair(log)
+    assert code == 1 and "nothing changed" in payload["problems"][0]
+    assert log.read_bytes() == b'{"a": 1}\n' + tail and _backups(log) == []
+
+
+def test_a_log_that_grows_after_the_copy_is_not_truncated(log, monkeypatch):
+    def sync_directory(_path):
+        with log.open("ab") as fh:
+            fh.write(b" 1}\n")
+
+    monkeypatch.setattr(cli, "_sync_directory", sync_directory)
+    code, payload = _repair(log)
+    assert code == 2 and "changed while it was being copied" in payload["problems"][0]
+    assert log.read_bytes() == DAMAGED + b" 1}\n" and _backups(log) == []
+
+
+@pytest.mark.parametrize("error", [ValueError("a value"), RecursionError()])
+def test_a_log_the_verifier_cannot_read_is_reported_with_its_backup(log, monkeypatch, error):
+    monkeypatch.setattr(cli, "_verify_audit_file", _raises(error))
+    code, payload = _repair(log)
+    assert code == 1 and payload["verification"] == "failed"
+    assert payload["problems"] == [f"the audit log cannot be read ({type(error).__name__})"]
+    with open(payload["backup"], "rb") as fh:
+        assert fh.read() == DAMAGED
+
+
+def test_a_failure_after_truncation_names_the_backup(log, monkeypatch):
+    monkeypatch.setattr(cli, "_verify_audit_file", _raises(OSError("gone")))
+    buf = io.StringIO()
+    assert cli.audit_repair_command(str(log), stdout=buf) == 2
+    assert ".damaged; repair did not finish: gone" in buf.getvalue()
+    assert "untouched" not in buf.getvalue()
+
+
+def test_an_error_syncing_the_truncated_log_is_in_the_report(log, monkeypatch):
+    real_fsync = os.fsync
+
+    def fsync(fd):
+        if os.fstat(fd).st_size == OFFSET:
+            raise OSError("I/O error")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(cli.os, "fsync", fsync)
+    _, payload = _repair(log)
+    assert payload["repaired"] is True
+    assert "truncation reported an error: I/O error" in payload["problems"]
+
+
+def test_a_symbolic_link_is_refused(log):
+    link = log.parent / "link.jsonl"
+    try:
+        link.symlink_to(log)
+    except OSError:
+        pytest.skip("this account cannot create a symbolic link")
+    code, payload = _repair(link)
+    assert code == 1 and "symbolic link" in payload["problems"][0]
+    _assert_untouched(log, payload)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX groups")
+def test_a_backup_that_cannot_take_the_logs_group_stays_with_its_owner(log, monkeypatch):
+    log.chmod(0o664)
+    real_fstat = os.fstat
+
+    def fstat(fd):
+        info = real_fstat(fd)
+        if info.st_size != len(DAMAGED) or info.st_ino != log.stat().st_ino:
+            return info
+        fields = list(info)
+        fields[stat.ST_GID] = info.st_gid + 1
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(cli.os, "fstat", fstat)
+    monkeypatch.setattr(cli.os, "chown", _raises(PermissionError("group")))
+    _, payload = _repair(log)
+    assert stat.S_IMODE(os.stat(payload["backup"]).st_mode) == 0o600

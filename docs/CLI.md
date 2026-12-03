@@ -51,8 +51,9 @@ Backs up an incomplete final JSON record, truncates at its framing offset, then
 strictly verifies the remaining JSONL audit log. A healthy log or complete final
 record is left untouched. Exit 0 means the tail was removed and verification passed;
 exit 1 means the log was ineligible or verification failed; exit 2 means an
-operational error. The backup is written in full, with the log's own permissions,
-before anything is removed. If verification fails after truncation, the backup and
+operational error. The backup is written in full before anything is removed. On POSIX
+it is open to no more readers than the log; on Windows it takes its folder's access list.
+A symbolic link is refused: repair the file it points to. If verification fails after truncation, the backup and
 truncated log remain in place for investigation.
 
 | Flag | What it does |

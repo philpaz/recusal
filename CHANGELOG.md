@@ -17,8 +17,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   original bytes in a timestamped, exclusive `.damaged` backup, removes only an incomplete
   final record, and strictly verifies the remaining log. If verification fails, the
   truncated file and backup stay in place for investigation. The append lock is held from
-  the backup to the end of verification, and the backup is on disk, with the log's own
-  permissions, before the log is truncated. Tests cover refusal shapes, the lock, a log
+  the backup to the end of verification, and the backup is on disk before the log is
+  truncated, open on POSIX to no more readers than the log is. Tests cover refusal shapes, the lock, a log
   that changes during the repair, backup and truncation errors, verification failure, and
   a successful subsequent append. Thanks to @hananbahi527 for the command.
 

@@ -924,22 +924,36 @@ def audit_verify_command(
 
 
 def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
-    """Return ``(offset, fragment, refusal)``; an empty refusal means it can be repaired."""
+    """Return ``(offset, fragment, refusal)``; an empty refusal means it can be repaired.
+
+    Repaired only where the parser says the record is cut short. One it cannot finish
+    reading (nested too deep, a number too long) may be complete, and so may a line the
+    strict verifier ends at a carriage return.
+    """
     offset, fragment = _tail_fragment(log_path)
     if not fragment.strip():
         return offset, fragment, "audit log has no incomplete final record to repair"
-    try:
-        json.loads(fragment.decode("utf-8"))
-    except (ValueError, RecursionError):
-        return offset, fragment, ""
-    return offset, fragment, "audit log ends in a complete JSON record; nothing changed"
+    complete = "audit log ends in a complete JSON record; nothing changed"
+    for piece in (fragment, *fragment.split(b"\r")):
+        try:
+            record = json.loads(piece.decode("utf-8-sig", errors="replace"))
+        except json.JSONDecodeError:
+            continue
+        except (ValueError, RecursionError):
+            return offset, fragment, "audit log ends in a record too large to read; nothing changed"
+        if piece is fragment or isinstance(record, dict):
+            return offset, fragment, complete
+    return offset, fragment, ""
 
 
 def _sync_directory(path: str) -> None:
     """Make a new file's directory entry durable, where the platform has a way to."""
     if os.name == "nt":
         return  # Windows gives no handle on a directory to sync
-    fd = os.open(path, os.O_RDONLY)
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except PermissionError:
+        return  # a directory that can be written and not read has no handle to sync
     try:
         os.fsync(fd)
     except OSError as exc:
@@ -952,8 +966,10 @@ def _sync_directory(path: str) -> None:
 def _write_damaged_backup(log_fh: BinaryIO, backup: str, size: int) -> None:
     """Copy the ``size`` bytes of the open log to a new, durable file, or leave no file.
 
-    Created exclusively and readable by its owner alone, then given the log's own mode, so
-    the copy is never open to more readers than the log is.
+    Created exclusively and readable by its owner alone, then given the log's own group and
+    mode; where the group cannot be given, it stays with its owner. On Windows a new file
+    takes its folder's access list. The size is read again last, just before the caller
+    truncates, so what a writer outside the lock appended meanwhile is kept.
     """
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     fd = os.open(backup, flags, 0o600)
@@ -964,9 +980,18 @@ def _write_damaged_backup(log_fh: BinaryIO, backup: str, size: int) -> None:
             if log_fh.tell() != size:
                 raise OSError("the audit log changed while it was being copied")
             backup_fh.flush()
-            os.chmod(backup, stat.S_IMODE(os.fstat(log_fh.fileno()).st_mode))
+            info = os.fstat(log_fh.fileno())
+            mode = stat.S_IMODE(info.st_mode)
+            if sys.platform != "win32" and os.fstat(backup_fh.fileno()).st_gid != info.st_gid:
+                try:
+                    os.chown(backup, -1, info.st_gid)
+                except OSError:
+                    mode &= 0o700
+            os.chmod(backup, mode)
             os.fsync(backup_fh.fileno())
         _sync_directory(os.path.dirname(os.path.abspath(backup)))
+        if os.fstat(log_fh.fileno()).st_size != size:
+            raise OSError("the audit log changed while it was being copied")
     except BaseException:
         try:
             os.unlink(backup)
@@ -976,11 +1001,13 @@ def _write_damaged_backup(log_fh: BinaryIO, backup: str, size: int) -> None:
 
 
 def _verify_repaired(log_path: str) -> Tuple[bool, List[str]]:
-    """The strict verifier, with a log too large for memory reported as not verified."""
+    """The strict verifier, with a log it cannot finish reading reported as not verified."""
     try:
         return _verify_audit_file(log_path)
     except MemoryError:
         return False, ["not enough memory to verify the audit log"]
+    except (ValueError, RecursionError) as exc:
+        return False, [f"the audit log cannot be read ({type(exc).__name__})"]
 
 
 def audit_repair_command(
@@ -1011,6 +1038,9 @@ def audit_repair_command(
 
     if not os.path.exists(log_path):
         return emit(f"audit log not found: {log_path}", 2)
+    if os.path.islink(log_path):
+        # a writer's append lock is named for the path it was given
+        return emit("audit log is a symbolic link; repair the file it points to", 1)
     try:
         offset, fragment, refusal = _incomplete_tail(log_path)
     except (OSError, MemoryError) as exc:
@@ -1057,6 +1087,8 @@ def audit_repair_command(
     base["verification"] = "passed" if intact else "failed"
     note = "" if truncate_error is None else f" (truncation reported an error: {truncate_error})"
     removed = f"removed incomplete tail at offset {offset}; backup: {backup}; strict verification"
+    if truncate_error is not None:
+        problems = [*problems, f"truncation reported an error: {truncate_error}"]
     if intact:
         return emit(f"{removed} passed{note}", 0, problems)
     return emit(
