@@ -15,8 +15,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   not released). It asks `judged_parameters` and `refusal_reason` in `recusal.invocation`, as the
   released adapters do, and converts each value to the type the function declares before the
   policy is asked. The shared table of decorator shapes runs through LlamaIndex's own `call` and
-  `acall` routes on every pull request. The gate it builds on is @Varma0604's
-  ([#311](https://github.com/philpaz/recusal/pull/311)).
+  `acall` routes on every pull request. `audited_tool` puts each decision on an audit log.
+  The gate it builds on is @Varma0604's ([#311](https://github.com/philpaz/recusal/pull/311)).
 
 ### Fixed
 

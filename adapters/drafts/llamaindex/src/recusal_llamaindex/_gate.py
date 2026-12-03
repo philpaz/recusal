@@ -13,17 +13,21 @@ reading (``recusal.invocation.judged_parameters``), asked the way LlamaIndex cal
 from __future__ import annotations
 
 import inspect
-from typing import Any, Callable, List, NoReturn, Sequence, get_type_hints
+from typing import Any, Callable, List, NoReturn, Optional, Sequence, get_type_hints
 
 from llama_index.core.tools import FunctionTool
 from llama_index.core.tools.function_tool import async_to_sync, sync_to_async
 from llama_index.core.tools.types import ToolOutput
 from pydantic import TypeAdapter, ValidationError
 
-from recusal import decide
+from recusal import Finding, decide
+from recusal.audit import AuditLog
 from recusal.invocation import KEYWORD, detached, judged_parameters, refusal_reason
 
 Policy = Callable[[str, dict], List[Any]]
+
+#: The surface label every entry of an audited tool carries.
+SURFACE = "llamaindex.function_tool"
 
 #: How LlamaIndex calls a tool, which is what the kernel is asked with: ``FunctionTool.call``
 #: and ``acall`` run ``fn(*args, **all_kwargs)``, and this gate refuses a call that has
@@ -95,6 +99,21 @@ class FunctionNotHandedOut(TypeError, AttributeError):
     ``hasattr`` and ``inspect.getmembers`` work on a gated tool."""
 
 
+def _unjudgeable(tool_name: str, detail: str, proposal: dict, record: dict[str, Any]) -> str:
+    """The reason for a call refused before any policy runs. With recording arguments the
+    refusal is one entry on the log, bound to the arguments as they were proposed."""
+    if not record:
+        return f"Recusal refused `{tool_name}`: {detail}"
+
+    def unjudgeable(_name: str, _input: dict) -> List[Any]:
+        return [Finding.fail("recusal_unjudgeable_input", severity="CRITICAL", message=detail)]
+
+    try:
+        return decide(tool_name, proposal, unjudgeable, safe_errors=True, **record)[1]
+    except Exception as exc:  # noqa: BLE001, the refusal stands if it cannot be recorded
+        return f"Recusal refused `{tool_name}`: {detail} (not recorded: {type(exc).__name__})"
+
+
 class GatedFunctionTool(FunctionTool):
     """A stock FunctionTool that judges the exact named data it will receive.
 
@@ -103,7 +122,9 @@ class GatedFunctionTool(FunctionTool):
     A function the kernel does not read is refused before its policy or body runs.
     """
 
-    def __init__(self, source: FunctionTool, policy: Policy) -> None:
+    def __init__(
+        self, source: FunctionTool, policy: Policy, record: Optional[dict[str, Any]] = None
+    ) -> None:
         if type(source) is not FunctionTool:
             raise TypeError("gated_tool supports a stock llama_index FunctionTool only")
         # LlamaIndex reads a tool's ``_fn`` in places (``OnDemandLoaderTool``), so the function
@@ -119,6 +140,7 @@ class GatedFunctionTool(FunctionTool):
         self.ctx_param_name = source.ctx_param_name
         self.partial_params = dict(source.partial_params)
         self._recusal_policy = policy
+        self._recusal_record = dict(record or {})
         self._recusal_gated = True
 
     def _hands_out_no_function(self) -> NoReturn:
@@ -158,8 +180,12 @@ class GatedFunctionTool(FunctionTool):
         """Refused, as ``to_langchain_tool`` is."""
         self._hands_out_no_function()
 
+    def _shown(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """The arguments without the host's Context."""
+        return {name: value for name, value in kwargs.items() if name != self.ctx_param_name}
+
     def _refusal(self, reason: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> ToolOutput:
-        shown = {name: value for name, value in kwargs.items() if name != self.ctx_param_name}
+        shown = self._shown(kwargs)
         return ToolOutput(
             content=reason,
             tool_name=self.metadata.get_name(),
@@ -174,8 +200,15 @@ class GatedFunctionTool(FunctionTool):
         """The keywords to run ``function`` with, and None; or the reason it is refused."""
         tool_name = self.metadata.get_name()
 
+        record = self._recusal_record
+        proposal = self._shown(kwargs)
+        if isinstance(kwargs.get(self.ctx_param_name or ""), _DATA[:-1]):
+            proposal = dict(kwargs)  # data in the context parameter is no host Context
+        if args:
+            proposal = {"args": list(args), "kwargs": proposal}
+
         def refused(detail: str) -> tuple[dict[str, Any], str]:
-            return {}, f"Recusal refused `{tool_name}`: {detail}"
+            return {}, _unjudgeable(tool_name, detail, proposal, record)
 
         if args:
             return refused(
@@ -216,7 +249,9 @@ class GatedFunctionTool(FunctionTool):
             return refused(f"the call cannot be prepared ({type(exc).__name__})")
 
         try:
-            decision, reason = decide(tool_name, judged, self._recusal_policy, safe_errors=True)
+            decision, reason = decide(
+                tool_name, judged, self._recusal_policy, safe_errors=True, **record
+            )
         except Exception as exc:  # noqa: BLE001, a policy that raises must not open the gate
             return refused(
                 f"failed closed (policy error): RECUSAL_POLICY_ERROR ({type(exc).__name__})"
@@ -246,6 +281,26 @@ class GatedFunctionTool(FunctionTool):
 def gated_tool(tool: FunctionTool, policy: Policy) -> GatedFunctionTool:
     """Return an explicit, fail-closed wrapper for one local ``FunctionTool``."""
     return GatedFunctionTool(tool, policy)
+
+
+def audited_tool(
+    tool: FunctionTool,
+    policy: Policy,
+    log: AuditLog,
+    *,
+    actor: Optional[str] = None,
+    control: Optional[dict[str, Any]] = None,
+) -> GatedFunctionTool:
+    """``gated_tool`` with every decision on ``log``, the same decision by the same path.
+
+    A judged call is bound to the values the function is called with; a call refused before
+    the policy is asked, to its arguments as proposed. LlamaIndex hands a tool no call id, so
+    an entry has none. If the log cannot be written, the call is refused.
+    """
+    if log is None:
+        raise TypeError("audited_tool needs an AuditLog")
+    record = {"audit": log, "surface": SURFACE, "actor": actor, "control": control}
+    return GatedFunctionTool(tool, policy, record)
 
 
 def is_gated(tools: Sequence[object]) -> bool:

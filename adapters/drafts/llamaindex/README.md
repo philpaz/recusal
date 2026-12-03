@@ -36,9 +36,15 @@ refused load runs nothing, and LlamaIndex still tells the model that content was
 `CodeActAgent` is **not covered**: it runs the code
 the model writes with the functions your executor was given, which no tool wrapper sees.
 
-LlamaIndex creates a tool-call ID at its workflow dispatch layer, but does not pass that
-ID to `FunctionTool.call()` or `acall()` in this version. This draft therefore does not
-emit an audit record with a fabricated call ID.
+`audited_tool(tool, policy, log)` is the same gate with every decision, allowed or refused,
+on a hash-chained `recusal.AuditLog`. A judged call is recorded with the fingerprint of the
+values the function is called with, and a call refused before the policy is asked with that of
+its arguments as proposed. The host's `Context` is never in either. If the log cannot be
+written, the call is refused.
+
+LlamaIndex creates a tool-call ID at its workflow dispatch layer, but does not pass it to
+`FunctionTool.call()` or `acall()` in this version, so an entry has no call ID: entries are told
+apart by their order, the tool and the fingerprint.
 
 When a caller supplies a name also present in `partial_params`, LlamaIndex's direct
 per-call value wins. The gate judges that final merged value before execution.

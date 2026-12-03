@@ -557,7 +557,7 @@ jobs:
           python -m pip install --no-deps -e .
       - name: Test the draft adapter, and run its surface probe
         run: |
-          pytest -q adapters/drafts/llamaindex/test_gate.py adapters/drafts/llamaindex/test_reading_conformance.py
+          pytest -q adapters/drafts/llamaindex/test_audit.py adapters/drafts/llamaindex/test_gate.py adapters/drafts/llamaindex/test_reading_conformance.py
           python adapters/drafts/llamaindex/probe_function_tool.py
 
   draft-llamaindex-py312:
@@ -576,7 +576,7 @@ jobs:
           python -m pip install --no-deps -e .
       - name: Test the draft adapter, and run its surface probe
         run: |
-          pytest -q adapters/drafts/llamaindex/test_gate.py adapters/drafts/llamaindex/test_reading_conformance.py
+          pytest -q adapters/drafts/llamaindex/test_audit.py adapters/drafts/llamaindex/test_gate.py adapters/drafts/llamaindex/test_reading_conformance.py
           python adapters/drafts/llamaindex/probe_function_tool.py
 
   # The same proof for recusal-openai, the gate for a Responses or Chat Completions loop.
