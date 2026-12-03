@@ -742,6 +742,7 @@ codes (`PASS` 0, `RETRY` 1, `FAIL` 2; any operational error exits 2, failing **c
 
 ```bash
 recusal verdict findings.json --json   # adjudicate any tool's findings; nonzero blocks the job
+recusal audit verify audit.jsonl --print-head                 # save the verified COUNT:HASH anchor
 recusal audit verify audit.jsonl --expect-head "42:<hash>"   # a missing log is NOT an intact log
 recusal doctor                         # "the gate silently isn't installed" fails CI, not prod
 ```

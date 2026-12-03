@@ -14,7 +14,10 @@ import json
 import os
 import re
 
+import pytest
+
 from recusal import AuditLog, Finding, compute_verdict
+from recusal.audit import GENESIS
 from recusal.__main__ import (
     audit_verify_command,
     doctor_command,
@@ -238,6 +241,51 @@ def test_audit_verify_empty_existing_file_is_intact_with_zero_entries(tmp_path):
     rc, out = _audit_verify(str(path), as_json=True)
     assert rc == 0
     assert json.loads(out)["entries"] == 0
+
+
+def test_audit_verify_printed_head_round_trips_and_detects_append(tmp_path):
+    path, log = _make_log(tmp_path)
+    rc, anchor = _audit_verify(path, print_head=True)
+    assert rc == 0
+    assert anchor == f"3:{log.last_hash}\n"
+    assert _audit_verify(path, expect_head=anchor.strip())[0] == 0
+
+    verdict = compute_verdict([Finding.ok("probe", severity="CRITICAL")])
+    log.append(verdict, action={"i": 3})
+    rc, output = _audit_verify(path, expect_head=anchor.strip(), print_head=True)
+    assert rc == 1
+    assert anchor not in output
+
+
+def test_audit_verify_print_head_tamper_never_prints_anchor(tmp_path):
+    path, _ = _make_log(tmp_path)
+    text = open(path, encoding="utf-8").read()
+    open(path, "w", encoding="utf-8").write(text.replace('"i": 1', '"i": 9'))
+    rc, out = _audit_verify(path, print_head=True)
+    assert rc == 1
+    assert re.search(r"(?m)^\d+:", out) is None
+
+
+def test_audit_verify_print_head_missing_log_never_prints_anchor(tmp_path):
+    rc, out = _audit_verify(str(tmp_path / "absent.jsonl"), print_head=True)
+    assert rc == 2
+    assert re.search(r"(?m)^\d+:[0-9a-f]{64}$", out) is None
+
+
+def test_audit_verify_print_head_empty_file(tmp_path):
+    path = tmp_path / "empty.jsonl"
+    path.write_text("", encoding="utf-8")
+    rc, out = _audit_verify(str(path), print_head=True)
+    assert rc == 0
+    assert out == f"0:{GENESIS}\n"
+
+
+def test_audit_verify_print_head_json_is_rejected(tmp_path, capsys):
+    path, _ = _make_log(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        main(["audit", "verify", path, "--print-head", "--json"])
+    assert exc.value.code == 2
+    assert "cannot be used together" in capsys.readouterr().err
 
 
 # --- doctor ---------------------------------------------------------------------------------

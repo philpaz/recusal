@@ -800,6 +800,7 @@ def audit_verify_command(
     *,
     expect_head: Optional[str] = None,
     as_json: bool = False,
+    print_head: bool = False,
     stdout: Optional[TextIO] = None,
 ) -> int:
     """Verify a hash-chained audit log. Exit: 0 intact, 1 broken, 2 operational error.
@@ -845,6 +846,8 @@ def audit_verify_command(
             "exit_code": 0 if intact else 1,
         }
         out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    elif intact and print_head:
+        out.write(f"{len(entries)}:{head}\n")
     elif intact:
         out.write(f"intact - {len(entries)} entries, head {head}\n")
     else:
@@ -1891,6 +1894,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_verify.add_argument(
         "--json", action="store_true", help="emit the result as JSON instead of text"
     )
+    p_verify.add_argument(
+        "--print-head",
+        action="store_true",
+        help="print COUNT:HASH after successful verification, for use as --expect-head",
+    )
 
     p_mcp = sub.add_parser(
         "mcp",
@@ -2021,6 +2029,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    if args.command == "audit" and args.audit_command == "verify" and args.print_head and args.json:
+        parser.error("--print-head and --json cannot be used together")
 
     if args.command == "init":
         if args.repair_launcher:
@@ -2035,7 +2045,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         return verdict_command(args.findings, as_json=args.json, lenient=args.lenient)
     if args.command == "audit":
         if args.audit_command == "verify":
-            return audit_verify_command(args.log, expect_head=args.expect_head, as_json=args.json)
+            return audit_verify_command(
+                args.log,
+                expect_head=args.expect_head,
+                as_json=args.json,
+                print_head=args.print_head,
+            )
         p_audit.print_help()
         return 2
     if args.command == "mcp":
