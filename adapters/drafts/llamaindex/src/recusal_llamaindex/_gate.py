@@ -90,6 +90,11 @@ def _converted(function: Any, values: dict[str, Any], unset: set[str]) -> dict[s
     return made
 
 
+class FunctionNotHandedOut(TypeError, AttributeError):
+    """A gated tool was asked for its function. Also an ``AttributeError``, so that
+    ``hasattr`` and ``inspect.getmembers`` work on a gated tool."""
+
+
 class GatedFunctionTool(FunctionTool):
     """A stock FunctionTool that judges the exact named data it will receive.
 
@@ -117,7 +122,7 @@ class GatedFunctionTool(FunctionTool):
         self._recusal_gated = True
 
     def _hands_out_no_function(self) -> NoReturn:
-        raise TypeError(
+        raise FunctionNotHandedOut(
             "a gated tool does not hand out its function, which would run unjudged; "
             "call the tool itself"
         )

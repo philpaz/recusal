@@ -7,6 +7,7 @@ and ReActAgent inherit).
 """
 
 import asyncio
+import inspect
 import sys
 from pathlib import Path
 
@@ -106,6 +107,7 @@ def test_a_gated_tool_hands_out_no_function_that_runs_unjudged():
     ):
         with pytest.raises(TypeError, match="does not hand out its function"):
             read()
+    assert not hasattr(gated, "fn") and dict(inspect.getmembers(gated))["requires_context"] is False
 
 
 def test_a_tool_with_a_function_for_each_form_runs_and_judges_each():
@@ -281,3 +283,18 @@ def test_a_refusal_does_not_repeat_the_partial_parameters():
     denied = [Finding.fail("no", severity="CRITICAL", message="blocked")]
     output = gated_tool(source, lambda name, judged: denied)(table="orders")
     assert output.is_error and "a secret" not in str(output.raw_input)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_positional_argument_and_a_none_its_type_does_not_take_are_refused(route):
+    ran = []
+
+    def write(table: str = "orders") -> str:
+        ran.append(table)
+        return "ok"
+
+    gated = gated_tool(_tool(write), lambda name, judged: [])
+    by_position = gated.call("users") if route == "call" else asyncio.run(gated.acall("users"))
+    assert "positional arguments are unsupported" in by_position.content
+    assert "`table` does not validate" in _run(gated, route, table=None).content
+    assert ran == []
