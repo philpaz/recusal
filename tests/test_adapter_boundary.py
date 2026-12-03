@@ -805,12 +805,6 @@ FRAMEWORK: list = [
 TRANSITIONS: list = [
     (
         "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
-        "<module>",
-        "import get_type_hints",
-        "0.20.0",
-    ),
-    (
-        "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
         "_converted",
         "get_type_hints()",
         "0.20.0",
@@ -1121,12 +1115,8 @@ TRANSITIONS: list = [
 TRANSITION_HASHES: dict = {
     (
         "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
-        "<module>",
-    ): "c3d402821700b4a4f030f73fb96c3ff65039293410740988de2702421bc727e6",
-    (
-        "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
         "_converted",
-    ): "4e02ff7fc98eaeba51e5c1756643fc8e0a3c18523909955780e8555b15c0d9f6",
+    ): "e8255ede1fa85230858dd630816ebfc2e0b8de31f9f7c1f71fbb8f80e9bf33c7",
     (
         "adapters/crewai/src/recusal_crewai/_gate.py",
         "<module>._DECLARED",

@@ -13,7 +13,8 @@ reading (``recusal.invocation.judged_parameters``), asked the way LlamaIndex cal
 from __future__ import annotations
 
 import inspect
-from typing import Any, Callable, List, NoReturn, Optional, Sequence, get_type_hints
+import typing
+from typing import Any, Callable, List, NoReturn, Optional, Sequence
 
 from dirtyjson.attributed_containers import (  # type: ignore[import-untyped]
     AttributedDict,
@@ -95,7 +96,7 @@ def _converted(function: Any, values: dict[str, Any], unset: set[str]) -> dict[s
     would convert them after judgment: ``"on"`` judged, ``True`` run. Raises ``ValueError``
     naming the parameter and never its value.
     """
-    hints = get_type_hints(inspect.unwrap(function), include_extras=True)
+    hints = typing.get_type_hints(inspect.unwrap(function), include_extras=True)
     made = {}
     for name, value in values.items():
         if name not in unset:
