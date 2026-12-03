@@ -146,7 +146,7 @@ issue and it will be attached to releases going forward.
 
 The packages under `adapters/` (`recusal-langgraph` and the others) are released
 separately from `recusal`, each by its own tag of the form `<package>-v<version>`,
-through their own workflows. All eight are on PyPI.
+through their own workflows. All nine are on PyPI.
 
 The same three checks apply, with different names:
 

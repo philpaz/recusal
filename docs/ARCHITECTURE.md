@@ -61,6 +61,7 @@ surface label.
 | OpenAI Chat Completions, your own loop | `examples/openai_responses_audit.py` | `openai.chat_completions.tool_call` | the tool call id |
 | Google ADK | `examples/google_adk_audit.py` | `google_adk.before_tool_callback` | the function call id |
 | CrewAI | `examples/crewai_audit.py` | `crewai.before_tool_call` | none: the hook context has no id; the agent's role is `control.crewai_agent` |
+| LlamaIndex | `examples/llamaindex_audit.py` | `llamaindex.function_tool` | none: LlamaIndex passes the tool no id |
 | Pydantic AI | `examples/pydantic_ai_audit.py` | `pydantic_ai.before_tool_execute` | the tool call id |
 
 Three rules hold on every row, and each gate's audit tests hold them:
@@ -97,6 +98,7 @@ A framework gate starts as a tested example and can become its own distribution 
 | `recusal-google-adk` | `adapters/google-adk` | `recusal_google_adk` | `google-adk>=2.14.0,<3` | 3.11+ |
 | `recusal-langchain` | `adapters/langchain` | `recusal_langchain` | `langchain>=1.4.10,<2` | 3.10+ |
 | `recusal-langgraph` | `adapters/langgraph` | `recusal_langgraph` | `langgraph>=1.2.20,<2` | 3.10+ |
+| `recusal-llamaindex` | `adapters/llamaindex` | `recusal_llamaindex` | `llama-index-core>=0.14.25,<0.15` | 3.11+ |
 | `recusal-openai` | `adapters/openai` | `recusal_openai` | `openai>=3.49.0,<4` | 3.10+ |
 | `recusal-openai-agents` | `adapters/openai-agents` | `recusal_openai_agents` | `openai-agents>=0.24.0,<1` | 3.10+ |
 | `recusal-openai-agents-mcp` | `adapters/openai-agents-mcp` | `recusal_openai_agents_mcp` | `openai-agents>=0.24.0,<1` | 3.10+ |

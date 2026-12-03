@@ -82,7 +82,8 @@ def rows(found: dict[str, list[str]]) -> list[tuple[str, str, bool]]:
     """The picture's rows, each two boxes: ``(left, right, left requires right)``.
 
     An adapter that requires another shares a row with it, the dependent on the left. The
-    rest fill rows two at a time, in name order."""
+    rest fill rows two at a time, in name order; an odd one is the right-hand box of the
+    last row, and the left is empty."""
     paired: list[tuple[str, str, bool]] = []
     used: set[str] = set()
     for name in sorted(found):
@@ -91,7 +92,7 @@ def rows(found: dict[str, list[str]]) -> list[tuple[str, str, bool]]:
             used.update((name, required))
     rest = [name for name in sorted(found) if name not in used]
     if len(rest) % 2:
-        raise SystemExit("the adapter map draws two boxes a row; lay out the odd one first")
+        rest.insert(len(rest) - 1, "")
     return paired + [(rest[i], rest[i + 1], False) for i in range(0, len(rest), 2)]
 
 
@@ -131,6 +132,8 @@ def render(theme: dict[str, str], found: dict[str, list[str]]) -> str:
         y = TOP + index * (BOX_H + ROW_GAP)
         cy = y + BOX_H // 2
         for x, name in ((LEFT, left), (right_x, right)):
+            if not name:
+                continue
             out.append(
                 f'<rect x="{x}" y="{y}" width="{BOX_W}" height="{BOX_H}" rx="6" '
                 f'fill="{t["box"]}" stroke="{t["line"]}" stroke-width="1.2"/>'
@@ -152,12 +155,14 @@ def render(theme: dict[str, str], found: dict[str, list[str]]) -> str:
             f'<path d="M{right_x + BOX_W} {cy}H{bus_x}" fill="none" stroke="{t["line"]}" '
             f'stroke-width="1.6"/>'
         )
-        out.append(
-            f'<path d="M{LEFT + BOX_W // 2} {y + BOX_H}V{under}H{bus_x}" fill="none" '
-            f'stroke="{t["line"]}" stroke-width="1.6"/>'
-        )
+        if left:
+            out.append(
+                f'<path d="M{LEFT + BOX_W // 2} {y + BOX_H}V{under}H{bus_x}" fill="none" '
+                f'stroke="{t["line"]}" stroke-width="1.6"/>'
+            )
     first = TOP + BOX_H // 2
-    last = TOP + (len(layout) - 1) * (BOX_H + ROW_GAP) + BOX_H + ROW_GAP // 2
+    last = TOP + (len(layout) - 1) * (BOX_H + ROW_GAP)
+    last += BOX_H + ROW_GAP // 2 if layout[-1][0] else BOX_H // 2
     out += [
         f'<path d="M{bus_x} {first}V{last}" fill="none" stroke="{t["line"]}" stroke-width="1.6"/>',
         f'<path d="M{bus_x} {mid_y}H{kernel_x - 4}" fill="none" stroke="{t["line"]}" '

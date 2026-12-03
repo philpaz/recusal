@@ -49,7 +49,7 @@ certify a tool call *before* it runs. Start with whichever door fits you:
   the OpenAI Agents SDK and its MCP tools, the OpenAI API, Google ADK, CrewAI, Pydantic
   AI): where it attaches, what it hands the policy, what it refuses and what it cannot
   see.
-- **[Adapter packages](../adapters/README.md)**: the eight installable gates, one per
+- **[Adapter packages](../adapters/README.md)**: the nine installable gates, one per
   framework (LangGraph, LangChain, the OpenAI API and Agents SDK, Google ADK, CrewAI,
   Pydantic AI), which ones build on another, and how each is built, signed and
   released. Each package's own README says what it gates and what its hook cannot see.

@@ -1,0 +1,60 @@
+# The Recusal adapter for LlamaIndex, a separate distribution from `recusal`.
+#
+# Why separate: `recusal` has zero runtime dependencies and a frozen compatibility
+# perimeter (STABILITY.md). An adapter follows a framework that releases on its own
+# schedule, so it carries that dependency and its own version here, and a framework's
+# breaking change never forces a release of the kernel.
+#
+# Build backend pinned exactly, the same pin as the kernel's pyproject.toml: a floating
+# backend is unreviewed code in the release path.
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "recusal-llamaindex"
+dynamic = ["version"]
+description = "Recusal gate for LlamaIndex: judge every call of a function tool before it runs, refuse it with a reason the model reads, and optionally put each decision on a hash-chained audit log."
+readme = "README.md"
+# LlamaIndex core itself runs on older Pythons; the gate is tested from 3.11.
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Philip Paz", email = "philip.paz@gmail.com" }]
+keywords = ["recusal", "llamaindex", "ai-agents", "agent-governance", "guardrails", "tool-use"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Security",
+    "Topic :: Software Development :: Quality Assurance",
+    "Typing :: Typed",
+]
+dependencies = [
+    # 0.18.2 is the first release whose reading of a tool (`judged_parameters`,
+    # `refusal_reason`) the gate is tested with.
+    "recusal>=0.18.2,<1",
+    # The lower bound is the version the pinned CI lane tests; the weekly latest lane
+    # (.github/workflows/compat.yml) tests the newest release. The upper bound is the next
+    # minor: LlamaIndex is before 1.0, and the gate builds on FunctionTool's own attributes.
+    "llama-index-core>=0.14.25,<0.15",
+    # imported directly (the containers LlamaIndex's ReAct parser makes)
+    "dirtyjson>=1.0.8,<2",
+    # imported directly (values are converted to the types a function declares)
+    "pydantic>=2,<3",
+]
+
+[project.urls]
+Homepage = "https://recusal.io"
+Documentation = "https://github.com/philpaz/recusal/tree/main/adapters/llamaindex"
+Repository = "https://github.com/philpaz/recusal"
+Issues = "https://github.com/philpaz/recusal/issues"
+Changelog = "https://github.com/philpaz/recusal/blob/main/CHANGELOG.md"
+
+[tool.hatch.version]
+path = "src/recusal_llamaindex/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/recusal_llamaindex"]

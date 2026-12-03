@@ -16,6 +16,7 @@ and each has a runnable offline example under [`examples/`](../examples/README.m
 - [OpenAI API, your own loop](#openai-api-your-own-loop)
 - [Google ADK](#google-adk)
 - [CrewAI](#crewai)
+- [LlamaIndex](#llamaindex)
 - [Pydantic AI](#pydantic-ai)
 
 **True of every gate here** (stated once in the README):
@@ -857,6 +858,23 @@ swaps in `install_audited_hooks(policy, log)`.
 - CrewAI's hook context carries no call id, so these entries carry none. The agent's role
   is recorded as `control.crewai_agent`.
 - A call a hook registered before the gate blocked never reaches it and is not on the log.
+
+## LlamaIndex
+
+- Package: [`recusal-llamaindex`](../adapters/llamaindex/README.md).
+- Attaches at: each function tool you wrap with `gated_tool`, when the agent calls it.
+- Requires: Python 3.11+, tested with exactly `llama-index-core==0.14.25`.
+- Runs: offline (LlamaIndex's own mock model, no key).
+- Examples: [`examples/llamaindex_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/llamaindex_gate.py)
+  and, with an audit log, [`examples/llamaindex_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/llamaindex_audit.py).
+
+For LlamaIndex, `gated_tool(tool, policy)` returns a tool that asks the policy before the function
+runs, with defaults filled in and values converted to the types the function declares. A refusal is the
+tool's output, so the model reads why. `audited_tool(tool, policy, log)` also puts each decision
+on an audit log.
+
+**What this gate does not see:** a tool you did not wrap, a tool the model provider runs, and
+`CodeActAgent`, which runs the code the model writes.
 
 ## Pydantic AI
 

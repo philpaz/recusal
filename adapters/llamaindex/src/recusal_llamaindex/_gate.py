@@ -3,7 +3,7 @@
 LlamaIndex invokes a FunctionTool's callback only after its local function has run, so a
 callback cannot enforce a policy. ``gated_tool`` instead returns a FunctionTool subclass
 whose ``call`` and ``acall`` methods prepare the arguments before delegating to the stock
-implementation. Only wrappers returned by this factory are covered; hosted tools and
+implementation. Only a tool wrapped by it, or by ``audited_tool``, is covered; hosted tools and
 unwrapped FunctionTools are outside this adapter's boundary.
 
 Whether a tool can be judged, and the parameters a call of it fills, is the kernel's one
@@ -15,19 +15,19 @@ from __future__ import annotations
 import inspect
 from typing import Any, Callable, List, NoReturn, Optional, Sequence, get_type_hints
 
+from dirtyjson.attributed_containers import (  # type: ignore[import-untyped]
+    AttributedDict,
+    AttributedList,
+)
 from llama_index.core.tools import FunctionTool
 from llama_index.core.tools.function_tool import async_to_sync, sync_to_async
 from llama_index.core.tools.types import ToolOutput
 from pydantic import TypeAdapter, ValidationError
 
 from recusal import Finding, decide
-from recusal.audit import AuditLog
 from recusal.invocation import KEYWORD, detached, judged_parameters, refusal_reason
 
 Policy = Callable[[str, dict], List[Any]]
-
-#: The surface label every entry of an audited tool carries.
-SURFACE = "llamaindex.function_tool"
 
 #: How LlamaIndex calls a tool, which is what the kernel is asked with: ``FunctionTool.call``
 #: and ``acall`` run ``fn(*args, **all_kwargs)``, and this gate refuses a call that has
@@ -54,6 +54,20 @@ _KEPT = (
 _DATA = (dict, list, str, int, float, bool, type(None))
 
 
+def _plain(value: Any) -> Any:
+    """``value`` with the containers of LlamaIndex's ReAct parser made plain ones.
+
+    ``ReActAgent`` reads the model's arguments with ``dirtyjson``, whose two containers are
+    subclasses of ``dict`` and ``list``, which the kernel does not judge. Only those two are
+    made plain: any other subclass is refused.
+    """
+    if type(value) in (dict, AttributedDict):
+        return {name: _plain(item) for name, item in dict.items(value)}
+    if type(value) in (list, AttributedList):
+        return [_plain(item) for item in list.__iter__(value)]
+    return value
+
+
 async def _nothing() -> None:
     """Only its wrapper's code object is read."""
 
@@ -61,8 +75,8 @@ async def _nothing() -> None:
 #: The two wrappers LlamaIndex puts around a tool's function to give it the other calling
 #: form, and the name under which each holds that function.
 _FORMS = (
-    (sync_to_async(lambda: None).__code__, "fn"),  # type: ignore[attr-defined]
-    (async_to_sync(_nothing).__code__, "func_async"),  # type: ignore[attr-defined]
+    (sync_to_async(lambda: None).__code__, "fn"),
+    (async_to_sync(_nothing).__code__, "func_async"),
 )
 
 
@@ -202,7 +216,7 @@ class GatedFunctionTool(FunctionTool):
 
         record = self._recusal_record
         proposal = self._shown(kwargs)
-        if isinstance(kwargs.get(self.ctx_param_name or ""), _DATA[:-1]):
+        if isinstance(kwargs.get(self.ctx_param_name or ""), _DATA):
             proposal = dict(kwargs)  # data in the context parameter is no host Context
         if args:
             proposal = {"args": list(args), "kwargs": proposal}
@@ -228,6 +242,8 @@ class GatedFunctionTool(FunctionTool):
             parameters = judged_parameters(function, tuple(host), **_CALL)
         except Exception as unread:  # noqa: BLE001, every refusal of the kernel's is one here
             return refused(refusal_reason(unread, call_style=_CALL["call_style"]))
+        if "self" in {name for name, _ in parameters} | set(host):
+            return refused("LlamaIndex cannot pass a parameter named `self`")
         unknown = sorted(set(given) - {name for name, _ in parameters})
         if unknown:
             return refused(f"unknown parameter(s) {unknown!r}")
@@ -241,7 +257,7 @@ class GatedFunctionTool(FunctionTool):
         try:
             # the function gets a copy of its own, so nothing that still holds the caller's
             # objects, a default or a partial parameter can change them after judgment
-            values = _converted(function, detached(values), unset)
+            values = _converted(function, detached(_plain(values)), unset)
             judged = detached(values)
         except (TypeError, ValueError) as exc:
             return refused(str(exc))
@@ -260,17 +276,19 @@ class GatedFunctionTool(FunctionTool):
             return {}, reason
         return {**values, **host}, None
 
-    def __call__(self, *args: Any, **kwargs: Any) -> ToolOutput:
+    # ``self`` by position only: a model may name an argument ``self``, and that call is
+    # refused, and recorded, like any other with an unknown parameter
+    def __call__(self, /, *args: Any, **kwargs: Any) -> ToolOutput:
         return self.call(*args, **kwargs)
 
-    def call(self, *args: Any, **kwargs: Any) -> ToolOutput:
+    def call(self, /, *args: Any, **kwargs: Any) -> ToolOutput:
         inner = self._recusal_inner
         prepared, reason = self._prepare(_own_function(inner._fn), args, kwargs)
         if reason is not None:
             return self._refusal(reason, args, kwargs)
         return inner.call(**prepared)
 
-    async def acall(self, *args: Any, **kwargs: Any) -> ToolOutput:
+    async def acall(self, /, *args: Any, **kwargs: Any) -> ToolOutput:
         inner = self._recusal_inner
         prepared, reason = self._prepare(_own_function(inner._async_fn), args, kwargs)
         if reason is not None:
@@ -283,28 +301,9 @@ def gated_tool(tool: FunctionTool, policy: Policy) -> GatedFunctionTool:
     return GatedFunctionTool(tool, policy)
 
 
-def audited_tool(
-    tool: FunctionTool,
-    policy: Policy,
-    log: AuditLog,
-    *,
-    actor: Optional[str] = None,
-    control: Optional[dict[str, Any]] = None,
-) -> GatedFunctionTool:
-    """``gated_tool`` with every decision on ``log``, the same decision by the same path.
-
-    A judged call is bound to the values the function is called with; a call refused before
-    the policy is asked, to its arguments as proposed. LlamaIndex hands a tool no call id, so
-    an entry has none. If the log cannot be written, the call is refused.
-    """
-    if log is None:
-        raise TypeError("audited_tool needs an AuditLog")
-    record = {"audit": log, "surface": SURFACE, "actor": actor, "control": control}
-    return GatedFunctionTool(tool, policy, record)
-
-
 def is_gated(tools: Sequence[object]) -> bool:
-    """True only when every supplied local tool came from :func:`gated_tool`.
+    """True only when every supplied local tool came from ``gated_tool`` or
+    ``audited_tool``.
 
     This checks only the list it is handed. It cannot see a tool added later or a
     provider-hosted tool that never appears in this list.

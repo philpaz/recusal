@@ -5190,6 +5190,12 @@ SHARED = {
 
 #: The gates that import the shared helpers, and the names each one uses.
 USERS = {
+    "adapters/llamaindex/src/recusal_llamaindex/_gate.py": {
+        "KEYWORD",
+        "detached",
+        "judged_parameters",
+        "refusal_reason",
+    },
     "adapters/crewai/src/recusal_crewai/_gate.py": {
         "BoundArgumentKept",
         "DeclaredSignature",

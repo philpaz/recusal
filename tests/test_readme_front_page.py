@@ -106,7 +106,7 @@ def test_every_place_says_the_adapters_are_on_pypi_and_installs_them_by_name():
     assert "**Each is published to PyPI**" in pages["adapters/README.md"]
     assert "Each is published to PyPI." in pages["docs/ARCHITECTURE.md"]
     directories = sorted(p.parent.name for p in (ROOT / "adapters").glob("*/pyproject.toml"))
-    assert len(directories) == 8
+    assert len(directories) == 9
     for directory in directories:
         text = (ROOT / "adapters" / directory / "README.md").read_text(encoding="utf-8")
         pages[f"adapters/{directory}/README.md"] = text
@@ -142,7 +142,7 @@ def test_a_readme_that_pypi_renders_has_no_relative_link_or_image():
     # adapters/drafts/README.md is a page of the repository, not of a package on PyPI
     packages = [p for p in (ROOT / "adapters").glob("*/README.md") if p.parent.name != "drafts"]
     pages = [ROOT / "README.md", *sorted(packages)]
-    assert len(pages) == 9
+    assert len(pages) == 10
     for page in pages:
         text = page.read_text(encoding="utf-8")
         targets = re.findall(r'(?:src|srcset|href)="([^"]+)"', text)
@@ -157,7 +157,7 @@ def test_each_adapter_readme_stands_on_its_own_as_a_pypi_page():
     adapter README therefore says what Recusal is and what a policy is, says the package
     ships inline types (and the package does), and closes with where to go next."""
     directories = sorted(p.parent.name for p in (ROOT / "adapters").glob("*/pyproject.toml"))
-    assert len(directories) == 8
+    assert len(directories) == 9
     for directory in directories:
         text = (ROOT / "adapters" / directory / "README.md").read_text(encoding="utf-8")
         flat = " ".join(text.split())
@@ -214,7 +214,7 @@ def test_each_adapter_readme_shows_the_kernels_pictures_where_its_reader_needs_t
     for asset in ("gate-position", "gate-position-light", "adapter-map", "adapter-map-light"):
         assert (ROOT / "assets" / f"{asset}.svg").is_file()
     directories = sorted(p.parent.name for p in (ROOT / "adapters").glob("*/pyproject.toml"))
-    assert len(directories) == 8
+    assert len(directories) == 9
     for directory in directories:
         package = "recusal-" + directory
         text = (ROOT / "adapters" / directory / "README.md").read_text(encoding="utf-8")
@@ -253,7 +253,7 @@ def test_every_adapter_page_carries_the_website_and_scorecard_badges():
     )
     assert README.count(website) == 1 and README.count(scorecard) == 1
     pages = sorted(p for p in (ROOT / "adapters").glob("*/README.md") if p.parent.name != "drafts")
-    assert len(pages) == 8
+    assert len(pages) == 9
     for page in pages:
         text = page.read_text(encoding="utf-8")
         assert text.count(website) == 1, page
@@ -283,8 +283,8 @@ def test_every_adapter_states_the_status_the_project_table_gives_it():
         statuses.count(label)
         for label in ("In-depth review complete", "In-depth review under way", "First review only")
     )
-    assert done + now + first == len(rows) == 8
-    sentence = section.split("Of the 8 adapters,", 1)[1].split(":", 1)[0]
+    assert done + now + first == len(rows) == 9
+    sentence = section.split("Of the 9 adapters,", 1)[1].split(":", 1)[0]
     said = {
         "completed the in-depth review": done,
         "in it now": now,
@@ -318,7 +318,7 @@ def test_every_page_says_what_recusal_does_not_enforce():
     assert "judges the tool calls that reach a gate you have installed" in flat
     assert "reach a resource another way" in flat and LIMITS in flat
     directories = sorted(p.parent.name for p in (ROOT / "adapters").glob("*/pyproject.toml"))
-    assert len(directories) == 8
+    assert len(directories) == 9
     for directory in directories:
         page = (ROOT / "adapters" / directory / "README.md").read_text(encoding="utf-8")
         before = page.split("\n## Status\n", 1)[0].rstrip()

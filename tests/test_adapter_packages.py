@@ -30,6 +30,7 @@ PACKAGES = {
     "langgraph": ("recusal-langgraph", "recusal_langgraph", "langgraph"),
     "openai-agents": ("recusal-openai-agents", "recusal_openai_agents", "openai-agents"),
     "google-adk": ("recusal-google-adk", "recusal_google_adk", "google-adk"),
+    "llamaindex": ("recusal-llamaindex", "recusal_llamaindex", "llama-index-core"),
     "openai": ("recusal-openai", "recusal_openai", "openai"),
     "pydantic-ai": ("recusal-pydantic-ai", "recusal_pydantic_ai", "pydantic-ai-slim"),
 }

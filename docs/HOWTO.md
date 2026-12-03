@@ -298,6 +298,7 @@ Every framework gate under `examples/` has an audited companion that does this f
 | OpenAI Chat Completions, your own loop | `examples/openai_responses_audit.py` | `openai.chat_completions.tool_call` | the tool call id |
 | Google ADK | `examples/google_adk_audit.py` | `google_adk.before_tool_callback` | the function call id |
 | CrewAI | `examples/crewai_audit.py` | `crewai.before_tool_call` | none: the hook context has no id; the agent's role is `control.crewai_agent` |
+| LlamaIndex | `examples/llamaindex_audit.py` | `llamaindex.function_tool` | none: LlamaIndex passes the tool no id |
 | Pydantic AI | `examples/pydantic_ai_audit.py` | `pydantic_ai.before_tool_execute` | the tool call id |
 
 A judged call is bound to the invocation the tool runs with; a call the gate refuses

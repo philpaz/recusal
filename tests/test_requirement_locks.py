@@ -45,9 +45,9 @@ def test_there_is_a_lock_for_the_dev_tools_each_tool_and_each_adapter():
     tool = _tool()
     names = sorted(tool.definitions())
     adapters = sorted(p.parent.name for p in (ROOT / "adapters").glob("*/pyproject.toml"))
-    assert len(adapters) == 8
+    assert len(adapters) == 9
     drafts = sorted(p.parent.name for p in (ROOT / "adapters" / "drafts").glob("*/pyproject.toml"))
-    assert drafts == ["llamaindex"]
+    assert drafts == []
     assert names == sorted(
         ["dev", "cookbook-mcp", "recusal-0.3.0", "sigstore", "uv", "zizmor"]
         + [f"adapter-{directory}" for directory in adapters]
@@ -197,8 +197,8 @@ def test_a_wheel_installed_without_its_dependencies_is_checked_against_the_lock(
     """The wheel jobs install the built wheels with ``--no-deps`` after the lock. ``pip
     check`` then fails the job if what the wheel declares is not what the lock supplied."""
     ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
-    assert ci.count("/tmp/adapter/bin/pip install --quiet --no-deps dist-adapters/") == 8
-    assert ci.count("/tmp/adapter/bin/pip check") == 8
+    assert ci.count("/tmp/adapter/bin/pip install --quiet --no-deps dist-adapters/") == 9
+    assert ci.count("/tmp/adapter/bin/pip check") == 9
     build = (WORKFLOWS / "build-adapter-dist.yml").read_text(encoding="utf-8")
     assert "/tmp/wheelcheck/bin/pip install --quiet --no-deps support/*.whl dist/*.whl" in build
     assert "/tmp/wheelcheck/bin/pip check" in build

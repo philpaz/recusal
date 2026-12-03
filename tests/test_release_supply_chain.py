@@ -162,10 +162,10 @@ def test_the_verification_guide_describes_the_attached_bundle_and_no_longer_pred
     assert "--bundle recusal-<version>.intoto.jsonl" in guide
     assert "recusal_langgraph-X.Y.Z.intoto.jsonl" in guide
     assert "None has been released yet" not in guide
-    assert "All eight are on PyPI." in guide
+    assert "All nine are on PyPI." in guide
     adapters = [
         name
         for name in os.listdir(os.path.join(ROOT, "adapters"))
         if os.path.isfile(os.path.join(ROOT, "adapters", name, "pyproject.toml"))
     ]
-    assert len(adapters) == 8
+    assert len(adapters) == 9

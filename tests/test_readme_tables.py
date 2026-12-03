@@ -95,7 +95,7 @@ def test_one_conformance_suite_covers_every_gate():
         for path in (ROOT / "examples").glob("*_gate.py")
         if path.name not in {"allowlist_gate.py", "claude_code_gate.py", "quality_gate.py"}
     }
-    assert len(packaged) == 8
+    assert len(packaged) == 9
     assert packaged <= examples, sorted(packaged - examples)
 
 

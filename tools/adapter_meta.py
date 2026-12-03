@@ -71,6 +71,12 @@ TESTS = {
         "tests/test_compat_langchain.py",
     ),
     "langgraph": _LANGGRAPH,
+    "llamaindex": (
+        "tests/test_llamaindex_gate.py",
+        "tests/test_llamaindex_audit.py",
+        "tests/test_compat_llamaindex.py",
+        "tests/test_reading_conformance_llamaindex.py",
+    ),
     "openai": (
         "tests/test_openai_responses_gate.py",
         "tests/test_openai_responses_audit.py",

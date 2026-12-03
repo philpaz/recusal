@@ -509,6 +509,14 @@ def _crewai_narrow(m, calls, policy, gated):
     return _from_text_outputs(responses), executed
 
 
+# llamaindex ---------------------------------------------------------------------------------------
+
+
+def _llamaindex(m, calls, policy, gated):
+    responses, executed = m.run_calls(calls, policy=policy, gated=gated)
+    return _from_text_outputs(responses), executed
+
+
 # pydantic ai --------------------------------------------------------------------------------------
 
 
@@ -617,6 +625,16 @@ ADAPTERS: dict[str, Adapter] = {
         omitted_default={"hooks": _standard_charge(_crewai)},
         omitted_parameter={"hooks": _crewai_narrow},
         call_style={"hooks": KEYWORD},
+    ),
+    "llamaindex": Adapter(
+        "llamaindex_gate.py",
+        "llama_index.core",
+        (3, 11),
+        {"agent": _llamaindex},
+        {"agent"},
+        omitted_default={"agent": _standard_charge(_llamaindex)},
+        call_style={"agent": KEYWORD},
+        by_name={"agent": True},
     ),
     "pydantic_ai": Adapter(
         "pydantic_ai_gate.py",
@@ -840,6 +858,7 @@ def test_the_omitted_default_rows_cover_every_adapter_the_docstring_names():
         "openai_responses",
         "google_adk",
         "crewai",
+        "llamaindex",
     }
     for name in {n for n, _ in DEFAULT_ROWS}:
         assert set(ADAPTERS[name].omitted_default) == set(ADAPTERS[name].routes), name

@@ -12,7 +12,6 @@ covers and what it does not.
 
 | Draft | Framework | Tested with | Contributed by |
 |---|---|---|---|
-| [`llamaindex`](llamaindex/README.md) | LlamaIndex `FunctionTool` | `llama-index-core==0.14.25` | @Varma0604 (#311) |
 
 ## What a draft has
 

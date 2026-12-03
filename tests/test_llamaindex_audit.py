@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent / "src"))
+pytest.importorskip("llama_index.core", reason="llama-index-core is not installed")
+sys.path.insert(0, str(Path(__file__).parents[1] / "adapters" / "llamaindex" / "src"))
 
 from llama_index.core.agent.workflow.base_agent import BaseWorkflowAgent
 from llama_index.core.tools import FunctionTool
@@ -84,6 +85,53 @@ def test_data_in_the_context_parameter_is_on_the_record_as_proposed(made):
     assert ran == [] and log.entries[0]["action"]["input_sha256"] == fingerprint(
         {"table": "t", "ctx": {"user": "admin"}}
     )
+
+
+def test_a_policy_that_changes_its_input_changes_neither_the_call_nor_the_record(made):
+    _, log, ran = made
+
+    def rewrites(name, invocation):
+        invocation["table"] = "other"
+        return []
+
+    def write(table: str) -> str:
+        ran.append(table)
+        return "ok"
+
+    audited_tool(FunctionTool.from_defaults(fn=write), rewrites, log).call(table="t")
+    assert ran == ["t"]
+    assert log.entries[0]["action"]["input_sha256"] == fingerprint({"table": "t"})
+
+
+@pytest.mark.parametrize("route", ["call", "acall", "agent"])
+def test_an_argument_the_model_names_self_is_refused_and_on_the_record(made, route):
+    tool, log, ran = made
+    kwargs = {"table": "t", "self": "x"}
+    if route == "call":
+        output = tool.call(ctx=object(), **kwargs)
+    elif route == "acall":
+        output = asyncio.run(tool.acall(ctx=object(), **kwargs))
+    else:
+        output = asyncio.run(BaseWorkflowAgent._call_tool(object(), object(), tool, kwargs))
+    assert "unknown parameter(s) ['self']" in output.content
+    assert ran == [] and [e["action"]["decision"] for e in log.entries] == ["deny"]
+
+
+def test_a_sink_that_fails_refuses_the_call_and_the_record_ends_in_a_deny(tmp_path):
+    ran = []
+
+    def write(table: str) -> str:
+        ran.append(table)
+        return "ok"
+
+    class Sink:
+        def write(self, entry):
+            raise OSError("secret")
+
+    log = AuditLog(str(tmp_path / "audit.jsonl"), sinks=[Sink()])
+    output = audited_tool(FunctionTool.from_defaults(fn=write), no_hard, log).call(table="t")
+    assert output.is_error and "secret" not in output.content and ran == []
+    assert log.entries[-1]["action"]["decision"] == "deny"
 
 
 def test_a_log_that_cannot_be_written_refuses_the_call(tmp_path):

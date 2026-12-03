@@ -96,7 +96,7 @@ def test_the_drawing_is_the_dependency_metadata(tool, found, name):
     assert len(to_bus) == len(found)
     # the rows pair an adapter with the one it requires, the dependent on the left
     for left, right, requires in tool.rows(found):
-        assert (right in found[left]) is requires
+        assert (right in found.get(left, [])) is requires
 
 
 @pytest.mark.parametrize("name", FILES)

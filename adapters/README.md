@@ -10,6 +10,7 @@ none of them and has no runtime dependencies.
 | `google-adk` | `recusal-google-adk` | |
 | `langchain` | `recusal-langchain` | `recusal-langgraph` |
 | `langgraph` | `recusal-langgraph` | |
+| `llamaindex` | `recusal-llamaindex` | |
 | `openai` | `recusal-openai` | |
 | `openai-agents` | `recusal-openai-agents` | |
 | `openai-agents-mcp` | `recusal-openai-agents-mcp` | `recusal-openai-agents` |
@@ -24,6 +25,7 @@ flowchart LR
         recusal-openai
         recusal-google-adk
         recusal-crewai
+        recusal-llamaindex
         recusal-pydantic-ai
     end
     recusal-langgraph --> recusal
@@ -33,6 +35,7 @@ flowchart LR
     recusal-openai --> recusal
     recusal-google-adk --> recusal
     recusal-crewai --> recusal
+    recusal-llamaindex --> recusal
     recusal-pydantic-ai --> recusal
     recusal(["recusal<br/>the kernel: decides, records, depends on nothing"])
 ```

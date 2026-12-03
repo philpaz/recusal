@@ -441,6 +441,40 @@ jobs:
       - name: Test CrewAI example and its surface probe
         run: pytest -q tests/test_crewai_gate.py tests/test_crewai_audit.py tests/test_compat_crewai.py tests/test_adapter_conformance.py
 
+  llamaindex-example-py311:
+    name: LlamaIndex example (Python 3.11)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install Recusal and the pinned LlamaIndex example dependency
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-llamaindex.txt
+          python -m pip install --no-deps -e .
+      - name: Test LlamaIndex example and its surface probe
+        run: pytest -q tests/test_llamaindex_gate.py tests/test_llamaindex_audit.py tests/test_compat_llamaindex.py tests/test_adapter_conformance.py tests/test_reading_conformance_llamaindex.py
+
+  llamaindex-example-py312:
+    name: LlamaIndex example (Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install Recusal and the pinned LlamaIndex example dependency
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-llamaindex.txt
+          python -m pip install --no-deps -e .
+      - name: Test LlamaIndex example and its surface probe
+        run: pytest -q tests/test_llamaindex_gate.py tests/test_llamaindex_audit.py tests/test_compat_llamaindex.py tests/test_adapter_conformance.py tests/test_reading_conformance_llamaindex.py
+
   pydantic-ai-example-py311:
     name: Pydantic AI example (Python 3.11)
     runs-on: ubuntu-latest
@@ -538,46 +572,6 @@ jobs:
       - name: Type-check the installed package on Python 3.11
         run: |
           cd /tmp && /tmp/adapter-py311/bin/python -m mypy --python-version 3.11 --check-untyped-defs --disallow-untyped-defs --disallow-incomplete-defs --warn-unused-ignores --warn-redundant-casts -p recusal_pydantic_ai
-
-  # A draft adapter (adapters/drafts/) is not released. Its own tests run here with its
-  # framework installed from its own lock, on its minimum Python and on 3.12.
-  draft-llamaindex-py311:
-    name: Draft LlamaIndex adapter (Python 3.11)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.11"
-      - name: Install Recusal and the pinned LlamaIndex core
-        run: |
-          python -m pip install --require-hashes -r requirements/draft-llamaindex.txt
-          python -m pip install --no-deps -e .
-      - name: Test the draft adapter, and run its surface probe
-        run: |
-          pytest -q adapters/drafts/llamaindex/test_audit.py adapters/drafts/llamaindex/test_gate.py adapters/drafts/llamaindex/test_reading_conformance.py
-          python adapters/drafts/llamaindex/probe_function_tool.py
-
-  draft-llamaindex-py312:
-    name: Draft LlamaIndex adapter (Python 3.12)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Install Recusal and the pinned LlamaIndex core
-        run: |
-          python -m pip install --require-hashes -r requirements/draft-llamaindex.txt
-          python -m pip install --no-deps -e .
-      - name: Test the draft adapter, and run its surface probe
-        run: |
-          pytest -q adapters/drafts/llamaindex/test_audit.py adapters/drafts/llamaindex/test_gate.py adapters/drafts/llamaindex/test_reading_conformance.py
-          python adapters/drafts/llamaindex/probe_function_tool.py
 
   # The same proof for recusal-openai, the gate for a Responses or Chat Completions loop.
   adapter-openai-wheel:
@@ -869,6 +863,54 @@ jobs:
       - name: Type-check the installed package on Python 3.11
         run: |
           cd /tmp && /tmp/adapter-py311/bin/python -m mypy --python-version 3.11 --check-untyped-defs --disallow-untyped-defs --disallow-incomplete-defs --warn-unused-ignores --warn-redundant-casts -p recusal_crewai
+
+  # The same proof for recusal-llamaindex, the gate for LlamaIndex function tools.
+  adapter-llamaindex-wheel:
+    name: recusal-llamaindex wheel (build, install, smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the locked toolchain (--require-hashes)
+        run: python -m pip install --require-hashes -r release-requirements.txt
+      - name: Build the kernel and the adapter with no uncontrolled isolation env
+        run: |
+          python -m build --no-isolation --outdir dist-adapters .
+          python -m build --no-isolation --outdir dist-adapters adapters/llamaindex
+      - name: Check metadata
+        run: python -m twine check dist-adapters/*
+      - name: Install both wheels and the pinned framework into a clean environment
+        run: |
+          python -m venv /tmp/adapter
+          /tmp/adapter/bin/pip install --quiet --require-hashes -r requirements/adapter-llamaindex.txt
+          /tmp/adapter/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_llamaindex-*.whl
+          /tmp/adapter/bin/pip check
+      - name: Smoke test the installed wheel from outside the checkout
+        run: cd /tmp && /tmp/adapter/bin/python "$GITHUB_WORKSPACE/adapters/llamaindex/smoke_test.py"
+      # The package ships py.typed, so the claim is checked on what was installed,
+      # against the framework's own types, from outside the checkout.
+      - name: Type-check the installed package
+        run: |
+          cd /tmp && /tmp/adapter/bin/python -m mypy --python-version 3.12 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_llamaindex
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install the same wheels and pinned framework on Python 3.11
+        run: |
+          python -m venv /tmp/adapter-py311
+          /tmp/adapter-py311/bin/pip install --quiet --require-hashes -r requirements/adapter-llamaindex.txt
+          /tmp/adapter-py311/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_llamaindex-*.whl
+          /tmp/adapter-py311/bin/pip check
+      - name: Smoke test the installed wheel on Python 3.11
+        run: cd /tmp && /tmp/adapter-py311/bin/python "$GITHUB_WORKSPACE/adapters/llamaindex/smoke_test.py"
+      - name: Type-check the installed package on Python 3.11
+        run: |
+          cd /tmp && /tmp/adapter-py311/bin/python -m mypy --python-version 3.11 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_llamaindex
 
   # The same proof for recusal-openai-agents-mcp.
   adapter-openai-agents-mcp-wheel:

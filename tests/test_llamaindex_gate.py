@@ -5,7 +5,10 @@ import functools
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent / "src"))
+import pytest
+
+pytest.importorskip("llama_index.core", reason="llama-index-core is not installed")
+sys.path.insert(0, str(Path(__file__).parents[1] / "adapters" / "llamaindex" / "src"))
 
 from llama_index.core.agent.workflow import FunctionAgent, ReActAgent
 from llama_index.core.agent.workflow.base_agent import BaseWorkflowAgent
@@ -171,3 +174,45 @@ def test_workflow_route_overwrites_model_supplied_context_before_policy():
     assert output.is_error is False
     assert seen == [{"table": "orders"}]
     assert ran == [{"table": "orders", "ctx": host_context}]
+
+
+def test_lists_and_objects_a_react_agent_parses_are_judged_as_plain_data():
+    """ReActAgent reads arguments with dirtyjson, whose containers are subclasses."""
+    from llama_index.core.agent.react.output_parser import ReActOutputParser
+
+    ran, seen = [], []
+
+    def write(tags: list[str], options: dict[str, int]) -> str:
+        ran.append((tags, options))
+        return "ok"
+
+    def policy(name, invocation):
+        seen.append(invocation)
+        return []
+
+    text = 'Thought: go\nAction: write\nAction Input: {"tags": ["x"], "options": {"a": 1}}'
+    step = ReActOutputParser().parse(text)
+    assert type(step.action_input["tags"]) is not list, "the parser's own containers"
+    output = gated_tool(FunctionTool.from_defaults(fn=write), policy).call(**step.action_input)
+    assert not output.is_error, output.content
+    assert seen == [{"tags": ["x"], "options": {"a": 1}}] and ran == [(["x"], {"a": 1})]
+    assert type(ran[0][0]) is list and type(ran[0][1]) is dict
+
+
+def test_any_other_subclass_of_a_container_is_refused():
+    class Other(dict):
+        pass
+
+    def write(options: dict[str, int]) -> str:
+        raise AssertionError("ran")
+
+    tool = gated_tool(FunctionTool.from_defaults(fn=write), lambda name, invocation: [])
+    assert tool.call(options=Other(a=1)).is_error
+
+
+def test_a_tool_with_a_parameter_named_self_is_refused():
+    namespace: dict = {}
+    exec("def write(table: str, self: str = 'x') -> str:\n    raise AssertionError", namespace)
+    tool = gated_tool(FunctionTool.from_defaults(fn=namespace["write"]), lambda name, given: [])
+    output = tool.call(table="t")
+    assert output.is_error and "`self`" in output.content

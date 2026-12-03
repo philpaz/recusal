@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE / "src"), str(HERE.parents[2] / "tests")]
+pytest.importorskip("llama_index.core", reason="llama-index-core is not installed")
+sys.path.insert(0, str(Path(__file__).parents[1] / "adapters" / "llamaindex" / "src"))
 
 from conformance import adapter_layer, bindings, shapes  # noqa: E402
 from llama_index.core import SummaryIndex  # noqa: E402

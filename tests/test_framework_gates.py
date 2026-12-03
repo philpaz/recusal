@@ -94,6 +94,7 @@ def test_the_long_prose_lives_on_the_detail_page_and_not_on_the_home_page():
         "No framework at all, the OpenAI API called directly:",
         "For Google's Agent Development Kit,",
         "For CrewAI,",
+        "For LlamaIndex,",
         "For Pydantic AI,",
     ]
     assert len(openings) == len(ADAPTERS)

@@ -9,14 +9,14 @@ All notable changes to this project are documented here. The format follows
 The adapter entries under this heading are not part of the `recusal` wheel: each
 adapter is a separate distribution on PyPI under its own version and tag.
 
-### Changed
+### Added
 
-- **The draft LlamaIndex adapter reads a tool through the kernel** (`adapters/drafts/llamaindex`,
-  not released). It asks `judged_parameters` and `refusal_reason` in `recusal.invocation`, as the
-  released adapters do, and converts each value to the type the function declares before the
-  policy is asked. The shared table of decorator shapes runs through LlamaIndex's own `call` and
-  `acall` routes on every pull request. `audited_tool` puts each decision on an audit log.
-  The gate it builds on is @Varma0604's ([#311](https://github.com/philpaz/recusal/pull/311)).
+- **`recusal-llamaindex` 0.1.0: a gate for LlamaIndex function tools** (`adapters/llamaindex`).
+  `gated_tool(tool, policy)` asks the policy before the function runs, with defaults filled in and
+  values converted to their declared types, and the model reads the reason of a refusal.
+  `audited_tool` also puts each decision on an audit log. The gate it is built on is the work of
+  [@Varma0604](https://github.com/Varma0604) (Mouli Varma Sagi), in
+  [#311](https://github.com/philpaz/recusal/pull/311). Thank you!
 
 ### Fixed
 
@@ -4033,7 +4033,7 @@ the documentation under Added.
 ### Added
 
 - **A draft adapter for LlamaIndex, in the tree and not released.**
-  [`adapters/drafts/llamaindex`](adapters/drafts/llamaindex/README.md) gates an explicit
+  `adapters/drafts/llamaindex` gates an explicit
   local `FunctionTool`: `gated_tool` returns a wrapper whose `call` and `acall` judge the
   named arguments, defaults included, before the function runs. Its README says what it
   does not cover. Its tests run on every pull request with `llama-index-core==0.14.25`

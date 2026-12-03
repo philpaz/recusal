@@ -452,6 +452,48 @@ def inventory() -> dict:
 #: ``(path, function, construct, framework object, sha256 of the normalised tree)``.
 FRAMEWORK: list = [
     (
+        "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
+        "<module>._FORMS",
+        ".__code__",
+        "the two wrappers LlamaIndex puts around a function",
+        "7cc27aa4202f7f24be5aade597e4fa818e48b4011aad52b0c5e8f1371006c62c",
+    ),
+    (
+        "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
+        "GatedFunctionTool.__init__",
+        "getattr(a name that is not a literal)",
+        "the attributes of a stock FunctionTool",
+        "ab76741b2ddf5e44037e7afa2a492b141b66e34b3527eb60f457fc358d446ebf",
+    ),
+    (
+        "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
+        "_own_function",
+        "'__code__'",
+        "the wrapper LlamaIndex put around a function",
+        "8793eb986e6532ffb7dcbfe11499e5ae21a7f1578fea6af24a67b56ef10f0d24",
+    ),
+    (
+        "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
+        "_own_function",
+        ".__closure__",
+        "the wrapper LlamaIndex put around a function",
+        "8793eb986e6532ffb7dcbfe11499e5ae21a7f1578fea6af24a67b56ef10f0d24",
+    ),
+    (
+        "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
+        "_own_function",
+        ".cell_contents",
+        "the wrapper LlamaIndex put around a function",
+        "8793eb986e6532ffb7dcbfe11499e5ae21a7f1578fea6af24a67b56ef10f0d24",
+    ),
+    (
+        "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
+        "_own_function",
+        ".co_freevars",
+        "the wrapper LlamaIndex put around a function",
+        "8793eb986e6532ffb7dcbfe11499e5ae21a7f1578fea6af24a67b56ef10f0d24",
+    ),
+    (
         "adapters/crewai/src/recusal_crewai/_gate.py",
         "<module>._GENERATED_NAMES",
         "'__signature__'",
@@ -761,6 +803,19 @@ FRAMEWORK: list = [
 #: ``**kwargs`` where a tool is given its schema by hand, and which of the function's
 #: parameters are positional-only or its ``*args``).
 TRANSITIONS: list = [
+    (
+        "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
+        "<module>",
+        "import get_type_hints",
+        "0.20.0",
+    ),
+    (
+        "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
+        "_converted",
+        "get_type_hints()",
+        "0.20.0",
+    ),
+    ("adapters/llamaindex/src/recusal_llamaindex/_gate.py", "_converted", "unwrap()", "0.20.0"),
     ("adapters/crewai/src/recusal_crewai/_gate.py", "<module>._DECLARED", "'__code__'", "0.18.0"),
     (
         "adapters/crewai/src/recusal_crewai/_gate.py",
@@ -1064,6 +1119,14 @@ TRANSITIONS: list = [
 #: was inventoried: a listed function cannot be edited, or come to read a tool in another
 #: way, before the release that moves it without a reviewed change here.
 TRANSITION_HASHES: dict = {
+    (
+        "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
+        "<module>",
+    ): "c3d402821700b4a4f030f73fb96c3ff65039293410740988de2702421bc727e6",
+    (
+        "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
+        "_converted",
+    ): "4e02ff7fc98eaeba51e5c1756643fc8e0a3c18523909955780e8555b15c0d9f6",
     (
         "adapters/crewai/src/recusal_crewai/_gate.py",
         "<module>._DECLARED",

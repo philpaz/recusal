@@ -22,6 +22,7 @@ on:
           - google-adk
           - langchain
           - langgraph
+          - llamaindex
           - openai
           - openai-agents
           - openai-agents-mcp

@@ -41,6 +41,7 @@ ROUTES = {
     ),
     "google_adk_gate.py": ("google_adk_audit.py", ["google_adk.before_tool_callback"]),
     "crewai_gate.py": ("crewai_audit.py", ["crewai.before_tool_call"]),
+    "llamaindex_gate.py": ("llamaindex_audit.py", ["llamaindex.function_tool"]),
     "pydantic_ai_gate.py": ("pydantic_ai_audit.py", ["pydantic_ai.before_tool_execute"]),
 }
 
@@ -82,6 +83,11 @@ PACKAGED = {
         "adapters/openai/src/recusal_openai/_gate.py",
         "adapters/openai/src/recusal_openai/_audit.py",
         "recusal_openai",
+    ),
+    "llamaindex_gate.py": (
+        "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
+        "adapters/llamaindex/src/recusal_llamaindex/_audit.py",
+        "recusal_llamaindex",
     ),
     "pydantic_ai_gate.py": (
         "adapters/pydantic-ai/src/recusal_pydantic_ai/_gate.py",
