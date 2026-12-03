@@ -196,7 +196,9 @@ def test_a_value_changed_by_the_caller_after_judgment_does_not_reach_the_functio
 def test_no_bound_value_is_in_a_refusal_or_in_what_the_policy_sees(bound, route):
     build, args, read = bindings.BINDINGS[bound]
     if _skip(build()) is None:
-        pytest.skip("LlamaIndex makes no tool of it")
+        # LlamaIndex makes no tool of this one, so there is nothing to gate
+        assert bound == "a partial that binds it under a name its function does not take"
+        return
     driven = _drive(route)(build(), dict(args))
     assert bindings.SECRET not in f"{driven.refused} {driven.seen}"
     assert (driven.refused is None) == read, driven
