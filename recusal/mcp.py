@@ -834,9 +834,16 @@ def manifest_to_text(manifest: Dict[str, Any]) -> str:
 
 
 def load_manifest(path: str) -> Dict[str, Any]:
-    """Load and shape-check a pinned manifest; raises ``ValueError`` on anything off."""
+    """Load and shape-check a pinned manifest; raises ``ValueError`` on anything off.
+
+    A file nested too deeply for the parser to read is one of those: the parser raises
+    ``RecursionError``, which is not a ``ValueError``, so it is turned into one here.
+    """
     with open(path, encoding="utf-8") as fh:
-        data = json.load(fh)
+        try:
+            data = json.load(fh)
+        except RecursionError:
+            raise ValueError("manifest is nested too deeply to parse") from None
     _validate_manifest(data)
     return data
 

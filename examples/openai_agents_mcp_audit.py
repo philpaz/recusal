@@ -19,7 +19,8 @@ own surface label:
 - ``openai_agents.mcp.call_tool``: a local MCP server's ``call_tool``. The SDK hands that
   method the server's own tool name and the arguments, and no call id, so these entries
   carry none. The server's name is recorded as ``control.mcp_server``, and the entry is
-  bound to the arguments the server receives;
+  bound to the arguments the server is sent: the call, completed with the defaults the
+  server's listed schema gives for what it leaves out;
 - ``openai_agents.hosted_mcp.approval``: a hosted MCP call OpenAI asked approval for, under
   the approval request's id, with the server label as ``control.mcp_server``, bound to the
   arguments in the request.
@@ -32,12 +33,12 @@ Recusal's decision, not that callback's.
 A local server is a shared connection and carries one policy and one recording: gating it
 again with a different log is refused, as a different policy is.
 
-Requires Python 3.10+ and is tested with exactly openai-agents==0.24.0 and openai==3.34.0.
+Requires Python 3.10+ and is tested with exactly openai-agents==0.24.0 and openai==3.49.0.
 Recusal itself remains Python 3.9+ and has no OpenAI dependency. No model, API key, process
 or network is used.
 
 Run after installing:
-    pip install openai-agents==0.24.0 openai==3.34.0
+    pip install openai-agents==0.24.0 openai==3.49.0
     python examples/openai_agents_mcp_audit.py
 """
 

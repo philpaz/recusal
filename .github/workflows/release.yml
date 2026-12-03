@@ -38,7 +38,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: pip install -e ".[dev]"
+        run: |
+          python -m pip install --require-hashes -r requirements/dev.txt
+          python -m pip install --no-deps -e .
       - name: Assert the Python 3.9-compatible mypy line
         run: |
           python -c "from importlib.metadata import version; installed=version('mypy'); major=int(installed.split('.', 1)[0]); assert major < 2, 'mypy '+installed+' cannot validate the declared Python 3.9 floor'"
@@ -101,6 +103,18 @@ jobs:
         with:
           inputs: dist/*
           release-signing-artifacts: true
+      # The build's provenance bundle, attached beside the artifacts it describes. This is
+      # the builder's attestation, made in the build job; this job only publishes the file.
+      - name: Download the provenance bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: provenance
+          path: provenance/
+      - name: Attach the provenance bundle to the Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" provenance/*.intoto.jsonl --repo "$GITHUB_REPOSITORY"
 
   publish:
     name: Publish to PyPI

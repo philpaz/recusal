@@ -42,21 +42,29 @@ jobs:
           - runtime: openai_agents
             python-version: "3.10"
             packages: "openai-agents openai"
-            tests: "tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_openai_responses_gate.py tests/test_openai_responses_audit.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py"
+            tests: "tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py tests/test_reading_conformance_openai_agents.py tests/test_differential_openai_agents.py"
           - runtime: openai_agents
             python-version: "3.12"
             packages: "openai-agents openai"
-            tests: "tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_openai_responses_gate.py tests/test_openai_responses_audit.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py"
-          - runtime: google_adk
-            python-version: "3.11"
-            packages: "google-adk google-genai"
-            tests: "tests/test_google_adk_gate.py tests/test_google_adk_audit.py tests/test_compat_google_adk.py tests/test_adapter_conformance.py"
-          - runtime: google_adk
-            python-version: "3.12"
-            packages: "google-adk google-genai"
-            tests: "tests/test_google_adk_gate.py tests/test_google_adk_audit.py tests/test_compat_google_adk.py tests/test_adapter_conformance.py"
-          - runtime: crewai
+            tests: "tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py tests/test_reading_conformance_openai_agents.py tests/test_differential_openai_agents.py"
+          - runtime: openai_api
             python-version: "3.10"
+            packages: "openai"
+            tests: "tests/test_openai_responses_gate.py tests/test_openai_responses_audit.py tests/test_review_tooling_openai.py tests/test_compat_openai_api.py tests/test_adapter_conformance.py tests/test_reading_conformance_openai.py tests/test_differential_openai.py"
+          - runtime: openai_api
+            python-version: "3.12"
+            packages: "openai"
+            tests: "tests/test_openai_responses_gate.py tests/test_openai_responses_audit.py tests/test_review_tooling_openai.py tests/test_compat_openai_api.py tests/test_adapter_conformance.py tests/test_reading_conformance_openai.py tests/test_differential_openai.py"
+          - runtime: google_adk
+            python-version: "3.11"
+            packages: "google-adk google-genai"
+            tests: "tests/test_google_adk_gate.py tests/test_google_adk_audit.py tests/test_compat_google_adk.py tests/test_adapter_conformance.py tests/test_reading_conformance_google_adk.py tests/test_differential_google_adk.py"
+          - runtime: google_adk
+            python-version: "3.12"
+            packages: "google-adk google-genai"
+            tests: "tests/test_google_adk_gate.py tests/test_google_adk_audit.py tests/test_compat_google_adk.py tests/test_adapter_conformance.py tests/test_reading_conformance_google_adk.py tests/test_differential_google_adk.py"
+          - runtime: crewai
+            python-version: "3.11"
             packages: "crewai"
             tests: "tests/test_crewai_gate.py tests/test_crewai_audit.py tests/test_compat_crewai.py tests/test_adapter_conformance.py"
           - runtime: crewai
@@ -66,14 +74,23 @@ jobs:
           - runtime: pydantic_ai
             python-version: "3.11"
             packages: "pydantic-ai-slim"
-            tests: "tests/test_pydantic_ai_gate.py tests/test_pydantic_ai_audit.py tests/test_compat_pydantic_ai.py tests/test_adapter_conformance.py"
+            tests: "tests/test_pydantic_ai_gate.py tests/test_pydantic_ai_audit.py tests/test_compat_pydantic_ai.py tests/test_adapter_conformance.py tests/test_reading_conformance_pydantic_ai.py tests/test_differential_pydantic_ai.py"
           - runtime: pydantic_ai
             python-version: "3.12"
             packages: "pydantic-ai-slim"
-            tests: "tests/test_pydantic_ai_gate.py tests/test_pydantic_ai_audit.py tests/test_compat_pydantic_ai.py tests/test_adapter_conformance.py"
+            tests: "tests/test_pydantic_ai_gate.py tests/test_pydantic_ai_audit.py tests/test_compat_pydantic_ai.py tests/test_adapter_conformance.py tests/test_reading_conformance_pydantic_ai.py tests/test_differential_pydantic_ai.py"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # every tag: the google_adk rows run tests/test_differential_google_adk.py, which
+          # reads the released gate out of git at recusal-google-adk-v0.2.2, the
+          # openai_api rows tests/test_differential_openai.py, which reads it at
+          # recusal-openai-v0.2.3, the openai_agents rows
+          # tests/test_differential_openai_agents.py, which reads it at
+          # recusal-openai-agents-v0.2.5, and the pydantic_ai rows
+          # tests/test_differential_pydantic_ai.py, which reads it at
+          # recusal-pydantic-ai-v0.2.2
+          fetch-depth: 0
           persist-credentials: false  # no job here pushes; the default keeps a live token in .git
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -81,9 +98,15 @@ jobs:
       - name: Install the newest release of each framework package
         env:
           PACKAGES: ${{ matrix.packages }}
+        # Resolve the newest releases now, with no pin and no cooling-off (that is what
+        # this lane is for), into a lock with the hash of every file; then install that
+        # lock with --require-hashes, so what is installed is exactly what was resolved.
         run: |
+          python -m pip install --require-hashes -r requirements/uv.txt
           # shellcheck disable=SC2086  # PACKAGES is a space-separated list by design
-          pip install -e ".[dev]" --upgrade $PACKAGES
+          python tools/lock.py --resolve "$RUNNER_TEMP/newest.txt" --with-dev $PACKAGES
+          python -m pip install --require-hashes -r "$RUNNER_TEMP/newest.txt"
+          python -m pip install --no-deps -e .
       - name: Record the versions under test
         env:
           PACKAGES: ${{ matrix.packages }}
@@ -98,6 +121,144 @@ jobs:
           # shellcheck disable=SC2086  # TESTS is a space-separated list by design
           pytest -q $TESTS
 
+  # Smoke each adapter wheel from this checkout against the newest compatible
+  # framework releases. This is drift detection; the pinned CI lane defines support.
+  wheel-smoke-latest:
+    name: ${{ matrix.directory }} wheel latest (Python 3.12)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - directory: crewai
+            packages: "crewai"
+          - directory: google-adk
+            packages: "google-adk google-genai"
+          - directory: langchain
+            packages: "langgraph langchain-core langchain"
+          - directory: langgraph
+            packages: "langgraph langchain-core langgraph-prebuilt"
+          - directory: openai
+            packages: "openai"
+          - directory: openai-agents
+            packages: "openai-agents openai"
+          - directory: openai-agents-mcp
+            packages: "openai-agents openai mcp"
+          - directory: pydantic-ai
+            packages: "pydantic-ai-slim"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false  # no job here pushes; the default keeps a live token in .git
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install build tooling (hash-locked)
+        run: python -m pip install --require-hashes -r release-requirements.txt
+
+      - name: Resolve the adapter from this checkout
+        id: adapter
+        env:
+          DIRECTORY: ${{ matrix.directory }}
+        run: |
+          python tools/adapter_meta.py "$DIRECTORY" > "$RUNNER_TEMP/adapter.txt"
+          cat "$RUNNER_TEMP/adapter.txt"
+          cat "$RUNNER_TEMP/adapter.txt" >> "$GITHUB_OUTPUT"
+
+      - name: Build the kernel, adapter, and required sibling wheels
+        env:
+          DIRECTORY: ${{ matrix.directory }}
+          SIBLINGS: ${{ steps.adapter.outputs.siblings }}
+        run: |
+          SMOKE_ROOT="$RUNNER_TEMP/adapter-wheel-smoke"
+          mkdir -p "$SMOKE_ROOT/wheels"
+          python -m build --no-isolation --wheel --outdir "$SMOKE_ROOT/wheels" .
+          python -m build --no-isolation --wheel --outdir "$SMOKE_ROOT/wheels" "adapters/$DIRECTORY"
+          for sibling in $SIBLINGS; do
+            python -m build --no-isolation --wheel --outdir "$SMOKE_ROOT/wheels" "adapters/$sibling"
+          done
+
+      # Resolve the framework list without pins, before any local wheel is involved, into
+      # a lock with the hash of every file. The frameworks are installed from that lock,
+      # and the local wheels then go in without their dependencies, so an adapter's upper
+      # bound cannot silently replace a newer framework version with an older compatible
+      # one: `pip check` fails the job if the adapter does not accept what was resolved.
+      - name: Resolve the newest framework releases into a hash lock
+        env:
+          FRAMEWORK_PACKAGES: ${{ matrix.packages }}
+        run: |
+          SMOKE_ROOT="$RUNNER_TEMP/adapter-wheel-smoke"
+          python -m pip install --require-hashes -r requirements/uv.txt
+          # shellcheck disable=SC2086  # FRAMEWORK_PACKAGES is a space-separated list by design
+          python tools/lock.py --resolve "$SMOKE_ROOT/framework-lock.txt" $FRAMEWORK_PACKAGES
+
+      - name: Install the frameworks by hash, then the local wheels, into a clean environment
+        run: |
+          SMOKE_ROOT="$RUNNER_TEMP/adapter-wheel-smoke"
+          python -m venv "$SMOKE_ROOT/venv"
+          "$SMOKE_ROOT/venv/bin/python" -m pip install --require-hashes -r "$SMOKE_ROOT/framework-lock.txt"
+          "$SMOKE_ROOT/venv/bin/python" -m pip install --no-deps "$SMOKE_ROOT/wheels/"*.whl
+          "$SMOKE_ROOT/venv/bin/python" -m pip check
+
+      - name: Verify and record framework and local versions
+        env:
+          DISTRIBUTION: ${{ steps.adapter.outputs.distribution }}
+          VERSION: ${{ steps.adapter.outputs.version }}
+          SIBLINGS: ${{ steps.adapter.outputs.siblings }}
+          FRAMEWORK_PACKAGES: ${{ matrix.packages }}
+        run: |
+          SMOKE_ROOT="$RUNNER_TEMP/adapter-wheel-smoke"
+          "$SMOKE_ROOT/venv/bin/python" - "$SMOKE_ROOT/framework-lock.txt" <<'PY'
+          import importlib.metadata
+          import os
+          import re
+          import sys
+
+          def normalized(name):
+              return re.sub(r"[-_.]+", "-", name).lower()
+
+          with open(sys.argv[1], encoding="utf-8") as lock_file:
+              pins = re.findall(r"^([A-Za-z0-9_.\-]+)==([^\s;\\]+)", lock_file.read(), re.M)
+          if not pins:
+              raise SystemExit("the framework lock names no packages")
+          resolved = {normalized(name): version for name, version in pins}
+          lines = []
+          for package in os.environ["FRAMEWORK_PACKAGES"].split():
+              expected = resolved[normalized(package)]
+              actual = importlib.metadata.version(package)
+              if actual != expected:
+                  raise SystemExit(f"{package}: installed {actual}, resolved {expected}")
+              lines.append(f"{package}=={actual}")
+
+          distribution = os.environ["DISTRIBUTION"]
+          local_distributions = ["recusal", distribution]
+          local_distributions.extend(
+              f"recusal-{sibling}" for sibling in os.environ["SIBLINGS"].split()
+          )
+          for name in sorted(set(local_distributions)):
+              actual = importlib.metadata.version(name)
+              if name == distribution and actual != os.environ["VERSION"]:
+                  raise SystemExit(
+                      f"{distribution}: installed {actual}, checkout declares {os.environ['VERSION']}"
+                  )
+              lines.append(f"{name}=={actual} (built from this checkout)")
+          for line in lines:
+              print(line)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n".join(f"- `{line}`" for line in lines) + "\n")
+          PY
+
+      - name: Smoke the installed wheel outside the checkout
+        env:
+          DIRECTORY: ${{ matrix.directory }}
+        run: |
+          SMOKE_ROOT="$RUNNER_TEMP/adapter-wheel-smoke"
+          (
+            cd "$SMOKE_ROOT"
+            "$SMOKE_ROOT/venv/bin/python" "$GITHUB_WORKSPACE/adapters/$DIRECTORY/smoke_test.py"
+          )
+
   # The newest MCP SDK against cookbook recipe 14, which says "version 2.2 or later".
   # ci.yml's "Cookbook with the MCP SDK" job runs the same test at the pinned version.
   cookbook-mcp-sdk:
@@ -111,7 +272,11 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install the newest MCP SDK release
-        run: pip install -e ".[dev]" --upgrade mcp
+        run: |
+          python -m pip install --require-hashes -r requirements/uv.txt
+          python tools/lock.py --resolve "$RUNNER_TEMP/newest.txt" --with-dev mcp
+          python -m pip install --require-hashes -r "$RUNNER_TEMP/newest.txt"
+          python -m pip install --no-deps -e .
       - name: Record the version under test
         run: |
           echo "mcp $(python -c "import importlib.metadata as m; print(m.version('mcp'))")" | tee -a "$GITHUB_STEP_SUMMARY"

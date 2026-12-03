@@ -78,9 +78,16 @@ def test_the_documented_procedure_is_executable():
     assert workflow.count("NEGATIVE CONTROL") >= 2, (
         "both negative controls must run, or a passing verification proves nothing"
     )
-    assert "actions/checkout@" not in workflow, (
-        "verification must work from the published artifacts alone, without the checkout"
+    # the one thing taken from the repository is the verifier's own hash lock, checked out
+    # by itself into its own directory; nothing under verification is read from there
+    assert workflow.count("actions/checkout@") == 1, (
+        "verification must work from the published artifacts alone: one sparse checkout, "
+        "of the verifier's lock"
     )
+    assert "sparse-checkout: requirements/sigstore.txt" in workflow and "path: verifier" in workflow
+    assert [line for line in workflow.splitlines() if "verifier/" in line] == [
+        "        run: python -m pip install --require-hashes -r verifier/requirements/sigstore.txt"
+    ]
     assert VERIFY_DOC.endswith("VERIFY.md") and "verify-release.yml" in _doc(), (
         "docs/VERIFY.md must point at the workflow that executes it"
     )
@@ -88,9 +95,16 @@ def test_the_documented_procedure_is_executable():
 
 def test_the_verifier_client_is_pinned_exactly():
     """An unpinned verifier defines 'verified' by whatever released last (the ruff lesson)."""
-    assert re.search(r'pip install "sigstore==\d+\.\d+\.\d+"', _workflow("verify-release.yml")), (
-        "the Sigstore client must be pinned exactly in the verification workflow"
+    assert "pip install --require-hashes -r verifier/requirements/sigstore.txt" in _workflow(
+        "verify-release.yml"
+    ), "the verification workflow must install the hash-locked Sigstore client"
+    lock = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "requirements")
+    with open(os.path.join(lock, "sigstore.txt"), encoding="utf-8") as fh:
+        text = fh.read()
+    assert re.search(r"^# roots: sigstore==\d+\.\d+\.\d+ \|", text), (
+        "the Sigstore client must be pinned exactly"
     )
+    assert re.search(r"^sigstore==\d+\.\d+\.\d+ \\\n    --hash=sha256:", text, re.M)
 
 
 def test_the_docs_state_what_verification_does_not_establish():

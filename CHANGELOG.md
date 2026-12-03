@@ -6,6 +6,6149 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+The adapter entries under this heading are not part of the `recusal` wheel: each
+adapter is a separate distribution on PyPI under its own version and tag.
+
+### Added
+
+- **`recusal audit repair <log>`: recover an audit log that ends in an incomplete record
+  ([#226](https://github.com/philpaz/recusal/issues/226)).** A new subcommand of the
+  `recusal` wheel, so a MINOR release of the kernel under `STABILITY.md`. It preserves the
+  original bytes in a timestamped, exclusive `.damaged` backup, removes only an incomplete
+  final record, and strictly verifies the remaining log. If verification fails, the
+  truncated file and backup stay in place for investigation. The append lock is held from
+  the backup to the end of verification, and the backup is on disk before the log is
+  truncated. Tests cover refusal shapes, the lock, a log that changes during the repair,
+  backup and truncation errors, verification failure, and a successful subsequent append.
+  Thanks to @hananbahi527 for the command.
+
+### Changed
+
+- **The draft LlamaIndex adapter reads a tool through the kernel** (`adapters/drafts/llamaindex`,
+  not released). It asks `judged_parameters` and `refusal_reason` in `recusal.invocation`, as the
+  released adapters do, and converts each value to the type the function declares before the
+  policy is asked. The shared table of decorator shapes runs through LlamaIndex's own `call` and
+  `acall` routes on every pull request. The gate it builds on is @Varma0604's
+  ([#311](https://github.com/philpaz/recusal/pull/311)).
+
+### Fixed
+
+- **`recusal-openai-agents` 0.2.5: function tools are gated beside `openai-agents` 0.26.1
+  again; 0.2.4 refused every one of them there
+  ([#358](https://github.com/philpaz/recusal/issues/358)).** A PATCH release of the
+  adapter: no rule, no reason and no requirement changes (`recusal>=0.17.1`,
+  `openai-agents>=0.24.0`). Found by the weekly run against the newest releases, the day
+  0.26.1 was published (2026-11-30). Not released until its tag says so.
+  - **What broke.** From 0.26.1, `function_tool` adds a before-validator of the SDK's own
+    (`agents._function_tool_arguments.prepare_strict_json_values`) to every parameter
+    model it generates, so the model's core schema holds its `model-fields` node under
+    one `function-before` node. The gate read the fields at
+    `__pydantic_core_schema__["schema"]["fields"]` in two places, found none, and
+    refused each function tool when the agent was built: `Recusal cannot gate '<tool>':
+    its parameter model cannot be read`. It failed closed: no tool ran unjudged, and no
+    gated agent with a function tool could be built. Where the SDK itself would not
+    prepare the arguments, the refusal also lost the parameter's name. `openai-agents`
+    0.24.0 to 0.26.0 were not affected. `recusal-openai-agents-mcp` was affected for an
+    agent that mixes MCP servers with function tools, and needs no release of its own:
+    it calls this package's gate.
+  - **The fix.** One reading of the fields, `_parameter_fields`, used in both places. It
+    reads through a `function-before` node only where its callback is a method bound to
+    that very parameter model whose function is the SDK's `prepare_strict_json_values`,
+    the test the SDK's own rule applies (`_parameter_fields` in
+    `agents/_function_tool_arguments.py`), and what is under it must be the
+    `model-fields` node. The SDK's function is looked up by name and is absent before
+    0.26.1, where no `function-before` node is read through at all.
+  - **What stays refused.** Pydantic gives any before-validator on a model the same node,
+    so the shape alone says nothing. Refused as before, each held by a test: a
+    before-validator of another function, the SDK's function bound to another model or
+    not bound, a `functools.partial` of it, a second validator under the SDK's, an after
+    or a wrap validator in its place, anything but the fields under it, and fields that
+    are not a `dict`.
+  - **Tests.** `TestTheSdksOwnDecoder` in `tests/test_openai_agents_gate.py` (20 cases)
+    holds, on whichever SDK is installed: the fields of a generated model are read; the
+    accepted shape of 0.26.1, built by hand so that the pull request lane on 0.24.0
+    holds it too; each refused shape above; a tool given a parameter model with a
+    before-validator of its own is refused by `gate_tools` and `gated_agent`; the
+    reasons for an `Enum` parameter, a tuple default, a default factory and a
+    `dict[int, str]` name the parameter; and a gated run, by `Runner.run` and
+    `Runner.run_streamed`, judges every call the SDK accepts and runs exactly the ones
+    the policy allowed, beside an ungated control that runs the refused one.
+    `tests/test_compat_openai_agents.py` pins the two shapes the gate reads, with the
+    callback's function and the model it is bound to, and that the SDK has its decoder
+    exactly from 0.26.1, so a third shape in a later release fails there first; its two
+    own readings of the fields follow the shape of the SDK installed. With the gate of
+    0.2.4, the two test files fail 405 times on 0.26.1 and 19 times on 0.24.0. Each of
+    the three parts of the check (a bound method, bound to this model, of the SDK's
+    own function) fails a test when it alone is weakened, on both; with only the
+    test of the SDK's function removed, 4 fail on 0.26.1 and 2 on 0.24.0.
+  - **What was run**, on Windows, the seven test files of the pull request lane
+    (`tests/test_openai_agents_gate.py`, `tests/test_openai_agents_audit.py`,
+    `tests/test_openai_agents_mcp_gate.py`, `tests/test_openai_agents_mcp_audit.py`,
+    the two surface probes and `tests/test_adapter_conformance.py`):
+    - `openai-agents` 0.24.0 with `openai` 3.49.0, installed from the hash lock:
+      1661 passed, 101 skipped, on Python 3.12.5 and on Python 3.10.22;
+    - `openai-agents` 0.26.1 with `openai` 3.60.0: 1661 passed, 101 skipped, on Python
+      3.12.5 and on Python 3.10.22. The same files at 0.2.4, on Python 3.12.5: 480
+      failed, 1159 passed, 101 skipped, four of the failures in the two
+      `recusal-openai-agents-mcp` files;
+    - `openai-agents` 0.25.0 and 0.26.0 with `openai` 3.60.0, on Python 3.12.5: 1661
+      passed, 101 skipped each;
+    - on Python 3.11.1, at 0.24.0 and at 0.26.1: 1657 passed, 4 failed, 101 skipped.
+      The four are the cases of
+      `test_deeply_nested_arguments_are_refused_the_same_way_with_and_without_a_log`
+      at 488 and 600 levels, a `RecursionError` inside the SDK's own
+      `_tool_invocation._normalize_value`; they fail the same way at 0.2.4 on 0.24.0,
+      and no pull request lane runs Python 3.11 for this adapter.
+
+    The 0.2.5 wheel, installed outside the checkout on Python 3.12.5 beside 0.24.0 and
+    beside 0.26.1, passes its smoke test, and so does `recusal-openai-agents-mcp` 0.2.1
+    beside it.
+  - **The adapter boundary lock has one entry more.** `_parameter_fields` reads
+    `__func__` of the validator's callback, an object of the SDK's and never the tool's,
+    so `tests/test_adapter_boundary.py` lists it under `FRAMEWORK`, pinned by the hash of
+    the function as it is.
+  - **The tested versions do not move.** Every pull request still installs exactly
+    `openai-agents==0.24.0`, which is also the minimum the package declares; 0.26.1 is
+    run by the weekly lane, and can be taken into a hash lock from 2026-12-07, when it
+    is a week old (`tools/lock.py`).
+
+### Security
+
+- **`recusal-pydantic-ai` 0.2.3: the package requires `recusal` 0.18.2 and reads a
+  decorated tool through the kernel (`judged_parameters`, `refusal_reason`). Its own rules
+  for a wrapper and its own reasons for the kernel's refusals are gone; more decorated
+  tools are refused, stated as seven families; and the words of those refusals are the
+  kernel's.** The fourth adapter moved to the one reading of 0.18.0, after
+  `recusal-google-adk` 0.2.3, `recusal-openai` 0.2.4 and `recusal-openai-agents` 0.2.6. A
+  PATCH release of the adapter, as theirs were. Prepared on `pydantic-ai-slim` 2.67.0 and
+  2.77.0, each shape with a real tool through Pydantic AI's own `Tool`, `Agent` and
+  `Agent.run`. The change was reviewed before release.
+  - **The floor is `recusal>=0.18.2`** (0.2.2: `>=0.17.1`). 0.18.0 is the first kernel
+    that owns the reading of a decorated tool, and 0.18.2 adds rule L, which refuses a
+    wrapper that restates the parameters of a function that takes the run context first
+    where it could run the judged values one place off: this gate asks with one leading
+    argument where Pydantic AI passes the run context, and 0.2.2 read such a wrapper (the
+    context-restating family below). 0.18.1 has every name the gate imports, so the
+    version is what tells them apart. The gate imports
+    `judged_parameters`, `refusal_reason` and `KEYWORD` (besides `detached` and
+    `json_data`, and `reached_callables`, `own_parameters`, `cache_target` and
+    `DeclaredSignature` for the walk of the questions it still asks itself, below), and
+    asks the kernel's version first, so beside an older kernel it fails at import with an
+    error that names the floor
+    (`test_beside_an_older_kernel_the_package_does_not_import`).
+  - **What the gate hands the kernel, and why.** The call style is `KEYWORD`, one
+    argument leads the judged ones where Pydantic AI's own schema for the tool says the
+    function takes the run context (`FunctionSchema.takes_ctx`) and none otherwise, and no
+    name is left out. Pydantic AI builds the call in `FunctionSchema._call_args`
+    (`pydantic_ai/_function_schema.py`, lines 102 to 118 in `pydantic-ai-slim` 2.67.0
+    and 174 to 190 in 2.77.0; `call`, which makes it, at lines 92 to 100 and 164 to 172):
+    the run context first, by position, where `takes_ctx`; then by position each name of
+    `positional_fields`, which `_add_field` fills with every positional-only parameter
+    and, where the function takes `*args`, every positional-or-keyword parameter before
+    it (lines 334 to 340 in 2.67.0, 555 to 561 in 2.77.0); then the items of `*args`; and
+    every other value by keyword. `takes_ctx` is what `@agent.tool` or
+    `Tool(..., takes_ctx=True)` sets, or, left to Pydantic AI, whether the first
+    parameter is annotated `RunContext` (line 173 in 2.67.0, 249 in 2.77.0).
+    `test_pydantic_ai_calls_a_tool_by_keyword_with_its_run_context_first`
+    (`tests/test_reading_conformance_pydantic_ai.py`) holds it through both forms of the
+    gate with a recording wrapper over a function, a method, a function and a method that
+    take the run context, a positional-only parameter and `*args`, and
+    `test_the_count_of_leading_arguments_follows_the_tool` reads the question the gate
+    puts to the kernel.
+  - **`by_name` is not asked**, as the registry of `tests/test_adapter_conformance.py`
+    named for both routes before the move. `by_name` asks four questions of each parameter
+    of the tool's own together (a variadic one, a positional-only one, an annotation
+    outside the kernel's supported data types, a default outside the JSON domain), and
+    each would refuse tools 0.2.2 gates and its page lists as gated: a `Literal`, `Any`, a
+    parameter with no annotation, a union, an `Annotated` description, `*args`,
+    `**kwargs`, a positional-only parameter and `Field(default_factory=list)`. Pydantic AI
+    validates the arguments against the schema it built from the function before the
+    hook runs, so the policy judges what the function receives, and a value that is not
+    data is refused when it is detached for the policy; asking by name would add no check
+    of a value. `test_what_asking_by_name_would_refuse_is_read_and_judged_as_pydantic_ai_validates_it`
+    holds both halves for those nine tools.
+  - **Removed from the package**, each now the kernel's: the rules for a wrapper that is
+    not transparent (`_opaque`, `_opaque_wrapper`, `_as_bound`, `_shape`,
+    `_kind_differs`, `_same_value`), for a bound method or a positional
+    `functools.partial` past a wrapper that names a parameter
+    (`_bound_past_a_wrapper`, `_bound_over_a_wrapper`, `_binds`, `_written`,
+    `_cached`), for a keyword partial over a wrapper (`_keyword_past_a_parameter`,
+    `_unreadable_step`), for a signature Pydantic AI reads that is not the function the
+    call reaches (`_another_signature`), the walk duplicates nothing calls any more
+    (`_dispatches`, `_base_alone`, `_descriptor_cause`, `_bound_partial_cause`), and
+    every reason text for the kernel's refusals with the remedies that came after the
+    kernel's words (`_walk_reason`, `_declared_reason`, `_after_the_kernel`, `_PLAIN`,
+    `_BRANCH`, `_DISPATCHED`, `_OPEN_DISPATCH`, `_PARTIALMETHOD`, `_WEAK_PROXY`,
+    `_PROXIED`, `_PROXIED_REMEDY`, `_KERNEL_REMEDY`, `_RENAME_ADVICE`, `_RENAME_NOTE`,
+    `_DECLARED`, `_UNDECLARE`, `_DESCRIPTOR`, `_NAMED_REFUSALS`). The defaults a call is
+    completed with are the kernel's (`judged_parameters`), not read from the levels.
+    The gate imports no class of the kernel's refusals but `DeclaredSignature`, for the
+    walk it keeps. `tests/test_adapter_boundary.py` drops 46 of this package's
+    transition entries with the code they allowed, and
+    `test_the_fourth_adapter_to_move_reads_a_tool_only_for_what_the_kernel_does_not_answer`
+    holds what is left. It drops 46 transition entries and 19 pinned functions; with the
+    restored and the new functions it holds 27 entries over 12 functions, all dated
+    0.19.0.
+  - **Kept, and why.** Three questions the gate asks after the kernel has read a tool,
+    which the kernel of 0.18.0 does not answer (it gives the names and defaults of the
+    parameters a judged call fills, and no kind and nothing of the levels under the
+    signature the tool shows): a name the arguments give for a parameter a callable on
+    the way fills otherwise (the run context, a method's object, a value a
+    `functools.partial` binds by position), which Python would refuse as a second value
+    (`_filled_otherwise`); for a tool given its schema by hand, a callable on the way
+    that takes `*args` or `**kwargs`, which can fill a value in its own body
+    (`_variadic_by_hand`, new, over 0.2.2's `_variadic`); and which of the function's
+    parameters are positional-only and which is its `*args`, for a positional-only
+    parameter left out and a value for `*args` that is not a list (`_kinds`, new: 0.2.2
+    asked it inside `_with_defaults`). And one question the kernel reads past: a callable
+    object on the way whose `__call__` takes `*args` or `**kwargs` and names nothing it
+    wraps (`_calls_through_an_object`, with `_object_call`, `_holds_wrapped` and
+    `_through_reason`): under a cache named again for another function
+    (`functools.wraps(shown)(functools.lru_cache(Timed(hidden)))`) the kernel of 0.18.0
+    reads it, and the function behind it ran `cascade=True`, a default no policy judged;
+    0.2.2 refused it. The same question is asked of the walk of each name a
+    `functools.partial` carries as `__wrapped__`, to the end of a chain of such names
+    (`_carried_through_an_object`, new, with `_CHAIN_LIMIT`; it asks what 0.2.2's
+    `_carried_cause` asked of those names, with 0.2.2's reason, and refuses a name whose
+    walk cannot be read): `_view` hands the kernel a partial without its own name, so an
+    object behind the name is not among the callables the check of the tool is asked of,
+    and behind it the kernel reads such an object too. Both were found after the first
+    form of 0.2.3 had dropped the questions and read the tools: the first while the
+    tests were moved to the kernel's reasons (case G1 of
+    `test_r13b_a_forwarding_object_at_the_end_of_the_walk_is_refused`, a cache named
+    again over the object, which ran `cascade=True`), the second by an independent review
+    of that form (`functools.update_wrapper(functools.partial(helper), Timed(fn))`, which
+    ran `dry_run=True`, and five neighbours: the carried name leading to a
+    `functools.lru_cache` of the object, to its bound `__call__`, to a `functools.partial`
+    of it, to a forwarder that names it as `__wrapped__`, and a chain of two carried
+    names). The review log records both for the kernel. The code kept is 0.2.2's, as it
+    was inventoried, with three exceptions: the last words of `_through_reason`'s remedy,
+    which named a constant now gone (a function with no construct the boundary test
+    lists); `_filled_otherwise`, whose walk that raises now refuses the call where it let
+    it through (found by the same review; its pinned hash changes); and the two new
+    functions. The functions are `_filled_otherwise`, the walk it reads (`_view`,
+    `_steps`) and the helpers under it (`_variadic`, `_positional`,
+    `_without_its_own_wrapped`, `_a_class_or_builtin`), the four above, `_kinds` and
+    `_carried_through_an_object`, inventoried under 0.18.0 or 0.19.0 or new, and all
+    dated 0.19.0 in the boundary test now; the review log records each question for the
+    kernel. And the framework entries of the boundary test, unedited.
+  - **Refusals the gate words itself**, as in 0.2.2: a forwarding callable object that
+    names nothing it wraps, on the walk of the tool or of a carried name; a walk that
+    cannot be read for the names a callable fills otherwise (new); a name the arguments
+    give for a
+    parameter a callable on the way fills otherwise; for a tool given its schema by hand,
+    a variadic callable on the way; a value for `*args` that is not a list; a
+    positional-only parameter left out; a default that is not plain data; arguments that
+    cannot be detached; and every refusal of the run, the toolsets, output functions and
+    deferred calls, none of which changes. Every other refusal of a decorated tool is
+    `refusal_reason`'s, whole and alone.
+  - **Where the gate sits** is now stated on the package page: Pydantic AI runs
+    `wrap_tool_execute` around `before_tool_execute`, the tool and `after_tool_execute`
+    (`_run_execute_hooks` in `pydantic_ai/tool_manager.py`, lines 726 to 789 in 2.67.0;
+    in 2.77.0 lines 801 to 853, with `_run_execution_lifecycle`, lines 855 to 876). The
+    gate's `before_tool_execute` is the last dispatched and its arguments are the ones the
+    tool runs with; another capability's `before_tool_execute` after it and a toolset
+    that runs other tools' calls refuse the call, as before; a `wrap_tool_execute` runs
+    before the gate, which judges whatever it hands on; what a hook does after the tool
+    ran, and a function's own body, are outside the gate.
+  - **Newly refused, as seven families**, each stated in one place on the page and
+    generated in full by `tools/differential/pydantic_ai.py`, which counts as a finding
+    a member that is not as the page says, a call newly refused for a cause the page
+    does not list, and a call of the generated sets newly refused where the page states
+    no condition of its family that it meets (each condition held to the page's own
+    words for its family by
+    `test_every_newly_refused_shape_is_held_to_a_condition_the_page_states`): a
+    restating wrapper, a held wrapper, a held object and a held count (four generators
+    of `tools/differential/openai.py`, member for member as `recusal-openai`'s page
+    states them; that adapter asks the kernel by keyword too); a naming forwarder (a
+    wrapper that names the function's first place and forwards the rest, `def
+    wrapper(table, **kwargs)`, and `def wrapper(ctx, *args, **kwargs)` over a function
+    or a method that takes the run context, whatever it calls that place: 0.2.2 read a
+    wrapper's first positional parameter as the run context whatever its name, and its
+    page stated such a wrapper as read); a class registered as the tool, which the
+    kernel does not read as a callable; and a context restating wrapper (`def
+    wrapper(ctx, table, limit=10)` over `def lookup(ctx, table, limit=10)`, handing the
+    context on or dropping it, refused by rule L of `recusal` 0.18.2 where a place left
+    without a value has a default to run at; generated as
+    `tools/differential/openai_agents.py` generates it for `recusal-openai-agents`
+    0.2.7; 0.2.2 read the members over a function with no keyword-only parameter, and
+    those that drop the context ran each judged value one place off). Rule L also
+    refuses two shapes of this package's own tests that 0.2.2 read and that run
+    correctly: a class-based decorator over a function that takes the run context, named
+    for it (a set `__wrapped__` slot, `functools.update_wrapper`), that answers every
+    other attribute from the function (`__getattr__`), so that its level shows the
+    function's own signature; the page states it with the context restating wrappers.
+    The causes they are refused for are nine of the kernel's reasons, matched whole on
+    their first sentences. An eighth family, the named partials (the fifth generator of
+    `tools/differential/openai.py`), is generated to show that nothing in it changed:
+    0.2.3 refuses exactly the members 0.2.2 refused; and so is a ninth, the carried
+    names, after the review of 0.2.3 as first prepared found members of it read.
+  - **Measured against 0.2.2** by `python tools/differential/pydantic_ai.py --summary`,
+    which reads the released gate out of git at the tag `recusal-pydantic-ai-v0.2.2` and
+    puts each call to both gates through Pydantic AI's real agent run, on a fresh tool,
+    through `RecusalGate` and through `recusal_before_tool_execute`, beside `recusal`
+    0.18.2: the 58 rows of the kernel's shared table of decorator shapes, 210,600 calls
+    of generated stacks of one to three decorators (36 decorators over 9 functions, each
+    called with every parameter given and with a default left out), 14,448 calls of
+    stacks of one and two decorators (42 decorators) over 4 functions that take the run
+    context first, 5,328 calls of stacks of one and two decorators over 2 functions with
+    a positional-only parameter, 3,850 calls of the nine families (1,224 of the
+    restating wrappers, 1,386 of the held wrappers, 240 of the held objects, 18 of the
+    held counts, 712 of the named partials, 186 of the naming forwarders, 12 of the
+    classes, 24 of the carried names and 48 of the context restating wrappers), and
+    every call the adapter's own test files put to the gate. Refused by 0.2.2 and read
+    by 0.2.3: 0 in every set, beside both versions. Read by both and judged otherwise,
+    run otherwise than before, or run otherwise than on an agent that is not gated: 0.
+    Read by both and running a value no policy judged outside the limits this page
+    states as open: 0. Newly refused for a cause this page does not list, or a member of
+    a family not as stated: 0. Every count is the same through both forms of the gate.
+    Beside `pydantic-ai-slim` 2.67.0, 0.2.3 newly refuses 15 rows of the table (10 ran
+    as judged, 1 raised and 4 ran a value no policy judged under 0.2.2), 3,721 of the
+    generated calls (700 ran as judged, 1,013 raised and 2,008 ran a value no policy
+    judged), 2,148 of the calls over a run context (644 ran as judged, 956 raised and
+    548 ran a value no policy judged), 148 of the calls over a positional-only parameter
+    (32 ran as judged, 18 raised and 98 ran a value no policy judged) and 336 of the
+    calls of the families (158 ran as judged, 108 raised and 70 ran a value no policy
+    judged). Read by both: 19 rows, 3,464 generated calls, 346 calls over a run context,
+    174 calls over a positional-only parameter and 1,228 calls of the families. Pydantic
+    AI makes no tool of 4 rows, 5,776 generated calls, 344 calls over a run context, 148
+    calls over a positional-only parameter and 374 calls of the families, which reach
+    neither gate. Beside `pydantic-ai-slim` 2.77.0, 0.2.3 newly refuses 15 rows of the
+    table (10 ran as judged, 1 raised and 4 ran a value no policy judged under 0.2.2),
+    3,721 of the generated calls (700 ran as judged, 1,013 raised and 2,008 ran a value
+    no policy judged), 2,148 of the calls over a run context (644 ran as judged, 956
+    raised and 548 ran a value no policy judged), 148 of the calls over a
+    positional-only parameter (32 ran as judged, 18 raised and 98 ran a value no policy
+    judged) and 336 of the calls of the families (158 ran as judged, 108 raised and 70
+    ran a value no policy judged). Read by both: 19 rows, 3,464 generated calls, 346
+    calls over a run context, 174 calls over a positional-only parameter and 1,228 calls
+    of the families. Pydantic AI makes no tool of 4 rows, 5,776 generated calls, 344
+    calls over a run context, 148 calls over a positional-only parameter and 374 calls
+    of the families, which reach neither gate. The adapter's own test files, the `tests`
+    part of the same `--summary` line (no test file holds these counts), beside each
+    version: 1,058 checks of a call: 458 read by both and judged alike, 516 refused by
+    both, 84 newly refused, in 50 test cases (2 of them while the test had replaced a
+    name of the gate's module, which forces the refusal), and none left out of the
+    comparison. `tests/test_differential_pydantic_ai.py` runs the short form (the table,
+    the stacks of one and two decorators, the stacks over a run context and over a
+    positional-only parameter, and the families) in the Pydantic AI jobs of `ci.yml` and
+    the Pydantic AI rows of `compat.yml`, which fetch every tag; the full run is
+    `RECUSAL_DIFFERENTIAL_FULL=1`.
+  - **The adapter layer of the reading conformance suite**
+    (`tests/test_reading_conformance_pydantic_ai.py`): each of the 58 rows of the shared
+    table through a real `Tool` on a real `Agent`, through both forms of the gate (35
+    refused with the kernel's reason; 11 run with exactly what the policy saw; 4 read,
+    with the call raising `TypeError` where the table says a call by keyword does; 2
+    stated limits with the outcome the table names; 4 Pydantic AI makes no tool of, each
+    a `functools.partial`, which has no `__name__`; 2 the table refuses only by name, read
+    on this route and run as judged). And thirteen ways to bind a synthetic secret
+    (`tests/conformance/bindings.py`) through the audited gate: no reason, no text the
+    model reads and no audit entry holds it (3 read, 3 refused by the kernel, 1 by the
+    gate's own reason, 6 Pydantic AI makes no tool of).
+  - **The two Pydantic AI jobs of `ci.yml` and the two rows of `compat.yml`** run the two
+    new test files and fetch every tag.
+  - **Run** on Windows, beside `recusal` 0.18.2. On the code of this commit:
+    `tests/test_differential_pydantic_ai.py`, with the short form of the comparison, and
+    `tests/test_readme_front_page.py`, 22 passed and 1 skipped beside `pydantic-ai-slim`
+    2.67.0 and beside 2.77.0, each on Python 3.12.5 and on Python 3.11.1; the shallow
+    form of the comparison beside 2.67.0, 0 findings; `ruff check` and `ruff format
+    --check` clean. Before the last three changes (a condition's decorators matched in
+    their order, a test of the class-based decorator rule L refuses, one name the page
+    quotes): the six files of the Pydantic AI jobs of `ci.yml` (the four they ran
+    before, `tests/test_reading_conformance_pydantic_ai.py` and
+    `tests/test_differential_pydantic_ai.py`, whose short form of the comparison, with
+    the conditions of the page, is among them): 486 passed and 134 skipped, beside
+    `pydantic-ai-slim` 2.67.0 and beside 2.77.0, each on Python 3.12.5 and on Python
+    3.11.1; `ruff check`, `ruff format --check` and `mypy` are clean. The gate's code,
+    the kernel and the generated sets are those of the earlier runs below, which ran
+    before the conditions of the page were added to the comparison and before the page's
+    words for them: the two full runs of the differential, whose every newly refused
+    call of the table, the stacks, the stacks over a run context and over a
+    positional-only parameter (6,032) was listed beside 2.67.0, through `RecusalGate`,
+    as `--list` lists them, and read again against the conditions: none unmet; the whole
+    suite on Python 3.12.5 beside 2.67.0, with `adapters/openai-agents-mcp/src` on the
+    path: 5506 passed, 3944 skipped, 2 failed, the test of the page's counts before the
+    page stated them, and
+    `tests/test_compat_openai_agents_mcp.py::test_the_gates_reading_of_text_is_never_narrower_than_pydantics`,
+    which needs the OpenAI Agents SDK, not installed in that environment; and the wheels
+    of the kernel and of this package, built and installed without dependencies over the
+    hash-locked environment on Python 3.12.5 and 3.11.1: `pip check` is clean, the smoke
+    test passes from outside the tree, and CI's mypy flags are clean on the installed
+    package.
+  - **Not done, recorded in the review log for the kernel**: the questions above the
+    kernel does not answer; the naming forwarder and the class, refused although they run
+    correctly; and the limits the page states as open, among them what rule L does not
+    see: a held wrapper that names nothing as `__wrapped__` and passes the judged values
+    on without the run context, which 0.2.2 and 0.2.3 both read and which runs each one
+    place off, and a wrapper that drops the context in its body behind `*args` and
+    `**kwargs`, which is read and whose call fails with a `TypeError`
+    (`test_open_a_run_context_dropped_where_rule_l_does_not_look`). Nothing of the kernel
+    changes here.
+
+- **`recusal-openai-agents` 0.2.7: the package requires `recusal` 0.18.2, and a wrapper
+  that restates the parameters of a function that takes the SDK's run context first is
+  refused, which 0.2.6 stated as open and gated.** A PATCH release of the adapter. No code
+  of the gate changes but the floor: it asks the kernel the same question, the same way
+  (`POSITION`, one leading argument where the SDK's schema says the function takes its run
+  context), and the kernel's rule L (under [0.18.2] above) answers it. Prepared on
+  `openai-agents` 0.24.0 with `openai` 3.49.0 and on 0.26.1 with `openai` 3.60.0. The
+  change was reviewed before release.
+  - **The floor is `recusal>=0.18.2`** (0.2.6: `>=0.18.0`). 0.18.1 has every name the gate
+    imports and reads the wrapper, so the version is what tells them apart: the gate asks
+    it first and, beside an older kernel, fails at import with an error that names the
+    floor. `test_the_package_requires_the_kernel_that_has_the_classes` and
+    `test_beside_an_older_kernel_the_package_does_not_import` (with `recusal.__version__`
+    set to 0.18.1) hold it.
+  - **Closed, stated as open in 0.2.6 and gated by 0.2.5 and 0.2.6**: `def wrapper(ctx,
+    table, limit=10): return fn(table, limit)` under `functools.wraps`, over `def
+    lookup(ctx: RunContextWrapper, table: str, limit: int = 10)`. The SDK's call by
+    position ran every judged value one place off: judged `{table: "t", limit: 5}`, ran
+    `ctx="t"`, `table=5`, `limit=10`.
+    `test_a_restating_wrapper_over_the_run_context_is_refused`
+    (`tests/test_reading_conformance_openai_agents.py`) replaces
+    `test_open_a_restating_wrapper_that_drops_the_run_context`, which held it as gated:
+    through `Runner.run` and `Runner.run_streamed` the policy is not asked and nothing of
+    the tool runs, for that wrapper and for the one that hands the context on, and a
+    pass-through, the reason's advice, is gated and runs as judged.
+  - **Newly refused, as an eleventh family, the context-restating wrapper**, stated on the
+    page and generated in full by `tools/differential/openai_agents.py` (48 calls: five
+    functions that take the run context first, a body that hands the context on and one
+    that drops it, the wrapper alone, under a pass-through and over one): refused where a
+    place a wrapper that drops the context leaves without a value has a default to run at,
+    whatever the body does, and read over a function that gives no parameter a default.
+    Refused although it runs correctly: the wrapper that hands the context on, over a
+    function that gives a parameter after the context a default. The two causes the kernel
+    gives are listed under the family, so a call newly refused for either is not a
+    finding, and the stacks over a run context no longer hold the wrapper that drops the
+    context as a stated limit. The page's Open item is removed, and the review log's
+    follow-up for the kernel is closed.
+  - **Measured against 0.2.5**, `python tools/differential/openai_agents.py --summary`,
+    beside `recusal` 0.18.2, on Python 3.12.5 beside `openai-agents` 0.24.0 and 0.26.1: no
+    finding, the same counts beside each and through both routes. Against the same run of
+    0.2.6 beside 0.18.1 (the counts the page stated), 0.2.7 newly refuses 19 rows of the
+    table (from 17), 606 calls over a run context (from 494: of the 112 more, 28 ran as
+    judged, 18 raised and 66 ran a value no policy judged under 0.2.5) and 832 calls of
+    the families (from 796, all 36 of the new family's refused members); the generated
+    stacks and the stacks over a positional-only parameter count the same. The page states
+    the new counts.
+  - **`recusal-openai-agents-mcp` needs no release.** It reaches this package through the
+    same six public names, none of which changes. Its declared requirements
+    (`recusal>=0.16.0`, `recusal-openai-agents>=0.2.2`) hold beside 0.2.7, and an
+    installer that takes 0.2.7 takes `recusal>=0.18.2` with it. An agent that mixes MCP
+    servers with function tools gets the reading of whichever `recusal-openai-agents` is
+    installed.
+  - **Run** on Windows: the nine files of the OpenAI Agents jobs of `ci.yml`: 1871 passed,
+    102 skipped, beside `openai-agents` 0.24.0 with `openai` 3.49.0 and beside 0.26.1 with
+    `openai` 3.60.0, each on Python 3.12.5 and on Python 3.10.22. The wheels of the
+    kernel, of this package and of `recusal-openai-agents-mcp` were built and installed
+    without dependencies over the hash-locked environment on Python 3.12.5 and 3.10.22:
+    `pip check` is clean, both packages' smoke tests pass from outside the tree, and CI's
+    mypy flags are clean on both installed packages. Python 3.11 was not run.
+- **`recusal-openai-agents` 0.2.6: the package requires `recusal` 0.18.0 and reads the
+  wrappers of a decorated tool through the kernel alone (`judged_parameters`,
+  `refusal_reason`). Its own two rules for a wrapper and its own reasons for the kernel's
+  refusals are gone; more decorated tools are refused, stated as ten families, two shapes
+  0.2.5 stated as open and one it stated as not found among them; and the words of those
+  refusals are the kernel's.** The third adapter moved to the one reading of 0.18.0, after
+  `recusal-google-adk` 0.2.3 and `recusal-openai` 0.2.4. A PATCH release of the adapter,
+  as theirs were. Prepared on `openai-agents` 0.24.0 with `openai` 3.49.0 and on `openai-
+  agents` 0.26.1 with `openai` 3.60.0, each shape with a real tool through the SDK's own
+  `function_tool`, `Agent` and `Runner`. Not released until its tag says so. It is not
+  reviewed: the change as it stands has had no review. A second reading of it as first
+  prepared, before this entry was final, found what is marked so below.
+  - **The floor is `recusal>=0.18.0`** (0.2.5: `>=0.17.1`). The gate imports
+    `judged_parameters`, `refusal_reason` and `POSITION` (besides `detached`, and
+    `cache_target` and `UnreadCache` for the walk of its own three questions), and asks
+    the kernel's version first, so beside an older kernel it fails at import with an error
+    that names the floor.
+  - **What the gate hands the kernel, and why.** The call style is `POSITION`, one
+    argument leads the judged ones where the SDK's own schema for the tool says its first
+    parameter is the run context (`FuncSchema.takes_context`) and none otherwise, and no
+    name is left out. The SDK builds the call in `FuncSchema.to_call_args`
+    (`agents/function_schema.py`, lines 46 to 89 in `openai-agents` 0.24.0 and in 0.26.1):
+    a positional-only or positional-or-keyword parameter by position, in the order of the
+    signature, a keyword-only one by keyword, the context parameter left out.
+    `function_tool` then calls `the_func(ctx, *args, **kwargs_dict)` or `the_func(*args,
+    **kwargs_dict)` (`_on_invoke_tool_impl` in `agents/tool.py`, lines 2824 to 2832 in
+    0.24.0 and 2835 to 2843 in 0.26.1).
+    `test_the_sdk_calls_a_tool_by_position_with_its_run_context_first`
+    (`tests/test_reading_conformance_openai_agents.py`) holds it through `Runner.run` and
+    `Runner.run_streamed`, and `test_the_count_of_leading_arguments_follows_the_tool`
+    reads the question the gate puts to the kernel.
+  - **`by_name` is not asked, which departs from the kernel's design for this route.** The
+    registry of `tests/test_adapter_conformance.py` named `by_name=True` for the two
+    Agents SDK routes, for the variadic parameter this gate refuses. `by_name` asks three
+    more questions with it (a positional-only parameter, an annotation outside the
+    kernel's supported data types, a default outside the JSON domain), and each would
+    refuse tools 0.2.5 gates and the package page lists as gated: a `Literal`, `Any`, a
+    parameter with no annotation, a union, an `Annotated` description,
+    `Field(default_factory=list)` and a positional-only parameter of a plain function.
+    This gate judges the values the SDK prepared, after the SDK validated them against the
+    parameter model it generated, so it has no need of those three. So the registry now
+    names `by_name` False for both routes, and the gate keeps its own refusal of a
+    variadic parameter (`_judged_names`, unedited, which reads the kinds of the signature
+    the SDK's schema keeps of the tool).
+    `test_what_asking_by_name_would_refuse_is_read_and_judged_as_the_sdk_prepares_it`
+    holds both halves for seven tools, and
+    `test_a_variadic_parameter_is_refused_by_the_gates_own_rule` the refusal.
+  - **Removed from the package**, each now the kernel's: the rule for a wrapper that takes
+    other parameters than the tool declares (the level check of `_wrapper_refusal`), the
+    rule for a method or a positional `functools.partial` over a wrapper of a function
+    whose leading parameter is not named `self` or `cls` (`_kept_receiver`), the mapping
+    of each class the kernel raises to a reason (`_unread_reason`), the look at an object
+    Python shows no signature for (`_opaque_decorator`), and the reason texts for the
+    kernel's refusals with the note that came before the kernel's text (`_KERNEL_ADVICE`,
+    `_OPEN_DISPATCH`, `_PROXIED_CALLABLE`, `_HIDDEN_WRAPPER`, `_UNREAD_CACHE`,
+    `_BOUND_ARGUMENT_KEPT`, `_KEPT_RECEIVER`, `_DECLARED_SIGNATURE`, `_OPAQUE_DECORATOR`).
+    The gate no longer imports a class of the kernel's refusals but `UnreadCache`.
+    `tests/test_adapter_boundary.py` drops 10 of this package's transition entries with
+    the code they allowed (nine dated 0.18.0, and the one of `_opaque_decorator`, dated
+    0.19.0) and 4 pinned functions, and
+    `test_the_third_adapter_to_move_reads_a_tool_for_three_questions_and_a_variadic_parameter`
+    holds what is left.
+  - **Kept, and why.** `_parameter_fields`, 0.2.5's reading of the parameter model through
+    the SDK's own decoder: it reads the SDK's model, not the tool, and stays a pinned
+    framework entry, unedited. The walk of the gate's own three questions (a
+    single-dispatch function, a `functools.partialmethod`, a weak proxy; `_steps` and the
+    functions under it), which decision D7 of the kernel's design leaves to the later
+    MINOR: transition entries dated 0.19.0, no line of code edited (one sentence of the
+    docstring of `_steps` names the function that now refuses what it raises, and its
+    pinned hash changes for that). And `_judged_names` with `_VARIADIC`, for the variadic
+    refusal and for naming the values the SDK prepared by position and by keyword:
+    inventoried under 0.18.0 and dated 0.19.0 here, since the kernel of 0.18.0 asks the
+    variadic question only together with three this gate must not ask. The review log
+    records it as a follow-up for the kernel.
+  - **New: the function is held to the SDK's schema.** The values are named by the schema
+    the SDK built when the tool was made, and the kernel's verdict is about the function
+    as it stands when it is asked. 0.2.5 held every level the walk read to the SDK's
+    signature by its own rule; the kernel holds them to the signature the tool shows now.
+    So the gate holds the two to each other: the parameters the kernel gives must be, name
+    for name and in order, the ones the SDK passes a value for, or the tool is refused
+    with a reason of the gate's own (a function whose `__wrapped__` is pointed at a
+    function of other parameters after the tool was made;
+    `test_a_function_that_shows_other_parameters_than_the_sdk_built_its_schema_from`). The
+    kernel returns names and defaults and no kinds, so a kind is held another way: on
+    every call the gate builds the signature of the function as it stands with
+    `inspect.signature`, the call `function_schema` built the kept one with (no
+    annotation is evaluated and no model built), and compares it with the one the tool's
+    schema keeps, whole, reading no parameter of either (`_schema_changed`, a new pinned
+    framework entry of the boundary lock). A function whose `__wrapped__` is pointed,
+    after the tool was made, at one that takes a parameter keyword-only is refused, as
+    0.2.5 refused it
+    (`test_a_function_that_changes_a_kind_after_the_tool_was_made_is_refused`). The
+    comparison of names alone, as this change was first prepared, read that tool; the
+    SDK's call by position then raised a `TypeError` and nothing ran. The differential's
+    watch of the tests' own tools found it once the test was written. It is asked of a
+    function, a method or a built-in; of a callable object the SDK builds its schema from
+    an adapter of its own, and a kind changed on one after the tool was made is not held.
+  - **Refusals the gate words itself**, disclosed on the page: that the tool was not built
+    by `function_tool`; a variadic parameter; a parameter type, a default or a default
+    factory the SDK prepares only by running the tool's code; a mapping's key type; a
+    parameter model that cannot be read; the three questions (a single-dispatch function,
+    a partialmethod, a weak proxy), a callable they cannot be asked of, and more callables
+    than they are asked of; an invoker that exposes no function; and a function that shows
+    other parameters than the SDK built its schema from. Every other refusal of a
+    decorated tool is `refusal_reason`'s, whole and alone. Three of the gate's own
+    questions the kernel answers too; where only the kernel finds one (a dispatcher, a
+    partialmethod, a weak proxy behind something the gate's walk does not reach), the
+    reason is now the kernel's and no longer the gate's.
+  - **Newly refused, as ten families**, each stated in one place on the page and generated
+    in full by `tools/differential/openai_agents.py`, which counts as a finding a member
+    that is not as the page says: a restating wrapper (a default that is not the
+    function's own; over a method that gives a parameter a default, also one that restates
+    the method's parameters exactly); a held wrapper that takes the object as `self`, in
+    the decorator's closure or a module global its code names; a held object whose
+    `__call__` is not a plain method, on a method, on a function that takes the run
+    context, or over a class-based decorator; a held count past about 512 on a method or
+    on a function that takes the run context; a named partial that binds a value by
+    position; a held `functools.wraps` helper that takes the run context under the
+    function's name for it and names the function's parameters after it, called or only
+    named; under a method decorator that keeps the object, a held `functools.wraps`
+    wrapper that names the method's parameters; a `functools.wraps` helper that a
+    pass-through method decorator holds, calls or only names, and that takes the object as
+    `self` or names the method's parameters; a method with a positional-only parameter
+    after the object, under a decorator that takes the object by name or under
+    `functools.lru_cache`; and a function that takes the run context where no position can
+    fill it (`*ctx`). The first four are generated by `tools/differential/openai.py`,
+    member for member as `recusal-openai`'s page states them, and what that page says of
+    each member holds here for every member the SDK makes a tool of.
+  - **Found by a second reading of the change as first prepared**, and answered: a method
+    with a positional-only parameter, under a decorator that takes the object by name or
+    under `functools.lru_cache`, is newly refused although it runs correctly and was not
+    stated; a function that takes the run context as `*ctx` is newly refused for a cause
+    the page did not list; a restating wrapper that drops the run context is gated and
+    runs every judged value one place off, in 0.2.5 too, and was not stated; a helper a
+    method decorator only names, or names for another function, was stated for the run
+    context and not for a method; the page said nothing of the SDK's `on_tool_start`
+    hooks, which run after the guardrail; the differential told a cause by the words up to
+    the first comma of its reason, which the kernel's four rules for a method's object
+    share; and it called one row of the table with no arguments, which do not validate, so
+    that neither gate read it. The last three families above are the first, the second and
+    the fourth of these, each with a generated grid; the positional-only parameter also
+    has a set of generated stacks of its own (two functions under every stack of one and
+    two decorators). The restating wrapper that drops the run context is stated under
+    Open, held by `test_open_a_restating_wrapper_that_drops_the_run_context`, generated in
+    the stacks over a run context as a stated limit, and recorded for the kernel. The page
+    says where the gate sits among the SDK's hooks, and that a hook which rewrites the
+    call fails closed while one that edits the SDK's private pinned invocation is outside
+    what the gate holds, as before 0.2.6
+    (`test_a_hook_that_rewrites_the_call_after_the_guardrail_runs_nothing`). The
+    differential now tells a cause by the first sentences of the kernel's reason, matched
+    whole, so each of the kernel's rules is a cause of its own, and calls that row of the
+    table with arguments that fill it. No tool that 0.2.5 refused was found read, and no
+    difference in what is judged.
+  - **A test of `recusal-openai-agents-mcp` no longer counts a finalizer's lines.**
+    `lines_run` in `tests/test_openai_agents_mcp_gate.py` counts the lines of Python a
+    schema check runs, and a cyclic collection that fell inside the call ran the
+    finalizers of what other tests had left behind and counted their lines. The helper now
+    collects first and holds the collector off while it counts. The package is not
+    changed.
+  - **Closed, each stated as open or as not found up to 0.2.5**, which gated it: a method
+    decorator that names the method's parameters and passes them on without the object
+    (`def method(self, sql, force=False): return m(sql, force)`), which ran every judged
+    value one place off (judged `sql="S"`, `force=True`; ran `self="S"`, `sql=True`,
+    `force=False`); a method decorator that keeps the object and calls a held wrapper
+    whose leading place has the method's name, which ran the same; and a wrapper with a
+    parameter of its own handed in as the argument a named `functools.partial` binds,
+    whose parameter ran at its default. Each is held by a test named `test_closed_` in
+    `TestStatedLimits`. And the reason for a callable the walk cannot read, which named an
+    exception class alone ("cannot be inspected (ValueError)"), now says what could not be
+    read and what to register, in the kernel's words, and passes on none of the words
+    raised.
+  - **Refused although it runs correctly**, newly: the members of the ten families that
+    hand everything on. The page lists each with what to write instead. Two pieces of
+    advice of earlier pages no longer give a gated tool, and the page says so: a held
+    wrapper that takes the object under the method's own name and hands it on (the
+    kernel's text for a held wrapper under another name still advises it; take the object
+    in `*args` with the rest), and, under a decorator that keeps the object, a held
+    wrapper with no parameter of its own that names the method's parameters (0.2.5's own
+    reason advised it; give it `*args, **kwargs` alone).
+  - **Measured against 0.2.5** by `python tools/differential/openai_agents.py --summary`,
+    which reads the released gate out of git at the tag `recusal-openai-agents-v0.2.5` and
+    puts each call to both gates on a fresh tool, through `Runner.run` and through
+    `Runner.run_streamed`, beside `recusal` 0.18.1: the 55 rows of the kernel's shared
+    table of decorator shapes, 210,600 calls of generated stacks of one to three
+    decorators (36 decorators over 9 functions, each called with every parameter given and
+    with a default left out), 14,448 calls of stacks of one and two decorators (42
+    decorators) over 4 functions that take the SDK's run context first, 5,328 calls of
+    stacks of one and two decorators over 2 functions with a positional-only parameter,
+    4,250 calls of the ten families above (1,224 of the restating wrappers, 1,386 of the
+    held wrappers, 264 of the held objects, 24 of the held counts, 712 of the named
+    partials, 264 of the held context helpers, 120 of the kept objects, 132 of the held
+    helpers, 108 of the positional-only parameters and 16 of the context places), and
+    every tool the adapter's own test files put to the gate. Refused by 0.2.5 and read by
+    0.2.6: 0 in every set, beside both SDK versions. Read by both and judged otherwise,
+    run otherwise than before, or run otherwise than on an agent that is not gated: 0.
+    Read by both and running a value no policy judged outside the limits the page states:
+    0. Newly refused for a cause the page does not list: 0. Every count is the same
+    through both routes. Beside `openai-agents` 0.24.0, 0.2.6 newly refuses 17 rows of the
+    table (9 ran as judged, 1 raised and 7 ran a value no policy judged under 0.2.5),
+    17,656 of the generated calls (3,230 ran as judged, 2,446 raised and 11,980 ran a
+    value no policy judged), 494 of the calls over a run context (190 ran as judged, 70
+    raised and 234 ran a value no policy judged), 394 of the calls over a positional-only
+    parameter (104 ran as judged, 22 raised and 268 ran a value no policy judged) and 796
+    of the calls of the families (414 ran as judged, 256 raised and 126 ran a value no
+    policy judged). Read by both: 15 rows, 3,286 generated calls, 416 calls over a run
+    context, 160 calls over a positional-only parameter and 1,522 calls of the families.
+    The SDK makes no tool of 4 rows, 11,552 generated calls, 688 calls over a run context,
+    296 calls over a positional-only parameter and 456 calls of the families, which reach
+    neither gate. Beside `openai-agents` 0.26.1, 0.2.6 newly refuses 17 rows of the table
+    (9 ran as judged, 1 raised and 7 ran a value no policy judged under 0.2.5), 17,656 of
+    the generated calls (3,230 ran as judged, 2,446 raised and 11,980 ran a value no
+    policy judged), 494 of the calls over a run context (190 ran as judged, 70 raised and
+    234 ran a value no policy judged), 394 of the calls over a positional-only parameter
+    (104 ran as judged, 22 raised and 268 ran a value no policy judged) and 796 of the
+    calls of the families (414 ran as judged, 256 raised and 126 ran a value no policy
+    judged). Read by both: 15 rows, 3,286 generated calls, 416 calls over a run context,
+    160 calls over a positional-only parameter and 1,522 calls of the families. The SDK
+    makes no tool of 4 rows, 11,552 generated calls, 688 calls over a run context, 296
+    calls over a positional-only parameter and 456 calls of the families, which reach
+    neither gate. The test files: beside 0.24.0, 1,574 checks of a tool: 1,003 read by
+    both, 461 refused by both, 110 newly refused, in 52 tests (18 of them, in 7 tests,
+    while the test had replaced a name of the gate's module, which forces the refusal),
+    and none left out of the comparison; beside 0.26.1, 1,574 checks of a tool: 1,003 read
+    by both, 461 refused by both, 110 newly refused, in 52 tests (18 of them, in 7 tests,
+    while the test had replaced a name of the gate's module, which forces the refusal),
+    and none left out of the comparison. `tests/test_differential_openai_agents.py` runs
+    the short form in the OpenAI Agents jobs of `ci.yml` and the OpenAI Agents rows of
+    `compat.yml`, which now fetch every tag; the full run is
+    `RECUSAL_DIFFERENTIAL_FULL=1`.
+  - **The adapter layer of the reading conformance suite**
+    (`tests/test_reading_conformance_openai_agents.py`): each of the 55 rows of the shared
+    table through a real `FunctionTool` on a real `Agent`, through `Runner.run` and
+    `Runner.run_streamed` (34 refused with the kernel's reason, when the agent is built
+    and call by call; 11 run with exactly what the policy saw; 4 stated limits with the
+    outcome the table names by position; 4 the SDK makes no tool of; 2 refused by the
+    gate's own rule for a variadic parameter). And thirteen ways to bind a synthetic
+    secret (`tests/conformance/bindings.py`) through the audited gate: no reason, no text
+    the model reads and no audit entry holds it (2 read, 4 refused by the kernel, 2 by the
+    gate's own reasons, 5 the SDK makes no tool of).
+  - **`recusal-openai-agents-mcp` needs no release.** It reaches this package through six
+    public names (`gate_tools`, `refusal`, `settings_reason`, `shared_name_reason`,
+    `tools_gated`, `unjudgeable`), none of which changes, and takes `detached` alone from
+    `recusal.invocation`. Its declared requirements (`recusal>=0.16.0`,
+    `recusal-openai-agents>=0.2.2`) hold beside 0.2.5 and beside 0.2.6; an installer that
+    takes 0.2.6 takes `recusal>=0.18.0` with it. Its tests and its wheel's smoke test pass
+    beside 0.2.6 (below). An agent that mixes MCP servers with function tools gets the
+    reading of whichever `recusal-openai-agents` is installed, so the ten families are
+    refused there too beside 0.2.6.
+  - **Run** on Windows: the nine files of the OpenAI Agents jobs of `ci.yml` (the seven
+    they ran before, `tests/test_reading_conformance_openai_agents.py` and
+    `tests/test_differential_openai_agents.py`, whose short form of the comparison is
+    among them): 1864 passed, 102 skipped, beside `openai-agents` 0.24.0 with `openai`
+    3.49.0 and beside 0.26.1 with `openai` 3.60.0, each on Python 3.12.5 and on Python
+    3.10.22. The whole suite on Python 3.12.5 beside 0.24.0: 7556 passed, 1638 skipped.
+    `ruff check`, `ruff format --check` and `mypy` are clean. The wheels of the kernel, of
+    this package and of `recusal-openai-agents-mcp` 0.2.1 were built and installed without
+    dependencies over the hash-locked environment on Python 3.12.5 and 3.10.22: `pip
+    check` is clean, both packages' smoke tests pass from outside the tree, and CI's mypy
+    flags are clean on both installed packages. Python 3.11 was not run. The differential
+    makes every tool with the default `strict_mode` of the SDK and runs it without an
+    approval; `strict_mode=False` and `needs_approval` are not measured in it (the
+    adapter's own test files use both).
+  - **Not done, recorded in the review log for the kernel**: the variadic question alone;
+    a restating wrapper that drops the run context, which the kernel refuses over a method
+    and reads over a leading argument; a decorated method with a positional-only
+    parameter, refused although it runs correctly; the kernel's advice for a held wrapper
+    under another name, which its own rule then refuses; the wording of one held refusal
+    ("in the place where the tool declares `self`"); and the limits the page states as
+    open. Nothing of the kernel changes here.
+- **`recusal-openai` 0.2.4: the package requires `recusal` 0.18.0 and reads a decorated
+  tool through the kernel alone (`judged_parameters`, `refusal_reason`). Its own rule,
+  its own binding of the arguments and its own reasons are gone; more decorated tools
+  are refused, stated as five families, one shape 0.2.3 stated as open among them
+  where its decorator holds the wrapper in its closure or a module global; and
+  the words of every refusal for a decorated tool are the kernel's.** The second
+  adapter moved to the one reading of 0.18.0, after `recusal-google-adk` 0.2.3. Prepared
+  on `openai` 3.49.0, each shape with a real tool through `gate_function_calls` and
+  `gate_tool_calls` over objects the SDK validated. Run locally on Python 3.12 and 3.11;
+  the lane's CI jobs run Python 3.10 and 3.12, and 3.10 was not run locally. Not
+  released until its tag says so. Two reviews, of the change as first
+  prepared (commit `f618089`) and of it with the first review answered (commit
+  `f461bfb`), found what is marked so below; the change as it stands has not been
+  reviewed.
+  - **The floor is `recusal>=0.18.0`** (0.2.3: `>=0.17.1`). The gate imports
+    `judged_parameters`, `refusal_reason` and `KEYWORD` (besides `detached` and
+    `json_data`), and asks the kernel's version first, so beside an older kernel it
+    fails at import with an error that names the floor.
+  - **What the gate hands the kernel, and why.** The call style is `KEYWORD`, no
+    argument leads the judged ones (`leading=0`), no name is left out, and
+    `by_name=True`, since 0.2.3 asked `unsupported_signature` of the tool's parameters
+    first. On this path the SDK runs nothing: in `openai` 3.49.0 a function call reaches
+    the loop as data, its arguments one JSON text
+    (`ResponseFunctionToolCall.arguments: str`,
+    `openai/types/responses/response_function_tool_call.py`; `Function.arguments: str`,
+    `openai/types/chat/chat_completion_message_function_tool_call.py`). The gate decodes
+    the text and calls the tool itself, `func(**invocation)` in `_judge`, the one call
+    of a tool in the package. `test_the_gate_calls_a_tool_by_keyword_and_passes_nothing_by_position`
+    (`tests/test_reading_conformance_openai.py`) holds it through both entry points:
+    nothing by position but the object of a method, every judged value by keyword. The
+    SDK's own runner of registered functions (`openai/lib/responses_tool_runner.py`,
+    which calls `execute` with one dict) is another path, which this gate is not on; the
+    page says so and `tests/test_compat_openai_api.py` pins it.
+  - **Removed from the package**, each now the kernel's: the rule for a method's object
+    past a wrapper that names a positional parameter (`_kept_object_reason`,
+    `_bound_past_a_wrapper`, with `_steps`, `_view`, `_written`, `_a_named_cache`,
+    `_binds`, `_positional`, `_variadic` and `_UnreadUnbound`), the binding of the
+    arguments to the tool's signature (`inspect.signature(...).bind` and
+    `apply_defaults` in `_judge`), and every reason text for a refusal of the walk
+    (`_walk_reason`, `_signature_reason`, `_declared_reason` and the texts they chose
+    from). `_gate.py` is 1,062 lines, from 1,629. `tests/test_adapter_boundary.py` drops
+    this package's 26 transition entries dated 0.18.0 and 9 pinned functions.
+  - **Kept, and dated honestly.** Two functions still read a tool, for how it is
+    declared and not for what a call to it runs with, both for this gate's own
+    synchronous call: `_declared` (an `async def` tool and a generator function are
+    refused before the policy runs) and `_cached` (a list or an object handed to a
+    `functools.lru_cache` is). Neither is edited. The kernel of 0.18.0 answers neither
+    question, so both stay as transition entries of the boundary test, dated 0.19.0.
+    `_declared` was inventoried under 0.18.0; it is no copy of a rule, a reason or a
+    completion of values, which is what 0.18.0 moved, and its date is corrected to
+    `_cached`'s (`test_the_second_adapter_to_move_reads_a_tool_only_for_how_it_is_declared`).
+  - **How a default reaches the tool is unchanged.** 0.2.3 passed every default into
+    the call (`apply_defaults`), a `None` too, and so does 0.2.4, from the defaults the
+    kernel gives: the default object itself, as Python would pass it, by keyword. What
+    the policy saw is, name for name and type for type, what the function receives
+    (`test_the_policy_sees_what_the_function_receives_omitted_defaults_included`,
+    `test_a_default_reaches_the_function_as_the_object_it_declares`). What that costs
+    is unchanged too, and is now stated on the page: a wrapper whose body asks whether a
+    parameter was left out always finds it, and a function behind
+    `pydantic.validate_call` that declares `region: str = None` is passed the `None` and
+    raises a `ValidationError` after the policy allowed the call
+    (`test_a_function_that_validates_what_it_is_passed_is_passed_its_default`). No
+    other callable receives the arguments.
+  - **Worded by the gate, and disclosed.** Seven refusals for a tool are this gate's own
+    texts and not `refusal_reason`'s, each about the gate's own call or the model's
+    arguments and not about what a call reaches: the two for a tool declared async or
+    as a generator, the one for a cached tool handed a list or an object, "arguments do
+    not bind to the tool (...)", "the invocation cannot be copied as JSON data for the
+    policy", "unknown tool", and the one for a tool whose own code raises while the gate
+    asks how it is declared (below). The page lists them.
+  - **A tool whose own code raises while it is read refuses one call, not the turn.**
+    Found by the review of `f618089`. The gate asks how a tool is declared before it
+    asks the kernel, and Python's check asks the tool for an attribute, which a
+    callable object can answer with a `__getattr__` of its own. Where that raised
+    anything but `AttributeError`, the exception left `gate_function_calls` and
+    `gate_tool_calls` with the application's own words and took the whole turn with
+    it, in 0.2.3 too, though the page said that an error raised while a tool is read
+    refuses that one call. It failed closed, and the text went only to the
+    application. Now that call is refused before the policy is asked, with a fixed
+    reason that holds no word of what was raised and not its class, the calls beside
+    it are judged and run, and the audit entry holds none of it
+    (`test_a_tool_whose_own_code_raises_while_it_is_read_refuses_that_one_call`).
+    The review of `f461bfb` found one question left outside that guard: whether the
+    tool is a cache was asked again after the kernel's reading, so a tool that shows
+    its class through a property which raises on a late question still raised out of
+    the gate. The three questions are now asked together, under the one guard, before
+    the kernel reads the tool, and the tool is not asked again before it is called
+    (`test_a_tool_whose_own_code_raises_at_any_question_refuses_that_one_call`, which
+    raises on each question in turn). The reason names a cache with the other two.
+  - **Newly refused, stated as five families.** The reviews of `recusal-google-adk`
+    0.2.3 found, round after round, a newly refused shape its page did not list. So the
+    page states what the kernel's rules add as families, each in one sentence, and
+    `tools/differential/openai.py` generates each family in full and fails on a member
+    that is not as its sentence says (`family_not_as_stated`), and on a call newly
+    refused for a cause the page does not list. A restating wrapper (a `functools.wraps`
+    wrapper with a signature of its own and no `*args` or `**kwargs`) is read only
+    where it takes every parameter of the function in the function's order and kind
+    and gives none a default the function does not give it, and, over a method, only
+    where besides the method gives no parameter a default. A held wrapper that names
+    the method as `__wrapped__`, takes the object by name and is held in its decorator's
+    closure or in a module global the code names is refused whatever else it takes,
+    whether it hands the object on or drops it. A held object named with
+    `functools.update_wrapper` whose `__call__` is not a plain method is refused where
+    an argument is bound on the way. A held count: a decorator whose code names more
+    callables than the kernel reads in one walk (about 512) is refused where an
+    argument is bound on the way, and read over a plain function. A named partial (one
+    that carries `__wrapped__`, and is the tool or what a wrapper names as what it wraps)
+    is read, where it binds nothing, as what it is of is read (generated here: a plain
+    function and a bound method), and refused where it binds a value: the decorator
+    written `functools.wraps(f)(functools.partial(helper, f))`, which 0.2.3 read to the end, is
+    refused. The page lists the members of each family that run correctly, with what
+    to write instead. The review of `f618089` found three of these sentences to say
+    more than was so, each for shapes the grids did not generate: "more than 512
+    callables" is untrue of a plain function with nothing bound on the way; "every
+    partial that is not named" and "every partial of a method" are untrue of a partial
+    a pass-through holds in its closure and of a partial of a bound method; and a held
+    wrapper "not named with `functools.wraps`" is refused where `__wrapped__` is set by
+    hand. The sentences are corrected, and the grids now generate a held count (over a
+    function, a method and under a class-based decorator), a held wrapper named by hand
+    and one kept in an attribute of an object, a partial of a bound method and a partial held by a pass-through. The review of
+    `f461bfb` found the named-partial sentence still to take in partials the rule does
+    not ask about, since the kernel's rule keys on `__wrapped__`: a partial given the
+    function's annotations by hand, and one that a wrapper carrying those annotations
+    points its `__wrapped__` at, are read, under 0.2.3 as under 0.2.4, a value they
+    bind by position run and not judged, and a helper that names the function's
+    parameters free to hand them on in other places. The sentence is scoped to a
+    partial that carries `__wrapped__`; a partial as it stands is said to be refused
+    for showing no annotations; both shapes are generated with the family, stated
+    under Open and recorded as a kernel follow-up. And the held count is worded as
+    what the kernel counts: closure cells and the names in the code.
+  - **One shape 0.2.3 stated as open is closed, where the kernel finds the held
+    wrapper**: a held `functools.wraps` wrapper that takes the object as `self`, names
+    the method's parameters and drops the object, under a pass-through, which 0.2.3
+    gated and which ran every judged value one place off, is refused where its
+    decorator holds it in its closure or in a module global its code names. Found by
+    the review of `f618089`, which the first wording did not say: kept anywhere else (an
+    attribute of an object, a dict, a tuple, a function's or a module's attribute, a
+    `functools.partial` in the closure) it is read as under 0.2.3 and runs the same one
+    place off, and so does the same held wrapper that names nothing as `__wrapped__`
+    (`held-without-wraps` in the kernel's shared table). The page says both under Open,
+    with a third limit the review found: a `functools.partial` that a pass-through
+    holds and does not name is read whatever it binds, and a value it binds for a
+    helper's own parameter runs unjudged, as under 0.2.3.
+  - **The adapter layer of the reading conformance suite** for this package:
+    `tests/test_reading_conformance_openai.py` drives each of the 55 rows of the shared
+    table through both entry points: 41 are refused with the kernel's reason, word for
+    word, 9 run with exactly what the policy saw, 3 raise a `TypeError` with nothing
+    run, and 2 are stated limits of the table. No row is one the SDK raises for first.
+    The thirteen ways to bind a synthetic secret move to `tests/conformance/bindings.py`,
+    one table for every adapter, and are driven through the audited loops: no reason,
+    no text the model reads and no audit entry holds the secret.
+  - **Measured against 0.2.3.** `python tools/differential/openai.py --summary` compares
+    the released gate (read out of git at the tag `recusal-openai-v0.2.3`) with this
+    one, on the kernel of this checkout, through `gate_function_calls` and
+    `gate_tool_calls`, each call on a fresh tool with what the tool then ran: the 55
+    rows of the shared table, 210,600 calls of generated stacks (36 decorators over 9
+    functions), 3,580 calls of the five families, and the calls the adapter's own test
+    files make to the gate. Every number here is from one run of that command. Refused
+    by 0.2.3 and read by 0.2.4: 0 in every set, through both entry points. Read by both
+    and judged otherwise, run otherwise than before, or called otherwise than judged: 0.
+    Newly refused: 10 rows of the table (6 ran as judged, 1 raised and 3 ran a value no
+    policy judged under 0.2.3), 7,720 of the generated calls (1,832 ran as judged, 3,194
+    raised and 2,694 ran a value no policy judged), 776 of the calls of the families
+    (374 ran as judged, 324 raised and 78 ran a value no policy judged), and 58 of the
+    2,550 calls the adapter's own test files make to the gate, in 45 tests; 28 of those
+    calls, in 16 tests, are refusals the tests force, by replacing what the gate asks
+    the kernel with or what it copies the invocation with, of tools the gate reads,
+    which leaves 30 calls of decorators that are newly refused as they stand. 1,206 more
+    calls are not compared: 1,194 are of a tool that counts the questions it is asked
+    and raises on one of them, about which no second gate can be asked, and for the
+    other 12 the released gate raises (a tool whose own code raises while it is read).
+    Every count is the same through both entry points. The SDK has no setting that
+    changes how arguments reach a tool on this path, so none is measured both ways.
+    `tests/test_differential_openai.py` runs the short form in CI.
+  - **A lane of its own.** The package's tests ran in the OpenAI Agents jobs. They now
+    run in two jobs of their own, `OpenAI API example (Python 3.10)` and `(Python
+    3.12)`, which install the OpenAI SDK and no other framework
+    (`requirements/adapter-openai.txt`) and fetch every tag for the differential, and
+    in two rows of the weekly `compat.yml`. `tests/test_compat_openai_api.py` is the
+    lane's surface probe. CONTRIBUTING's table of required checks lists both, and the ruleset gains both
+    contexts when this lands.
+  - **The review scripts follow.** `tools/review/openai/mutate.py` drops the mutations
+    of the code that is gone and adds ones for the new lines, the guard on the questions
+    about how a tool is declared among them: 160 mutations, all caught.
+  - Kernel follow-ups are recorded in `docs/REVIEW-LOG.md` as not done; nothing of the
+    kernel changes here.
+
+- **`recusal-google-adk` 0.2.3: the package requires `recusal` 0.18.0 and reads a
+  decorated tool through the kernel alone (`judged_parameters`, `refusal_reason`). Its
+  own rules, its own reading of defaults and its own reasons are gone; every judged
+  value is written into the call the ADK makes; more decorated tools are refused, three
+  shapes 0.2.2 stated as open among them; and the words of every refusal for a
+  decorated tool are the kernel's.** The first adapter moved to the one reading of
+  0.18.0. Prepared on `google-adk` 2.14.0 and Python 3.12.5, each shape with a real tool
+  run through a real agent, on the callback route and the plugin's. Not released until
+  its tag says so. Four reviews of the change while it was prepared, of commits
+  `4805c82`, `45d05d0`, `f0fe584` and `dbd4258`, and a check of `b0c07fd`, found what
+  is marked so below; the change as it stands has not been reviewed.
+  - **The floor is `recusal>=0.18.0`** (0.2.2: `>=0.17.1`). The gate imports
+    `judged_parameters`, `refusal_reason` and `KEYWORD` (besides `detached` and
+    `json_data`), so beside an older kernel it fails at import.
+  - **What the gate hands the kernel, and why.** The call style is `KEYWORD`, no
+    argument leads the judged ones (`leading=0`), the names to leave out are the tool's
+    own `FunctionTool._ignore_params`, and `by_name=True`, since 0.2.2 asked
+    `unsupported_signature` of the tool's parameters first. In `google-adk` 2.14.0,
+    `FunctionTool.run_async` ends in `self._invoke_callable(self.func, args_to_call)`
+    (`google/adk/tools/function_tool.py`), which calls `target(**kwargs)`
+    (`google/adk/utils/_sync_runner.py`, in `_invoke_callable` and in the sync runner
+    it can be given), and a generator tool run as a node is called `self._func(**kwargs)`
+    (`google/adk/workflow/_function_node.py`). The tool context is put into that same
+    dict under the parameter's name (`_prepare_invocation_args`:
+    `args_to_call[self._context_param_name] = tool_context`), and that name and
+    `input_stream` are `_ignore_params`.
+    `test_the_adk_calls_a_tool_by_keyword_with_its_context_among_them`
+    (`tests/test_reading_conformance_google_adk.py`) holds it through a real agent run,
+    with no gate: nothing by position but the object of a method.
+  - **A positional-only context is the exception, and is refused.** Found by the review
+    of `4805c82`, which said of every tool that nothing goes by position. For a function
+    with a positional-only parameter, `FunctionTool._get_compatible_func` gives
+    `_make_keyword_compatible(self.func)`, a wrapper that turns the keywords for such
+    parameters back into positions, so `def lookup(tool_context: ToolContext, /, table:
+    str, limit: int = 5)` is called with the context by position, ahead of the judged
+    values (`test_the_adk_passes_a_positional_only_context_by_position`, ungated,
+    through a real agent run). The kernel, asked with `leading=0` and the context's name
+    left out, reads such a tool. The gate refuses it itself, as wiring: where the
+    function the ADK calls is not the tool's own, and the kernel has refused a
+    positional-only parameter among the judged ones, the positional-only one is one the
+    ADK fills. The reason says to make it a parameter a keyword can fill (no `/` after
+    it); written so, the tool is judged and runs as seen
+    (`test_a_positional_only_context_is_refused`, both routes). 0.2.2 gated the
+    positional-only form and it ran as judged, so this is refused although it runs
+    correctly.
+  - **Removed from the package**, each now the kernel's: the rule for a method's object
+    past a wrapper that names its parameters (`_object_past_a_wrapper`), the rule for a
+    wrapper that takes a parameter under another kind (`_kind_mismatch`), the look at
+    what the callables on the way hold (`_held_naming_the_object`, `_held_values`,
+    `_walked_ids`, with its bound of 512), the reading of the tool's signature for its
+    defaults (`inspect.signature` in `_prepared`), the reading of every callable's
+    defaults to choose which `None` defaults to write (`_none_defaults_to_write`), and
+    every reason text for a refusal of the walk (`_walk_reason`, `_signature_reason`,
+    `_declared_reason` and the texts they gave), the note before the kernel's advice
+    (`_KERNEL_ADVICE`) included. Kept, because they are the ADK's and not a reading of
+    what a call reaches: the stock-lifecycle check of a `FunctionTool`, the validation
+    of the arguments with the ADK's own methods and the fixed-point check, the refusal
+    of an unknown, missing or ADK-filled parameter, and everything about agents,
+    plugins and agent tools. One reading of the tool's signature stays in the package,
+    and the first form of this entry and of the page did not say so:
+    `_always_validated` reads the types of the tool's parameters from the ADK's own
+    record of the tool (`FunctionTool._spec.signature`), as the ADK's
+    `_preprocess_args_with_validation` does, to validate values. It reads no default,
+    kind or wrapper there. `tests/test_adapter_boundary.py` now finds a `.signature`
+    read as an attribute (and, since the second review, a `._signature`, and either
+    named in a string for `getattr`, `hasattr` or `operator.attrgetter`; no adapter
+    holds one of those forms), and holds that function under a pinned framework entry (and
+    the two functions of `recusal-openai-agents` that read the Agents SDK's
+    `FuncSchema.signature` under transition entries). It drops this package's 34
+    transition entries and 13 pinned functions; the two constructs left are its
+    framework entries, and `test_the_adapter_that_moved_first_reads_no_tool` holds that.
+  - **Every judged value is written into the call, a `None` default too.** Found by the
+    review of `4805c82`, as a tool 0.2.2 refused that the first form of this release
+    allowed. `def logged(query, region): return search(query, region)` under
+    `functools.wraps` of `def search(query: str, region: str = None)`: the kernel reads
+    it (its rule for a wrapper's default refuses another default, not a missing one).
+    0.2.2 wrote the `None` into the call, since a callable on the way declared no
+    default, and it ran as judged; with the ADK's argument validation on it refused the
+    call ("the ADK's own validation refuses None for `region`; declare the parameter
+    Optional"). The first form of this release left every `None` default for Python to
+    fill: the call was allowed and then raised `TypeError: missing 1 required positional
+    argument: 'region'`, with the validation off and with it on. The gate reads no
+    callable's defaults, so it cannot choose as 0.2.2 chose; it writes every judged
+    default now, and keeps 0.2.2's refusal where the ADK's validation refuses the
+    `None`. The outcome for this tool is 0.2.2's under both settings
+    (`test_a_wrapper_that_restates_a_none_default_without_one`), and the arguments the
+    gate writes are, name for name, the ones the policy judges. What it costs, each for
+    a call that leaves out a parameter whose default is `None`, and each stated on the
+    package page:
+    - where the parameter's type does not admit `None` (`region: str = None`), with the
+      ADK's argument validation on (`FUNCTION_TOOL_ARG_VALIDATION`, off by default), the
+      call is refused with the reason above, where 0.2.2 left the `None` out and ran it
+      (`test_a_none_default_runs_and_is_judged_as_none`). Declaring the parameter
+      `Optional` removes it;
+    - a `pydantic.validate_call` function that declares such a parameter does not
+      validate its own default and does reject a `None` that is passed: the call is
+      judged, allowed, and raises a `ValidationError`, so nothing of the function runs,
+      where 0.2.2 ran it (`test_a_none_default_behind_a_wrapper_and_validate_call`).
+      The gate cannot see such a decorator, so it cannot refuse the call first.
+      Declaring the parameter `Optional` removes it;
+    - found by the review of `45d05d0`, and not removed by declaring anything
+      `Optional`: a tool built with a callable `require_confirmation` that does not
+      take every parameter of the tool (`def needs(amount: int)` over `def pay(amount:
+      int, memo: Optional[str] = None)`). The ADK hands that callable the arguments the
+      tool is called with (`FunctionTool.check_require_confirmation`, which filters them
+      to the tool's parameters and not to the callable's), so it is handed the written
+      `memo=None`: the call is judged and allowed, and the ADK's call of `needs` raises
+      `TypeError: needs() got an unexpected keyword argument 'memo'`, so nothing of the
+      tool runs. 0.2.2 ran it where the model left `memo` out; where the model sends
+      `memo`, the same call fails with no gate at all, and with a default that is not
+      `None` it failed under 0.2.2 too. Whether the gate could avoid it as wiring was
+      looked at: the ADK passes the one dict to the callable and to the function, so
+      the gate cannot hand the callable what the model sent and the function the
+      judged call. The remedy is the callable's: every parameter of the tool, or
+      `**kwargs` (`test_a_confirmation_callable_is_handed_every_judged_default`);
+    - found by the same review, and inside a limit the page already states (a
+      wrapper's body, which no gate reads): a `**kwargs` wrapper whose body asks whether
+      a name is among its keywords (`if "limit" in kwargs`) always finds a judged
+      parameter there. Judged `{query: 'q', limit: None}`, a body that turns a `None` it
+      finds into `-1` ran `limit=-1`, where 0.2.2 left the `None` out and it ran `None`
+      (`test_open_a_wrapper_that_tells_a_parameter_left_out_from_a_none`).
+  - **Closed by the same change, and it ran a value no policy judged under 0.2.2.** A
+    decorator that holds a second wrapper which restates the tool's parameters with
+    another default for a parameter whose own default is `None`: the kernel reads a held
+    wrapper that takes the tool's parameters in the tool's order and does not hold its
+    defaults to the function's, and 0.2.2 left the `None` for Python to fill. Judged
+    `{query: 'q', region: None}`, it ran `region='eu'`; the judged `None` is passed now,
+    and is what runs
+    (`test_closed_a_held_wrapper_with_another_default_for_a_none_default`). 0.2.2 did
+    not state this.
+  - **Refused now, and it ran a value no policy judged under 0.2.2.** Two shapes the
+    0.2.2 page stated as open. A method wrapper with the method's own kinds whose body
+    drops the object and leaves a keyword out (`def w(self, account, *, amount=7,
+    memo="m0"): return f(account, amount)` over `def transfer(self, account: str, *,
+    amount: int = 7, memo: str = "m0")`): gated by 0.2.2, judged `{account: 'ACCT',
+    amount: 55, memo: 'MEMO'}`, it ran `self='ACCT'`, `account=55`, `amount=7`,
+    `memo='m0'`; the kernel refuses it (`ObjectDropped`: a keyword-only parameter with a
+    default counts as a place a kept object leaves to fill). And a wrapper with a
+    parameter of its own that a `functools.partial` binds as an argument under a
+    `functools.wraps` of the function (`functools.wraps(f)(functools.partial(helper,
+    wrapper))`): gated by 0.2.2, its `dry_run` ran at its default; the kernel refuses
+    every `functools.partial` that binds a value by position and is named for what it
+    wraps. `test_closed_a_wrapper_with_the_methods_kinds_whose_body_leaves_a_keyword_out`
+    and `test_closed_a_wrapper_a_partial_binds_under_a_wraps_of_the_function` run each
+    with no gate, where it still runs so, and through the gate.
+  - **Refused although it runs correctly, new in 0.2.3.** Each gated by 0.2.2 beside
+    `recusal` 0.18.0 and run as judged; the package page lists each with what to write
+    instead, and `test_refused_although_correct_new_in_0_2_3` and
+    `test_the_remedies_the_page_gives_for_0_2_3_run_as_judged` hold each item and each
+    remedy.
+    - A decorator written as `functools.wraps(f)(functools.partial(helper, f))`, which
+      0.2.2 read to the end. Write the decorator's wrapper as a function of its own.
+    - A wrapper that restates the function's parameters with a default that is not the
+      function's own and hands each value on. Give it the function's own defaults, or
+      only `*args` and `**kwargs`.
+    - A wrapper with a fixed signature that leaves out a parameter of the function
+      whose default is `None` (`def w(sql=""): return lookup(sql)` over `def lookup(sql:
+      str = "", region: str = None)`), which 0.2.2 ran by leaving the `None` out. Found
+      by the review of `4805c82`, which the first form of this entry did not list. Give
+      the wrapper every parameter of the function, or only `*args` and `**kwargs`.
+    - A method decorator that keeps the object and calls a held wrapper which takes
+      the tool's parameters by position (the walk of the method's function with the
+      object unbound refuses it, and the kernel refuses whatever that walk refuses;
+      0.2.2 took that walk's refusal only where it named the object's place). Give the
+      held wrapper keyword-only parameters, or `*args` and `**kwargs` alone.
+    - A held class-based wrapper whose `__call__` is not a plain method, called by a
+      method's decorator. Write its `__call__` as a method.
+    - A keyword-only method wrapper that hands the object on, over a method whose own
+      parameters are keyword-only, and a method wrapper with the method's own kinds
+      that hands the object on where a keyword-only parameter has a default. Write the
+      wrapper with `*args` and `**kwargs` after the object and hand them on with it.
+      (0.2.2's remedy for a wrapper of another kind, "the function's own kinds", no
+      longer reads on a method with such a parameter; the page says so.)
+    - A context the tool takes as a positional-only parameter (above).
+    - A wrapper that restates the function's parameters in another order and hands
+      each on by keyword (`def swapped(limit, table): return lookup(table=table,
+      limit=limit)`). Found by the review of `45d05d0`. Give it the function's own
+      order, or only `*args` and `**kwargs`.
+    - A decorator that names the ADK's context (`tool_context`) in its own signature
+      beside the `*args` or `**kwargs` it hands the rest on with, as a family; the same
+      holds, in the forms tried, for `input_stream`, the other name the ADK fills, which
+      the differential does not run. A `functools.wraps` wrapper that restates the
+      function's whole signature, with no `*args` or `**kwargs`, is not part of it: in
+      the forms tried,
+      taking the context as the function does, or keyword-only with no default over a
+      `None` default, it is read as under 0.2.2; taking it under another kind, with a
+      default the function does not give, or although the function does not take it,
+      it is refused where 0.2.2 read it (restate it as the function has it). The review
+      of `dbd4258` found the `input_stream` refusals unlisted and the family statement
+      to take in such a wrapper; a check of `b0c07fd` found the forms of it that are
+      refused. The reviews of `45d05d0` and of `f0fe584` each found shapes of the
+      family that the entry and the page did not list (a keyword-only context over an
+      ordinary one; a context named with a default, the rest forwarded; a context the function
+      does not take; a context taken first and handed on), so it is stated once, and
+      the differential runs it in full for `tool_context`: such a decorator is refused
+      whether it hands the context on or not, whether it takes it as a keyword-only or an ordinary
+      parameter, with a default or with none, and over a function that takes the
+      context in any of those ways or not at all. One form is read: a keyword-only
+      context with no default, over a function that takes it so. 0.2.2 read every
+      form, since its own rules left out the names the ADK fills; the kernel's rules
+      for a parameter taken under another kind, named and also forwarded, or taken
+      although the function does not have it hold for those names too (noted in the
+      review log as something the kernel could leave out for a framework that fills
+      such a name by keyword; the kernel is not changed here). The remedy, which
+      `test_the_remedy_for_a_decorator_that_names_the_context_runs_as_judged` runs
+      over each kind of function: take the context in `**kwargs` with the rest and hand
+      it all on.
+    - Found by the review of `f0fe584`: the held class-based wrapper whose `__call__`
+      is not a plain method is refused over a plain function too, where a class-based
+      decorator stands in the same stack; the entry and the page said on a method. The
+      remedy is the same.
+  - **Refused now, where the ADK's call failed either way.** The keyword-only wrapper
+    that drops the object over a method whose parameters are all keyword-only, which
+    0.2.2 stated as open and read: its call raised `TypeError` and nothing ran
+    (`test_closed_a_wrapper_whose_kinds_match_the_methods`).
+  - **The words of a refusal.** For a decorated tool the model reads "Recusal refused",
+    the tool's name, and then the kernel's reason, whole and alone, where 0.2.2 gave a
+    text of its own for each class and quoted the kernel's inside it. For a parameter
+    of the tool's own, "its signature cannot be judged (...)" around the kernel's words
+    is gone; the words and the advice are the kernel's. Where a tool has a declared
+    `__signature__` and annotations `typing.get_type_hints` cannot read, 0.2.2 named
+    both in one reason; the kernel names the first it finds (the annotations), and the
+    declared signature is refused for itself once they resolve
+    (`test_a_declared_signature_over_unresolved_annotations_names_both`). A call that
+    sets `tool_context` on a tool with no such parameter is refused as setting a name
+    the ADK fills, where 0.2.2 called it an unknown parameter.
+  - **Open, stated on the package page, and not new.** Over a plain function, a held
+    class-based wrapper whose `__call__` is a `staticmethod` with a parameter of its
+    own, which is refused only on a method: its parameter runs at its default
+    (`test_open_a_held_wrapper_the_kernel_does_not_find`). 0.2.2 gates it too. It is
+    the kernel's to close.
+  - **The tests assume the ADK's default setting.** Found by the review of `f0fe584`:
+    with `ADK_ENABLE_FUNCTION_TOOL_ARG_VALIDATION=1` in the environment, five tests of
+    `tests/test_google_adk_gate.py` failed and the differential's tests part counted
+    otherwise. The three test files of the adapter take the variables that set the
+    ADK's argument validation out of the environment for each test, and the script
+    does for its tests part; the tests that need the validation on set it themselves.
+  - **The adapter layer of the reading conformance suite**, which lands with this first
+    move. `tests/conformance/adapter_layer.py` says what is held, with no framework
+    imported; `tests/test_reading_conformance_google_adk.py` drives each of the 55 rows
+    of `tests/conformance/shapes.py` through a real `FunctionTool` on a real `LlmAgent`
+    run by `InMemoryRunner`, on both routes, under a policy that allows every call. The
+    kernel is asked with the wiring the registry of `tests/test_adapter_conformance.py`
+    names for the route, never the gate's own constant. Found, on each route: 40 rows
+    refused with the kernel's reason word for word, the policy not asked and nothing
+    run; 9 read and run with exactly what the policy saw (the same names, each value
+    equal and of the same type), with every argument given and with each defaulted
+    parameter left out; 3 read where the table says a call by keyword raises a
+    `TypeError`, which it does, with nothing run (a call by position would run them one
+    place off); 2 stated limits of the table that run the values the row names; and 1
+    for which the ADK's own run raises before a call reaches any callback (a partial
+    that binds what its function does not take). Besides the table: a parameter the
+    ADK injects, under its usual name and under another the ADK finds by its
+    annotation, beside two omitted defaults (the policy sees the judged parameters at
+    the defaults the function receives and never the context); the positional-only
+    context; and thirteen ways to bind a synthetic secret on the way to a tool
+    (`functools.partial` by position and by keyword, a `partialmethod`, a wrapper's
+    default, a closure, an object's attribute and `repr`), driven through the audited
+    gate: no refusal, reason, text the model reads or byte of the audit log holds it.
+    The file imports the ADK and no other framework and runs in the two Google ADK jobs
+    of `ci.yml` and the two rows of `compat.yml`.
+  - **Measured against 0.2.2.** `python tools/differential/google_adk.py --summary`
+    reads the released gate out of git at the tag `recusal-google-adk-v0.2.2` and puts
+    the same tools to both, beside `recusal` 0.18.0 and `google-adk` 2.14.0: the 55 rows
+    of the shared table, 210,600 calls of generated decorator stacks (36 decorators over
+    9 functions, one to three deep, each called with every parameter given and with a
+    default left out), 240 calls of the family of decorators that name the ADK's context
+    (8 decorators, each alone, under a pass-through and over one, over 5 functions), and
+    the 732 calls the adapter's own test files make to the gate at this commit. The
+    decorators of the review findings above are among them, but for one: no wrapper
+    there tells a parameter that was left out from a `None`, which is a wrapper's body
+    and is held by a test of its own. The table, the stacks and the family are compared
+    twice, with the ADK's argument validation off, its default, and on; the tests' calls
+    are compared once, at the ADK's default setting, whatever the environment says.
+
+    | | validation off | validation on |
+    |---|---|---|
+    | Refused by 0.2.2, read by 0.2.3 | 0 | 0 |
+    | Read by both, judged otherwise | 0 | 0 |
+    | Read by 0.2.3, written otherwise than judged | 0 | 0 |
+    | Read by both, with a judged `None` written in besides | 115 | 0 |
+    | of those, running worse than under 0.2.2 | 0 | 0 |
+    | Read by 0.2.2, refused by 0.2.3: rows of the table | 3 | 3 |
+    | Read by 0.2.2, refused by 0.2.3: generated calls | 5,564 | 5,625 |
+    | of those, ran as judged with no gate | 1,633 | 1,651 |
+    | of those, raised | 2,725 | 2,755 |
+    | of those, ran a value no policy judged | 1,206 | 1,219 |
+    | Read by both: generated calls | 3,464 | 3,331 |
+    | of those, the call raises | 1,295 | 1,253 |
+    | of those, a value no policy judged runs | 792 | 767 |
+
+    The generated calls newly refused, by reason, with the validation off and on: a
+    fixed signature that leaves a parameter of the function out, 1,462 and 1,458; a
+    positional `functools.partial` named for what it wraps, 1,501 and 1,495; a held
+    wrapper called through a `__call__` that is not a Python function, 1,292 and 1,292;
+    a method decorator that names a parameter past which the object goes, 232 and 232; a
+    wrapper's default that is not the function's own, 189 and 167; a fixed signature
+    that takes the function's parameters in another order, 888 and 866; and, by the
+    gate's own reason, the ADK's validation refusing a written `None`, 0 and 115. Of the
+    240 calls of the context family, 228 are newly refused under either setting (150 ran
+    as judged with no gate and 78 raised) and 12 are read by both, the one form the page
+    says is read. Each generated call both read that runs a value no policy judged holds
+    a decorator of a limit the page states as open (a decorator that drops the object, a
+    held wrapper without `functools.wraps`, a held class-based wrapper with a
+    `staticmethod` `__call__` and a parameter of its own), which the script checks and
+    counts as a finding otherwise. Of the tests' 732 calls: 0 refused by 0.2.2 and read
+    by 0.2.3, 0 judged otherwise, 0 written otherwise than judged, and 55 read by 0.2.2
+    and refused by 0.2.3, in 37 tests. The script states what it does not show: it
+    compares the two gates on these tools and no others, no function among them
+    validates its own arguments and no tool among them has a confirmation callable (the
+    costs of a written `None` above are held by tests, not by the script), and a tool
+    both gates read is not shown by it to run as judged.
+    `tests/test_differential_google_adk.py` holds the page's counts to the script, and
+    runs its short form (the table, the stacks of one and two decorators and the whole
+    context family, under both settings) in the two Google ADK jobs of `ci.yml` and the
+    two Google ADK rows of the weekly `compat.yml`, which check out every tag for it;
+    with `RECUSAL_DIFFERENTIAL_FULL=1` it holds the page's results to the full run.
+- **`recusal-crewai` 0.2.3: the package requires `recusal` 0.17.2, every refusal the
+  kernel's walk raises refuses the call with a reason of its own that says how to remove
+  the cause, and the package page states what is refused although it runs correctly and
+  what is open.** Reproduced on `crewai==1.15.44` and Python 3.11.1, each shape with a
+  real tool run through a real `Crew` with `install_recusal_hooks`, on the native and the
+  text route: this gate beside `recusal` 0.17.2, 0.2.2 beside 0.17.2 and beside 0.15.1,
+  and the code on main at `f0dce1e` beside 0.17.2.
+  - **A refusal of the kernel's walk let the call through on main.** After 0.2.2, and not
+    released, the gate asked the kernel's walk and gave reasons for four of its classes
+    (`BoundArgumentKept`, `UnreadCache`, `HiddenWrapper`, `DispatchedAtCallTime`); for any
+    other exception of the walk, `except Exception: return None` ("this package's own walk
+    has read the callable") let the call through. Beside 0.17.2 two such tools ran a value
+    no policy judged: a `weakref.proxy` of a `functools.lru_cache` named again for the
+    function over a wrapper with a `skip_review=True` of its own, and a function whose
+    `__text_signature__` showed `(url, timeout=5)` over a `skip_review=True`. Judged
+    `{'url': 'u', 'timeout': 9}`, each ran `skip_review=True`. Every exception the walk
+    raises now refuses the call (`_kernel_refusal`). Held by
+    `test_the_code_on_main_after_0_2_2_let_two_of_these_run_unjudged` and
+    `test_the_kernels_walk_is_asked_and_every_refusal_of_it_refuses` in
+    `tests/test_crewai_gate.py`, which also refuses a walk that raises anything else.
+  - **The floor is `recusal>=0.17.2`** (0.2.2: `>=0.14.0`). 0.2.2 asks no walk of the
+    kernel's. Beside 0.17.2 it gated a tool of each refusal class of the walk, and most
+    of them ran a value no policy judged: a decorator that holds a second wrapper with a
+    `skip_review=True` of its own in its closure, and one that holds a wrapper with a
+    `dry_run=False` of its own named for another object's method (0.17.2's rule); a cache
+    named again whose function cannot be told; a single-dispatch function whose
+    registered implementation ran its own `skip_review=True`; a `functools.partialmethod`
+    over a class-based decorator, under which `force=True` ran; a weak proxy and a
+    `__getattr__` forwarder over a cache named again; a `__text_signature__`; and a method
+    that keeps its object from a free function whose first parameter has a default (it
+    ran `url='*'`). Each is refused now, before the policy is asked, on both routes:
+    `test_each_refusal_of_the_kernels_walk_through_a_real_crew`, which also runs each shape
+    without the gate and holds what it ran. The package asks the kernel's version at
+    import and imports the refusal classes, so beside an older kernel it raises
+    `ImportError` naming the floor (`test_the_package_does_not_import_beside_an_older_kernel`);
+    the stand-in for a kernel without those classes (`_NotInThisKernel`, `_walk_refusal`)
+    is gone. The gate's own walk raises the kernel's `DeclaredSignature` (for a
+    `__signature__`) and `PartialMethodSignature` in place of classes of its own, so one
+    cause has one reason whichever walk finds it.
+  - **How CrewAI calls a tool.** By keyword. On the text route `CrewStructuredTool.invoke`
+    calls `self.func(**parsed_args, **kwargs)` (`crewai/tools/structured_tool.py`); on the
+    native routes `AgentExecutor._execute_single_native_tool_call` and
+    `crewai.utilities.agent_utils.execute_single_native_tool_call` call
+    `tool_func(**args_dict)`, the original tool's `run`, which calls `self._run(*args,
+    **kwargs)`, or for a `Tool` `self.func(*args, **kwargs)`, with `args` empty
+    (`crewai/tools/base_tool.py`). Only the object of a bound method goes in by position.
+    So where the kernel's walk refuses a bound argument because a call by keyword would
+    fail and one by position would run each value one place off, CrewAI's call fails with
+    a `TypeError` and nothing runs shifted. `test_crewai_calls_a_tool_by_keyword` holds it
+    on both routes.
+  - **A reason of its own for each refusal.** `HiddenWrapper`, `UnreadCache`,
+    `DispatchedAtCallTime`, `OpenDispatch`, `PartialMethodSignature`, `WeakProxy`,
+    `ProxiedCallable`, `BoundArgumentKept`, `DeclaredSignature` (naming `.declared`), the
+    walk's `ValueError` for a class-based decorator that is a descriptor, a stack it stops
+    reading and anything else it raises each have a reason that says what was found, why
+    it is refused and what to write instead, ending "The gate reads a plain function's
+    parameters and never its body, so a plain function that calls the refused one is
+    gated with the cause still inside it." The reasons for a `HiddenWrapper` and a
+    `DispatchedAtCallTime` on main, the reason for a `functools.partialmethod` and the
+    package page advised calling the function from a plain function and giving the tool
+    that: the gate reads a plain function's parameters and never its body, so the held
+    wrapper's parameter or a registered implementation would run inside it unjudged. That
+    advice is gone everywhere. A declared `__signature__` was "its callable declares a
+    signature that is not its own", with no advice. The reason for a forwarding wrapper
+    that names a parameter the function takes too advised "pass it on by name"; a wrapper
+    that does is refused as well, so it now advises dropping the name or making the
+    function itself the tool. `test_every_exception_class_of_the_walk_has_a_reason_of_its_own`
+    holds the classes to every exception class `recusal.invocation` defines.
+    Found by the review of this change at `d642634`: what the gate's own walk raised
+    beyond a `TypeError` or a `ValueError` (a `__wrapped__` that raises `RuntimeError`,
+    the `ReferenceError` of a `weakref.proxy` whose object is gone) blocked the call with
+    CrewAI's own line and no reason; it is refused now with the reason for a callable
+    that cannot be inspected
+    (`test_a_callable_whose_own_code_raises_while_it_is_read_is_refused_with_a_reason`).
+  - **Every reason's advice, followed literally.**
+    `test_the_advice_of_every_reason_followed_literally` writes the tool each reason says
+    to write and runs it through a real Crew on both routes: each is gated and runs as
+    judged, or, where a second cause stood behind the first (a proxy or a `__getattr__`
+    forwarder over a wrapper with a parameter of its own, a deleted `__text_signature__`
+    over a parameter the schema omits), is refused for that one. The reasons for a
+    `HiddenWrapper` and a `BoundArgumentKept` end with the kernel's text, which can advise
+    taking the argument under the name the function has for that place and handing it on
+    by position. Followed where a second decorator drops the object from `*args`, the tool
+    so written is gated and CrewAI's call raises `TypeError`, so both reasons say, before
+    the kernel's text, that this advice removes the cause only where no other wrapper on
+    the way keeps the object
+    (`test_the_kernels_rename_advice_where_another_wrapper_keeps_the_object`, which also
+    runs the gate's own advice there: gated, and as judged).
+  - **Refused although it runs correctly**, new in 0.2.3 because the kernel's walk refuses
+    it, each gated by 0.2.2 and run as judged without the gate: a `weakref.proxy` of a
+    plain function, and a decorator that holds a proxy of a callable the walk does not
+    otherwise read; a single-dispatch function with nothing registered, behind a wrapper
+    that passes its first argument by position; a class-based decorator that hands every
+    attribute on with `__getattr__`, over a `functools.wraps` wrapper or a cache, or over
+    a plain function, whose `__code__` it then shows; a `__text_signature__` that matches
+    the parameters; a method decorator that takes the object under another name and hands
+    it on, and one that hands it on to a function with another name for that place; a
+    decorator whose wrapper names a module-level `functools.wraps` helper with a parameter
+    of its own and calls it with values of its own; and a callable the kernel's walk
+    cannot inspect where this package's walk could (a `functools.partial` of the
+    partial-helper idiom over a cache). The package page lists each with what to write
+    instead, and `test_refused_although_correct_beside_the_kernel_of_0_17_2` holds each
+    item and its remedy.
+  - **Stated as open on the package page**, each held by a test named `test_open_`: a
+    decorator that holds a plain inner function with a parameter of its own, which names
+    nothing as `__wrapped__`, and the same function held under a `functools.lru_cache`
+    (judged `{'url': 'u', 'timeout': 9}`, each ran `dry_run=False`); and a decorator that
+    drops a method's object from `*args`, or under the name the function has for that
+    place, over a function whose first parameter has a default (CrewAI's schema leaves it
+    out as the object's place; judged `{'limit': 5}`, it ran `table='audit'`; where that
+    parameter has no default, such a wrapper, which passes the rest on as it received
+    them, makes CrewAI's call raise `TypeError` before the function runs). The kernel's
+    entries for 0.16.0 and 0.17.2 state these as read. Found by the review of this change
+    at `d642634`, and stated too: a decorator on a `BaseTool`'s `_run(self, account: str,
+    amount: int = 7)` that restates the parameters and passes them on by position without
+    `self` (`def w(self, account, amount=7): return f(account, amount)` under
+    `functools.wraps(f)`), the same with keyword-only parameters (`def w(self, *, account,
+    amount=7)`), and the first held by a pass-through `outer(*a, **k)`. Judged
+    `{'account': 'ACCT', 'amount': 55}`, each ran `self='ACCT'`, `account=55`, `amount=7`
+    on both routes: `self` has no default, and the call still runs one place off, because
+    the wrapper's own body moves the values
+    (`test_open_a_method_decorator_on_run_that_names_the_parameters_and_drops_self`). No
+    rule of another adapter's for a dropped object, a parameter's kind or a held wrapper is
+    added here.
+  - **How it was checked.** A differential of generated decorator stacks, of up to two
+    layers in full and a fixed-seed sample of three, over a function, a function with no
+    defaults and a method, each as the tool, a bound method and a `functools.partial`:
+    each was run through the gate's own before hook and then as CrewAI runs a tool, with
+    0.2.2 beside `recusal` 0.15.1 (`git archive`) and with this gate beside 0.17.2, and
+    once without the gate. Nothing 0.2.2 refused is read. Every stack read that does not
+    run as judged either makes CrewAI's call raise a `TypeError` before the function
+    under its decorators runs, or holds a plain wrapper with a parameter of its own that
+    names nothing as `__wrapped__` (held directly or under a `functools.lru_cache`), or
+    drops a bound argument (a method's object, or a positional argument a
+    `functools.partial` binds) in a wrapper's `*args` or under the name the function has
+    for that place, where the place it leaves has a default. No layer of the generator
+    names the function's parameters and passes them on itself, the shape the review found
+    above. Every stack newly refused that runs
+    correctly is of a kind the page lists.
+    The script is not in the repository, so no count is stated here.
+- **`recusal-pydantic-ai` 0.2.2: the package requires `recusal` 0.17.1, and the reasons
+  it gives after the kernel's words no longer assume the kernel's advice.** Prepared
+  beside `recusal` 0.17.1 (tag `v0.17.1`) and checked on `pydantic-ai-slim` 2.67.0 and
+  Python 3.12.5, each shape with a real `Agent` run of this gate, beside 0.17.0 and
+  beside 0.17.1.
+  - **The floor is `recusal>=0.17.1`** (0.2.1: `>=0.17.0`). Beside 0.17.0, 0.2.1 gated a
+    tool whose decorator holds a callable whose chain of `__wrapped__` comes back on
+    itself, and ran what that callable fills in itself: a held wrapper with a
+    `dry_run=False` of its own (a helper with `helper.__wrapped__ = helper`, two helpers
+    that name each other, a `functools.partial` that names itself) ran `dry_run=False`
+    with the policy handed `{'table': 't', 'limit': 3}`. The walk of 0.17.0 read such a
+    chain as reaching nothing; the walk of 0.17.1 refuses it. Held by
+    `test_pai022_a_held_wrapper_whose_wrapped_comes_back_on_itself_is_refused` in
+    `tests/test_pydantic_ai_gate.py`, which fails beside 0.17.0, and by the floor test,
+    which asks the kernel for that refusal.
+  - **The reasons after the kernel's words.** A reason for a bound argument
+    (`BoundArgumentKept`), a held wrapper (`HiddenWrapper`) or a cache whose function
+    cannot be told (`UnreadCache`) passes the kernel's text on, which ends with the
+    kernel's advice where it has any. 0.2.1 followed the first and the last with words
+    written for the advice of 0.17.0, which was to call the refused function from a plain
+    function ("a plain function registered in its place is judged by its own parameters
+    and its body is not read: ..."); 0.17.1 gives no such advice, so the words commented
+    on advice that is not there. It followed a held wrapper's with "; register in its
+    place a plain function ...", which read as a second instruction after the kernel's
+    own. Each now ends "Otherwise, or where no remedy is named above, register in its
+    place a plain function that takes the parameters of the function that does the work
+    (the innermost one, under every decorator), with the same defaults, and calls that
+    function directly, not the decorated one; ...": offered beside the kernel's advice,
+    or alone where the kernel names none (a held wrapper's parameter of its own, a chain
+    that comes back on itself). A test follows each piece of advice as written, the
+    kernel's and the gate's, through a real agent
+    (`test_pai022_the_advice_after_the_kernels_words_followed_literally_is_judged_or_refused`
+    and the tests named in the items before and after this one): each runs as judged or
+    is refused, but for one. The review of this change (at `30b2212`) followed the
+    kernel's advice to take an argument under the name the function has for it and hand
+    it on by position where another wrapper on the way keeps the object under that same
+    name (`def wrapper(self, *args, **kwargs): return fn(*args, **kwargs)` over a method):
+    the tool so written is read, judged `{'query': 'q', 'limit': 7}`, and its call raises
+    `TypeError` out of `run_sync` (missing `self`, or `ctx` for a tool that takes the run
+    context). Pydantic AI hands the values in by keyword, so they do not run one place
+    off. No signature tells that wrapper from one that hands the object on, so this is
+    stated, not refused: where the kernel's words give that advice, the reason now adds
+    that it removes the cause only where no other wrapper on the way keeps the argument,
+    and that there the call can fail with a `TypeError` or run a default a wrapper under
+    the keeper fills, and to register the function itself, which runs as judged
+    (`test_pai022_the_rename_advice_where_another_wrapper_keeps_the_object_is_stated`).
+    No verdict changes.
+  - **Refused although it runs correctly**, new with 0.2.2 because 0.17.1 refuses it, and
+    run as judged by 0.2.1 beside 0.17.0 (each checked through this gate, and without a
+    gate): a method decorator whose wrapper takes the object under another name than the
+    method has for it and hands it on (`this` over `self`, `self` over a classmethod's
+    `cls`); a method decorator, or a method under `functools.wraps(f)`, that hands its
+    object on to a function with another name for that place, by position or by keyword
+    (`naming(self, *args, **kwargs)` over `def naming(owner, user)`, `fn(*args,
+    owner=self, **kwargs)` over `def act(owner, table, **extra)`), or passes a value of
+    its own there (`search(self.tenant, *args, **kwargs)` over `def search(tenant,
+    query)`), where that parameter has no default and the tool takes a parameter that is
+    not keyword-only; and a decorator that holds a callable
+    whose chain of `__wrapped__` comes back on itself, whatever it runs. Pydantic AI calls
+    such a tool by keyword, so beside 0.17.0 the same shapes that do not hand the object
+    on failed for want of the value and did not run shifted; they are refused now too.
+    The page lists each with what to write instead, and
+    `test_pai022_what_recusal_0_17_1_refuses_although_it_runs_correctly` follows each
+    remedy.
+  - **The page, checked against the code by running it.** "A method whose decorators were
+    written for free functions" gave as its example a decorator that takes the object as
+    `tenant` over one with `table="archive"`, which the kernel's walk refused beside
+    0.17.0 too (`BoundArgumentKept`), and a wrapper that hands the object on by keyword,
+    which 0.2.1 refused beside 0.17.0 where the model sends the name and 0.17.1 refuses
+    in any case. The page now gives the shape that is read and runs a default no policy
+    judged: a decorator that takes the object under the very name the function has for
+    that place and drops it (`def wrapper(table, *args, **kwargs)`), judged `{'limit':
+    5}`, ran `table='archive'`. Stated, not changed. Under "Four decorator shapes", the
+    fourth (a method that delegates to a free function and keeps its object) is refused
+    by the kernel's walk, not by a rule of this gate's as the page said, and since 0.17.1
+    also where that function's first parameter has no default (and the tool takes a
+    parameter that is not keyword-only); and the second on a
+    method, `functools.wraps(fn)` above `functools.lru_cache` above a wrapper that only
+    passes its arguments on, is refused where that wrapper is itself a
+    `functools.wraps(fn)` forwarder and a positional parameter of the method has a
+    default (in 0.2.1 too: the gate counts that forwarder as a wrapper that names the
+    method's parameters). The same forwarder without `functools.wraps`
+    (`@functools.wraps(fn) @functools.lru_cache def wrapper(*args, **kwargs)`) is read
+    and runs as judged. The page said such a stack is accepted "on a method as on a plain
+    function"; it now lists the refused shape under "Refused although it runs
+    correctly", with two remedies that each run as judged: the forwarder written without
+    `functools.wraps` under the named cache, or `functools.lru_cache` applied to the
+    method itself. Not changed. The places
+    where an object names what it wraps now include a plain attribute of its class, which
+    `_holds_wrapped` counts (an item of the review of 0.2.1 before its release). And a
+    chain of `__wrapped__` whose link back is kept on a class, in a property or a slot, or
+    answered by `__getattr__`, is not seen as one that comes back (the kernel's stated
+    limit), which the page now says.
+  - **Beside `recusal` 0.17.1, the verdicts of 0.2.1.** The review's generator of
+    decorator stacks (not in the repository) and the probes of the reviews of 0.2.1 were
+    run again with 0.2.1 beside 0.17.0 and beside 0.17.1. What moved: the method
+    decorators above that take the object under another name and hand it on, which ran as
+    judged and are refused; the ones that drop it, which Pydantic AI failed for want of
+    the value and which are refused; and, refused either way, the reason, which for a
+    bound object past a naming wrapper is now the kernel's (`BoundArgumentKept`) where it
+    was this gate's. Beside 0.17.1, no stack of the generator or of the probes is read
+    and run with a value no policy judged outside the limits the page states; beside
+    0.17.0, none of the generator's either, and the held chain above, which the
+    generator does not build, was.
+- **`recusal-openai-agents` 0.2.4: the package requires `recusal` 0.17.1, whose walk
+  refuses four shapes 0.2.3 gated and ran one place off, and the reasons that quote the
+  kernel's text say what holds of its advice.** 0.2.4 changes no rule of the gate's own.
+  Reproduced on `openai-agents` 0.24.0 and Python 3.12.5, each with a real tool of that
+  shape run through this gate beside `recusal` 0.17.0 and beside 0.17.1.
+  - **The floor is `recusal>=0.17.1`** (it was `>=0.17.0`). Beside 0.17.0 these were
+    gated, and each ran with the judged values one place off; the walk of 0.17.1 refuses
+    each before any policy is asked and before anything runs. Each is held by a test
+    named `test_closed_` in `TestStatedLimits` that fails beside 0.17.0:
+    - a held wrapper with a parameter of its own in the object's place, under a method
+      decorator that keeps the object (`def second(mode, sql="x", force=False)`), which
+      the package page stated as open: judged `sql="S"` and `force=True`, it ran
+      `sql=True` and `force=False`;
+    - a held `functools.wraps` wrapper that takes the object under another name and
+      drops it (`def forward(receiver, *args, **kwargs): return run(*args, **kwargs)`
+      over `def run(self, sql="x", force=False)`, called by a pass-through): it ran
+      `self="S"`, `sql=True`, `force=False`;
+    - a method decorator that takes the object as `self` over a class method, whose
+      function has `cls`, and forgets to pass it on, which the page stated as open with
+      the decorator that forgets the object: it ran `cls="S"`, `sql=True`,
+      `force=False`;
+    - found by running the review probes of 0.2.3 beside 0.17.1: a facade that drops
+      its object, over a module function whose first parameter is named `cls`
+      (`def execute(cls, sql="SELECT 1", note="")`), as a method of an instance. The
+      gate's own rule takes `cls` for an object's place and does not refuse it: judged
+      `sql="SELECT 1"` and `note="DELETE FROM audit_log"`, it ran `cls="SELECT 1"` and
+      `sql="DELETE FROM audit_log"`.
+  - **Refused although it runs correctly**, and gated by 0.2.3 beside 0.17.0: a method
+    decorator that takes the object under another name than the method has for it and
+    hands it on (`this` over `self`, `this` or `self` over a class method's `cls`); a
+    held `functools.wraps` wrapper that does the same (`receiver` over `self`); and a
+    held helper whose chain of `__wrapped__` comes back on itself. Each remedy the page
+    gives (take the object under the method's name and hand it on by position; name the
+    function the helper wraps, once) was run through this gate and runs as judged. Held
+    by `test_refused_although_correct_beside_the_kernel_0_17_1`.
+  - **The reasons.** A method facade over a function whose first parameter is not named
+    `self` or `cls`, where the facade takes the object as `self` (and a
+    `functools.partial` that binds an argument a wrapper takes as `first`), is now
+    refused by the kernel's walk before the gate's own rule is asked, with the reason
+    for a bound argument a wrapper may keep and the kernel's text, in place of the
+    gate's own; the verdict is the same. The facade that takes the object in `*args` or under the function's own name, which
+    the kernel's walk reads, keeps the gate's own reason. The note of 0.2.3, "The
+    kernel's report below ends with advice of its own, which can be to call the refused
+    function from a plain function and register that: do not follow that part.", is no
+    longer true: the texts of 0.17.1 advise no plain function that calls the refused one,
+    which a test of the adapter's lane now holds. It is gone from the reason for a
+    callable that answers for another object, whose kernel advice (a `__wrapped__` of
+    its own, every argument handed on, or what it calls registered) was run through
+    this gate and removes the cause. The two reasons that quote the kernel's text for a
+    bound argument (a held wrapper, and a bound argument a wrapper may keep) have a note
+    of another kind in its place: "The kernel's report below ends with advice of its
+    own. Where it is to take the argument under the name the function has for that
+    place and hand it on by position, it removes the cause only where no other wrapper
+    on the way keeps the object (a method decorator that does not pass `self` on): where
+    one does, the tool so written can be gated and run every judged value one place off,
+    so follow the advice above." Found while this release was prepared: for the held
+    `def second(mode, ...)` above, the kernel's advice followed literally gives
+    `def second(self, sql="x", force=False): return run(self, sql, force)` under the
+    same decorator, which the walk reads, and which ran `self="S"`, `sql=True`,
+    `force=False`; and for a decorator that takes the object as `this` under one that
+    drops it from `*args`, renaming it `self` gives the same. The gate's advice (give
+    the held wrapper no parameter of its own; write the method out, its parameters
+    passed on by keyword) is gated and runs as judged in both. `TestReasonAdvice`
+    follows both pieces of advice on a real tool of each kind. The kernel's advice is
+    the kernel's; this entry changes nothing under `recusal/`.
+  - **Stated as open on the package page**, beside 0.17.1, which states each under
+    "Still read, by design": a method decorator that forgets the object where it takes
+    it under the name the method has for it (`self`, or `cls` for a class method), in
+    `*args`, or names the method's parameters and passes them on without it, and one that
+    keeps the object and calls a held wrapper whose leading place has the method's name;
+    and a held wrapper that names nothing as `__wrapped__`, takes the object under
+    another name and drops it. Each is gated and runs every judged value one place off,
+    and a test named `test_open_` holds each.
+  - *Beside `recusal` 0.17.1*, on the tools of the adapter's tests and of the review
+    probes of 0.2.3, the verdicts of 0.2.3 and 0.2.4 are the same; what 0.2.4 changes
+    beside it is the floor and the words of the reasons. 0.2.3 installed beside 0.17.1
+    gives these verdicts too, with the note above that is no longer true.
+- **`recusal-google-adk` 0.2.2: the package requires `recusal` 0.17.1, every refusal the
+  kernel's walk makes has a reason of its own that says how to remove the cause, and the
+  package page states what that walk refuses, what it refuses that runs correctly, and
+  what it still reads; and a method decorator that names the method's parameters and may
+  drop the object, held or not, and a wrapper that takes a parameter under another kind
+  than the function's, are refused by rules of the gate's own.** Reproduced on
+  `google-adk` 2.14.0 and Python 3.12.5, each with a real tool of that shape run through
+  a real agent with this gate beside `recusal` 0.17.1, and with 0.2.1 beside `recusal`
+  0.15.1.
+  - **The floor is `recusal>=0.17.1`** (0.2.1: `>=0.15.0`). Beside 0.15.1, 0.2.1 gated
+    decorated tools that then ran a value no policy judged, each refused by the walk of
+    0.16.0 or later before any policy is asked: a decorator that holds a second wrapper
+    with a parameter of its own (`dry_run` ran at its default), and such a wrapper under a
+    `functools.wraps(f)(functools.partial(helper, f))` decorator or under a
+    `functools.lru_cache` named again for the function. Held by
+    `test_closed_a_wrapper_with_a_parameter_of_its_own_that_0_2_1_ran`. The package
+    imports the kernel's refusal classes, so beside an older kernel it fails at import
+    rather than run; the stand-in for a kernel without them (`_NotInThisKernel`) and the
+    question whether the walk takes `skip` (`_takes_skip`, for 0.15.0) are gone.
+  - **How the ADK calls a tool.** By keyword: `FunctionTool.run_async` hands the prepared
+    arguments to `_invoke_callable` in `google/adk/utils/_sync_runner.py`, which calls
+    `target(**kwargs)`. So where the kernel's walk refuses a bound argument a wrapper may
+    keep because a call by keyword would fail and one by position would run each value
+    one place off (`BoundArgumentKept` and a `HiddenWrapper` new in 0.17.1), the ADK's call
+    fails with a `TypeError` and nothing runs: beside 0.17.0, 0.2.1 gated both such shapes
+    and the call raised. The package page says so.
+  - **A reason of its own for each refusal.** 0.2.1 passed the kernel's text on, and the
+    gate on main since then added, for two classes, advice to call the decorated function
+    from a plain function and register that one (`HiddenWrapper`) or to call it from a
+    plain function (`DispatchedAtCallTime`), which was not released: the gate reads a
+    plain function's parameters and never its body, so the held wrapper's parameter or a
+    registered implementation could run inside it unjudged. A declared signature was "it
+    declares a signature that is not its own", and a stack the walk stops reading, a
+    `functools.partial` tool and a tool whose annotations cannot be resolved were "its
+    signature cannot be inspected". Now
+    `HiddenWrapper`, `UnreadCache`, `DispatchedAtCallTime`, `OpenDispatch`,
+    `PartialMethodSignature`, `BoundArgumentKept`, `DeclaredSignature` (naming
+    `.declared`), `ProxiedCallable` and `WeakProxy`, the walk's `ValueError` for a
+    class-based decorator that is a descriptor, a stack it stops reading, a partial and
+    an unresolved annotation each have a reason that says what was found, why it is
+    refused and what to write instead, ending "The gate reads a plain function's
+    parameters and never its body, so a plain function that calls the refused one is
+    gated with the cause still inside it." The gate's own reason is given only where the
+    walk, made once more, raises word for word what the kernel reported; a reason about a
+    parameter of the signature is the kernel's, as before. `TestKernelRefusals` holds
+    each with a real tool of that shape, on the callback route and the plugin's, and
+    holds the classes to every exception class `recusal.invocation` defines.
+  - **The kernel's advice, where a reason quotes it.** The reasons for a `HiddenWrapper`
+    and a `BoundArgumentKept` end with the kernel's text, which can advise taking the
+    argument under the name the function has for it and handing it on by position. Found
+    while this release was prepared: followed literally where another wrapper on the way
+    keeps the object, it gives a tool that is gated and does not run as judged (under a
+    method decorator that keeps the object, the held `def second(mode, sql="x",
+    force=False)` renamed as the kernel advises raised `TypeError` from the ADK's call, and
+    called by position ran `self="S"`, `sql=True`, `force=False`). Both reasons say so
+    before the kernel's text: "Where it is to take the argument under the name the
+    function has for that place and hand it on by position, it removes the cause only
+    where no other wrapper on the way keeps the object (a method decorator that does not
+    pass `self` on): where one does, the tool so written is gated and does not run as
+    judged (called by keyword, as the ADK calls a tool, it raises a TypeError; called by
+    position, it runs every judged value one place off), so follow the advice above."
+    `TestReasonAdvice` follows every reason's advice on a real tool, and the kernel's in
+    both cases: each is gated and runs as judged, but for the two the note names.
+  - **Refused although it runs correctly**, newly beside 0.16.0 to 0.17.1, each gated by
+    0.2.1 beside 0.15.1 and run through this gate: a matching `__text_signature__`, a
+    class-based decorator with `__getattr__` over a plain function or over one that names
+    a `__wrapped__`, a facade that passes a value of its own in its object's place, a
+    `weakref.proxy` of a plain function under a decorator, a single-dispatch method
+    nothing is registered on, a decorator that holds a weak proxy of a helper or a wrapper
+    in another order, a method decorator or held wrapper that takes the object under
+    another name and hands it on, a held helper whose `__wrapped__` comes back on itself,
+    and a class method's cache named again under a partial helper. The package page lists
+    each under the release that refuses it, with what to write instead, and
+    `test_refused_although_correct_beside_the_kernels_of_0_16_0_to_0_17_1` holds each
+    item of that list.
+  - **A method decorator that names the method's parameters and may drop the object is
+    refused**, by the rule `recusal-pydantic-ai` has for the object of a bound method
+    past a wrapper that names a positional parameter (`_object_past_a_wrapper`), made for
+    a call by keyword. The kernel's entry for 0.17.1 states the shape as read by design:
+    `def wrapper(self, table, limit=10): return fn(table, limit)` under
+    `functools.wraps(fn)`, over `def purge(self, table: str, limit: int = 10)`. Called by
+    keyword, as the ADK calls it, the wrapper's named parameters take the judged values,
+    and the body passes them on by position without the object: 0.2.1 beside 0.15.1 and
+    this release as first prepared (48cd651) gated it, judged `{table: 't', limit: 5}`,
+    and ran `self='t'`, `table=5`, `limit=10`; so did the same wrapper under
+    `functools.wraps(fn)` written above a `functools.lru_cache` of it. Refused now where
+    the values such a wrapper names after the object could move up a place and leave a
+    parameter with a default to fill, or where the method's function takes its object
+    otherwise than as a positional parameter with no default; where that parameter has
+    no default, a wrapper that kept the object fails the call and the stack is read. The
+    reason says what was found and to write the wrapper with `*args` and `**kwargs` after
+    the object, handing them on with it, which is read and runs as judged. **Refused
+    although it runs correctly:** the same wrapper that hands the object on (`return
+    fn(self, table, limit)`). Held by
+    `test_closed_a_decorator_that_names_the_parameters_and_drops_the_object` (it fails on
+    48cd651) and the tests beside it. An ordinary method decorator (`def wrapper(self,
+    *args, **kwargs)`) is read as before.
+  - **What the review of the rule (at 0029945) found, closed.** The rule counted only the
+    positional names a wrapper takes after the object, and a body can pass any name it
+    takes on by position: `def w(self, *, account, amount=7, memo="m0"): return
+    f(account, amount, memo)` over `def transfer(self, account: str, amount: int = 7,
+    memo: str = "m0")` was gated, judged `{account: 'ACCT', amount: 55, memo: 'MEMO'}`, and
+    ran `self='ACCT'`, `account=55`, `amount='MEMO'`, `memo='m0'`; so did the mixed forms,
+    a class method, and each under an ordinary decorator, a cache, a `functools.partial`
+    helper of the bound method or a free facade over it. Every name counts now. A held
+    wrapper of the shape, called with the object by a decorator that names the function
+    (`outer(self, *a, **k)` calling a held `inner(self, account, ...)`), ran the same:
+    the gate now also walks the method's function with the object unbound, as
+    `recusal-pydantic-ai` does, and refuses where that walk refuses a held wrapper for the
+    object's place (`_HELD_OBJECT`). The reasons for a `functools.partial` tool and for a
+    bound argument advised a plain function that hands the values on, and followed onto a
+    decorated function the gate refuses alone, the decorator's `dry_run` ran unjudged:
+    each now says that the function handed on to must be one the gate accepts as the tool
+    itself, and how to check. The HiddenWrapper reason says the held wrapper must hand the
+    object of a method on. The reason for a declared signature over annotations that
+    `typing.get_type_hints` cannot resolve says both. **Refused although it runs
+    correctly**, by these: the keyword-only wrapper that hands the object on (its
+    signature is the dropping one's), and a held wrapper that takes the object as `self`
+    and hands it on, by name or with `*args` and `**kwargs`; the kernel's advice for a
+    held wrapper that takes the object under another name (take it under the function's
+    name, by position) gives the second, and the note before the kernel's text says so.
+    Each held by a test that fails on 0029945.
+  - **What the confirmation review (at b0384a1) found, closed or stated.** The held drop
+    under a plain `outer(*a, **k)`, which the walk with the object unbound reads too, was
+    gated and ran one place off (released `recusal-pydantic-ai` 0.2.2 gates it as well):
+    the gate now looks at what the callables on the way hold (closures, named globals, a
+    decorator object's attributes), as the kernel's held rule does, and refuses a held
+    `functools.wraps` wrapper that takes the object under the method's own name and names
+    parameters after it (`_HELD_NAMING`), whatever the outer wrapper takes. And over
+    `def transfer(self, account, amount, *, memo="m0")`, `def w(self, account, amount,
+    memo="m0"): return f(account, amount, memo)` left the count nothing empty and ran
+    `self='ACCT'`, `account=55`, `amount='MEMO'`: the rule `recusal-pydantic-ai` has for
+    a wrapper that takes a parameter under another kind than the function's
+    (`_kind_mismatch`) is this gate's now, asked first, with the widened count kept.
+    **Refused although it runs correctly** by these: a held named wrapper that hands the
+    object on under a plain outer, and a wrapper with another kind than the function's
+    that hands its values on (`def w(sql="", *, limit=10): return fetch(sql, limit)`).
+    **Stated as open:** a method wrapper with the method's own kinds that drops the
+    object where no value can move into a place with a default is read; a body that
+    hands every value on fails with `TypeError` and nothing runs, and one that leaves a
+    keyword out runs the function's default for it (`def w(self, account, *, amount=7,
+    memo="m0"): return f(account, amount)` over `def transfer(self, account: str, *,
+    amount: int = 7, memo: str = "m0")` ran `self='ACCT'`, `account=55`, `amount=7`), the
+    decorator's own code. Each held by a test that fails on b0384a1. The final pass (at
+    1820659) found two false refusals of that look: the function a wrapper decorates sits
+    in its closure, and a cache keeps it in its own dictionary, so an ordinary decorator
+    stacked over a wrapper that restates the method's parameters was refused as holding a
+    second wrapper. A held value now counts only where it is not what the walk itself
+    stands on or steps through; held by tests that fail on 1820659. The check of that
+    fix (at 0352078) found that a second condition, that the held value wrap a callable
+    the walk reads, let two held drops through that 1820659 refused (a held wrapper of a
+    `functools.partial(f)`, and one of another object's bound method; each ran one place
+    off): it is gone, and the look fails closed. So a decorator whose body merely names
+    an unrelated module-level `functools.wraps` function that takes the object's name is
+    refused although it runs correctly, and the page lists it with what to write instead.
+    The look also follows what a held wrapper holds and names in turn, which closes a
+    held drop two deep (`outer` holding `middle = wraps(inner)(lambda *a, **k: inner(*a,
+    **k))`, which holds the named drop `inner`). Held by tests that fail on 0352078.
+    The check of that (at a603b4e) found that the look stopped at its bound of 512 held
+    values and then accepted the tool, so a held drop it had not reached ran one place
+    off; past the bound the tool is now refused, and the page lists that too.
+  - **Stated as open on the package page**, each held by a test named `test_open_`: a
+    method decorator that forgets to pass the object on (gated; the ADK's call raises
+    `TypeError`, and nothing runs), the same where the place it leaves has a default
+    (that parameter runs at its default, which no policy judged), a wrapper over a plain
+    function that restates its parameters and hands the values on in other places in its
+    body (the decorator's own code: it runs what the body passes), a held wrapper without
+    `functools.wraps` that takes the object under another name and drops it (gated; the
+    call raises), and a held wrapper the kernel's walk does not find (one that names
+    nothing as `__wrapped__`, and one a `functools.partial` binds as an argument: its
+    parameter runs at its default). The kernel's entries for 0.17.0 and 0.17.1 state each
+    as read. The page no longer says that a kernel later than 0.15.1 is not released.
+  - **Released here, from main since 0.2.1:** the reasons for a held wrapper and a
+    dispatcher that the 0.16.0 entry below lists as not released (rewritten here, as
+    above), and the walk that decides which `None` defaults to write is given the names
+    the ADK injects (`tool_context`, `input_stream`), so that it does not refuse what the
+    signature check accepted and write every `None` default for no reason.
+
+- **`recusal-openai` 0.2.3: the package requires `recusal` 0.17.1, every refusal the
+  kernel's walk makes has a reason of its own that says how to remove the cause, a method
+  decorator that names the method's parameters and passes them on without the object is
+  refused where a body that kept the object could run, and the package page states what
+  is refused although it runs correctly and what is open.** Reproduced on `openai==3.49.0` and Python 3.12.5, each with a real tool
+  of that shape run through the Responses loop (`gate_function_calls`), with this gate
+  beside `recusal` 0.17.1 and with 0.2.2 beside `recusal` 0.15.1.
+  - **The floor is `recusal>=0.17.1`** (0.2.2: `>=0.15.0`). Beside 0.15.1, 0.2.2 gated
+    decorated tools that then ran a value no policy judged, each refused by the walk of
+    0.16.0 or later before any policy is asked: a decorator that holds a second wrapper
+    with a parameter of its own (`skip_review` and `timeout` ran at their defaults), also
+    with a `weakref.proxy` or a single-dispatch function on the way; a held helper with a
+    parameter of its own whose `__wrapped__` names itself; and a held `functools.wraps`
+    wrapper that takes the object under another name and drops it, over a function whose
+    first parameter has a default (it ran at that default). Held by
+    `test_a_decorator_applied_inside_anothers_closure_is_refused` and the tests of
+    `TestKernel0171` in `tests/test_openai_responses_gate.py`. The package asks the
+    kernel's version at import and imports the kernel's refusal classes, so beside a
+    kernel older than 0.17.1 it raises `ImportError` naming the floor
+    (`test_the_package_does_not_import_beside_a_kernel_without_the_walk`); the stand-in
+    for a kernel without those classes (`_NotInThisKernel`, `_walk_refusal`) is gone.
+  - **How this gate calls a tool.** By keyword: `_judge` binds the decoded arguments to
+    the tool's signature by name and calls `func(**invocation)`, and only what a callable
+    on the way binds goes in by position (the object of a bound method, the positional
+    arguments of a `functools.partial`). So where the kernel's walk refuses a bound
+    argument a wrapper may keep because a call by keyword would fail and one by position
+    would run each value one place off (`BoundArgumentKept`, and the `HiddenWrapper` new in
+    0.17.1), the call this gate makes fails with a `TypeError` and nothing runs: beside
+    0.15.1, 0.2.2 gated such shapes (a facade that drops its object over a function whose
+    first parameter has no default, a held wrapper that does the same) and the call raised
+    out of the gate. The package page says so, and `test_the_gate_calls_a_tool_by_keyword`
+    holds it.
+  - **A reason of its own for each refusal.** 0.2.2 passed the kernel's text on in
+    parentheses, so a declared signature was "it declares a signature that is not its
+    own", and a stack the walk stops reading, a `functools.partial` tool and a callable
+    object whose class does not annotate its parameters were "its signature cannot be
+    inspected". The gate on main since then
+    (not released) added, for two classes, advice to call the decorated function from a
+    plain function and register that one (`HiddenWrapper`) or to call it from a plain
+    function (`DispatchedAtCallTime`): the gate reads a plain function's parameters and
+    never its body, so the held wrapper's parameter or a registered implementation would
+    run inside it unjudged. Now `HiddenWrapper`, `UnreadCache`, `DispatchedAtCallTime`,
+    `OpenDispatch`, `PartialMethodSignature`, `BoundArgumentKept`, `DeclaredSignature`
+    (naming `.declared`), `ProxiedCallable` and `WeakProxy`, the walk's `ValueError` for a
+    class-based decorator that is a descriptor, a stack it stops reading, a partial and a
+    tool that cannot be inspected each have a reason that says what was found, why it is
+    refused and what to write instead, ending "The gate reads a plain function's
+    parameters and never its body, so a plain function that calls the refused one is
+    gated with the cause still inside it." The gate's own reason is given only where the
+    walk, made once more, raises word for word what the kernel reported; a reason about a
+    parameter of the signature is the kernel's, as before. `TestKernel0171` holds each with
+    a real tool of that shape, and holds the classes to every exception class
+    `recusal.invocation` defines.
+  - **Every reason's advice, followed literally, runs as judged or is refused.** The
+    review at `a2cfa95` found one exception: the second advice for a bound argument
+    (write the method out and pass the values on to the function by keyword), followed
+    over a function with a wrapper of its own (`dry_run`), was gated and ran
+    `dry_run=False` unjudged. It now says to pass them on to a function this gate accepts
+    when it is registered on its own, to check that by registering it alone first, and
+    otherwise to call the undecorated function, never a decorated one
+    (`test_the_advice_for_a_bound_argument_where_the_function_is_decorated`).
+    `test_the_advice_of_every_reason_followed_literally_runs_as_judged`,
+    `test_the_advice_for_a_bound_argument_followed_literally` and
+    `test_the_advice_for_the_gates_own_rule_followed_literally` write the tool each
+    reason says to write and run it through the gate: each is gated and runs as judged,
+    and where a second cause stood behind the first (a wrapper with a parameter of its own
+    behind a proxy), the rewritten tool is refused for that one.
+  - **The kernel's advice, where a reason quotes it.** The reasons for a `HiddenWrapper`
+    and a `BoundArgumentKept` end with the kernel's text, which can advise taking the
+    argument under the name the function has for that place and handing it on by
+    position. Found while this release was prepared: followed literally where a method
+    decorator on the way drops the object, it does not remove the cause. The held `def
+    second(mode, sql="x", force=False)` renamed `self` is refused by this gate (its rule
+    for a bound object walks the method's function, and the kernel's walk refuses the
+    held wrapper there); the inner decorator's `this` renamed `self`, under one that drops
+    the object from `*args`, is gated, and the call raises `TypeError` out of the gate (by
+    position it ran `sql=True`, `force=False` for judged `sql="S"`, `force=True`). Both
+    reasons say so before the kernel's text: "Where it is to take the argument under the
+    name the function has for that place and hand it on by position, it removes the cause
+    only where no other wrapper on the way keeps the object (a method decorator that does
+    not pass `self` on): where one does, the tool so written can be gated and does not run
+    as judged (called by keyword, as this gate calls a tool, it raises a TypeError; called
+    by position, it runs every judged value one place off), so follow the advice above."
+    Held by `test_the_kernels_rename_advice_where_another_wrapper_keeps_the_object`, which
+    also runs the gate's advice in both cases: gated, and as judged.
+  - **A method decorator that names the method's parameters and passes them on without
+    the object is refused** where a body that kept the object could run without failing
+    (0.2.2 gated it, beside every kernel). `def wrapper(self, table,
+    limit=10): return fn(table, limit)` under `functools.wraps(fn)` over `def purge(self,
+    table: str, limit: int = 10)`: judged `{'table': 't', 'limit': 5}`, it ran
+    `self='t'`, `table=5`, `limit=10`, also under a `functools.lru_cache` named again. The
+    kernel's entry for 0.17.1 states it under "Still read, by design", and
+    `recusal-pydantic-ai` refuses it by a rule of its own; this gate now has the same rule
+    (`_kept_object_reason`, after `recusal-pydantic-ai`'s `_bound_past_a_wrapper`): a
+    bound object handed in by position past a wrapper that names a positional parameter,
+    where a wrapper that kept the object would not make the call by keyword fail. Asked
+    of every callable the kernel's walk reads, and only of a tool that walk reads to the
+    end; what it cannot read refuses the tool. Held by
+    `test_closed_a_method_decorator_that_passes_the_parameters_on_without_the_object`,
+    and its limits by `test_the_gates_own_rule_reads_what_keeping_the_object_would_fail`.
+    The review of this change (at `a2cfa95`) found the rule read a wrapper that takes the
+    method's parameters as keyword-only, or some of them, and passes them on by position
+    (`def wrapper(self, *, account, amount=7, memo="m0"): return fn(account, amount,
+    memo)`): gated, judged `account='ACCT'`, `amount=55`, `memo='MEMO'`, it ran
+    `self='ACCT'`, `account=55`, `amount='MEMO'`, also over a required `amount`, on a
+    class method, under a cache, a cache named again and a facade of the bound method.
+    The rule now also refuses a wrapper that takes a parameter as another kind than the
+    method (as `recusal-pydantic-ai`'s rule of kinds does), counts a wrapper's keyword-only
+    parameters among the values that can move a place, and, where they fill every
+    positional place, refuses a keyword-only parameter of the method with a default.
+    A keyword-only wrapper over a method whose keyword-only parameters have no default is
+    read: it runs as judged where it hands the object on and raises `TypeError` where it
+    drops it. Held by `test_closed_a_method_wrapper_that_takes_a_parameter_as_another_kind`,
+    `test_closed_the_same_under_a_cache_a_class_method_and_a_facade` and
+    `test_the_kind_rule_reads_a_wrapper_whose_kinds_match_the_methods`, each of which
+    fails at `a2cfa95`. The same review found that where the rule's reading of the
+    method's function on its own is refused by the kernel's walk (a decorator that holds
+    a second method wrapper taking `self`), the reason passed on the kernel's words as if
+    the kernel refused the tool, which it reads; the reason now says the refusal is this
+    gate's (`test_refused_although_correct_a_held_method_relay_with_a_reason_that_is_true`).
+    Stated as open, not changed: such a held wrapper that drops the object, under a
+    pass-through `outer(*args, **kwargs)`, is gated and runs one place off; the rule reads
+    the walk's levels, not what a wrapper holds
+    (`test_open_a_held_method_wrapper_that_drops_the_object_under_a_pass_through`).
+  - **Refused although it runs correctly**, newly beside 0.16.0 to 0.17.1, each gated by
+    0.2.2 beside 0.15.1 and run through this gate (the release that first refuses each
+    was found by running 0.2.2 beside 0.16.0, 0.17.0 and 0.17.1): a class-based decorator
+    with `__getattr__` over a plain function or over one that names a `__wrapped__`, a
+    single-dispatch function called with its first argument by position (a method's
+    object, or through a wrapper that restates the parameters) with implementations only
+    for other types or with none, a matching `__text_signature__` under a
+    `functools.wraps(f)(functools.partial(helper, f))` decorator, a facade that hands its
+    object on to a function with another name for that place or passes a value of its own
+    there, a `weakref.proxy` of a plain function under a decorator or held by one, an
+    object that shows another class and whose `__call__` names the parameters, a decorator
+    that holds a wrapper in another order, a method decorator or held wrapper that takes
+    the object under another name and hands it on, a held helper whose `__wrapped__`
+    comes back on itself, and a class-based decorator that binds as a method under a
+    partial helper decorator applied to it; and, by this gate's own rule, a method
+    decorator that restates the method's parameters and hands the object on, one that
+    takes them as another kind and hands it on, one that takes the object as `self` and
+    hands it on above two class-based or partial helper decorators (the rule counts each
+    value such a callable binds as one that could move into the object's place, as
+    `recusal-pydantic-ai`'s does), and a decorator that holds a second method wrapper and
+    hands the object on to it. The package page lists each under
+    the release that refuses it, with what to write instead, and
+    `test_refused_although_correct_beside_the_kernels_of_0_16_0_to_0_17_1` holds each item
+    of that list and its remedy.
+  - **Stated as open on the package page**, each held by a test named `test_open_`: a
+    method decorator that forgets to pass the object on (gated; this gate's call raises
+    `TypeError`, and nothing runs), the same where the place it leaves has a default
+    (that parameter runs at its default, which no policy judged), a held wrapper without
+    `functools.wraps` that takes the object under another name and drops it (gated; the
+    call raises), a held wrapper the kernel's walk does not find (its parameter runs
+    at its default), and a held method wrapper that names the method's parameters and
+    drops the object, under a pass-through (it runs one place off). The kernel's entries
+    for 0.17.0 and 0.17.1 state each but the last as read.
+  - **The page.** The three points that stated what is not seen beside `recusal` 0.15.0
+    or 0.15.1, with their sentences that a later kernel is not released and their advice
+    to call the function from a plain function, are replaced by what the walk of 0.17.1
+    refuses, how this gate calls a tool, and the gate's rule above. "What a wrapper does
+    in its own body" now also names a wrapper that passes the values on in other places,
+    and the remedy for a `functools.partial` or a callable object is a plain function that
+    does the work in its own body, where it said one that "closes over what it needs".
+  - **The review tooling.** Three mutations of `tools/review/openai/mutate.py` named text
+    the source no longer has (the floor, the import check, a reason the gate passes on);
+    each now names the new text. The number of mutations is the same.
+
+## [0.18.2] - 2026-12-01
+
+A PATCH release of the kernel under `STABILITY.md`: it adds no public name and changes no
+class or base. `judge_tool` and `judged_parameters` refuse one more shape, and only where
+a framework passes arguments by position ahead of the judged ones (`leading` more than
+0): a fix, under Security. Under `recusal/` the changed module is `recusal.invocation`,
+and the version string. The plugin's vendored copy is regenerated. One adapter hands the
+kernel a leading argument, `recusal-openai-agents`, whose 0.2.7 (under Unreleased)
+requires this release; no other adapter changes with it. Prepared on Windows, on Python
+3.12.5 and 3.10.22. The change was reviewed before release.
+
+### Security
+
+- **Kernel: a wrapper that restates the parameters of a function a framework passes a
+  leading argument to (a run context) is refused where it could pass the judged values on
+  without that argument and run each one place off (rule L of `judge_tool`).**
+  - *What was read.* With `leading=1`, 0.18.1 read `@functools.wraps(lookup) def
+    wrapper(ctx, table, limit=10): return lookup(table, limit)` over `def lookup(ctx,
+    table: str, limit: int = 10)`: rule K reads a wrapper's leading places under the
+    function's names for them, so the wrapper's signature is the function's own. Called
+    with the context first, by position, it ran `ctx="t"`, `table=5`, `limit=10` for the
+    judged `{table: "t", limit: 5}`, at either call style: the wrapper hands the values on
+    by position whichever way it receives them. `recusal-openai-agents` 0.2.5 and 0.2.6
+    gated it; 0.2.6 stated it as open on its page, and the review log recorded it for the
+    kernel. Over a method's object the same wrapper was refused already (rules R3 and
+    R4).
+  - *The rule.* Rule L asks R3 and R4 of the `leading` arguments, over the tool's own
+    walk, at every call style, where `leading` is more than 0 and a level of the walk but
+    the innermost, and but a `functools.lru_cache` that calls the function it names, has a
+    positional parameter. With `F` the innermost level, `later` its positional parameters
+    after the first `leading`, `R` as for R3 (the most named parameters of a level but the
+    innermost, or `leading` where that is more, plus the values bound by position on the
+    way, less one) and `r = min(R - leading + 1, len(later))`: the tool is refused where
+    `r` is more than 0 and `later[r - 1]` has a default, or where `R - leading + 1` is
+    more than `len(later)` and a keyword-only parameter of `F` has a default. Those are
+    the places a wrapper that passes the values on without one of the leading arguments
+    leaves to run at a default. The refusal is `ObjectDropped`, with `place` the
+    function's name for the last leading place, `names` the parameters a call can pass on
+    after it and `filled` the one left to its default; the reason says the wrapper cannot
+    be read to hand the argument on, and to write it with `*args` and `**kwargs` alone and
+    hand them all on, or to register the function without the decorator. It is asked after
+    every rule 0.18.1 asks, so no tool 0.18.1 refuses is refused for another reason.
+  - *Refused although it runs correctly:* the same wrapper handing the context on (`return
+    lookup(ctx, table, limit)`). A signature cannot tell the two apart, as for a method's
+    object.
+  - *Still read*, each held by a test at `leading=1` and every call style: the function
+    alone; a pass-through (`def wrapper(*args, **kwargs)`), alone or two deep, and over a
+    method that takes the context after the object; `functools.lru_cache` over the
+    function; and a restating wrapper over a function that gives no parameter after the
+    context a default, where a wrapper that drops the context fails the call with a
+    `TypeError` and runs nothing. Not asked, as for a method's object: a wrapper that
+    names no positional parameter, so a pass-through whose body drops `args[0]` is not
+    seen; the rule reads signatures, not bodies. R1 and R2 are not asked of a leading
+    argument: the shown signature holds the leading places positional
+    (`_NO_LEADING_PLACE`), and rule K already refuses a wrapper that names the context
+    over a function that takes `*args` after it.
+  - *Who it changes.* `judge_tool` and `judged_parameters` are asked with `leading` more
+    than 0 by one adapter, `recusal-openai-agents`, where the SDK's schema says the
+    function takes its run context (`leading=1 if takes_context else 0`). The registry of
+    `tests/test_adapter_conformance.py` names `KEYWORD` and no leading argument for
+    `recusal-google-adk` and `recusal-openai`, which call `judged_parameters` with
+    `leading` 0; the other adapters do not call it.
+  - *Tests.* `tests/test_invocation.py` has nine `test_l_` tests: the wrapper that drops
+    the context refused at `KEYWORD`, `POSITION` and None, with its `place`, `names` and
+    `filled`, and read with no leading argument; the one that hands it on refused; the one
+    over a function with no default read; a keyword-only default left behind; two leading
+    arguments; a cache over the wrapper; and the shapes above that stay read. The kernel's
+    shared table (`tests/conformance/shapes.py`) has three rows more, each with a leading
+    context: `ctx-restating-drop` and `ctx-restating-handon`, refused at both call styles,
+    and `ctx-restating-drop-required`, read, whose call fails. Each adapter's reading
+    conformance file names them.
+  - *Measured.* Each differential below was run on Python 3.12.5 on Windows, on the code
+    before this change (`aed75f1`, `recusal` 0.18.1) and after it, through the adapter's
+    real entry points; a finding is a tool the released adapter refused and the newer code
+    reads, a value judged otherwise, or a tool that runs otherwise.
+    - `python tools/differential/openai_agents.py --summary` (against
+      `recusal-openai-agents` 0.2.5), beside `openai-agents` 0.24.0 and 0.26.1, with the
+      same counts beside each and through both routes: no finding before or after. Newly
+      refused: 17 rows of the table before, 19 after (the two refused rows added); over a
+      run context 494 before, 606 after (the 112 more: 28 ran as judged, 18 raised and 66
+      ran a value no policy judged under 0.2.5); of the families 796 before, 832 after
+      (the 48 calls of the new context-restating family: 18 ran as judged and 18 ran a
+      value no policy judged are refused, 12 are read). The generated stacks (210,600
+      calls) and the stacks over a positional-only parameter (5,328) count the same before
+      and after. The adapter's test files: 1,574 checks before, 1,598 after, 126 newly
+      refused (from 110), none read that the released gate refused.
+    - `python tools/differential/openai.py --summary` (against `recusal-openai` 0.2.3,
+      `openai` 3.49.0) and `python tools/differential/google_adk.py --summary` (against
+      `recusal-google-adk` 0.2.2, `google-adk` 2.14.0), each of which asks the kernel with
+      `leading` 0: no finding before or after, and every count the same but the three rows
+      the table gained, refused by both (31 and 34 rows refused by both; 38 and 41 for the
+      ADK at either setting), and the calls the test files make of them (2,550 and 2,556;
+      732 and 738), each refused by both.
+
+## [0.18.1] - 2026-11-30
+
+A PATCH release of the kernel under `STABILITY.md`: it adds no public name and changes no
+class or base, and no exit code or JSON shape for input the readers could already parse.
+JSON nested too deeply for the parser is now refused by every reader of a file an operator
+supplies, the way that reader already refuses a file it cannot parse (a fix, under Fixed).
+Under `recusal/` the changed modules are `recusal.__main__`, `recusal.audit`,
+`recusal.authorization`, `recusal.mcp`, `recusal.mcp_fetch` and
+`recusal._manifest_policy`, and the version string; `recusal.invocation` is unchanged. The
+plugin's vendored copy is regenerated. No adapter changes with it. Prepared on Windows, on
+Python 3.12.5 and 3.11.1, and in Linux containers on Python 3.9.25, 3.10.22, 3.13.18,
+3.14.10 and 3.15.0rc3; not released until its tag says so.
+
+### Fixed
+
+- **Kernel: JSON nested too deeply to parse fails closed, on the command line and in the
+  library's readers.** `json.loads` raises `RecursionError` on input nested past what it
+  can read, and `RecursionError` is not a `ValueError`. Every reader of a file an
+  operator supplies caught `ValueError` (or `json.JSONDecodeError`) only. Reproduced on
+  0.18.0, on Python 3.11.1 and 3.12.5, with a file of 100,000 `[`: `recusal verdict`,
+  `recusal audit verify`, `recusal mcp pin --from`, `recusal mcp pin --claude-config`
+  and `recusal mcp verify --manifest` each ended with a traceback and exit 1, with
+  nothing on standard output, under `--json` too. No command exited 0 on such a file:
+  every exit was nonzero. What was wrong is what the code means. Exit 1 is RETRY for
+  `verdict`, "needs review" for `mcp pin` and "broken" for `audit verify`, and
+  `mcp verify` documents no exit 1 at all, where each command promises exit 2 and a
+  `FAIL (failed closed)` line (with `"failed_closed": true` under `--json`) for input it
+  cannot read. The PreToolUse hook already denied such an event
+  (`malformed PreToolUse event`), and the reader of a server's messages already refused
+  one (`McpFetchError`); neither changes. One consequence for a gate that records to an
+  audit log is stated under `recusal.audit` below.
+  - *How deep is too deep is the interpreter's, and from Python 3.14 the stack's.* The
+    kernel sets no depth of its own in these readers, so "too deep" means deeper than
+    `json.loads` reads where it is called. Measured with `python -c "import json;
+    json.loads('['*N+']'*N)"`: Python 3.11.1 reads N = 990 and not 1,000, and 3.12.5
+    reads 2,900 and not 3,000 (both on Windows); in the `python:3.13-slim` image 3.13.18
+    reads 9,995. Python 3.14.10 and 3.15.0rc3 (the `python:3.14-slim` and
+    `python:3.15-rc-slim` images) read as deep as the stack of the thread allows: about
+    52,150 levels on a stack of 8 MB, 104,580 on 16 MB and 419,160 on 64 MB, and with
+    the stack unlimited they read 6,400,000 levels, the deepest tried, with no refusal.
+    So the file of 100,000 `[` above is not too deep everywhere: on the Linux runners of
+    this project's CI, Python 3.14 and 3.15 read it to its end, and `recusal verdict`
+    answered exit 2 for what it found (`findings are not valid JSON: Expecting value`
+    for the file cut off, `evidence rejected: cannot coerce list into a Finding` for the
+    one closed), as 0.18.0 does there. That is the reader's ordinary answer and this
+    release does not change it. Past its own limit each of those interpreters raises the
+    same `RecursionError`, and everything below is about input past the limit of the
+    interpreter that reads it. A file nested between two interpreters' limits is read
+    by one and refused by the other; before this release it was read by one and a
+    traceback on the other.
+  - *`recusal verdict`* (a file, or `-` for standard input): exit 2,
+    `FAIL (failed closed) - findings are nested too deeply to parse`, and under `--json`
+    the fail-closed object with that message. Before: a traceback and exit 1.
+  - *`recusal mcp pin`*: a `--from` file or a `--claude-config` file nested too deeply
+    is exit 2, `could not observe the catalog: PATH is nested too deeply to parse` or
+    `could not read the configuration: PATH is nested too deeply to parse`, and no
+    manifest is written. With `--update`, an existing manifest nested too deeply is
+    replaced whole, as an existing manifest that does not parse already was. Before: a
+    traceback and exit 1 in each case.
+  - *`recusal mcp verify`*: a manifest nested too deeply is exit 2,
+    `no usable manifest at PATH (manifest is nested too deeply to parse)`, and a `--from`
+    or `--claude-config` file nested too deeply is exit 2, `could not observe the
+    catalog`. Before: a traceback and exit 1.
+  - *`recusal audit verify`: exit 1, a broken log, with the line named.* A nonblank line
+    nested too deeply to parse is reported as `N nonblank line(s) are nested too deeply
+    to parse (line ...) - a line this verifier cannot read is not a verified entry`, in
+    `problems` under `--json`, with `"intact": false` and `"exit_code": 1`. This was
+    decided, not left to fall out. Exit 2 is this command's code for a log it could not
+    read at all (missing, permission denied, not UTF-8) or a malformed `--expect-head`.
+    Here the file was read, every other line was verified, and one line is a record the
+    verifier cannot read: that is what the command and `verify_file` already say of a
+    line that is not JSON (the command's own words: "a nonblank line that does not parse
+    as JSON counts as a break"), and the library's verifier, which the command calls,
+    has two answers, intact and not. The line is named apart from the lines that are not
+    JSON because it may be valid JSON: the message says what was found and no more. The
+    count of entries printed is of the lines that were read, as it is beside a line that
+    is not JSON. Both codes are nonzero, and the `recusal` GitHub Action stops on either.
+  - *`recusal.audit`.* `verify_file` answers `(False, problems)` with the problem above
+    and no longer raises. `load`, a log opened on a file (`AuditLog(path)`, with either
+    `resume`) and the tail read before an append skip such a line, as they skip a line
+    that is not JSON, and no longer raise; `AuditLog(path, verify_on_open=True)` raises
+    `AuditIntegrityError` with the verifier's problem. An append onto a file whose
+    unterminated final line is nested too deeply to parse raises `AuditFramingError`
+    before a byte is written: bytes that cannot be parsed cannot be shown to be a
+    complete record. That error's message calls the bytes "not valid JSON", which for
+    such a fragment means this reader could not parse them. Before: `RecursionError` from
+    each.
+  - *A consequence of skipping, for a gate that records to a log: one refusal 0.18.0
+    made by raising is gone.* A hook that opens a log (`AuditLog(path, resume="tail")`,
+    the recipe in the README and the cookbook, or `resume="full"`) raised on 0.18.0 when
+    the file held a terminated line nested too deeply, so every call through that gate
+    was refused until the file was repaired. On 0.18.1 the line is skipped, the decision
+    is recorded after it, and a call the policy passes is allowed. That is what both
+    versions do with a terminated line that is not JSON, and the reason is the one the
+    tolerant reader gives: one damaged line must not stop a gate from recording. What
+    refuses is unchanged: an unterminated final line (`AuditFramingError`, so the hook
+    denies), a log opened with `verify_on_open=True`, and `recusal audit verify`, which
+    reports the file as broken. The gates this project ships (`recusal init`, the
+    plugin) open no log. Held by
+    `test_a_gate_recording_to_a_log_treats_such_a_line_as_it_treats_one_that_is_not_json`.
+  - *`recusal.audit.verify`: an entry too deep to hash is named.* An entry the parser
+    read can still be nested too deeply to serialize for its hash, and `verify` raised
+    `RecursionError` there, through `verify_file` and `recusal audit verify` as well. It
+    now reports `entry I (seq N): nested too deeply to hash - its content cannot be
+    checked` and goes on to the next entry. Found on Python 3.11.1 by the sweep named
+    below, at a line nested 950 deep. Under the limit, which of the two problems is
+    named for the same line (too deep to hash, or a hash that does not match) depends on
+    how deep the caller already is; the answer is not intact either way.
+  - *`recusal.mcp.load_manifest` and `recusal.mcp_fetch.servers_from_claude_config`*
+    raise `ValueError` (`manifest is nested too deeply to parse`,
+    `PATH is nested too deeply to parse`), as each already does for a file that is not
+    JSON. Before: `RecursionError`.
+  - *`recusal.mcp.manifest_policy`.* The policy returns its `mcp_manifest_unavailable`
+    CRITICAL finding for a manifest nested too deeply, does not reach the wrapped
+    policy, and records no manifest digest. Before: the policy raised `RecursionError`
+    in place of returning a finding. The hook refused on that exception as on any other;
+    a caller that asks the policy directly got the exception.
+  - *`recusal.authorization.DecisionReceipt.from_json`* raises `ValueError` for a
+    document nested too deeply to parse (`not a receipt document: nested too deeply to
+    parse`), for a body the parser reads and the walk that freezes it cannot follow
+    (`malformed receipt body: nested too deeply to read`), and for a body that walk
+    follows and the checks after it cannot (`malformed receipt body: nested too deeply
+    to validate`: a body of nested objects 500 deep is one, since the checks take more
+    frames for each level than the walk does). Before: `RecursionError` from each, where
+    the docstring says `ValueError`. Not covered: a receipt built in memory with
+    `build`, `validate_receipt_body` and `DecisionReceipt.verify()` on a deep body
+    handed to them directly (each can still raise `RecursionError`), and `repr` or `==`
+    of a receipt whose findings carry deep context; none of them reads a file.
+  - *`recusal init`, `recusal init --repair-launcher` and `recusal doctor`.* A
+    `settings.json` nested too deeply to parse is `unparseable`: `init` and the repair
+    refuse to edit it (exit 1, the file untouched; `init` prints the entry to add by
+    hand, as for any file it refuses), and `doctor` reports `hook_registered` as failed
+    (exit 2). So is a `settings.json` the parser reads and the encoder cannot write
+    back: `init` and the repair rewrite the file with `json.dumps(..., indent=2)`, which
+    raised `RecursionError` on values the parser had read. Found by the review of this
+    change, of commit `47016b2`: on 3.12.5 a `settings.json` holding a key nested from
+    about 1,000 to about 3,000 levels ended `init` with a traceback and exit 1, and the
+    repair too where the file registers `PreToolUse` hooks (without them the repair
+    answers "no PreToolUse hooks registered" before it writes anything, on 0.18.0 as
+    now); not on 3.11.1, whose parser stops near 1,000 itself. Before, in each case:
+    `RecursionError`. `init` writes the gate script before it reads the settings, as it
+    does beside any settings file it then refuses; that order is not changed.
+  - *`recusal init` and the repair write back no `settings.json` nested past 1,000
+    levels.* Both rewrite the whole file with indentation, so what they write grows with
+    the square of its depth. Up to Python 3.12 the encoder stopped near 1,000 levels, at
+    the recursion limit, and nothing larger than about 2 MB could be written. On 3.13
+    it follows the parser to nearly 10,000 levels: in the `python:3.13-slim` image
+    (3.13.18), `merge_settings` of 0.18.0 wrote 8 MB for settings 2,000 levels deep,
+    50 MB for 5,000 and 200 MB for 9,990. From Python 3.14 the parser reads tens of
+    thousands of levels and the encoder follows it there too, so the same command wrote
+    gigabytes: a run of these tests that handed `init` settings nested about 52,000
+    deep on 3.14.10 used 30 GB of memory before it was stopped. That is what this item
+    changes. Settings are now measured before they are encoded, by a walk that keeps its
+    own stack and does not recurse, and a file that holds an object or an array more
+    than 1,000 levels down (`SETTINGS_MAX_DEPTH`, the outermost being level 1) is
+    `unparseable`: the existing status, exit 1, the file untouched, on every
+    interpreter. Settings people write nest a few levels. Nothing that merged on Python
+    3.12 or earlier is refused: called from a script, `merge_settings` writes settings
+    994 levels deep on 3.11.1 and 995 on 3.12.5 (2.0 MB) and not one level more, the
+    encoder refusing first. On 3.13 and later, settings nested from 1,001 levels to the
+    parser's limit merged on 0.18.0 and are refused now: on 3.13.18, 3.14.10 and
+    3.15.0rc3 this release writes 1,000 levels and refuses 1,001. The handler for the
+    encoder stays, so in the last levels under the bound the answer is still the
+    interpreter's (refused up to 3.12, written from 3.13). Held by
+    `test_settings_past_the_bound_are_refused_before_anything_is_encoded`, which makes
+    `json.dumps` fail the test if it is called past the bound and counts its calls at
+    the bound and under it, and by
+    `test_the_walk_that_measures_settings_counts_levels_and_does_not_recurse`. With the
+    bound taken out, the first fails on 3.12.5 and passes on 3.11.1, whose parser reads
+    no settings past it.
+  - *The tests.* `tests/test_deep_nesting.py` holds each reader on input the parser
+    refuses, both closed and cut off, at a depth found on the interpreter and the stack
+    it runs on (`tests/nesting.py`: twice the first of 100,000, 400,000, 1,600,000 and
+    6,400,000 levels that `json.loads` refuses, and a test that the parser does refuse
+    it). `verdict` (a file and standard input), `audit verify`, `mcp pin --from` and
+    `mcp verify --manifest` are also run as processes, so the stream a traceback is
+    written to is read. Because a step after the parse can fail where the parse did
+    not, three sweeps call the readers under the limit, with the nesting written as
+    arrays, as objects and as the two in turn: at 14 fixed depths from 100 to 30,000;
+    at each level from 40 under the parser's limit to 4 over it (every eighth level
+    where the limit is past 5,000) and at 14 shares of it from 0.2 to 1.5; and, for a
+    receipt and for settings, at the levels up to 60 past the recursion limit (a receipt
+    at every one; settings at every level from 30 under the bound of 1,000 on, and at
+    every twenty-fifth under that). The settings handed to `init` and the repair are the
+    nesting alone, the nesting under a key, and the nesting under a key beside a
+    `PreToolUse` list, the one form the repair edits. Past the bound the readers of
+    `settings.json` are called at every level of every sweep, since they refuse before
+    they encode; under it, where they write the file and are slow, the second sweep
+    calls them at the shares, at the limit and at every tenth level. Of the file's 92
+    tests, 82 fail on the code of 0.18.0 on Python 3.12.5 and 83 on 3.11.1;
+    those that pass there are the hook's two, the test that the depth is one the parser
+    refuses, and the shallowest depths of the first sweep. With the handler around
+    either `json.dumps` taken out, tests fail on 3.12.5 and none on 3.11.1, where the
+    encoder refuses nothing the parser read. Under CI the test that the depth is one
+    the parser refuses fails where no depth is refused, so the tests that need one
+    cannot all be skipped on a run that reads as passed.
+  - *The fuzz harnesses.* `fuzz/README.md` states "`verify_file` answers and never
+    raises; `load` never raises" and "`load_manifest` returns an object or raises
+    `ValueError`, nothing else". Neither held for this input, and no seed or mutation in
+    `tests/test_fuzz_harnesses.py` was deep enough to show it. A test there now feeds
+    such input to each of the four harnesses that read JSON; it fails on 0.18.0 for
+    `fuzz_audit_verify` and `fuzz_mcp_manifest`. The contracts as written are unchanged.
+  - *What is not changed, and what is not known.* The bound above is on settings only:
+    the other readers keep the interpreter's limit. `MemoryError` is not handled
+    anywhere in these readers: no test produces one. Where the stack is unlimited,
+    Python 3.14.10 refused no depth tried, so the tests that need a depth the parser
+    refuses are skipped there and say so (and fail under CI, as said above); the sweeps
+    at fixed depths still run. Windows on Python 3.14 has run none of this outside CI.
+
+## [0.18.0] - 2026-11-28
+
+A MINOR release of the kernel under `STABILITY.md`, from the pull request [#345](https://github.com/philpaz/recusal/pull/345): the
+first part of the move that gives every adapter one reading of a tool. `recusal.invocation`
+adds `judge_tool`, `judged_parameters` and `refusal_reason`, the call styles `KEYWORD` and
+`POSITION`, and four classes only `judge_tool` raises (`ObjectDropped`, `KindDiffers`,
+`HeldObjectDropped`, `UnjudgedParameter`). The existing functions keep the verdict and the
+class 0.17.2 gives; two kinds of text in their messages change, under Changed: the advice
+of a `BoundArgumentKept` to take the bound argument under the function's name, and the
+words of an error the kernel did not write. No adapter uses the new names yet, and no
+adapter changes with it. Under `recusal/` nothing but `recusal.invocation` and the version
+string changed, and the plugin's vendored copy of it is regenerated.
+
+### Added
+
+- **Kernel: one reading of a tool for every adapter, in `recusal.invocation`.** From the
+  pull request [#345](https://github.com/philpaz/recusal/pull/345), which opens the move (PR 1 of it: the kernel only). No
+  adapter uses it yet: each moves to it in a pull request of its own, which raises its
+  floor to `recusal>=0.18.0`. Until now each adapter asked of a tool, beside the kernel's
+  walk, rules of its own copy (a bound object past a wrapper, a wrapper's kinds, a held
+  wrapper that names an object's place), and the copies drifted. These names, each public
+  from 0.18.0 by being named here (`STABILITY.md`, "Adapter packages"), hold the union of
+  those rules in the kernel:
+  - `judge_tool(func, skip=(), *, call_style=None, leading=0, by_name=False)`: None where
+    a gate can judge a call to `func`, otherwise `(refusal, reason)`, the refusal as an
+    instance of its class and the reason `refusal_reason` gives for it. It makes one walk
+    (`reached_parameters`, whose refusals come first, with the class they have there) and
+    then asks, of every callable a call passes through: for a bound method, the walk of
+    its function with the object unbound (refused where that walk refuses), and where a
+    wrapper under the method names a positional parameter, whether a wrapper that keeps
+    the object would leave a parameter with a default, or a keyword-only one, to run at
+    its default, or would take the function's parameters under another kind; for a
+    `functools.partial` that binds by position, under every call style, whether it
+    carries a `__wrapped__`, whether a wrapper under it names a parameter, and whether it
+    binds a positional-only parameter of a function that takes `**kwargs`; for a call by
+    position, whether a method or a partial over a `functools.wraps` wrapper puts its
+    bound value in a place not named `self` or `cls`; of every wrapper, whether it takes
+    the function's parameters under another name, kind, order or default, or leaves one
+    out, and whether a level that names a parameter is, name for name and kind for kind,
+    the signature the tool shows (the names in `skip` left out of both, the places of
+    the arguments passed ahead of the judged ones kept in both, so that a decorator that
+    names a run context and forwards the rest is refused, as `recusal-openai-agents`
+    0.2.4 refuses it today); and of what every callable on the way holds, whether a held
+    `functools.wraps` wrapper takes in its leading places the names the function has for
+    an argument bound on the way (the object of a method, a partial's positional
+    arguments, a run context) and names a parameter after them. A held wrapper whose
+    parameters cannot be read from a code object (a `__call__` that is not a plain
+    function) is refused, never passed over, and past 512 held callables in one walk,
+    the bound `recusal-google-adk` 0.2.2 gives its own look, the tool is refused as it
+    stands. Where the walk's checks are off (`functools` not the standard library's own
+    at the first walk) it refuses.
+    `call_style` is how the framework passes the judged values (`KEYWORD`, `POSITION`, or
+    None for both); `leading` counts the arguments it passes by position ahead of them (a
+    run context); `by_name` asks first what `unsupported_signature` asks of the tool's own
+    parameters. It raises nothing but what is not an `Exception`.
+  - `judged_parameters(func, skip=(), *, call_style=None, leading=0, by_name=False)`:
+    the parameters a judged call fills, as `(name, default)` pairs in the order
+    `inspect.signature` shows them, less `skip` and the `leading` ones, the default the
+    call runs with where the call leaves the parameter out (`inspect.Parameter.empty`
+    where it has none), so that a gate completes the judged arguments without reading a
+    signature or a `.default` itself. It takes the arguments `judge_tool` takes and makes
+    the same one judgement: it returns where `judge_tool` reads the tool, from the
+    signature the walk validated and not from a second reading, and raises the very
+    refusal `judge_tool` returns where it refuses.
+  - `refusal_reason(refused, *, call_style=None)`: the one class-to-reason mapping for a
+    refusal of the walk or of `judge_tool`: the kernel's own words, the advice that
+    removes the cause for its class where the words give none, what such a call does at
+    the call style where that is what the advice turns on, and why a plain function that
+    calls the refused one is no remedy.
+  - `KEYWORD` and `POSITION`, the two call styles.
+  - `ObjectDropped` (a `BoundArgumentKept`, with `place`, `names` and `filled`),
+    `KindDiffers` (a `ValueError`, with `parameter`), `HeldObjectDropped` (a
+    `HiddenWrapper`) and `UnjudgedParameter` (a `ValueError`, with `parameter`): raised by
+    `judge_tool` alone, never by the walk. Each names parameters and no value.
+  - *The existing functions are unchanged* in what they read and refuse:
+    `reached_parameters`, `reached_callables`, `own_parameters`,
+    `unsupported_signature` and `cache_target` give the verdict and the class 0.17.2
+    gives, with the texts of their messages under Changed below. Checked by a
+    differential of generated decorator stacks against 0.17.2, in separate processes;
+    the script is not in the repository, so no count is stated here.
+  - *Refused by `judge_tool` although it runs correctly*, because a signature cannot tell
+    it from the shape that misruns: a method decorator that restates the method's
+    parameters and hands the object on; a held `functools.wraps` wrapper that takes the
+    object under the method's own name and hands it on, and a decorator whose body only
+    names such a module-level function (one that takes a run context's name first
+    included); a `functools.partial` that binds by position and is named with
+    `functools.wraps`; a wrapper that takes a parameter of the function under another
+    kind and puts it back in its place; and a decorator that names the run context and
+    forwards the rest (`def wrapper(ctx, *args, **kwargs)`), which one adapter's own
+    rule refused already.
+  - *Read, and stated, as before*: a method decorator that forgets to pass the object
+    on (`def wrapper(self, *a, **k): return fn(*a, **k)`, or `fn(*a[1:], **k)`): called
+    by keyword it raises a `TypeError`, called by position it runs each value one place
+    off; a wrapper that restates the function's parameters and swaps them in its body; a
+    held wrapper written without `functools.wraps`; and what the held rule of 0.17.2
+    states it does not find.
+  - Held by `tests/test_reading_conformance.py` over the shared table of decorator
+    shapes in `tests/conformance/shapes.py` (the verdict and class at each call style,
+    what `judged_parameters` gives, and what each shape runs called ungated), and by
+    `tests/test_adapter_boundary.py`, which scans the syntax tree of every module of every
+    adapter package (`adapters/*/src/**/*.py`) for a fixed list of constructs: the
+    attributes `__wrapped__`, `__code__`, `__closure__`, `__globals__`, `__func__`,
+    `__defaults__`, `__kwdefaults__`, `__signature__`, `__text_signature__`,
+    `cell_contents`, `co_*` and `default`, read as an attribute or named in a string; a
+    `getattr`, `hasattr`, `inspect.getattr_static` or `operator.attrgetter` with a name
+    that is not a literal; calls of `inspect.signature`, `inspect.Signature`,
+    `getfullargspec`, `getcallargs`, `getclosurevars`, `unwrap`, `ismethod`,
+    `typing.get_type_hints`, `.bind` and `.bind_partial`, also through a name imported or
+    assigned for one, through `getattr` on its module, or held without a call; any read of
+    `.kind` and the names of the parameter kinds; and a name with a leading underscore of
+    `recusal.invocation`, imported or read as an attribute, and `getattr` on that module.
+    What it does not find is code that reaches those through anything else (a call
+    through `eval`, a module of its own between). Each function that holds one is allowed
+    only by an entry of its own, every entry pinned by a hash of the function's syntax
+    tree: a function that reads the framework's object, or today's inventory of what
+    moves into the kernel, each with the release that moves it.
+
+### Changed
+
+- **Kernel: the words of an error the kernel did not write are not passed on.** Found by
+  the review of the 0.18.0 pull request. Where `inspect.signature`, or a callable's own
+  code, raises a plain `ValueError` or `TypeError` while the walk reads a callable,
+  `own_parameters`, `reached_parameters` and `reached_callables` raised it with its own
+  words, and those can hold a value: for a `functools.partial` that binds an argument
+  its function does not take (`functools.partial(fetch, token=...)`), Python's words
+  repeat the partial, with every value it binds and the address of the function. Such an
+  error is now raised as one of the same class in words of the kernel's own, which name
+  the cause and no value ("a `functools.partial` on the way binds arguments its function
+  does not take ...; bind only arguments the function takes", or that a callable on the
+  way cannot be read), with the original as its `__cause__`. Not converted, and stated:
+  a `ValueError` or `TypeError` of a SUBCLASS of either, which only a callable's own
+  code raises (a `__wrapped__` property that raises one of its own classes, say), still
+  reaches the caller of `reached_parameters`, `reached_callables` and `own_parameters`
+  with its own words, a value among them, because another class would change what those
+  functions raise; `judge_tool` and `refusal_reason` convert it too. A gate that shows
+  the walk's words to anyone should take them from `judge_tool` or `refusal_reason`. The
+  original exception stays reachable as the `__cause__`, for diagnosis: a gate must not
+  format the cause into what it shows. The verdict and the class are those of 0.17.2,
+  and so is every message the kernel itself writes; `unsupported_signature` already gave
+  "its signature cannot be inspected" for it. `judge_tool` and `refusal_reason` forward
+  no such words either. Held by
+  `test_no_refusal_holds_a_value_or_the_callables_representation` in
+  `tests/test_reading_conformance.py`, which binds a synthetic secret at every value
+  site of every shape of the table.
+- **Kernel: the advice of a `BoundArgumentKept` to take the bound argument under the
+  function's name says where that removes the cause.** Found by the design work for
+  0.18.0. The advice, "have it take the argument under the name that function has for it
+  and hand it on by position", followed where another wrapper on the way keeps the object
+  (a method decorator written `def wrapper(self, *args, **kwargs)` that calls `fn(*args,
+  **kwargs)`), gives a tool the walk reads and that does not run as judged. The message
+  now says: "Register the function the wrapper calls itself, with every parameter it
+  takes. Or have the wrapper take the argument under the name that function has for it
+  and pass it on as the first positional argument; that removes the cause only where no
+  other wrapper on the way takes the object and does not pass it on (a method decorator
+  written `def wrapper(self, *args, **kwargs)` must call `fn(self, *args, **kwargs)`),
+  which no signature shows: where one does, the call raises a TypeError when it is made
+  by keyword and runs every judged value one place off when it is made by position". Its
+  verdicts and its class are unchanged; messages are outside the frozen list.
+  - Released `recusal-pydantic-ai` 0.2.2 adds a note of its own after the kernel's words
+    where they hold "and hand it on by position"; the new words do not, so beside 0.18.0
+    it adds no note after this advice (the held wrapper's advice is unchanged and keeps
+    its note). Released `recusal-google-adk` 0.2.2, `recusal-openai` 0.2.3 and
+    `recusal-openai-agents` 0.2.4 put their note before the kernel's words whatever they
+    say, so beside 0.18.0 they state that qualification twice.
+  - The adapter tests that pinned the old words, or the module's list of exception
+    classes, are updated for the new words and the four new classes, and no adapter
+    changes: `tests/test_google_adk_gate.py`, `tests/test_openai_responses_gate.py`,
+    `tests/test_openai_agents_gate.py`, `tests/test_pydantic_ai_gate.py` and
+    `tests/test_crewai_gate.py`.
+
+## [0.17.2] - 2026-11-28
+
+A PATCH release of the kernel under `STABILITY.md`, from the pull request
+[#342](https://github.com/philpaz/recusal/pull/342): it adds no public name and changes
+no class or base; it refuses tools 0.17.1 read (a security fix, under Security). Under
+`recusal/` nothing but `recusal.invocation` and the version string changed, and the
+plugin's vendored copy of it is regenerated. No adapter changes with it.
+
+### Security
+
+- **Kernel: a wrapper a decorator holds is judged whatever it names as `__wrapped__`.**
+  Found by the design work for the next minor release, and reproduced on 0.17.1 without
+  any framework. The held rule judged a held value only where what it passes the call on
+  to reached, by identity, a callable the walk read. A decorator that holds `inner`,
+  made with `functools.wraps(Other().fetch)` with a `dry_run=False` of its own, and calls
+  it in place of the function (`@functools.wraps(fn) def outer(*a, **k): return inner(*a,
+  **k)`, where `inner` calls `fn`), was read: the walk never reads `Other().fetch`, so
+  `unsupported_signature` returned None, and a call ran `dry_run=False` with nothing
+  judged. The same held wrapper named for the decorated function itself, or for a
+  `functools.partial` of it, was refused. `recusal-google-adk` 0.2.2 found the same
+  condition in its own look at what a decorator holds and dropped it (its entry under
+  the heading Unreleased). Pinned by the tests named `test_z_` in
+  `tests/test_invocation.py`; each fails on the code of 0.17.1 but
+  `test_z_ordinary_stacked_decorators_are_read_as_before`, which pins what did not
+  change, and the two that pin what is still read fail there only on the sentence of the
+  docstring that states it.
+  - *The rule.* A held value the search stands on that names what it wraps in its own
+    dictionary (a `__wrapped__` that is not None: a `functools.wraps` function, a
+    class-based decorator built with `functools.update_wrapper`, a `functools.partial`
+    named for something, a `functools.lru_cache`) is now a wrapper on the way whatever
+    its `__wrapped__` reaches. It is judged by the rule and the code that judge one that
+    reaches a callable the walk read: a parameter of its own, a leading parameter in the
+    place of a bound argument, the order of its parameters, the name of a bound place,
+    a cache whose function cannot be told. What it holds is
+    searched in turn, so a wrapper held by one named for something else is found too.
+    What the function it names passes the call on to is not judged for that: the
+    function it names need never run. A callable the walk itself stands on or steps
+    through (the function a wrapper decorates, in its closure; what a cache keeps in its
+    own dictionary; the function a class-based decorator keeps as an attribute) is passed
+    over, as before, and judged where the walk reads it, so ordinary stacked decorators
+    are read as they were.
+  - *The same condition elsewhere in the held search, looked at.* It also decided
+    whether a cache whose function cannot be told is refused, and whether what a held
+    wrapper holds is searched in turn: each now follows the rule above. A held
+    single-dispatch function stays on the rule of 0.17.1, refused only where it reaches
+    a callable the walk read, or where its base is itself a `functools.wraps` wrapper
+    the rule above judges: it always names its base as `__wrapped__`, which is no
+    sign that it stands in for the function (see Still read below). The names the code of a wrapper refers to were read 32 functions
+    deep and the rest skipped, so a global named only below was never searched: the held
+    search now refuses there, as every other bound of it refuses. The bounds (a step 32
+    links from the held value, 32 held wrappers deep, 16,384 callables in one search or
+    held values in one walk) refuse past them for what the rule above finds too; none
+    stops and reads.
+  - *Reported last*, by `reached_parameters` and by `unsupported_signature`, after every
+    refusal 0.17.1 makes, those it makes at the end of the walk among them: a tool 0.17.1
+    refused is refused with the class and the reason it had. A gate that reads the
+    levels with `reached_parameters` and judges them itself now gets this `HiddenWrapper`
+    for a tool whose levels it refused for a parameter of a wrapper the walk reads, where
+    such a held wrapper stands under it too: refused either way, with the kernel's reason
+    in place of the gate's.
+  - **Refused although it runs correctly**, and read by 0.17.1. This is the whole list.
+    Nothing in a signature tells these from a held wrapper the decorator calls in place
+    of the function, and no way of writing the decorator that the walk reads is offered
+    here: each such way is one of the shapes still read below.
+    - A decorator whose wrapper names, in its closure or as a module global, a
+      `functools.wraps` function with a parameter of its own that the tool does not
+      declare, or one that passes the call on and takes a name the tool declares, and
+      calls it only with values of its own (a logging or auditing helper that is itself
+      decorated, `@functools.wraps(target) def audit_note(message, level="info")`).
+    - A decorator that calls such a helper in place of the function and hands it the
+      function and the tool's arguments, with no default of its own (`return
+      inner(fn, *a, **k)` over `@functools.wraps(Other().fetch) def inner(fn, *a,
+      **k): return fn(*a, **k)`, or a class-based decorator named for something else
+      whose `__call__` takes `(self, fn, *a, **k)`): `fn` is a parameter the tool does
+      not declare.
+    - The same where the code reads the name only as an attribute (`self.note(...)`) and
+      the module has a global of that name: the code object does not tell the two
+      apart.
+    - A chain of held `functools.wraps` wrappers 32 deep, each named for something else
+      and holding the next, and a walk whose held wrappers named for something else hold
+      more than 16,384 values; and a wrapper with a function nested more than 32 deep in
+      its code, whatever it names there.
+
+    A decorator whose wrapper calls a helper through a `functools.lru_cache` of a plain
+    function (`@functools.lru_cache def settings(env="prod")`) is read: the cache names
+    what it calls, passes the call on, and has no parameter of its own. So is one that
+    hands the tool's result to a serializer built with `functools.singledispatch`.
+
+    The first item changes what the page of `recusal-google-adk` 0.2.2 says beside this
+    kernel. It lists a method decorator whose body merely names a module-level
+    `functools.wraps` function that takes the object's name and a parameter as refused
+    by that gate, with two remedies: name the helper's first parameter otherwise, or keep
+    it out of the decorator's body. Beside 0.17.2 the kernel refuses the first remedy too
+    (the helper's `note` is a parameter the tool does not declare); the second is read.
+    The test of that row in `tests/test_google_adk_gate.py` now holds this; the adapter
+    and its page are not changed by this release.
+  - *Still read, by design.* A held wrapper that names nothing as `__wrapped__` (a plain
+    inner function, a lambda, a helper written without `functools.wraps`) is not found,
+    as in 0.17.1. A `__wrapped__` the rule reads is one kept in the value's own
+    dictionary, so one kept on its class, given by a property or kept in `__slots__`
+    names nothing: such a held wrapper with a parameter of its own is read, and a call
+    ran its `dry_run=False` with nothing judged. Nor is a held wrapper found under a
+    `functools.lru_cache`: the cache names
+    the wrapper, as every cache names what it calls, and that says nothing of what the
+    wrapper wraps. Its parameter of its own runs at its default. Refusing it would refuse
+    every decorator that calls a cached helper with a parameter. Nor is what such a
+    wrapper holds searched: a held `functools.wraps` wrapper with a parameter of its own
+    that the decorator reaches only through a plain helper (`def helper(*a, **k): return
+    inner(*a, **k)`) is read, and its parameter runs at its default, as in 0.17.1. A
+    single-dispatch function a decorator holds is judged as 0.17.1 judged it: called in
+    place of the function, it can run what a plain held helper can, which is the same
+    stated limit. The other shapes the 0.17.1 entry lists as still read are still
+    read.
+  - *How it was checked.* A differential of generated decorator stacks, each read by
+    0.17.1 (`git archive v0.17.1 recusal`) and by this change in separate processes, and
+    each called by position and by keyword: nothing 0.17.1 refuses is read; no tool both
+    refuse changes its class or reason, by `reached_parameters` or by
+    `unsupported_signature`; every stack read runs as judged, by position and by keyword,
+    but for the stated limits (a receiver kept in `*args` or under its own name, and a
+    held wrapper that names nothing, with a cache over it or without); and every stack
+    newly refused holds a wrapper of the hole above or names an unrelated helper of the
+    kinds listed above.
+    The script is not in the repository, so no count is stated here.
+
+## [0.17.1] - 2026-11-27
+
+A PATCH release of the kernel under `STABILITY.md`, from the pull request
+[#336](https://github.com/philpaz/recusal/pull/336): it adds no public name and changes no class or base;
+it refuses tools 0.17.0 read (a security fix, under Security) and changes the advice in
+the refusal messages of `recusal.invocation` (under Changed), which are outside the frozen
+list. Under `recusal/` nothing but `recusal.invocation` changed, and the plugin's vendored
+copy of it is regenerated.
+
+The adapter entries under this heading are not part of the `recusal` wheel: each
+adapter is a separate distribution on PyPI under its own version and tag.
+
+### Security
+
+- **Kernel: `recusal.invocation` no longer settles a doubt about a bound argument by a
+  reason that holds for a call by keyword alone.** Found by the review of
+  `recusal-openai-agents` 0.2.3 beside `recusal` 0.17.0, and reproduced on 0.17.0
+  without any framework. Pinned by the tests named `test_x_` in
+  `tests/test_invocation.py`; each fails on the code of 0.17.0 but three, which pin what
+  did not change. A review of the change itself (at commit `278aa47`) found three more
+  ways through, each closed below and pinned by a test named `test_y_` that fails on
+  that commit, and asked for two stated limits to be said plainly, each pinned too. A
+  facade that exposes a module function as a method and drops its
+  object (`@functools.wraps(execute) def method(self, *args, **kwargs): return
+  execute(*args, **kwargs)`, over `def execute(database, sql="SELECT 1", note="")`) is
+  read as handing its object on: the object fills `database`, and the levels are
+  `[['args', 'kwargs'], ['sql', 'note']]`. The wrapper takes the object as `self`, where
+  `execute` has `database`, so whether it hands it on is in doubt, and 0.17.0 took the
+  doubt for settled because `database` has no default: a call by keyword that kept the
+  object fails for want of it. A call by position does not fail. Beside a framework that
+  hands every declared parameter in by position (the review traced the OpenAI Agents SDK
+  doing so in `FuncSchema.to_call_args`), the tool was gated, judged `sql='SELECT 1'`,
+  `note='DELETE FROM audit_log'`, and ran `execute(database='SELECT 1', sql='DELETE FROM
+  audit_log', note='')`. The same under a `functools.lru_cache` of the facade, and for
+  `def fetch(sql, force=False)`: judged `force=True`, ran `fetch(sql=True,
+  force=False)`. The kernel cannot know whether a framework calls by keyword or by
+  position.
+  - *The rule.* The walk settled the doubt where the function the bound arguments reach
+    has a place for each of them and the last has no default and is not declared by the
+    tool. It now settles it there only where the tool also declares no parameter an
+    argument passed by position can fill (none, or keyword-only ones alone), so that
+    every call that kept an argument fails. Otherwise the tool is refused as a
+    `BoundArgumentKept`, whose reason says that the last place has no default, that a
+    call by keyword fails and that one by position runs with each value one place from
+    where it was judged. Where more arguments are bound outside the method (a
+    `functools.partial` of it), the partial is judged by the same rule, with the doubt
+    it is handed; where they cannot be counted (an object that only passes for a
+    `functools.partial`), the tool is refused.
+  - *The same in a wrapper a decorator holds.* The held rule takes a held wrapper's
+    leading place in the place of a bound argument for that argument's, and said of a
+    required one that a call that did not hand the receiver on fails, which also holds
+    for a call by keyword alone. A held wrapper that takes a bound argument under
+    another name than the function it hands the call to has for that place (`def
+    forward(receiver, *args, **kwargs): return method(*args, **kwargs)`, held, over `def
+    method(self, query, limit=5)`) is now refused as a `HiddenWrapper` where the last
+    place the bound arguments would fill on that function is not declared by the tool
+    and has a default, or has none while the tool declares a parameter an argument
+    passed by position can fill. Judged `query='q'`, `limit=5`; ran `self='q'`,
+    `query=5`. That function is found from what the held wrapper names as
+    `__wrapped__`, through what takes the arguments in `*args` and passes them on: a
+    `functools.lru_cache`, a cache named again, a class-based decorator, a
+    `functools.partial` named for the function, and a `functools.partial`, whose own
+    positional arguments fill the places before. One shape 0.17.0 stated as read is
+    refused by it now: a held wrapper with a required parameter of its own in the
+    leading place, where the holder keeps the receiver (`def second(mode, sql="x",
+    force=False)` over `def run(self, sql="x", force=False)`). Under the module's own
+    idiom `functools.wraps(method)(functools.partial(helper, method))`, held, the helper
+    is what runs, and it is judged as a held wrapper is: its own parameters, and its
+    places after the partial's own arguments against the places of what the partial
+    names (`def helper(f, receiver, *args, **kwargs): return f(*args, **kwargs)` ran
+    `self='J:query'`, `query='J:limit'` by position, and is refused). A held value
+    whose chain of `__wrapped__` comes back, by identity, to a value already on it,
+    through a plain function, a class-based decorator, a `functools.lru_cache` or a
+    `functools.partial`, which 0.17.0 read as reaching nothing, is refused as a
+    chain that never ends; so is a chain `_held_renamed` follows that comes back on
+    itself or is still going at 32 steps.
+  - *Both are reported last*, by `reached_parameters` and by `unsupported_signature`,
+    after every refusal 0.17.0 makes: a tool 0.17.0 refused is refused with the class
+    and the reason it had.
+  - *The other places the walk reasons that a call fails, looked at.* The held
+    `def wrapper(self, *args, **kwargs)` said so of a call by keyword alone; its
+    docstring now says what a call by position does (see "Still read" below). A held
+    wrapper that cannot take the bound arguments at all, and a held wrapper with
+    `*args` and no `**kwargs` under a `functools.partial` that binds a keyword, fail by
+    position too, and are unchanged.
+  - **Refused although it runs correctly**, and read by 0.17.0. This is the whole list.
+    Each but the last is refused where the last place the bound arguments fill has a
+    default, or where the tool declares a parameter an argument passed by position can
+    fill.
+    - A method decorator whose wrapper takes the receiver under another name than the
+      method has for it and hands it on (`def wrapper(this, *args, **kwargs): return
+      method(this, *args, **kwargs)` over `def method(self, query)`, or `self` over the
+      `cls` of a classmethod). Take the receiver under the name the method has for it
+      and hand it on by position: that is read.
+    - A facade that hands its receiver on to a function that names that place
+      otherwise (`return naming(self, *args, **kwargs)` over `def naming(owner, user,
+      *args, **kwargs)`), and a wrapper that takes the positional argument a
+      `functools.partial` binds under another name than the function has for it and
+      hands it on, where that place has no default. 0.17.0 refused both where it has
+      one.
+    - A facade that passes a value of its own in the place of a first parameter that
+      has no default (`return search(self.tenant, *args, **kwargs)` over `def
+      search(tenant, limit=10)`), and one that hands it on by keyword (`return
+      search(*args, tenant=self.tenant, **kwargs)`), which runs correctly when called
+      by keyword and fails when called by position. 0.17.0 refused the first where the
+      parameter has a default. Register the function itself, with every parameter it
+      takes.
+    - A held wrapper that takes a bound argument under another name than the function
+      it wraps has for that place and hands it on, through any of the layers above.
+      Take it under the name the function has for it and hand it on by position.
+    - A held value whose chain of `__wrapped__` comes back on itself through a plain
+      function, a class-based decorator, a `functools.lru_cache` or a `functools.partial`
+      (each link where that object keeps it in its own dictionary), whatever it runs.
+      Name the function it wraps, once. A loop whose link back is a class attribute, a
+      property, a slot or an answer of `__getattr__` is not seen as a loop: it is the
+      held rule's stated limit of a value kept where no instance dictionary shows it.
+
+    Refused too, and changing nothing that runs: the same shapes where every call
+    fails, by keyword and by position (a facade that keeps its object, over a function
+    with two required parameters).
+  - *Still read, by design.* The same facade where it takes its object in `*args`
+    (`def method(*args, **kwargs): return execute(*args[1:], **kwargs)`) or under the
+    very name the function has for that place (`def method(database, *args,
+    **kwargs)`): a call by position runs shifted just the same, and one by keyword
+    fails. No name is in doubt, and the shape is that of every method decorator that
+    hands its receiver on (`def wrapper(*args, **kwargs)`, and `def wrapper(self,
+    *args, **kwargs)` over `def method(self, ...)`), so nothing in a signature tells
+    the two apart. The same holds for a held wrapper, and for a wrapper that takes the
+    receiver under that name and passes the rest on by position in its body (`def
+    wrapper(self, table, limit=10): return fn(table, limit)`), which runs shifted by
+    keyword too. The ordinary example: a method decorator that forgets to pass `self` on
+    (`@functools.wraps(m) def method(self, *a, **k): return m(*a, **k)` over `def
+    run_sql(self, sql, force=False)`) is read, and called by position ran `self='S'`,
+    `sql=True`, `force=False` for judged `{sql: 'S', force: True}`; the remedy is to
+    pass `self` on. `recusal-openai-agents` 0.2.3 states it the same way. And a held
+    wrapper that takes a bound argument under another name but names nothing as
+    `__wrapped__` (`def forward(receiver, *args, **kwargs): return method(*args,
+    **kwargs)` with no `functools.wraps`, behind a `functools.wraps(method)`
+    pass-through) runs shifted by position and is read: refusing it would refuse
+    every correct held wrapper written without `functools.wraps`. The same with
+    `functools.wraps` is refused. 0.16.0 and 0.17.0 stated the case where the
+    place has a default; the case where it has none is stated now.
+  - *What the review of `recusal-pydantic-ai` 0.2.1 found beside it*, a cache named
+    again over a wrapper that drops `self` (`@functools.wraps(fn) @functools.lru_cache
+    def wrapper(self, table, limit=10): return fn(table, limit)` on a method, judged
+    `{table: 't', limit: 5}`, ran `self='t', table=5, limit=10`), is not changed in the
+    kernel. The wrapper takes the receiver as `self`, the name the method has for it,
+    so it is the last shape under "Still read", and the kernel reads it alike with the
+    cache and without. The adapter refuses it without the cache by a rule of its own,
+    which did not see the cache: it is the adapter's to close.
+
+- **`recusal-pydantic-ai` 0.2.1: the package requires `recusal` 0.17.0, every refusal
+  the kernel's walk makes by a class of its own has a reason of its own, and the
+  callables the gate lays beside the kernel's levels are the kernel's own.** Found by
+  review round thirteen of this package, beside `recusal` 0.16.0, and reproduced for
+  this entry on `pydantic-ai-slim` 2.67.0 and Python 3.12.5, each with a real `Agent`
+  run of this gate as it stood on main before this change (commit `87e6e69`).
+  - **The floor is `recusal>=0.17.0`** (0.2.0: `>=0.15.0`). Beside 0.16.0 these ran a
+    value no policy judged: a tool registered as `weakref.proxy(x)` where `x` itself is
+    refused (a class-based decorator whose `__call__` takes the tool's two parameters
+    swapped ran them swapped, judged `sql=''`, `force=True`, ran `sql=True`,
+    `force=''`; one with a `dry_run=False` of its own ran it; a cache named again over
+    a wrapper with a parameter of its own, and a dispatcher with an implementation
+    registered behind a proxy, ran that parameter); a decorator that holds a
+    `functools.wraps` wrapper which takes the tool's parameters swapped, or one with a
+    parameter of its own reached by way of a class-based decorator, a callable object,
+    a weak proxy or a second held wrapper; a subclass of `functools.partial` with a
+    `__call__` of its own that has a parameter of its own; and a single-dispatch
+    function with nothing registered behind a wrapper that registers an implementation
+    on its first use, which ran that implementation's `purge=True` for the very call
+    that was judged without it. The walk of 0.17.0 refuses each. The package imports
+    the classes that are new in 0.17.0, so beside an older kernel it fails at import
+    rather than run. Each shape is held by a test whose name starts `test_r13_` in
+    `tests/test_pydantic_ai_gate.py`.
+  - **A reason of its own for each new refusal**, where 0.2.0 said "the function this
+    tool runs, or a decorator on it, cannot be inspected". A `WeakProxy` says what a
+    proxy is, that one of a plain function runs correctly and is refused all the same,
+    and to register the function itself. An `OpenDispatch` says that nothing but the
+    base is registered and an implementation can be registered between the check and
+    the call; it does not say that one is registered, which the reason for a
+    `DispatchedAtCallTime` says. A `ProxiedCallable` passes on the kernel's words for
+    the shape it found and says that the ordinary case, a class-based decorator that
+    answers every other attribute from the function with `__getattr__`, is read to the
+    end with `functools.update_wrapper(self, fn)` in its `__init__`. The kernel's
+    classes are imported and asked with `isinstance`; the stand-in for a kernel without
+    them (`_NotInThisKernel`) is removed.
+  - **The reason for a declared signature names what is declared.** A function with a
+    `__text_signature__`, and an object that shows a `__code__` (a class-based
+    decorator over a plain function that answers every attribute from it), were refused
+    as declaring "a signature of its own (`__signature__`)". The reason now names the
+    attribute the kernel found (`DeclaredSignature.declared`), says the refusal holds
+    also where the declaration matches the real parameters, and says what to delete.
+  - **The callables beside the levels are the kernel's.** The gate laid the callables
+    of a walk of its own beside the kernel's levels and refused a stack where the two
+    counts differed, so beside 0.16.0 and 0.17.0 it refused, as "cannot be inspected",
+    stacks the kernel reads to the end: `logged(functools.update_wrapper(
+    functools.partial(f), f))` (round thirteen), and `functools.wraps(f)` above
+    `functools.lru_cache` above a wrapper of `f` that only passes its arguments on.
+    `_view` now takes them from `recusal.invocation.reached_callables`, and each level
+    is `own_parameters` of the callable beside it, which by the kernel's contract is the
+    level `reached_parameters` returns: one walk for a view. The gate's own walk of
+    steps (`_steps`, which the rules for a single-dispatch function, a partial that
+    binds by position, a bound method and a keyword partial are asked of) follows every
+    link the kernel's walk follows: what a cache named again calls (`cache_target`), the
+    `__wrapped__` a partial carries further in than the tool, and the `__call__` of a
+    subclass of `functools.partial`. Each stack this lets through that a test holds is
+    read or refused for what it is through a real agent run (the two above are read; a
+    keyword partial named that way, a wrapper with a parameter of its own above it, a
+    cache named again over one, and a partial subclass are each refused, naming the
+    cause). This changes verdicts: stacks of these shapes that the gate at `87e6e69`
+    refused are read. The review of 0.2.1 before its release found two such shapes
+    that ran a value no policy judged, under the next two items.
+  - **Review of 0.2.1, before its release: a cache named again counts as the wrapper it
+    calls** (in 0.2.0 too). A method decorated with `functools.wraps(fn)` above
+    `functools.lru_cache` above `def wrapper(self, table, limit=10): return fn(table,
+    limit)` was judged `{'table': 't', 'limit': 5}` and ran `self='t'`, `table=5`,
+    `limit=10`; the same wrapper without the cache is refused, because a bound object
+    past a wrapper that names a positional parameter may be kept. The gate left a
+    cache's level out of the wrappers it counts, as a copy of the level under it; for a
+    cache named again that level is the wrapper it calls. Now only a cache that calls
+    the function it names is left out (`cache_target(c) is c.__wrapped__`). Such a
+    decorator whose wrapper does hand the object on is refused too, as without the
+    cache.
+  - **Review of 0.2.1: a callable object on the way whose `__call__` takes `*args` or
+    `**kwargs` and that names nothing it wraps is refused** (in 0.2.0 too). A
+    class-based decorator that keeps the function in an attribute and answers every
+    other attribute from it (`__getattr__`), over a `functools.partial` or a partial
+    subclass, on a tool that takes the run context: Pydantic AI read the object's
+    `(*args, **kwargs)`, took `*args` for the context and the model's keys into
+    `**kwargs`, and the kernel's walk read nothing past that `__call__`. Judged
+    `{'table': 'prod'}`, it ran the function's `dry_run=True`, a keyword the partial
+    binds, and the partial subclass's own `force=True`. As first closed, only the last
+    level of the walk was asked; the confirmation review found the same object run
+    values nothing showed under a `functools.partial` (which lays its `__call__` down as
+    a partial of the bound method) and two names deep behind the `__wrapped__` partials
+    carry. Every level is asked now, a partial or a method around a level unwrapped to
+    the function and the object it is bound to, so the object is refused also as what a
+    cache named again for another function calls; and the gate, which hands the kernel
+    a tool that is a partial carrying a `__wrapped__` without that name, walks what each
+    such name leads to, along the chain to its end. An object names what it wraps where
+    it holds a `__wrapped__` that is not None, read without `__getattr__` (in its own
+    dictionary, a slot that is set, a property): the review's last finding was a
+    `__wrapped__` slot declared and never set, which the class shows while the object
+    holds nothing, and which ran `dry_run=True` unjudged; it names nothing now and is
+    refused. The reason says to give the object
+    a `__wrapped__` (`functools.update_wrapper(self, fn)`), and, where it wraps a
+    `functools.partial` of an annotated function, to give the partial the function's
+    annotations, without which Pydantic AI cannot build the tool; followed, each runs as
+    judged.
+  - **Review of 0.2.1: a name the model sends that a callable on the way takes for a
+    value it gets otherwise is refused, not raised on** (in 0.2.0 too).
+    `functools.partial(extra, "fixed")` over `def extra(table, limit=10, **more)`: the
+    model's `{'table': 'evil'}` was validated into `**more`, judged, and the call raised
+    `TypeError` (a second value for `table`) out of `run_sync`. So did, as the
+    confirmation review found, the run context's name (`ctx`) and the object of a method
+    under the name a wrapper gives it (`self` over `def lookup(svc, ...)`), and a
+    classmethod's `cls`. A name the function the tool shows does not take, and that any
+    callable the walk reads, the function under any partial or method on the way, or a
+    class tool's `__init__` or `__new__` takes as a parameter, is now refused before the
+    policy is asked, as an answer the model reads.
+  - **Review of 0.2.1: the remedies the reasons give, followed literally, run as judged
+    or are refused.** Reasons said to call what was refused from a plain function and
+    register that one, which moves it into a body the gate does not read: followed, a
+    later-registered implementation of a single-dispatch function ran `purge=True`, a
+    held wrapper `dry_run=False`, a declared signature's hidden `cascade=True` and a
+    proxied wrapper `mode='unsafe'`, each allowed. Each reason now names the remedies the
+    gate reads (register the function itself, `functools.update_wrapper(self, fn)`,
+    delete a declared signature, bind by keyword, set `__name__` and `__qualname__`,
+    give a descriptor's class no `__get__`, branch on the type in one plain function
+    for a dispatcher), and where it names a plain function it says to give that function
+    the parameters and defaults of the innermost function and call that function
+    directly, not the decorated one, and that the gate judges its parameters and does
+    not read its body. (As first rewritten it said to declare every parameter and pass
+    each on to the decorated function, which raised a second value where the decorator
+    fixes that parameter itself.) After the kernel's own words, which end with the
+    kernel's remedy, a reason says the same. The page says it once, under "A plain
+    function in its place", and no longer says that such a function "is read to the
+    end". A test follows the remedies of the four reasons the review named, of the
+    reasons new in 0.2.1 and of the reason for a function that cannot be inspected;
+    each runs as judged or is refused.
+  - **Review of 0.2.1, smaller.** A class-based decorator that is also a descriptor
+    (`cachetools.cached`) is refused with a reason that says so, where it said "cannot
+    be inspected". The page said a keyword a partial binds into `**kwargs` is "never
+    the model's": the model can send that name, and its value is then judged and runs in
+    place of the constant, which the page now says.
+  - **Refused although it runs correctly**, new with 0.2.1 because 0.17.0 refuses it:
+    a `weakref.proxy` of a plain function; a class-based decorator that answers
+    `__wrapped__` from `__getattr__` over a function that names a `__wrapped__`; an
+    object whose `__class__` is not its type that holds no `__wrapped__` of its own, or
+    one whose own `__call__` takes parameters by name; a single-dispatch function
+    nothing is ever registered on; and the held wrappers the 0.17.0 entry below lists.
+    And by rules of this gate's own: a callable object on the way whose `__call__` takes
+    `*args` or `**kwargs` and that names nothing it wraps, also where the model sends
+    every parameter;
+    and a method decorator named again above a cache whose wrapper restates the method's
+    parameters and hands the object on, as the same wrapper without the cache is. The
+    page lists each with what to write instead.
+  - **Stated on the package page, not changed.** A value a `functools.partial` binds
+    by position is not shown to the policy (judged `{'limit': 10}`, ran
+    `table='fixed'`): it is the application's constant, and the tool is handed the
+    dict the policy judged, which with that parameter in it would fail on a second
+    value. Under `run_stream` a refused output function ends the stream with
+    `UnexpectedModelBehavior` ("retries are not supported in `run_stream()`"), where
+    under `run` it asks the model again; the function does not run either way. A call
+    handed to the application with no arguments is judged as `{}` and handed on as the
+    model sent it, `None` or `''`; the page said "with exactly the arguments judged".
+    The depth of a stack: under one function wrapper, 30 function decorators or 15
+    class-based ones built with `functools.update_wrapper`, each two callables of the
+    walk; the page said "31 decorators". Each sentence is held by a test.
+  - **The page.** Its sentences that a kernel later than `recusal` 0.15.1 is not yet
+    released, and its caveats for 0.15.0 and 0.15.1, are gone with the floor; its
+    status names 0.2.1; it lists what round thirteen did not cover.
+  - **Released here, from main since 0.2.0** (the 0.16.0 entry below lists them as not
+    released): the refusals the kernel's walk makes by name in 0.16.0
+    (`DispatchedAtCallTime`, `HiddenWrapper`, `UnreadCache`, `PartialMethodSignature`,
+    `BoundArgumentKept`) are reported with reasons of their own and not as a function
+    that cannot be inspected; a tool that is a `functools.partial` named with
+    `functools.update_wrapper` is handed to the kernel's walk without that name, so the
+    gate's own rules judge it (`_without_its_own_wrapped`); and the page says what
+    Recusal does not enforce, under "Beyond the gate".
+- **`recusal-openai-agents` 0.2.3: the gate's own walk follows what a cache named again
+  calls, the three refusals `recusal` 0.17.0 adds have reasons of their own, every
+  reason advises removing the cause, a method facade that drops its object is refused,
+  and the package requires `recusal` 0.17.0.** The package page of 0.2.2 stated four items as
+  open beside `recusal` 0.16.0; the first three are closed here, and the fourth is
+  narrower. Each closed item was gated by 0.2.2 beside 0.16.0 and ran a value no policy
+  judged, and each is refused now when the tool is gated, before any policy is asked
+  and before anything runs. Reproduced on `openai-agents` 0.24.0, each with a real tool
+  of that shape, and held by the tests named `test_closed_` in `TestStatedLimits`.
+  - *Behind a `functools.lru_cache` named again for another function*
+    (`functools.wraps(f)` written above the cache). The gate's own walk followed what
+    the cache names, so its questions (a single-dispatch function, a
+    `functools.partialmethod`, a weak proxy) were not asked of what the cache calls, and
+    the kernel's walk of 0.16.0 refused less there. Gated because of it: a
+    single-dispatch function with nothing registered, reached through a wrapper that
+    carries none of its attributes (an implementation registered after the check ran
+    for the judged call, and a wrapper that registers on first use ran one in the very
+    call that was judged); and whatever stood behind a `weakref.proxy`, a wrapper with a
+    parameter of its own, a dispatcher with an implementation registered before the
+    tool was gated (it ran on every turn), and a second cache named again that calls a
+    `functools.partialmethod` through a `functools.partial` or a wrapper. `_steps`, the
+    gate's own walk, now takes the step from a cache to the function it calls with the
+    kernel's `cache_target`, beside what the cache names, so its questions are asked
+    there too: the dispatcher and the proxy are refused with the reasons the gate gives
+    the ones it finds elsewhere. `cache_target` is asked only of an object whose own
+    type is the cache's; it calls nothing the cache holds. The kernel's walk of 0.17.0
+    refuses each of these shapes as well.
+  - *A held wrapper that takes the tool's parameters in another order*, and *a held
+    wrapper with a parameter of its own on a way 0.16.0 did not follow* (through a
+    class-based decorator, a callable object, a `functools.partial` that carries a
+    `__wrapped__`, a weak proxy, a cache named again or a second held wrapper). Closed
+    by the walk of `recusal` 0.17.0, which refuses both as a `HiddenWrapper`, naming
+    the parameters; the gate passes the kernel's text on, as for every `HiddenWrapper`.
+  - *The reasons.* Beside 0.17.0, 0.2.2 refused the three new classes of the kernel's
+    walk with the name of the class alone ("the function it runs cannot be inspected
+    (WeakProxy)", "(OpenDispatch)", "(ProxiedCallable)"). An `OpenDispatch` now says
+    that the single-dispatch function has nothing registered but its base, that it runs
+    that base now, that an implementation registered after the check would run for the
+    judged call with any parameter of its own at a default no policy judged, that a
+    tool refused for this runs correctly as long as nothing is ever registered on it,
+    and what to register: the base function itself, or one plain function with the code
+    of each implementation under a branch on the type. No tool is known that gets it: a
+    dispatcher a decorator holds is refused by the kernel as a `HiddenWrapper`, and the
+    gate's own walk finds every other one first. A `ProxiedCallable` says that a
+    callable on the way answers for another object, that a tool refused for this may run
+    correctly, passes the kernel's text on, whole, as what the walk reports (it says
+    which shape was found and names no value), and says that a class-based decorator
+    which hands its attributes on with `__getattr__` is read once it calls
+    `functools.update_wrapper(self, fn)` in its `__init__`. A `WeakProxy` gets the reason
+    the gate gives a weak proxy its own walk finds. The gate's own walk can now meet an
+    `UnreadCache`, from `cache_target`; it is refused with the reason for one, and not
+    with the reason for a callable the gate cannot question. The kernel's classes are
+    imported and asked with `isinstance`, as before.
+  - **Every reason advises removing the cause.** Found by the review of this release
+    before it was made: followed literally, the advice of 11 of 15 reasons gave a gated
+    tool that ran the cause. Most advised calling the refused function from a plain
+    function and registering that, and the gate reads a plain function's parameters and
+    never its body, so a wrapper's own parameter, a later-registered implementation, or
+    values in another order ran as before. Each reason now says what removes the cause:
+    give a held wrapper no parameter of its own (pass the value explicitly in its body)
+    and the tool's parameters in the tool's order or as keyword-only ones; put the object
+    a proxy stands for in its place; call `functools.update_wrapper(self, fn)`; write the
+    method out in place of a partialmethod, with the work of the callable it holds in the
+    method's own body, the values it binds as defaults and no call to that callable; take
+    wrappers off; remove a declared signature; register the function itself; for
+    dispatch, one plain function with each implementation's code under a branch on the
+    type. Every reason that says what to write ends with "The gate reads a plain
+    function's parameters and never its body, so a plain function that calls the refused
+    one is gated with the cause still inside it." A reason that quotes the kernel's text
+    (a held wrapper, a bound argument, a callable that answers for another object)
+    quotes its advice too, which can be to call the refused function from a plain
+    function. The gate's own advice and a note come first, and the kernel's text last:
+    "The kernel's report below ends with advice of its own, which can be to call the
+    refused function from a plain function and register that: do not follow that part."
+    followed by the sentence above. `TestReasonAdvice` (14 tests) follows each reason's
+    advice on a real tool, and the result is gated and runs as judged.
+  - **A method facade that drops its object is refused.** Found by the same review, in
+    0.2.2 too: the SDK passes every declared parameter by position
+    (`FuncSchema.to_call_args`), and a method whose function is a `functools.wraps`
+    wrapper of a function not written to take the object, `def method(self, *args,
+    **kwargs): return fn(*args, **kwargs)` over `def execute(database, sql="SELECT 1",
+    note="")`, ran with every value one place off: the policy judged `sql="SELECT 1"` and
+    `note="DELETE FROM audit_log"`, and `execute` ran `database="SELECT 1"` and
+    `sql="DELETE FROM audit_log"`. The walk of `recusal` 0.17.0 refuses such a facade
+    only where the parameter the object would fill has a default. The gate refuses, by
+    name, the facades whose dropped place is not named as an object's: a method whose
+    function names `__wrapped__` and wraps a function whose first parameter is not named
+    `self` or `cls`, and a `functools.partial` that binds a positional argument to such a
+    wrapper in the place of a parameter so named, with a reason that names that parameter.
+    Where the dropped place is named `self` or `cls` the shape is a decorator that forgets
+    to pass the object on, which the signature cannot tell from the ordinary decorated
+    method: found by the confirmation review of this release, in 0.2.2 too, it is gated
+    and runs every value one place off (judged `sql="S"`, `force=True`; ran `self="S"`,
+    `sql=True`, `force=False`), and the package page states it as open. **This refuses
+    what 0.2.2 gated** although it runs correctly: such a facade that does hand the object
+    on; a correct decorated method whose object's place is named otherwise (`this`),
+    whose reason says to name it `self`; and two dropping facades, one over the other,
+    behind a cache named again for a function that shows the whole signature, which the
+    SDK reads in their place. The reason says where the SDK reads the tool's parameters
+    through such a method, and does not say it always does. A decorated method of an
+    ordinary class (`def run_sql(self, ...)`) is gated as before.
+  - **A false refusal of 0.2.3 as first written.** The gate asks for a partialmethod's
+    mark under the name `partialmethod` too, which Python never reads, and found a class
+    member of that name on a callable object behind a cache named again: a tool that runs
+    correctly was refused there, which 0.2.2 gated. That name counts now only where the
+    object itself holds it.
+  - *Beside `recusal` 0.17.0.* On the tools of the adapter's tests and of the review
+    probes, the verdicts of 0.2.3 are those of 0.2.2 but for the facade above, which is
+    refused, and an object of your own with the attributes the gate takes for a
+    dispatcher's (a `registry` that is a `types.MappingProxyType` beside a callable
+    `dispatch` and a callable `register`) behind a cache named again, which is refused
+    there now as the package page has said of such an object anywhere since 0.2.1.
+    Otherwise what changes is the reason.
+  - **The floor is `recusal>=0.17.0`** (it was `>=0.16.0`). 0.17.0 is the first release
+    with `cache_target` and the three classes. 0.2.2 installed beside 0.16.0 has the
+    three open items above, and installed beside 0.17.0 it refuses each, with the class
+    name alone for the first.
+  - **Refused although it runs correctly**, and gated by 0.2.2 beside `recusal` 0.16.0.
+    Each was run through the gate and runs correctly. A `weakref.proxy` of a plain
+    function behind a cache named again for another function (register the function
+    itself), and a single-dispatch function that nothing is ever registered on behind
+    such a cache (register the base function itself): refused by the gate's own walk,
+    as elsewhere since 0.2.1. A method facade, or a `functools.partial`, that does hand
+    its bound argument on to a wrapper of a function not written to take it (register
+    the function itself): refused by the gate's own rule. A class-based decorator that
+    hands every attribute on with `__getattr__` over a function that names a
+    `__wrapped__` (call `functools.update_wrapper(self, fn)`); a decorator that holds a
+    wrapper in another order than the tool's and calls it by keyword or puts the values
+    back (give the held wrapper the tool's order); a decorator that holds a
+    `weakref.proxy` of a helper (hold the helper itself); and a decorator that holds a
+    cache named again for another function over a `functools.partial` (hold a cache of
+    the function itself): refused by the kernel's walk of 0.17.0. The kernel's entry for
+    0.17.0 below has its whole list.
+  - **Stated as open on the package page.** Anything the kernel's walk raises for a
+    callable it cannot read, other than by a class of its own, is still refused with the
+    name of the exception class alone (a cache named again over a `functools.partial` of
+    a second cache, which runs correctly: "cannot be inspected (ValueError)"). The held
+    wrappers the kernel's walk of 0.17.0 states as not found (one that names nothing as
+    `__wrapped__`, one built on first use, one in a slot, a container, a settings
+    object or a function's own attribute, one a `functools.partial` binds as an
+    argument, one behind a `weakref.ref`) are gated, each run here with a parameter of
+    its own at its default, and tests in `TestStatedLimits` hold eight of them; so is a
+    dispatcher of another function a wrapper holds or reaches through a helper. One
+    shape the page did not state before, found while this release was prepared, in 0.2.2
+    too: a held wrapper with a required parameter of its own in the leading place, under
+    a method decorator that keeps the object (`def second(mode, sql="x", force=False)`),
+    is gated, and the function runs with the judged values one place off (judged
+    `sql="S"`, `force=True`; ran `sql=True`, `force=False`). The kernel's entry for
+    0.17.0 states it as what its name rule for a bound place reads. And a cost: a
+    bounded cache named again over a callable that cannot be weakly referenced is listed
+    on every check, by the kernel's walk twice and by the gate's once more since 0.2.3
+    (400,000 entries: 52 ms a check on the review's machine, 35 ms beside 0.2.2); the
+    gate keeps nothing between checks, as the kernel keeps nothing it cannot hold weakly.
+  - The tests in `TestStatedLimits` no longer hold both outcomes by the kernel they run
+    beside: the package installs beside 0.17.0 alone, and no lane runs its tests beside
+    an older kernel. `TestKernelRefusals` holds each new reason with the kernel's own
+    class, raised by a real tool. For `OpenDispatch` and `WeakProxy` the gate's own walk
+    finds the shape first in every tool known, so the test turns the gate's own question
+    off to reach the kernel's refusal, and says so.
+
+### Changed
+
+- **Kernel: the advice in the refusal messages of `recusal.invocation` no longer
+  reopens the gap it refuses.** Found by the same two reviews: advice of the form
+  "register a plain function that calls it" or "a plain function that names every
+  parameter the tool takes", followed literally, gives a tool the gate allows that then
+  runs the refused hazard, because a gate reads a plain function's parameters and never
+  its body. Reproduced: a class-based decorator with `__get__` (`dry_run=False` ran), a
+  weak proxy (`mode='unsafe'` ran), a held wrapper in another order (`fetch(sql=True,
+  force='S')` ran), a `BoundArgumentKept` (`search(tenant='Q', query=5, limit=10)`
+  ran), and a single-dispatch function with nothing registered (an implementation
+  registered after the walk ran). Every message with advice now names a remedy that
+  removes the cause, and where one still mentions a plain function it says that the
+  gate reads its parameters and never its body, so anything it calls is not judged:
+  - a single-dispatch function with nothing registered: register the base function
+    itself where nothing is to be registered, and otherwise one plain function as the
+    tool that branches on the type in its own body and calls no dispatcher;
+  - an object that answers for `__wrapped__`: give it a `__wrapped__` of its own
+    (`functools.update_wrapper(self, fn)`), or register the object it calls itself;
+  - a weak proxy, and one whose object is gone: register the function itself, not a
+    proxy of it; a held one: hold the callable itself, not a proxy of it;
+  - an object whose class defines `__get__`: give the class no `__get__`, call
+    `functools.update_wrapper(self, fn)` in its `__init__`, and apply it to the
+    function or to the bound method, or register the function it decorates itself;
+  - a cache whose function cannot be told: register the function itself, without the
+    cache or the decorator that applies it;
+  - a `functools.partialmethod` over a callable that does not bind: register that
+    callable itself, or put the partialmethod over a plain function;
+  - an object that shows another class: register the object it calls itself; one whose
+    own `__call__` takes parameters by name: give that `__call__` only `*args` and
+    `**kwargs` and hand them on to its `__wrapped__`, or register that `__wrapped__`;
+  - a held wrapper with a parameter in the place of a bound argument: drop it from the
+    held wrapper; a held wrapper in another order: give it the tool's parameters in the
+    tool's order, or make them keyword-only;
+  - a `BoundArgumentKept` where a wrapper takes the bound argument under another name:
+    register the function the wrapper calls itself, with every parameter it takes,
+    or have the wrapper take the argument under the name that function has for it
+    and hand it on by position (binding a value by keyword with `functools.partial`
+    is not advised: `unsupported_signature` refuses every partial tool); where a wrapper that passes the call on has a parameter in
+    a bound place: drop it from that wrapper, or register the function under it.
+
+  Each remedy is built and checked by a test named `test_x_advice_`: the rewritten tool
+  is read to the end and every call of it, by position and by keyword, runs with what
+  the reading shows, or it is refused for a cause the reading names; and
+  `test_x_no_message_advises_a_plain_function_without_saying_what_is_read_of_it` holds
+  every message to the rule above. `unsupported_signature` refuses a `functools.partial`
+  tool on each Python this change was run on (3.11 to 3.15): `typing.get_type_hints`
+  raises for a partial before 3.14 and finds no annotation on one from 3.14. So the one
+  remedy that makes one, a partialmethod over a plain function, is accepted by
+  `reached_parameters` and not by `unsupported_signature`, and the tests check it by
+  the first.
+  No class, base or public name changed, and the reason strings of the frozen decision
+  core are untouched; a gate that shows these messages shows other words.
+  `STABILITY.md` does not list them in the frozen surface. Five tests of the Google ADK,
+  OpenAI Responses, OpenAI Agents and Pydantic AI lanes quoted the kernel's old advice,
+  or expected an adapter's own reason for a tool the kernel now refuses first; they
+  compare with the kernel's own text now, and no adapter changed. So do six tests of
+  `recusal-openai-agents` 0.2.3: four for the same reasons, and two that held as open,
+  gated, what this kernel refuses (a method decorator that names the object `self` over
+  a classmethod's `cls`, and a held `def second(mode, ...)` over `def run(self, ...)`);
+  beside this kernel both are refused before anything runs. The adapter's page states
+  both as open; it is the adapter's to change. And one test of `recusal-pydantic-ai`
+  0.2.1 expected the gate's own reason for a wrapper that names the object `self` where
+  the method has `svc`, which the kernel's walk now refuses first; it is refused either
+  way. The class docstrings of
+  `OpenDispatch`, `WeakProxy` and `BoundArgumentKept`, which gave the same advice, say
+  the same as the messages.
+
+## [0.17.0] - 2026-11-27
+
+A MINOR release of the kernel under `STABILITY.md`: `recusal.invocation`, the module a
+gate uses to read the function a tool call runs, refuses a `weakref.proxy` on the way and
+a single-dispatch function with nothing registered, finds a wrapper a decorator holds on
+the ways two adapter reviews found it was missed, and holds such a wrapper to the order
+of the tool's parameters. It adds the public exception classes `ProxiedCallable`,
+`WeakProxy` and `OpenDispatch`, the public functions `cache_target` and
+`reached_callables`, and the attribute `DeclaredSignature.declared`. Each is under
+Security and Changed below. Nothing outside `recusal.invocation` changed: under
+`recusal/`, 0.17.0 differs from 0.16.0 in that module and the version string.
+
+**This release is stricter.** Some tools that 0.16.0 read are refused by 0.17.0, a few of
+them although they run correctly: the kernel entry under Security lists them under
+"Refused although it runs correctly", each with what to write instead, and says what is
+still not found under "Still not found, by design". A tool 0.16.0 refused can be refused
+under another class now, which changes the reason an adapter gives for it. Adapters
+released before 0.17.0 do not name the three new classes: a tool refused under one of
+them is refused with a reason that names only the class, or with a generic one.
+
+The adapter entries under this heading are not part of the `recusal` wheel: each adapter
+is a separate distribution on PyPI under its own version and tag.
+`recusal-openai-agents` 0.2.2 and `recusal-openai-agents-mcp` 0.2.1 were released on
+2026-11-27 under their own tags, and the draft LlamaIndex adapter is not released.
+
+### Changed
+
+- **Kernel: `recusal.invocation` has a public walk of the callables beside their levels,
+  `reached_callables`, and a public reading of what a cache calls, `cache_target`.** Two adapters make a walk of their own beside the
+  kernel's, to ask a question of each callable or to lay rules of their own beside the
+  levels, and each fell behind it: the walk of `recusal-openai-agents` follows what a
+  `functools.lru_cache` wrapper names and never stood on what a cache named again
+  calls, and `recusal-pydantic-ai` counts its own callables against the kernel's levels
+  and refuses, beside `recusal` 0.16.0, a stack the kernel reads to the end and accepts
+  (a `functools.partial` that binds nothing, named with `functools.update_wrapper`,
+  under another wrapper: the kernel reads one more level of it than 0.15.1 did).
+  `reached_callables(func, skip=())` returns the callables whose parameters
+  `reached_parameters` returns, in the same order, each as the walk binds it, with the
+  same refusals. `cache_target(cache)` returns the function a `functools.lru_cache`
+  wrapper calls, which is not the one it names where `functools.wraps` was written
+  above the cache; it raises `UnreadCache` where that cannot be told and `TypeError`
+  for anything that is not such a wrapper by its own type. No adapter uses either yet.
+- **Kernel: a `DeclaredSignature` says which attribute declares the signature.** The
+  exception was raised with no message, and gates wrote "a `__signature__`" for a tool
+  refused for a `__text_signature__`. It now has `declared`, one of `"__signature__"`,
+  `"__text_signature__"` and `"__code__"`, and a message that says the same in a
+  sentence and names no value. Raised without an argument, or with any others, as code
+  written for 0.16.0 may raise it, it is what it was: `declared` is None and the
+  arguments are kept as given. The reason `unsupported_signature` returns for it is
+  unchanged.
+- **Kernel: the reason for a bound argument a wrapper may not hand on says only what
+  holds for the parameter.** Where the function that takes a bound place passes the
+  call on, 0.16.0 gave the reason written for another case: "`query`, the last they
+  would fill, runs at a default no policy judged", for a parameter the tool declares
+  that has no default and need not be the last. That case has a reason of its own now.
+  It says the parameter is left to a keyword of that name, which stops at the function
+  that takes it, where the tool declares it; that it runs at a default no policy
+  judged, where it has one; and both where both hold. No verdict changes. The reason
+  for the other two cases, where the last parameter the bound arguments would fill has
+  a default, is word for word what it was.
+- **Kernel: two private names of `recusal.invocation` are gone**, `_passes_on_to` and
+  `_BY_POSITION`; neither was used outside the module.
+- **The draft LlamaIndex adapter's minimum Python is 3.11.** It was 3.10, and its test
+  lock therefore pinned Pillow 12.3.0 for Python 3.10: Pillow, which `llama-index-core`
+  requires, supports Python 3.11 and later from 13.0.0, the release that fixes the open
+  advisories against 12.3.0. The lock now pins Pillow 13.0.0 alone, and the draft's two
+  jobs run on Python 3.11 and 3.12. The draft is not released, so no published package
+  changes.
+- **`recusal-openai-agents` 0.2.2: every refusal the kernel's walk makes by a class of
+  its own has a reason that says what was found and what to do, and the package requires
+  `recusal` 0.16.0.** No verdict changes beside `recusal` 0.16.0: a tool 0.2.1 refuses
+  there is refused, and a tool it gates is gated. Beside the kernel 0.2.1 could be
+  installed with, `recusal` 0.15.0 or 0.15.1, some tools were gated that 0.2.2 refuses,
+  a few of them although they run correctly: see "Refused although it runs correctly"
+  below. Reproduced on `openai-agents` 0.24.0, each with a real tool of that shape.
+  - A `BoundArgumentKept` (a facade method that is `functools.wraps` of a function and
+    takes its object as `self`, or in `*args`) was refused as "the function it runs
+    cannot be inspected (BoundArgumentKept)", and an `UnreadCache` as "cannot be
+    inspected (UnreadCache)". Each has a reason of its own now. The first says in the
+    gate's own words that the walk cannot tell whether the wrapper passes the bound
+    argument on, and that a tool refused for this may run correctly, and passes the
+    kernel's text on, whole, as what the walk reports: that text names the parameter
+    that could be left open and, where a wrapper took the bound argument under a name,
+    that name too, and in `recusal` 0.16.0 it can say a parameter "runs at a default"
+    where the parameter has none. The second says that the function the cache calls could not be told.
+  - A declared signature (a `__signature__`, a `__text_signature__` that is not the
+    interpreter's own) was refused as "cannot be inspected (DeclaredSignature)". The
+    reason now says what is carried, that the kernel's walk relies on no declared
+    signature and refuses each one, also where this Python would not read it and where
+    it matches the real parameters, and what to register in its place.
+  - The reason for a `HiddenWrapper` said that the held wrapper "takes a parameter of its
+    own" and put the kernel's text in brackets after it. The kernel also raises that
+    class for a parameter the tool declares, and where no parameter was found: the way
+    from the held wrapper passes a single-dispatch function with an implementation
+    registered, or a cache named again for another function that calls anything but a
+    plain function, or does not end. The reason now says where the second wrapper is
+    held and passes the kernel's text on as the cause. It no longer advises applying
+    each decorator to the function directly, which gets a wrapper with a parameter of
+    its own refused by another rule.
+  - Every reason that advises registering a plain function ends by saying that the gate
+    judges that function's parameters and does not read what its body calls. Four did
+    not: a callable the gate cannot question, a weak proxy, a decorator it cannot read,
+    and too many wrappers.
+  - The kernel's classes are imported and asked with `isinstance`. 0.2.1 knew three of
+    them by name, because `recusal` 0.15.0 has none of them, so an exception of another
+    class with the same name got the reason, and for `HiddenWrapper` its text. The three
+    name constants are removed.
+  - **The floor is `recusal>=0.16.0`** (it was `>=0.15.0`). The two stacks of decorators
+    that review round seven found open, a `functools.partial` that carries a
+    `__wrapped__` and `functools.wraps` written above `functools.lru_cache`, are read by
+    the walk of `recusal` 0.16.0 and not by that of 0.15.0 or 0.15.1, so 0.2.0 and 0.2.1
+    installed beside either of those run a parameter of a wrapper under them unjudged.
+    0.2.2 does not allow either.
+  - The package page and the docstrings named `recusal` 0.15.0 where a statement holds
+    for 0.15.1 too, or no longer holds beside 0.16.0. Each is corrected. The page no
+    longer lists every decorator that holds a second wrapper as unseen: it says which
+    held wrappers the kernel refuses and which it does not find.
+  - **Refused although it runs correctly**, and gated by 0.2.1 beside `recusal` 0.15.1:
+    a decorator that holds `functools.lru_cache` over anything but a plain function
+    (`functools.partial(f)`, a callable object), named again for `f`, refused as a
+    `HiddenWrapper` with no parameter named; and a cache named again for another
+    function over a `functools.partial` of a second `functools.lru_cache` wrapper or of
+    a `staticmethod` object, for which Python shows no signature, refused as "cannot be
+    inspected (ValueError)". A `functools.partial` of a `staticmethod` object under a
+    decorator is refused with the reason for an object Python shows no signature for,
+    which named only a class-based decorator and now names both; 0.2.1 beside `recusal`
+    0.15.1 gated it under a decorator written with `functools.update_wrapper` over a
+    `functools.partial`, and refused it under an ordinary `functools.wraps` decorator. Also
+    refused although correct, as the kernel's entries for 0.16.0 say: a facade that does
+    pass its bound argument on, and a declared signature that matches the real
+    parameters.
+  - **Arguments that are not JSON text are refused, not raised on.** Found in review
+    round nine of `recusal-openai-agents-mcp`, on the hosted approval callback, which
+    decides with this package's `refusal`. Arguments that arrived as a `dict`, a list
+    or a number left the gate as `TypeError: the JSON object must be str, bytes or
+    bytearray` out of `json.loads`. Nothing was approved and nothing ran, but it was an
+    exception and not a refusal, and there was no audit entry. The package decodes
+    arguments in one place, which the hosted seam, the guardrail of a function tool and
+    an agent tool all pass through: it now refuses anything but a `str`, `bytes`, a
+    `bytearray` or `None` before the policy runs, with "arguments are not JSON text
+    (they arrived as a `dict`, which is not exactly `str`, `bytes` or `bytearray`), so
+    they cannot be judged". The reason names the type and nothing the arguments hold,
+    and with a log the entry is bound to the name of the type; a class name that is not
+    a plain identifier is given as `object`. A `dict` is not taken for arguments
+    decoded already. **This refuses what 0.2.1 judged**: an empty `dict`, an empty
+    list, `0` and `False` were read as no arguments and judged as `{}`. So was an
+    instance of a subclass of `str` that says it is false, and a subclass of `bytes`
+    with a `decode` of its own was decoded by it: the type is now asked exactly, and
+    the value is never asked whether it is true, so both are refused (neither reaches
+    the gate from the model or the SDK). A string, the empty string, `None`, bytes and
+    a bytearray are judged as before.
+  - **Stated as open on the package page**, found by the review of this release before
+    it was made. All of them are in 0.2.1 too, and none is closed here:
+    - Behind a `functools.lru_cache` named again for another function
+      (`functools.wraps(f)` above the cache), the gate's own questions are not asked:
+      its walk follows what the cache names. The kernel's walk reads what the cache
+      calls, and there it refuses a single-dispatch function only once an
+      implementation is registered, and a weak proxy not at all. So a single-dispatch
+      function with nothing registered is gated where the wrapper that reaches it
+      carries none of the dispatcher's attributes (`functools.partial(dispatcher)`, a
+      `functools.wraps(dispatcher, updated=())` wrapper, a class-based decorator that
+      sets only `__wrapped__`). An implementation registered after the calls of a turn
+      were judged runs for them, and the judged call itself can be the one that
+      registers it (a wrapper that registers on first use). The declared parameters run
+      with the judged values; a parameter the implementation adds runs at its default.
+      From the next model turn the call is refused.
+    - Behind such a cache a `weakref.proxy` is not refused, and what stands behind it
+      is not read as what it is. A wrapper with a parameter of its own behind a proxy
+      of a second cache named again runs that parameter at its default, with no
+      dispatcher anywhere. A dispatcher with an implementation registered before the
+      tool is gated, behind `functools.partial(weakref.proxy(dispatcher))`, runs that
+      implementation with a parameter of its own at its default, and the call is never
+      refused. A `functools.partialmethod` behind a proxy of a second cache named
+      again is gated where a `functools.partial` or a wrapper stands between that
+      cache and the method, and the callable it holds runs with a parameter of its own
+      at its default; with the second cache built directly over the method it is
+      refused, only because `functools.lru_cache` copies the partialmethod's mark onto
+      that cache.
+    - A decorator that holds a `functools.wraps` wrapper which takes the tool's own
+      parameters in another order is gated, and the function runs with the values
+      swapped (judged `sql=''`, `force=True`; ran `sql=True`, `force=''`). The same
+      wrapper on the `__wrapped__` chain is refused. This is in how the kernel reads a
+      held wrapper.
+    - A decorator that holds a `functools.wraps` wrapper with a parameter of its own is
+      gated where the way from that wrapper to the function passes a class-based
+      decorator built with `functools.update_wrapper`, a callable object, a
+      `functools.partial` that carries a `__wrapped__`, a weak proxy, a cache named
+      again, or a second wrapper that is itself only held. The kernel states these as
+      not found.
+
+### Security
+
+- **Kernel: `recusal.invocation` refuses a proxy on the way and a single-dispatch function
+  with nothing registered, finds a held wrapper wherever its way to the function passes,
+  and refuses a held wrapper that takes the tool's parameters in another order.** Found by the review of `recusal-openai-agents` 0.2.2, by
+  a review of `recusal-pydantic-ai` beside `recusal` 0.16.0, and by a review of this
+  change itself. Every shape below is in 0.16.0, ran a value no policy judged there, and
+  was reproduced there before the change; each is held by a test in
+  `tests/test_invocation.py` whose name starts `test_o_`, `test_p_` or `test_v_`. Of
+  the first two groups each but one fails on the code of 0.16.0, and that one pins a
+  stated limit. The third group answers the review of the change itself: thirteen of
+  its cases fail on the change as it first stood, and five pin what is stated and did
+  not change. Four more, `test_w_`, are no fix: each holds a sentence of this entry to
+  what happens. Nothing that 0.16.0 refuses is accepted. The change adds public names, so 0.17.0 is a MINOR
+  release: the exception classes `ProxiedCallable`, `WeakProxy` and
+  `OpenDispatch`, the functions `cache_target` and `reached_callables`, and the
+  attribute `DeclaredSignature.declared` (under Changed).
+  - *A `weakref.proxy` on the way.* A proxy shows the class and the attributes of the
+    object it stands for and is not that object, and the walk tells three things by the
+    type of the callable itself: a `functools.lru_cache` wrapper named again for another
+    function, a single-dispatch function, and what a callable holds. So behind a proxy a
+    cache named again was read by its name and never as the wrapper it calls
+    (`force=True` of that wrapper ran unjudged), a dispatcher with an implementation
+    registered was read as its base, and a class-based decorator was stepped past:
+    `__wrapped__` is answered by the proxy for the object, and the `__call__` the walk
+    finds on a proxy is the C one, so a `__call__(self, force, sql)` that swaps the two
+    arguments, or one with a `dry_run=False` of its own, was never read. The walk now
+    raises the new `recusal.invocation.WeakProxy`, a `TypeError`, for a tool with a
+    `weakref.proxy` anywhere among the callables it stands on: the tool itself, the
+    function of a method or of a `functools.partial`, what a `__wrapped__` names, what a
+    cache calls. A proxy is told by `type()`, which it does not answer for, against the
+    two types `weakref.proxy` builds, found at the first walk. The walk still reads
+    through the proxy, as 0.16.0 did, and raises at its end, after every other refusal,
+    so a tool 0.16.0 refused keeps the class it was refused with; `unsupported_signature`
+    gives the proxy as its reason last, after a parameter of a wrapper's own. A proxy
+    whose object is gone raised `ReferenceError` out of the public functions, in 0.16.0
+    too. It is a `WeakProxy` now where it is the tool itself or what a wrapper names as
+    `__wrapped__`; where it is the function of a `functools.partial` or of a method,
+    it is refused with a plain `ValueError`.
+  - *An object that answers for `__wrapped__` without holding one.* The ordinary shape
+    is a class-based decorator that keeps the function it decorates in an attribute
+    (`self.fn = fn`) and hands every attribute it does not have on to it (`def
+    __getattr__(self, name): return getattr(self.fn, name)`). Over a function that
+    names a `__wrapped__` of its own (a `functools.wraps` decorator, a
+    `functools.lru_cache`) the decorator then answers `__wrapped__` with what THAT
+    function wraps, and the walk stepped from the decorator past the function it calls:
+    past a wrapper with a parameter of its own, past a dispatcher, past a cache named
+    again. A transparent proxy written in Python (a lazy object, a tracing shim) is the
+    same shape. Refused with the new `recusal.invocation.ProxiedCallable`, a
+    `TypeError` and the base class of `WeakProxy`: the lookup of `__wrapped__` answers,
+    and neither the dictionary of the object's class or of a base nor its instance
+    dictionary has the name. An attribute, a slot and a property of that name are each
+    in one of those, and such an object is read as before; a plain value held under
+    the name must be the very object the lookup gave, so a placeholder on the class
+    (`__wrapped__ = None`) beside a `__getattribute__` that answers does not count.
+    An instance dictionary that
+    is a subclass of `dict` is read through `dict.items` itself. Where the class
+    answers `__dict__` with a property, the instance dictionary cannot be read without
+    running code, nothing is told of the object, and it is read as 0.16.0 read it: the
+    proxy `wrapt` 2 builds in Python keeps `__wrapped__` exactly so. The walk makes
+    the lookup of `__wrapped__` once for each callable, as 0.16.0 did.
+  - *An object that shows another class than its own.* The walk tells a function, a
+    method and a `functools.partial` by `isinstance` and `inspect`, which ask
+    `__class__`, and a property can answer that. Such an object was read as the face
+    it showed (a function's code, a method's function, a partial's function) while a
+    call ran its own `__call__`. Refused as a `ProxiedCallable` where it holds no
+    `__wrapped__` of its own, and where it holds one and its own `__call__`, written
+    in Python, takes a parameter by name. A transparent proxy of `wrapt` shows the
+    class of what it wraps, holds a `__wrapped__` of its own and takes only
+    `*args, **kwargs`: it is read as before, in both of its builds (run with `wrapt`
+    1.17.2 and 2.5.2; the Python build of 2.5.2 keeps `__wrapped__` behind a
+    `__dict__` property, where nothing is told of it). That holds for the transparent
+    proxy alone. A subclass of `wrapt.CallableObjectProxy` with a `__call__` of its
+    own that names the parameters (`def __call__(self, sql, force=False): return
+    self.__wrapped__(sql, force)`) is the second refusal: refused in both builds of
+    1.17.2 and in the C build of 2.5.2, and read in the Python build of 2.5.2, where
+    what it holds cannot be read. 0.16.0 read it in all four. The tests by which the walk
+    tells a function, a method, a partial and a cache (`isinstance`, `inspect`)
+    believe `__class__`, here as in 0.16.0.
+  - *A single-dispatch function with nothing registered.* 0.16.0 read the registry at
+    the walk and accepted a dispatcher that could run only its base. That holds for the
+    moment of the walk and no longer. A `functools.wraps(dispatcher)` wrapper that
+    registers an implementation on its first use and then calls the dispatcher was
+    judged without `purge` and ran `purge=True` on the very call that was judged; the
+    same holds for an implementation another tool of the same model turn registers, and
+    behind a cache named again for the base. The walk now raises the new
+    `recusal.invocation.OpenDispatch`, a `ValueError`, for a `functools.singledispatch`
+    function or the callable a `singledispatchmethod` hands out whose registry is
+    exactly its base. A dispatcher with an implementation registered raises
+    `DispatchedAtCallTime`, as before. `OpenDispatch` is a class of its own and not a
+    subclass of that one, because the released adapters say of a
+    `DispatchedAtCallTime` that an implementation is registered. A dispatcher a wrapper
+    holds on a way to the function is refused as a `HiddenWrapper` whatever is
+    registered on it.
+  - *A tool that was refused can be refused by another class.* The walk refuses for
+    the first cause it meets, and `OpenDispatch` is met where 0.16.0 walked on. So a
+    tool 0.16.0 refused as a `DispatchedAtCallTime`, a `HiddenWrapper`, a
+    `DeclaredSignature`, a `BoundArgumentKept` or a plain `ValueError` is refused as
+    an `OpenDispatch` where a dispatcher with nothing registered stands before that
+    cause. One ordinary case: a single-dispatch function built over another, with an
+    implementation registered through the outer one. `functools.update_wrapper` copies
+    the inner dispatcher's `register` onto the outer, so the implementation lands on
+    the inner, the outer has nothing registered, and the outer is met first. A gate
+    that keys its reason on the class says something else for such a tool than it did.
+  - *A held wrapper that takes the tool's parameters in another order.* A decorator
+    holds `def second(force, sql)`, a `functools.wraps` wrapper of `f(sql, force)`, and
+    its own wrapper passes `(*args, **kwargs)` on to it. It names nothing the tool does
+    not declare, so 0.16.0 read it as passing them on, and a gate that hands the judged
+    values on by position ran the function with the two swapped (judged `sql=''`,
+    `force=True`; ran `sql=True`, `force=''`). The levels `reached_parameters` returns
+    carry their own order, and a gate that passes by position holds each to it; a held
+    wrapper is in no level returned. So its order is judged in the kernel: refused as a
+    `HiddenWrapper` when it takes, in a place an argument passed by position can fill,
+    another name than the tool declares in that place. The reason names the two
+    parameters and no value. Under an argument bound on the way (the receiver of a
+    method, a positional argument of a `functools.partial`), whether the decorator
+    hands that argument on to the held wrapper or keeps it cannot be read, and the
+    places are counted by the one piece of evidence there is, the name: a leading
+    place of the held wrapper named as the tool names one of its parameters is that
+    parameter's, and a place named otherwise (`self`, `cls`) is the bound argument's.
+    So under a method a held `def second(force, sql)` and a held `def second(self,
+    force, sql)` are both refused, and `def second(sql, force)` and `def second(self,
+    sql, force)` are both read, as 0.16.0 read them. As this change first stood it
+    took the first place under a method for the receiver's whatever its name: it read
+    the first of the four, which ran swapped, and refused the third for a place that
+    wrapper does not take. Its review found both.
+  - *A held wrapper whose way to the function passes anything but the closed set.*
+    0.16.0 followed a held value through a closed set of types and gave up at anything
+    else, so a held `functools.wraps` wrapper with a parameter of its own was not found,
+    and that parameter ran at its default, where the way from it to the function passed
+    a class-based decorator built with `functools.update_wrapper`, a callable object, a
+    `functools.partial` that carries a `__wrapped__`, a `weakref.proxy`, a cache named
+    again for ANOTHER function, or a second wrapper that is itself only held. Each is
+    followed now. An object of another type whose class has a plain function as
+    `__call__` is read through two things the interpreter keeps for it and no class
+    answers for, the dictionaries of its class and its own instance dictionary, and
+    passes on to what it holds; where it names a `__wrapped__` its `__call__` is judged
+    as a wrapper is, so a held class-based decorator whose `__call__` keeps an argument
+    is refused too. A partial is followed to the `__wrapped__` its own dictionary
+    names. A cache named again is followed to the function it calls, and so is a held
+    cache that names nothing. What a wrapper found on such a way holds in its own
+    closure and named globals is searched in its turn. A wrapper reached two ways,
+    with another count of bound arguments each (through a `functools.partial` of it
+    and through a method of it), is judged for each way; as this change first stood
+    it was judged for the first way found alone, and an attribute nothing calls could
+    hide a parameter of the wrapper's own. A held `weakref.proxy` of a callable the
+    walk stood on (a function, an object, and a method or a partial itself) is known
+    for it from the weak references the interpreter lists for that callable, without
+    the proxy being asked, and is followed; a held proxy of any other callable is
+    refused. Nothing held is run, called, compared or hashed, as before.
+  - *Three more callables the walk did not read to the end*, in 0.16.0 too. A subclass
+    of `functools.partial` with a `__call__` of its own was read for its function
+    alone; that `__call__` is what runs, and it is a level `reached_parameters`
+    returns now. A `functools.lru_cache` wrapper whose `__wrapped__` is None, or was
+    deleted, was read as nothing under it, and the deleted one raised
+    `AttributeError` out of the walk; it is read as the function it calls. And what
+    the code of a callable raises while it is read (a `__getattr__` that raises for
+    `__wrapped__`, a property) was passed on as it was: the public functions now raise
+    `ValueError` in its place, with the exception as its cause, and still pass on an
+    exception that is not an `Exception` (`KeyboardInterrupt`). The consequence is
+    stated: ANY `Exception` raised while the walk reads, one from a fault of the
+    kernel's own included, is reported as a `ValueError` refusal whose message names
+    the callable's hooks ("a callable on the way raised when the walk read it"). The
+    original exception is its `__cause__`, and that is where to look.
+  - **Refused although it runs correctly**, and read by 0.16.0. This is the whole list.
+    - A `weakref.proxy` of a plain function, as a tool or anywhere on the way. Register
+      the function itself.
+    - A class-based decorator that keeps the function in an attribute and answers every
+      other attribute from it with `__getattr__`, over a function that names a
+      `__wrapped__` (any `functools.wraps` decorator, any `functools.lru_cache`), and
+      any other proxy that answers `__wrapped__` only from `__getattr__`, also where
+      what it answers is the very object it calls. Call
+      `functools.update_wrapper(self, fn)` in its `__init__`, or give it a
+      `__wrapped__` attribute, slot or property that names the object it calls; it is
+      then read to the end.
+    - An object whose `__class__` is not its type and that holds no `__wrapped__` of
+      its own, whatever it calls. Register a plain function that calls it.
+    - An object whose `__class__` is not its type, that holds a `__wrapped__` of its
+      own, and whose own `__call__`, written in Python, takes parameters by name, also
+      where that `__call__` hands each of them on in order. The instance found: a
+      subclass of `wrapt.CallableObjectProxy` with `def __call__(self, sql,
+      force=False): return self.__wrapped__(sql, force)`, refused in both builds of
+      `wrapt` 1.17.2 and in the C build of 2.5.2, read in the Python build of 2.5.2.
+      Give that `__call__` only `*args, **kwargs`, or register a plain function that
+      calls the proxy.
+    - A single-dispatch function or method that nothing is ever registered on, as a
+      tool, under a wrapper, or held by a wrapper of the function. Register a plain
+      function that calls it.
+    - A decorator that holds a `functools.wraps` wrapper in another order than the
+      tool's and calls it by keyword or puts the values back, and one that holds a
+      wrapper which takes only a later parameter of the tool in the first place. Give
+      the held wrapper the tool's parameters in the tool's order, or by keyword only.
+    - A decorator that holds a `weakref.proxy` of a callable the walk did not stand on,
+      a helper among them. Hold the callable itself.
+    - A decorator that holds a cache named again for another function, or one that
+      names nothing, where the cache calls anything but a plain function (a
+      `functools.partial`, a callable object, a second cache) that leads to the
+      function; 0.16.0 refused that only for a cache named for the function itself.
+    - A decorator that holds a chain of callables, one behind the other, in which
+      something stands 32 links or more from what the decorator holds, and one whose
+      held values lead to more than 16,384 callables.
+
+    For each, a plain function that names every parameter the tool takes and calls
+    the decorated one is read to the end. Not on the list, because it is not refused:
+    a class-based decorator with hundreds of plain attributes, or a wrapper that holds
+    hundreds of harmless callable objects. As this change first stood a search stopped
+    at 512 values of any kind and refused both.
+  - *Still not found, by design.* A second wrapper that names nothing as `__wrapped__`
+    (a plain inner function, a lambda, a helper), and the `__call__` of a callable
+    object that names nothing, which is passed through and not judged. A wrapper built
+    on first use (`if "held" not in state: state["held"] = guarded(f)` in the body of
+    the wrapper that calls it): it does not exist when the walk is made, which is the
+    reason a dispatcher with nothing registered is refused, and this one is NOT
+    closed, because nothing marks a wrapper that will build another. A wrapper held by
+    an object that keeps it where no instance dictionary shows it: a slot or a C
+    structure, as a wrapper a C extension builds and both builds of `wrapt` 1.17.2
+    do, or a dictionary behind a `__dict__` property, as the Python build of `wrapt`
+    2.5.2 does, so the same decorator still gets the same verdict whichever way that
+    library was built. A wrapper held by an object that is not callable (a
+    settings object, a `types.SimpleNamespace`, an instance whose method the wrapper
+    calls), in a container, in a class attribute, in a function's own attribute, as an
+    argument a `functools.partial` binds, or behind a `weakref.ref` the wrapper calls
+    to get it. A subclass of `functools.partial` on a held way. A proxy that forwards
+    a call and names nothing as `__wrapped__`, over a `functools.partial` for one,
+    which is read as the callable object it is. An object whose class answers
+    `__dict__` with a property, where it answers for `__wrapped__` or shows another
+    class: what it holds cannot be read, so it is read as in 0.16.0, whatever it
+    forwards to. An object that shows another class,
+    holds a `__wrapped__` of its own and has a `__call__` that takes only `*args,
+    **kwargs`: read by what it holds, as a proxy of `wrapt` is, whatever its
+    `__call__` does. A proxy where `weakref` could not be imported or its two types
+    were not the interpreter's own at the first walk, and everything where the checks
+    are off: read as in 0.16.0. A dispatcher another library builds, and one reached
+    through a helper that names nothing as `__wrapped__`.
+  - *What the name rule for a bound place reads that runs otherwise*, in 0.16.0 too.
+    Under an argument bound on the way the places of a held wrapper are counted by
+    their names, and the holder is not read, so a holder that disagrees with the names
+    is read as if it agreed. Two shapes. A holder that hands its bound argument ON to
+    a held wrapper whose leading place is named as the tool names a parameter (a
+    method whose decorator returns `second(self, *args, **kwargs)` over `def
+    second(sql, force=False)`; the same under a `functools.partial` that binds the
+    leading argument; a receiver's place named like a parameter of the tool; a tool
+    that declares a parameter called `self`; a holder that names its receiver like a
+    parameter of the tool): a call that passes every declared parameter fails with
+    `TypeError`, and a call that leaves a defaulted parameter out runs with the bound
+    argument in the first parameter's place and the arguments shifted (`tool("S")` ran
+    `sql=<the receiver>`, `force='S'`). And a held wrapper with a REQUIRED parameter of
+    its own in the leading place, where the holder keeps the receiver (`def
+    second(mode, sql='x', force=False)`): the place is taken for the receiver's, and
+    `tool("S", True)` ran `sql=True`, `force=False`. Both are pinned by a test as what
+    happens.
+  - *What a `__class__` written to deceive still does*, in 0.16.0 too. The refusal of
+    an object that shows another class asks `__class__` once and compares it with the
+    object's type; the tests by which the walk tells a function, a method, a partial
+    and a cache (`isinstance`, `inspect`) believe `__class__`. So these are read, and each needs code written for the purpose: a
+    `__class__` property that answers the object's real type at the one lookup the
+    refusal makes and another type at the rest; one that answers by who asks (it
+    reads the caller's frame, or raises `AttributeError` to that one function); and an
+    object that shows another class, holds a `__wrapped__` of its own, and has
+    something other than a plain function as `__call__` (a `staticmethod`) with a
+    parameter of its own, which the same object without the lie is refused for.
+  - *A stated limit, unchanged.* The walk reads the tool and at most 31 callables
+    after it; a tool with a 32nd is refused with "too many wrappers to inspect", not
+    gated. A function decorator is one of them; a class-based decorator built with
+    `functools.update_wrapper` is two, what it names as `__wrapped__` and its own
+    `__call__`. So under one function wrapper a stack of function decorators is read
+    30 deep and a stack of class-based ones 15 deep. A test now holds both figures.
+  - *What it costs.* The search of what a wrapper holds reads more than it did: every
+    callable object a wrapper holds is read through its class and its instance
+    dictionary, where 0.16.0 skipped it by its type, and each plain value such an
+    object holds is told by its type and passed over. Nothing is kept between walks
+    for it. The bound of 16,384 callables is on ONE search, from one held value, and a
+    walk makes one search for each value its callables hold: the work is linear in the
+    number of held values, and there is no ceiling for the walk as a whole. The review
+    of the change measured a class-based decorator with 10, 40 and 160 callable
+    attributes, each leading to one shared graph of 16,000 callable objects, at 0.75 s,
+    3.1 s and 12.2 s on its machine. As this change first stood the bound was 512 for
+    each value.
+  - *Beside the adapters as released.* No adapter is changed here. An adapter that
+    turns whatever the walk raises into a refusal refuses these without a change, with
+    the reason it gives a function it cannot read, until a release of it names the
+    three new classes. Looked at for two: `recusal-openai-agents` 0.2.2 says "the
+    function it runs cannot be inspected (WeakProxy)", or "(OpenDispatch)", and
+    `recusal-pydantic-ai` says the function, or a decorator on it, cannot be inspected.
+    The tests of every adapter were run beside this walk; what the other adapters say
+    for the three classes was not looked at.
+- **`recusal-openai-agents-mcp` 0.2.1: no number the model chooses makes the check of
+  its arguments cost more than the allowance counts, the check of one call stops at a
+  ceiling of steps, JSON text past the limits of the gate's own Python is refused, the
+  reason for a refused string says what is true, and text JavaScript reads as a number
+  is refused beside a number type.** The open findings of the fifth review round, which
+  the 0.2.0 page stated, and the findings of the sixth round, on the changes that
+  answer them.
+  - Under `uniqueItems` (`set[int]`), integers chosen to share one hash (the multiples
+    of 2^61 - 1) turned the set the items are gathered into into a scan, which the step
+    allowance did not count: on the review machine checking 10,000 of them (245 KB)
+    took 1.0 s and 20,000 took 4.6 s, with 60,017 of 10,012,000 steps counted, and a
+    gated `call_tool` with the 10,000 held the event loop for 2.0 s. The same held for lists of two small integers chosen so that their
+    tuples share one hash, which Python computes without a secret: 10,000 such pairs
+    took 2.4 s. A number is now compared by its text (`0x1` for `1`, `1.0` and `true`;
+    `float.hex` for a float that is not a whole number), whose hash Python keys for the
+    process, and a comparison key that is gathered into a set holds no number at any
+    depth. Integers of one hash take what as many ordinary ones do (20,000 of them:
+    70 ms and 71 ms), and which items are equal is unchanged: two equal numbers are
+    one item whatever their JSON type and size.
+  - `unevaluatedProperties` and `unevaluatedItems`, which `jsonschema` checks by looking
+    every member or item up in a list of the ones other keywords evaluated, were
+    counted as a few steps for each: 30,000 members of one object took 1.9 s with
+    240,016 of 30,012,000 steps counted. They are now counted as the square of the
+    members or items they are applied to, before they run, so a call that would take
+    that long is refused as too costly: under the ceiling below, 400 members are
+    checked in 3 ms, and 500 and 30,000 are refused in 1 ms and 59 ms. No SDK
+    publishes these keywords; hand-written schemas do.
+  - The reason for a string a server may read as another type ended "Send the value as
+    JSON, not as text", which is wrong where the text is not that value: `"007"`, the
+    postal code `"01234"`, `"no"` for `str | bool`. The rule is unchanged. The reason
+    now says how to send the other type where that was meant (a JSON number, `true` or
+    `false`, the list or the object itself), and, where the text was meant, that the
+    call cannot be made while the schema allows both and that the server's author can
+    declare the parameter a string only (`str`, or `z.string()` with zod).
+  - A zod `z.union([z.coerce.number(), z.string()])` lists `number` and `string`, as a
+    plain union does, and reads the text with JavaScript's `Number()`: the policy
+    judged `"0x1F"` and the server ran 31, judged `""` and it ran 0. Beside a number
+    type the gate now also refuses what `Number()` reads as a number and Pydantic does
+    not: an empty string, white space, the digits after `0x`, `0o` or `0b`, and a
+    number after a byte order mark, with a reason that says whose reading it is. None
+    of 341,425 generated strings that Node's `Number()` read as a number was missed.
+    The cost, on the review's two sets of ordinary calls: 2 more of 129 calls to tools
+    built with the MCP Python SDK are refused although that server would run them
+    (`""` for `Union[str, int, float, bool]` and `"0x1f"` for `Union[int, str]`), and
+    none more of 94 calls to zod tools. A listed default of that kind (`port: int | str
+    = ""`) is judged as listed and not sent, like any default that is text a call
+    would be refused for.
+  - Stated on the package page under "What the gate does not see", each with what to
+    do about it, because the listing does not show them and the gate cannot close
+    them: a zod `z.coerce.boolean()` beside another type (every string runs as a
+    boolean) and `z.coerce` on the keys of a record; the keys of a `dict[int, ...]` or
+    `dict[bool, ...]` parameter, which Pydantic converts (`{"1": 5, "01": 1000000}`
+    runs as `{1: 1000000}`); an integer above 2^53 on a TypeScript server's `integer`
+    parameter; a member a Pydantic server ignores (`field(init=False)`) or reads from
+    another place (`AliasPath`); and a union a Pydantic server reads left to right.
+    The Pydantic cases are held by a test against a real stdio server.
+  - The page states what the rules and the check cost: the text rule refuses on zod
+    servers too, which never decode JSON text; a hand-written `anyOf` or `oneOf` of
+    `required` lists is two object forms, so every object there is refused (a test
+    now holds this, and that the same requirement written with `if` and `then` is
+    judged); and the time the check takes beside Pydantic's own validation, measured
+    by the new `tools/measure_mcp_cost.py`, which the page's numbers
+    come from (3,571 items of a four-field model, the most the ceiling below
+    completes: 243 ms against 1.1 ms). The check runs on the event loop and grows in
+    proportion to the arguments, up to that ceiling.
+  - Tests added for what the round found unpinned: a default with a member that
+    `unevaluatedProperties: false` forbids refuses the call, and the allowance is the
+    10,000 steps and 1,000 for each value the page states, no larger.
+  - Sixth round: JSON text that the gate's own Python gives up decoding was judged a
+    string, and a server under another Python decoded it and ran a list or an object.
+    `json.loads` stops at a nesting depth that differs by version (about 1,000 levels
+    before Python 3.12, about 3,000 in 3.12 and 3.13, more after) and at an integer of
+    4,300 digits, which a server can switch off. With the gate on Python 3.10 and the
+    server on 3.12, a list nested 1,200 deep sent as a 2,410-character string for a
+    parameter typed `Any` passed a policy that allows only text there, and the server
+    ran the list; `"[" + 4,301 digits + "]"` did the same against a server without the
+    digit limit. Text the gate's Python gives up on for such a limit is now refused
+    like other JSON text when it opens a list or an object. A long run of digits alone
+    is still judged and sent as the string it is: it could decode only to a number,
+    which the MCP Python SDK's server keeps a string. The cost: text that opens a list
+    or an object, passes one of those limits and is then not JSON after all is refused
+    too.
+  - Sixth round: the steps allowed for each value did not bound the time a call takes,
+    which grew with what the model sent: 4,000 items of a ten-model discriminated
+    union (56 KB) took 1.6 s and held the event loop for that long, 16,000 took 6.6 s,
+    and 1,000 short lists (6.9 KB) against a hand-written schema of twelve `allOf`
+    levels ran 6.1 s before they were refused. The allowance is now the smaller of
+    10,000 steps and 1,000 for each value, and a ceiling of 200,000 steps for one call
+    (`STEP_CEILING`, a new public name). The largest calls of the measured shapes that
+    it completes take between 249 ms and 837 ms on the measuring laptop (as measured
+    after the seventh round, below), and the hand-written schema is stopped in 726 ms. The cost is that a large ordinary call
+    is refused although the server would run it: more than 49,997 integers or short
+    strings, 3,571 records of a four-field model (110 KB), 5,403 children of a
+    recursive model, 809 items of a ten-model discriminated union (11 KB) or 308 of a
+    thirty-model one (4.5 KB). An application that expects such calls raises the
+    ceiling for a connection with the new keyword `step_ceiling=` on `gate_mcp_server`,
+    `gated_agent` and `audited_agent` (a whole number of steps; a server object carries
+    one, and gating it again with another raises `ValueError`). The reason for a call
+    that is too costly now says which limit stopped it, and where it was the ceiling,
+    how the application raises it.
+  - Sixth round: an integer of more than about 308 digits for a parameter whose
+    `multipleOf` is a fraction was refused with "the server's listed schema for this
+    tool could not be applied to the arguments (OverflowError)", which blamed the
+    schema for an argument. The reason now says that the arguments hold an integer too
+    large to be a float; a `multipleOf` that is itself too large for one says that of
+    the schema; and an error the gate does not know says only that the arguments could
+    not be checked.
+  - Sixth round, stated on the package page under "What the gate does not see", each
+    with what to do, and each held by a test against a real stdio server: in a
+    default-mode Pydantic union a number runs as the first member that converts it
+    (`5` for `Union[datetime, Decimal]` runs as 1970-01-01T00:00:05); `1` and `0` run
+    as booleans for `Union[bool, Decimal]`, and `true` runs as `1` for
+    `Literal[1, 2] | bool`; and a string with a `format` runs normalised
+    (`"HTTP://X/a/../admin"` for an `AnyUrl` runs as `http://x/admin`, `""` for a
+    `Path` as `.`, a UUID in braces and capitals in its plain form).
+  - The page's sentence that the largest ordinary calls spend under a twentieth of the
+    allowance was wrong: they spend from 4 steps for each value to 323 (a list of a
+    thirty-model discriminated union), up to a third of the 1,000 a value adds. The
+    time table has the union rows, and `tools/measure_mcp_cost.py` produces every
+    number on the page, the largest call of each shape that the ceiling completes
+    among them.
+  - Seventh round: a check that failed wrote out the whole value, and no step counted
+    it. `jsonschema` builds the message of every error when the error is made, with the
+    value in it (`f"{instance!r} is not of type ..."`), and the gate asks each
+    alternative of an `anyOf` or `oneOf` for its first error at every level of a schema
+    that nests. 750 KB of arguments for a recursive model (a chain 60 deep whose last
+    node is not valid and holds 250,000 children) held the event loop 2.1 s for 497
+    counted steps, and a valid 48 KB call for a recursive JSON type took 910 ms. The
+    gate reads no message, so no keyword it runs writes one now: every keyword of the
+    three drafts is checked by a function of the gate's own, which asserts what the
+    function of `jsonschema` 4.26 asserts (a test compares the two, error by error) and
+    makes its error with one fixed text; the `false` schema is answered the same way;
+    and a keyword a later `jsonschema` adds refuses the schema that uses it, where it
+    would have run a function that writes a message. The check of the 750 KB call went
+    from 1.3 s to 0.3 s, which is the copying and counting of its values. Which calls
+    are refused, and each reason, are unchanged but for the next item: compared call by
+    call, with the steps each spent, over 638,408 calls on Python 3.12 and on 3.10
+    (hand-written schemas for every keyword in every draft, and the schemas Pydantic
+    publishes for 42 types and their pairs).
+  - Seventh round, found while closing that: a subschema that declares a draft was
+    checked by none of the gate's own keywords. `jsonschema` picks a validator by the
+    `$schema` of every schema it is handed, a subschema's among them, and the root's
+    again when a `$ref` leads back to it (`"$ref": "#"`); that validator is its own for
+    the draft, which takes `5.0` for an `integer`, compares `1.0` with an `enum` of `1`
+    and runs the server's `pattern` on the model's text. For a listing that declares a
+    draft and refers to its root, every value under the reference was checked that way
+    and `{"n": 5.0}` under it was sent. The validator is no longer handed the root's
+    `$schema`, a subschema that declares one refuses the schema (as one with an `$id`
+    does), and whatever still leaves the gate's validator is refused at the call.
+  - Seventh round: the steps did not bound the size of a call. A step that reads a
+    string costs the string's length, and values in an argument the schema does not
+    name cost no steps while the gate copies and counts them: a string of 50,000,000
+    characters is 12 steps and took 0.6 s to check. The arguments of one call now have a
+    ceiling on their size too: 1,000,000 characters as JSON text (`SIZE_CEILING`, a new
+    public name), checked before anything else reads them by a count that stops at the
+    ceiling. Every largest call of the measured shapes that the step ceiling completes
+    is under it (the largest is 698 KB). At the ceiling, the arguments that took
+    longest (333,000 empty objects, 60 lists deep) took 609 ms through
+    `call_tool` and 1,111 ms with an audit log, and a call that is refused took up to 2,399 ms with one; a call over it is refused
+    (in about a millisecond where one string or the number of members alone is over
+    it; the eighth round, below, corrects this for a call a little over), and is one
+    deny entry on an audit log, bound to a statement of
+    its size and not to the arguments, which the gate does not read. An application
+    raises the ceiling for a connection with the new keyword `size_ceiling=` on
+    `gate_mcp_server`, `gated_agent` and `audited_agent`. The cost: a call of more than
+    1,000,000 characters is refused although the server would run it.
+  - Seventh round, smaller. The reason for a call the step ceiling stopped now says
+    that raising it does not help a call over the steps allowed for its values, which
+    the gate cannot tell of a call it stopped. `gated_agent` gates every server of an
+    agent or none: it left the first gated in place when it refused the second. The
+    gate copies the arguments once where it copied them twice, and a call refused
+    after the copy is not read again to bind the refusal. And the page: its time tables
+    are now of arguments decoded from JSON text, as the SDK hands them over (the
+    `dict[str, Optional[float]]` row was one float object 49,996 times, which the gate
+    checks once: the largest such call is 39,997 members, 509 KB); the flat unions
+    are in the tables, and the longest check under the default step ceiling is 837 ms
+    (24,998 short strings for `list[Union[int, float, bool, str, None]]`), not 482 ms;
+    a step takes between 1.2 and 4.2 microseconds, not 0.6 to 3.0; a third table says
+    what the rest of the gate and an audit log add; for a `date` beside a `Decimal`
+    only a whole number of days runs as a `date`; and the two entries on numbers name
+    the floats `1.0` and `0.0` that run as booleans and the numbers that run as an
+    `IPv4Address` or a `complex`.
+  - Eighth round: on a Python without the limit on the digits of an integer, one long
+    integer made the size check quadratic. The check wrote every integer out as text
+    to count its characters, which takes time that grows with the square of the digits
+    before Python 3.12. Python refuses to write more than 4,300 digits by default (3.11
+    and later, and 3.10 from 3.10.7), and under that limit the SDK never hands the
+    gate a longer integer; without it (3.10.0 to 3.10.6, `PYTHONINTMAXSTRDIGITS=0` or
+    `sys.set_int_max_str_digits(0)`) it does, and the review measured 11 seconds for
+    an integer of 999,000 digits, which is under the size ceiling, and 23 with an
+    audit log, on Python 3.10.22 with the limit switched off. The gate now writes no
+    integer out. It looks an integer of up to 18 digits up among the powers of ten,
+    and counts the digits of a longer one from its bits (an integer of `b` bits has
+    between `(b - 1) * 30102 // 100000 + 1` and `b * 30103 // 100000 + 1` digits, and
+    one comparison with a power of ten settles it where the two differ), and it
+    refuses a call that holds an integer of more than 4,300 digits anywhere in its
+    arguments, with a reason of its own, on every Python, whatever the limit is set
+    to: nothing after it (the copy, the check, the fingerprint of an audit entry, a
+    policy) is handed one. Such a refusal is one deny entry on an audit log, bound to
+    a statement of it and not to the arguments. JSON text in a string is decoded
+    without making an integer from its digits, for the same reason, and gives up at
+    4,300 as the decoder does under the default limit. The cost: an application that
+    builds a call itself with a longer integer, which a server on a Python without
+    the limit would run, is refused.
+  - Eighth round: the gate's own readings of the arguments recursed, and on Python
+    3.11 and later the time of a function that recurses moves with where in the
+    interpreter's stack its deepest calls fall (CPython keeps frames in blocks of
+    16 KB, and a call made where a block ends maps a new block and frees it again).
+    The depth of nesting is the sender's to choose, so the same 1,000,000 characters
+    took up to four times longer at one depth than at the next. The measure of the
+    size and the depth, the copy, the count of the values, the keys values are
+    compared by and the text of a refusal are now read without recursion, and call no
+    Python function for a value, so the nesting does not move them. The copy is the
+    kernel's `recusal.invocation.detached`, as in 0.2.0, which does not call itself
+    from `recusal` 0.16.0: the package now requires `recusal>=0.16.0` (0.2.0 required
+    0.15.0) and has no copy of its own, which a test holds. Results and steps are
+    unchanged. What still recurses is the validation and
+    the walk, with the schema, and the kernel's fingerprint of an audit entry.
+    `tools/measure_mcp_cost.py stack` times four calls from each of 144 depths of the
+    stack and prints the least, the median and the most. The page's time tables are
+    of the code before this round and say so: they are not measured again yet, and the
+    page does not state the range yet.
+  - Eighth round: a call a little over the size ceiling was refused only after most of
+    it was read, where the page and this entry said about a millisecond and under
+    3 ms; for a string of characters that JSON escapes that was a Python step for each
+    one (the review measured 68 to 74 ms for 999,000 of them). A string is now counted
+    by writing it out as JSON text 65,536 characters at a time, and the reading stops
+    at the part that goes over. A call that is a little over by its numbers or its
+    empty objects is still read up to the ceiling, which is what measuring a call at
+    the ceiling costs, and the page says so. And arguments that are not JSON data
+    (`1e999` decodes to a number that is not finite) were read three more times to
+    bind the refusal; they are read once to measure, once to find that out and once to
+    write the text the refusal is bound to. The measuring tool times both.
+  - Eighth round: the gate read a `$ref` its own way, and `referencing`, which the
+    validation resolves a `$ref` with, reads it another for a pointer with a
+    percent-escape that decodes to `/` (it decodes before it splits) and for a
+    position in a list (it reads one with `int`, so `-1` and `+1` are positions). For
+    `"$ref": "#/$defs/a%2Fb"` beside a definition named `a/b` and a path `a` then `b`
+    the arguments were validated against one schema while the types, the default and
+    the walk were read from the other. The gate now resolves every `$ref` with
+    `referencing`, once for a listing. A schema whose root `$id` is not text is
+    refused as not a valid JSON Schema, which it is not.
+  - Eighth round: three exceptions left the gate uncaught, none of them the model's to
+    cause. `"$ref": "#/anyOf/²"` raised `ValueError` out of the check (`²` is a digit
+    to `str.isdigit` and no number to `int`); a `RecursionError` left the gate when an
+    application called it from deep in its own stack; and on Python 3.10 a panic in
+    `referencing`'s compiled map, which is not a Python `Exception`, did the same.
+    Nothing leaves the gate now but its answer and what stops the interpreter or the
+    event loop (`KeyboardInterrupt`, `SystemExit`, `GeneratorExit`,
+    `asyncio.CancelledError`): any other exception, one that is not an `Exception`
+    among them and one a policy raises, is a refusal of the call, on the record where
+    the record can be written. A schema the recursion limit stopped the reading of is
+    refused for that call and read again at the next, since where the limit is
+    reached depends on the application's stack; it was kept as the schema's fault for
+    the whole listing. The page said that a recursive model nested to the 64-level
+    limit is completed; it says now where that holds: under the default limit of
+    1,000 frames, when the gate is called from up to 210 plain frames down on Python
+    3.12.5 and up to 79 on 3.10.22, and refused for the limit from deeper.
+  - Eighth round, smaller. A value where the schema allows none (a `false` subschema)
+    was refused as not meeting the keyword `None`, at the list or the object holding
+    it; the reason now says that the schema allows no value there, at the value, and
+    `propertyNames: false` is named as that keyword. Which calls are refused is
+    unchanged, and so is every other reason but those for the recursion limit, which
+    say now that the limit is what is left of it where the gate was called: compared
+    call by call with the commit before, with the review's own two comparisons:
+    865,722 hand-picked calls on Python 3.12 and again on 3.10, and 496,320 generated
+    ones over the three drafts (400,560 on 3.12, 95,760 on 3.10). No call differs in
+    whether it is valid, in the steps its validation spent or in what is judged and
+    sent, and the reason differs in 5,031 of the generated calls, every one a call
+    refused under a `false` subschema. Two checks no test held are
+    held now (a list below the depth the gate reads that holds more members than
+    characters are left, and the count of a long integer).
+  - Ninth round: a server's regular expression was run on member names the model
+    chose. The gate reads the subschemas the keywords it knows hold, and a `$ref` may
+    name any other place in the schema (a vendor's `x-shapes`, an entry of
+    `examples`): a `patternProperties` there, beside `unevaluatedProperties`, was not
+    refused, and `jsonschema` evaluated the pattern to tell which members it governs
+    (the review measured 0.36 s for a name of 25 characters under `^(a+)+$`, doubling
+    with each two more). A schema that never ends, reached the same way, was not
+    refused as one, and flat arguments were said to be nested too deeply. Whatever a
+    `$ref` names is now read by the same rules as a subschema under `$defs`, wherever
+    it stands, and checked to be a valid schema, before anything is validated against
+    it. A test counts what is handed to Python's `re` module while the gate reads a
+    listing and checks a call: nothing, across 13,041 calls against schemas that hold
+    a pattern in every keyword that takes one and across the calls of the comparison
+    below (the tenth round words this exactly).
+  - Ninth round: the gate sent what the listed schema forbids. A float is not an
+    `integer` and an `enum` or `const` is compared by JSON type, which refuses more
+    where a keyword adds a demand and ADMITS more under a keyword that turns a failure
+    into a pass: `{"type": "number", "not": {"const": 0}}` sent `0.0`, an `if` on
+    `{"type": "integer"}` took the other branch for `5000.0`, and a `oneOf` of an
+    integer and a number at least 0 was met once by `5.0`, each of them not valid for
+    `jsonschema` as it ships. And `pattern`, which is never evaluated, counted as met
+    there, so `{"not": {"pattern": "^-"}}` refused every string as not meeting `not`,
+    and an `if` on a pattern refused a call for leaving out what `then` requires:
+    reasons that were not true. What stands under `not`, the condition of an `if`,
+    `oneOf` and `maxContains` is now read by two readings that bound every reading a
+    server can make, one met only where every reading is and one met wherever any is
+    (it also takes `true` and `1` for equal, as a server that compares them in Python
+    does). Where they agree that is the answer; where they differ the call is
+    refused with a reason that names the keyword and what the answer rests on (a
+    whole number sent as a float, a value equal to one of another JSON type, a
+    `pattern`, a `format`, `patternProperties`). Arguments that meet both branches of
+    an `if` that is not decided are sent, and a `oneOf` asks only that no second
+    alternative may be met, so a tagged union whose forms hold a pattern is called as
+    before. A committed test holds the property (22 schemas, each alone and under 22
+    positions of those keywords, beside 4 others, against a list of values, in the
+    three drafts, and 16,000 calls on schemas made at random; the tenth round
+    extended it, and its counts are given there). The
+    cost: `5.0`, `0.0` beside a `const` of `0`, `true` beside a `const` of `1`, and
+    any string under a `not` or an `if` that holds a pattern, are refused there
+    although a server may accept them. Steps are unchanged for calls that meet
+    nothing the two readings answer differently, which a test holds against the
+    numbers of the commit before.
+  - Ninth round: a member NAMED `default` was taken for the keyword. A schema is
+    refused for a `default` under a keyword the gate does not read, and that was asked
+    of any object with a member of that name: the `discriminator` Pydantic publishes
+    beside a tagged union is keyed by the tag values, so a union with the tag
+    `"default"` was refused on every call, and so was a `dependentRequired` keyed by
+    a property called `default`. Those two shapes are read exactly (a map of names to
+    lists of names; `propertyName` and a `mapping` of strings) and hold names. A
+    `default` under any other shape of them, and under a keyword the gate does not
+    know, is refused as before.
+  - Ninth round: a step did not count what a wide schema costs. A step was one
+    keyword applied to one value whatever the keyword holds, and three loops ran over
+    everything a schema lists for each value: every listed property for each object,
+    every property an object leaves out, and every member of an `allOf`, each of
+    which counts nothing when it checks nothing. Under both default ceilings the
+    review measured 14.5 s for 30,000 empty objects against a model of 2,000 optional
+    fields, and 95.7 s for 40,000 integers against `items` with an `allOf` of 1,000
+    empty schemas. Now the members an object has are looked up among the listed
+    names; a `required` list is read to the first name that is missing (one error,
+    where there was one for each name; the reason names them all as before); the
+    properties of a subschema that list a default, and the form each tag value
+    names, are worked out once for a listing; and a step is counted for each
+    subschema of an `allOf`, `anyOf`, `oneOf` or `patternProperties` that checks
+    nothing, for each name read of a `dependentRequired` list, for each value a
+    default holds beyond the first each time it is written, and for each default
+    that cannot be sent at every pass. The first of the review's calls costs the
+    150,012 steps it cost and the same lines of Python as against a model of four
+    fields, which a test counts; the second is refused at the step ceiling. The rows
+    of the page's table of the largest call completed are unchanged, steps
+    included. Not counted, and stated: what `jsonschema` itself reads of a schema
+    for `unevaluatedProperties` and `unevaluatedItems`, and the walk of a `$ref`
+    pointer of many parts. The time tables are still of the code before the eighth
+    round; this round adds to what is to be measured again every row with a
+    discriminated union (a `oneOf`, now read by a second validator class).
+  - Ninth round, stated and not changed: writing the listed defaults into what is
+    sent makes them values the call set. A Pydantic server that asks which fields a
+    call set (`model_fields_set`, `model_dump(exclude_unset=True)`), as a
+    partial-update tool does, clears the fields the model never mentioned. The policy
+    is shown exactly that call, and the page now says so, with the example and what a
+    server's author can do. The sentence in the code that said a written default
+    "changes nothing it runs" is corrected.
+  - Ninth round, smaller. A member name that does not meet `propertyNames` (Pydantic
+    lists one for `dict[Literal["cpu", "ram"], int]`) was reported as the object not
+    being one of the listed values, or not meeting `maxLength`; the reason now says a
+    member's name does not meet `propertyNames`, and does not write the name. And a
+    server that lists one tool name twice, with two schemas, was read by the last
+    listing where the SDK checks a call's required parameters against the first: every
+    call of such a tool is now refused, with a reason that says so.
+  - Tenth round: the gate still sent what the listed schema forbids, in one shape. An
+    `if` beside `unevaluatedProperties` or `unevaluatedItems`, under a keyword that
+    turns a failure into a pass. `jsonschema` gathers what the other keywords
+    evaluated by taking the branch of the `if` on one reading's own answer to the
+    condition, and a branch is not a demand that only adds: neither of round nine's
+    two readings was a bound there. Its refusal of an `if` that is not decided beside
+    such a keyword was made where the `if` keyword is run, and where both readings
+    failed at the `unevaluated` keyword first it was not run. So `{"not":
+    {"properties": {"k": true}, "unevaluatedProperties": false, "if": {"properties":
+    {"k": {"const": 1}}}, "else": {"anyOf": [{"properties": {"b": true, "n": {"type":
+    "integer"}}}]}}}` sent `{"k": true, "b": 0, "n": 5.0}`, which `jsonschema` as it
+    ships rejects; the same under an outer `if`, under three `not`, resting on two
+    patterns, and for `unevaluatedItems`, in 2019-09 and 2020-12. The gate now works
+    out what was evaluated itself, keyword for keyword as `jsonschema` 4.26 does, and
+    as a bound: where the two readings answer the condition of an `if` differently,
+    the reading that is met most counts what either branch evaluated and the others
+    only what both did. Arguments an `unevaluated` keyword then forbids are refused
+    as not decided, with the `if` named, and are no longer refused whenever such an
+    `if` is merely present. The comparison with `jsonschema` gains a family built
+    from the mechanism (47,088 calls: 4 conditions, each branch one of 6 or 5, alone
+    and under 8 negating positions, 2 drafts), which the general corpus of a review
+    of 1.2 million calls did not reach: 245,248 calls now, of which the gate sends
+    140,028.
+  - Tenth round, stated: `jsonschema` 4.26.0 sorts the items of a list and compares
+    neighbours for `uniqueItems`, so `[[true], [1], [true]]` is unique for it although
+    an item is there twice, and `{"not": {"uniqueItems": true}}` with that list is
+    sent by the gate and rejected by `jsonschema`. The gate is right by the
+    specification and is not changed. The page says so, and the comparison is made
+    with `jsonschema` as it ships but for that keyword, compared pairwise: every call
+    the gate sends is valid for it, and the 104 that `jsonschema` as it ships rejects
+    are asserted to hold such a list.
+  - Tenth round: two ways a small listed schema held the event loop. Definitions that
+    each name the next one twice, through `$ref` and `dependentSchemas`, beside
+    `unevaluatedProperties`: `jsonschema` followed each again every time it was named,
+    two to the power of the depth (the review measured 125 s for 22 definitions,
+    1,796 characters of schema and 13 of arguments, 303 steps). What was evaluated is
+    now worked out once for a schema and a value, a step for each subschema gone
+    into that nothing else counted: the same call spends 370 steps and reads each
+    definition twice for each reading, which a test counts. And a `$ref` of a
+    million characters, looked up again for each of 40,000 values, cost a minute
+    before the step ceiling refused the call: a `$ref` of more than 1,024 characters
+    is now refused when the listing is read. The page no longer lists either as not
+    counted; what it lists is reading the listing itself, once.
+  - Tenth round: a listing the SDK hands out and does not keep. Its server classes
+    return a listing they fetched without storing it when another fetch was published
+    first, or when `invalidate_tools_cache()` ran while the fetch was in flight, and
+    the gate read the schema the server object keeps (`cached_tools`): the agent was
+    handed the new schema and the call was judged, and its defaults written, by the
+    old one (reproduced with the SDK's own server class, its page request replaced).
+    The gate now reads what was handed out beside what is kept. Where the two differ
+    for a tool it lists again when that tool is called and judges by the fresh
+    listing, whatever that holds, and where none can be had it refuses the call and
+    says the listings differ.
+  - Tenth round, smaller, and what round nine's entry did not say. A value under
+    `contains`, `unevaluatedProperties` or `unevaluatedItems`, or a member name under
+    `propertyNames`, that the gate could not decide was said to be the list or the
+    object itself standing under the keyword: the reason now says an item of it, a
+    member name of it, or it or a member of it. A 2019-09 `items` that is `true` or
+    `false` beside `unevaluatedItems`, which `jsonschema` raises `TypeError` on, is
+    refused by name where it was refused as a `TypeError`. The page said "nothing
+    hands Python's `re` module a pattern while the gate reads a listing": no pattern
+    of the listed schema is, and the metaschema's own fixed pattern for an `$anchor`
+    is run on the listed schema's text, which the page now says and a test holds. It
+    said the SDK "calls the first listing" of a tool listed twice: the SDK checks a
+    call's required parameters against the first listing, and the call carries the
+    name alone. And two changes of round nine that its entry did not name: `items`
+    with an `allOf` of one empty schema over 40,000 integers, sent before, is
+    refused at the step ceiling now, since a subschema that checks nothing is counted
+    a step for each value; and an object beside an `if` on a `pattern` and an
+    `unevaluatedProperties` was refused by round nine whatever it held, and is now
+    refused only where the two branches do not evaluate the same members.
+  - Eleventh round: a list no step counted. A call notes each doubt the two readings
+    meet, for the reason of a refusal, and an answer that is worked out once kept
+    every note it had made and wrote them all into the list again each time it was
+    used again. Definitions that each name the next one twice doubled the notes at
+    every level: a `not` over 26 of them ending in a `format`, 1,920 characters of
+    schema and an argument of one character, made 67,108,866 notes in 169 steps (the
+    review measured 4.1 s and a peak of 4.2 GB), and an `if` over 20 of them was
+    sent with 2,097,154. One definition of 20,000 doubts named 3,000 times under a
+    `not` made 60,000,002 (11 s, and as long for every later call). An answer now
+    keeps one note, the kinds of doubt and the last keyword not decided among the
+    notes it made, and adds that one when it is used again: the first two calls end
+    with 3 and 2 notes and the third with 3, and the steps are what they were. A
+    reason reads the kinds of doubt and the keyword, never their number, so no reason
+    changes, and no doubt is dropped. Looking for the same fault elsewhere, one more
+    collection of a call was found that a reference fills for one step: what the
+    keywords of a subschema evaluated, as large as the value. A step is now counted
+    for each member or item where such a subschema is gone into (the call of the
+    tenth round's bullet above spends 437 steps, where it spent 370).
+  - Eleventh round, the page. "The gate judges a call against the listing the agent
+    was handed" was not so: it judges by the most recent listing made through the
+    server object, and where that differs from what was handed out, by a fresh
+    listing, whatever that holds. The page says that, and that two agents on one
+    server object share its most recent listing. What is not counted when a listing
+    is read is stated with what it grows with. And the tenth round's bullet gave the
+    schema of its 125 s case as 1.5 KB: it is 1,796 characters.
+  - What 0.2.1 requires. `recusal>=0.16.0` (0.2.0: 0.15.0), the first kernel whose
+    `recusal.invocation.detached` does not call itself. And
+    `recusal-openai-agents>=0.2.2` (0.2.0: 0.2.0): a hosted approval whose arguments
+    do not arrive as JSON text (an object, a list, a number) raised `TypeError` out
+    of the approval callback this package installs, found by the ninth round here,
+    and 0.2.2 of that package refuses it with a reason.
+  - The confirmation pass of the eleventh round compared 2,234,030 calls line by line
+    with the code before that round's fix: none differs in what is sent, in what is
+    refused or in a reason. It found one cost the page did not state, now stated and
+    not changed: the limit of 1,024 characters on a `$ref` bounds its characters, not
+    its parts, and `jsonschema` walks a pointer part by part each time it is applied.
+    A reference of 190 parts (383 characters) took the check of 30,000 integers from
+    0.3 s to 3.2 s for the same 150,012 steps; a reference of 500 parts is refused
+    when the listing is read. No step counts that walk.
+  - The time tables of the page, and the times in the text around them, are measured
+    again on the code of 0.2.1 (commit `8d10538`) with `tools/measure_mcp_cost.py`:
+    they were of the code before the eighth round. The longest row of the first
+    table is 799 ms (was 837 ms), and the largest call of each shape
+    and the steps it spends are unchanged. The page now states the range by where a
+    call is made from (`stack`): up to 3.7 times the median.
+
+## [0.16.0] - 2026-11-26
+
+A MINOR release of the kernel under `STABILITY.md`: `recusal.invocation`, the module a
+gate uses to read the function a tool call runs, refuses what its walk cannot follow to
+the end, and has five new public exception classes for those refusals (`HiddenWrapper`,
+`UnreadCache`, `DispatchedAtCallTime`, `PartialMethodSignature` and `BoundArgumentKept`).
+Each is under Security below, with the shape that ran a value no policy judged, what is
+refused now, and what is still not found. `recusal.invocation.detached` no longer calls
+itself, under Fixed. No verdict, decision path, reason string of the frozen kernel or
+import path changed. Under `recusal/`, 0.16.0 differs from 0.15.1 in `recusal.invocation`
+and the version string.
+
+**This release is stricter.** Some tools that 0.15.1 read are refused by 0.16.0, a few of
+them although they run correctly; the entries mark those "Refused although it runs
+correctly".
+Two shapes that 0.15.0 and 0.15.1 refused with a reason that was not true are accepted.
+One limit is stated and not closed, under "Still not found, by design" in the entry for
+review rounds nine to fifteen.
+
+The adapter changes listed under Security are in the repository and are not released
+here: each adapter is a separate distribution on PyPI under its own version and tag, and
+none is part of the `recusal` wheel. The same holds for the draft LlamaIndex adapter and
+the documentation under Added.
+
+### Added
+
+- **A draft adapter for LlamaIndex, in the tree and not released.**
+  [`adapters/drafts/llamaindex`](adapters/drafts/llamaindex/README.md) gates an explicit
+  local `FunctionTool`: `gated_tool` returns a wrapper whose `call` and `acall` judge the
+  named arguments, defaults included, before the function runs. Its README says what it
+  does not cover. Its tests run on every pull request with `llama-index-core==0.14.25`
+  installed from a hash lock, on Python 3.10 and 3.12. It is not on PyPI and no release
+  workflow offers it; [`adapters/drafts/README.md`](adapters/drafts/README.md) says what
+  a draft is and what takes one to a released adapter. Thanks to @Varma0604 for the
+  work (#311).
+- **Every adapter's wheel is checked on its minimum Python.** For all eight adapter
+  packages, CI builds the wheel once and installs those same files on Python 3.12 and on
+  the package's declared minimum, read from `pyproject.toml`; both environments run the
+  smoke test, `pip check` and the installed-package type check, with the companion wheel
+  a package depends on. One test holds every adapter's job to that, and to a hash lock
+  resolved for its minimum. Thanks to @hananbahi527 for the work (#320, which completes
+  #262 after #310).
+- **A command line reference, [`docs/CLI.md`](docs/CLI.md).** One table per command,
+  built from what `--help` prints; four flags had been in no document (`init --dir`,
+  `init --writable-root`, `doctor --dir`, `verdict --lenient`). A test reads the parser
+  and fails if a flag has no row (#166).
+- **The README lists every input of the GitHub Action**, `lenient` among them, and a test
+  requires a row for each input `action.yml` declares (#167).
+- **The Python examples in `docs/EVIDENCE.md` and `docs/MCP.md` are checked** for
+  syntax and for imports that exist, as those in `EXTENDING.md` and `HOWTO.md` already
+  were (#165).
+
+### Fixed
+
+- **Kernel: `recusal.invocation.detached` no longer calls itself.** It made the copy a
+  policy may write to by calling itself once for every value, and two things followed
+  from that. Data nested deeper than the stack had room for raised `RecursionError`,
+  which is not the `TypeError` a gate turns into a refusal, at a depth that moved with
+  the caller's own: a few hundred levels from the top of a stack, fewer from a deep
+  application stack, none at all from the bottom of one. And what a copy cost moved
+  with where it was called from. Measured on Python 3.12, one copy from each of 144
+  depths of the caller's stack: 300,000 integers in one list took 18 ms from most
+  depths and 558 ms from two of them; 60,000 small objects took 85 to 424 ms; a million
+  characters of empty objects 60 lists down took 303 to 956 ms. (Python 3.12 keeps
+  frames in blocks, and a function that calls itself for every value pays for a block
+  on each call that falls across the end of one. The same runs on 3.9 and 3.14 moved
+  by 1.1 to 1.3 times.) It now keeps its place in each list and object it is copying
+  and calls no function written in Python for a value (but the comparison a value's
+  own metaclass defines, as before; see round nine below). The same three copies take 12
+  to 24 ms, 79 to 102 ms and 146 to 165 ms, and a copy runs from the bottom of the
+  stack, whatever the depth of the data.
+  - *The same answers.* Every value is tested as before and in the same order, so the
+    copy is the same, each `TypeError` has the same message, and the first refusal met
+    is the same one: depth first, in the order of the members, with every key of an
+    object looked at before any of its members is copied. A list or object reachable
+    twice is copied at each place, a cycle is refused, and `ancestors` is read as it
+    was. Compared with the version that called itself on generated data (values and
+    keys that are not data, shared and cyclic containers, nesting to 400 levels) and
+    on the edges (the order of errors, every kind of thing a caller could hand as
+    `ancestors`, values whose class answers for another): no difference on Python 3.9
+    to 3.15, 3.14 free-threaded included.
+  - *The one difference.* Data nested deeper than the old version could follow is
+    copied, where `RecursionError` was raised. A caller that counted on that error to
+    stop deeply nested data has to bound the depth itself; `json_data` refuses beyond
+    64 levels. What is done with the copy afterwards can still run out of stack:
+    `recusal.authorization.fingerprint` calls itself for every value, as before.
+    One adapter is such a caller (review round nine): `recusal-pydantic-ai`'s plain
+    `RecusalGate`, for a tool annotated `list`, `dict`, `Any` or `dict[str, Any]` whose
+    arguments reach the gate as a Python dict. Beside 0.15.1 it ran such arguments at
+    500 levels of nesting and refused them at 1,000 ("arguments cannot be detached
+    for judging (RecursionError)"). Beside this kernel, at 1,000, 10,000 and 100,000
+    levels, the policy is called with them, is shown data equal to what the tool
+    receives, and the tool runs if the policy allows; a policy that walks the data
+    fails closed if it runs out of stack. The audited gate runs them at 400 levels and
+    refuses at 500, beside both kernels, because the fingerprint cannot be made. No
+    call ran without its policy being called. Arguments that arrive as JSON text ran
+    at 150 levels and were stopped at 200 by that framework's own parser. Measured on
+    Python 3.12.
+
+### Security
+
+- **Kernel: `recusal.invocation` refuses a wrapper that holds a second `functools.wraps`
+  wrapper of the same function.** `reached_parameters` follows a wrapper to what it calls
+  through `__wrapped__`. A decorator that applies another wrapper inside itself calls the
+  result, held only in its closure, while `functools.wraps` sets its `__wrapped__` to the
+  undecorated function, so the wrapper in between was never read. That wrapper could keep
+  an argument for itself (`guarded(*args, timeout=30, **kwargs)`: the policy judged
+  `timeout=5` and the function ran with its own default) or fill a default of its own
+  (`force=True`) with no policy judging it. The walk now raises the new public
+  `recusal.invocation.HiddenWrapper`, a subclass of `ValueError`, and
+  `unsupported_signature`, which uses the same walk, returns its reason. A gate that
+  already refuses on a `ValueError` or any exception from the walk refuses these without a
+  change. Nothing that 0.15.0 refused is now accepted. The check is exact: it refuses one
+  shape it can read with certainty, runs nothing, and leaves the rest as stated limits.
+  - *What is looked at.* A callable on the way that names a `__wrapped__` holds what is in
+    its closure cells and the module globals its code names (a plain function) or its
+    instance attributes (any other callable, as a class-based decorator). The globals are
+    those the code object lists (`co_names`, with those of every function, lambda and
+    comprehension defined inside it), each looked up in the function's own `__globals__`
+    when that is exactly a `dict`, which is the lookup the function's own code makes each
+    time it reads that global; a name the code uses only as an attribute and that is also
+    a global is read too, and builtins are not. So a
+    wrapper written beside the function it wraps, which calls a second wrapper or a
+    single-dispatch function of that same function by its global name, is refused like
+    one that holds it in a closure. A helper, a logger or a formatter the wrapper calls,
+    and a wrapper, a `functools.partial` or a dispatcher of another function, are not
+    refused: nothing held counts unless it reaches a callable the walk read. A held value is followed only if it is of a closed set of
+    types CPython itself builds: a plain function, a bound method, `functools.partial`,
+    `staticmethod`, `classmethod`, and the `functools.lru_cache` wrapper. What it passes a
+    call on to (a function's or an `lru_cache` wrapper's own `__wrapped__`; a method's,
+    `partial`'s, `staticmethod`'s or `classmethod`'s function) is followed link by link
+    through that same set, until a link is, by identity, a callable the walk read: any
+    callable this walk took the parameters of (the tool, everything a `__wrapped__` on the
+    way named, a callable object's `__call__`), or the function of a method or a
+    `functools.partial` it took them through.
+  - *What is refused.* Each plain function passed on that way is a wrapper the walk never
+    read. It is judged by the same rule, and the same code, as a wrapper the walk does
+    read: refused when it takes a name the tool does not declare, or, being a wrapper that
+    passes `*args` or `**kwargs` on, keeps a name another callable on the way takes too.
+    The reason names the parameter, as it does for a wrapper the walk reads. A receiver is
+    not a parameter of its own: when the tool is a bound method (or a `classmethod`, or a
+    `functools.partial` that binds positional arguments), a wrapper its decorator holds is
+    passed the same receiver, so its first positional parameter is left out, whatever it is
+    called, exactly as it is for the level the walk reads. Every argument bound on the way
+    is counted: one for each method, and each positional argument of each
+    `functools.partial`, on the walk and along what is held (for a subclass of
+    `functools.partial` on the walk too, through the accessor of the type itself, so a
+    property of the subclass is not read for it). So the parameters of a wrapper
+    get the same verdict, for the same reason, held inside a decorator and applied
+    directly, with one exception: under a tool that is a `functools.partial` binding a
+    keyword (`partial(tool, limit=3)`), a held wrapper that takes that name and `*args`
+    but no `**kwargs` is refused, while the same wrapper applied directly is accepted,
+    because `inspect.signature` of such a partial no longer shows the `*args` (the call
+    fails either way). Only its parameters: applied directly, a wrapper can also be refused for
+    something a held one is not read for, a declared `__signature__` (a tracing decorator
+    that declares one and takes an extra parameter is refused directly for the signature
+    and, held, for the parameter). Two ways are refused as they stand, with the reason "a
+    wrapper holds another wrapper of the function it wraps, which the walk does not
+    follow": one through a single-dispatch function, or the function a single-dispatch
+    method hands out, that can run more than its base, and one still going at its 32nd
+    link (a held wrapper up to 31 links from a callable the walk read is judged; one
+    further is refused).
+  - *What is not.* A decorator that holds the function it wraps, configuration and
+    helpers; a second wrapper that only passes `(*args, **kwargs)` on, `functools.lru_cache`
+    included; one that copies the tool's own parameters, as signature-preserving decorators
+    generate; and everything under "not found" below.
+  - *What a library user will see.* A class-based decorator that keeps an extra entry
+    point on the decorator object is refused when that entry point is a wrapper with a
+    parameter of its own (`self.with_retry = retry(self.__call__)`,
+    `self.batch = batched(self.function)`), although the tool call never goes through it:
+    the kernel cannot know which attribute `__call__` uses. Keep such helpers off the
+    decorator object (a module-level function, a method), or build them on demand.
+  - *Nothing held is run.* A function can hold anything (a lazy proxy that connects when
+    touched, a remote stub that answers every attribute). A held value's type is read with
+    `type()`. If it is not exactly one of the closed set, nothing else of it is read. If it
+    is, it is read only through what that type itself defines in C: its accessors, and for
+    a plain function its `__code__`, its `__closure__` and the contents of its cells,
+    which no class can stand in for. No attribute an application could answer is looked
+    up on a held value, no descriptor its class declares is called, and values are
+    compared by identity only. A dictionary that is read (a function's `__dict__`, an instance's, a
+    class's) is listed in one call into C, so another thread changing it cannot change it
+    halfway through, and no key is looked up in it: a key is compared only when it is
+    exactly a `str`, so no key's `__hash__` or `__eq__` runs. On Python 3.9 to 3.11 that
+    call is not one step: it makes a tuple for each item, a collection can start at any
+    of them, and a finalizer or weak-reference callback the collection runs can change
+    the size of the dictionary being listed, which then raises `RuntimeError`. The
+    listing is made again, up to eight times, and a dictionary that changed at every one
+    is not read: the walk raises `ValueError`, which a gate turns into a refusal. From
+    3.12 a collection does not start inside the call. One dictionary is read by lookup
+    and not by listing, the module globals a wrapper names: every name looked up is
+    exactly a `str`, as is every key of an ordinary module, and the lookup then runs no
+    code but the dictionary's own; a key that is not exactly a `str` is compared, by its
+    own `__eq__`, only if it hashes as one of the names looked up, as it is each time
+    the wrapper itself reads that global.
+  - *Not found, by design.* A second wrapper that does not itself name what it wraps as
+    `__wrapped__`: a plain inner function, a lambda, a helper, a callable object, a bound
+    method of an object that holds the function. One that is, or is held by, an object of
+    any type outside the closed set: a callable object, a proxy (lazy proxies, wrapt), a
+    wrapper a C extension builds, a subclass of a type of the closed set. One whose way
+    to the function it wraps passes THROUGH such an object: a second wrapper reached
+    through a proxy, as a method a `wrapt` decorator binds. One held anywhere
+    but where a callable on the way that names a `__wrapped__` holds things (its closure
+    cells and named module globals if it is a plain function; its instance attributes and
+    the closure cells and named module globals of its class's `__call__` if it is any
+    other callable): one held by a callable on the way that names nothing as
+    `__wrapped__`, a class attribute, a slot, a container (in a global too), a function's
+    own attribute (`tool.aio`), a global of another module reached through an attribute
+    (`helpers.guarded`), a global of a function whose `__globals__` is not exactly a
+    `dict`. A class-based decorator whose own method keeps the argument. A wrapper
+    that names nothing as `__wrapped__` (one that copies the signature by hand). An
+    argument taken in a body alone (`kwargs.pop`), which no signature shows. The arguments
+    a `functools.partial` binds. Anything held behind an object that passes for a
+    `functools.partial` only because another class was put in `functools` after the first
+    walk: its bound arguments are not known. A held wrapper that cannot take the bound arguments at all
+    (fewer positional parameters than the arguments bound on the way) and has no parameter
+    of its own: the call fails when it is made. And everything, in a process where
+    `functools` is not a plain module, or its `partial` or its `lru_cache` wrapper is not
+    the type C code defines, when the first walk is made: both checks are then off and the
+    walk is what it was in 0.15.0.
+  - *Nothing at import.* Importing `recusal.invocation` reads nothing of `functools` that
+    0.15.0 did not read, runs no code that stands there and raises nothing that
+    importing 0.15.0 does not raise, whatever a process put in `functools`, in
+    `sys.modules` or in the audit hooks first, with one exception: a `KeyboardInterrupt`
+    raised while one of the two modules below is imported is passed on. It does
+    import two modules 0.15.0 did not, `gc` and `weakref`, as any import is made (a
+    finder or an audit hook the process installed is asked, and `weakref` is run if
+    nothing imported it before), each inside a guard: where the process refuses one
+    (None in `sys.modules`, a hook that raises, whatever it raises but an interrupt from
+    the keyboard), the module is imported all the same, without it, and reads as 0.15.0
+    does where it would have used it. Nothing is imported at a walk. What the
+    checks read with is found at the first walk, from the standard library's own objects,
+    each identified before it is used (a plain module, types C code defines, functions
+    compiled from the standard library's own file) and none of them called. What the first
+    walk finds stands for the process: threads that make their first walk at once settle
+    on one finding, and a `functools` that is patched when the first walk is made and
+    restored afterwards leaves the checks as that walk found them. Reading the
+    names of a held function's closure cells reads its code object, which raises the
+    `object.__getattr__` audit event for `__code__`, as reading a signature does.
+  - *New in the signature.* `reached_parameters(func, skip=())` takes the names the
+    framework injects, as `unsupported_signature` does, so that a held wrapper is judged
+    with them too.
+- **Kernel: `recusal.invocation` refuses a function chosen at call time by the type of an
+  argument.** A `functools.singledispatch` function names its base implementation as
+  `__wrapped__`, so `reached_parameters` read the base only. An implementation registered
+  for a type runs in its place when the first argument is of that type, and a default of
+  its own (`skip_review=True`) ran with no policy judging it. The walk now raises the new
+  public `recusal.invocation.DispatchedAtCallTime`, a subclass of `ValueError`, and
+  `unsupported_signature` returns the reason "the function that runs is chosen at call
+  time by the type of an argument, which the walk cannot read". Nothing that 0.15.0
+  refused is now accepted.
+  - *What is refused.* A callable on the way that is the function `functools.singledispatch`
+    itself returned, known exactly: a plain function whose code object is that of the
+    `wrapper` defined inside `functools.singledispatch`. Its real registry, the plain
+    `dict` in the closure of its `dispatch` function, must be `{object: base}`, where the
+    key is `object` and the entry is the function it names as `__wrapped__`, both by
+    identity. So a registered implementation is refused, and so is `register(object, ...)`,
+    which replaces the base and leaves the one key. The callable a
+    `functools.singledispatchmethod` hands out at each access is known the same exact way
+    and held to the same rule. Where it keeps the way to its registry differs by Python
+    and is read from the code of `singledispatchmethod.__get__` at the first walk, without
+    building or calling anything: a closure cell holding the descriptor (3.9 to 3.12), a closure
+    cell holding the `dispatch` function (3.13), an instance attribute holding the
+    descriptor (3.14 and 3.15, where what is handed out is an object). Run on 3.9 to 3.15,
+    3.14 free-threaded included. A wrapper that names the base function and calls a
+    dispatcher held in its closure is refused as a `HiddenWrapper`; so is one that holds
+    the function a registered single-dispatch method handed out, on 3.9 to 3.13.
+  - *What is not.* A single-dispatch function or method with only its base implementation,
+    which is walked as before. A wrapper of one: `functools.update_wrapper` copies
+    `registry`, `dispatch` and `register` onto every wrapper of a dispatcher, so those
+    attributes identify nothing and are not read; the dispatcher itself is judged when the
+    walk reaches it. A callable that merely holds a dispatcher, or whose class has a
+    single-dispatch method beside the one called.
+  - *Nothing is run.* `dispatch` is never called. The registry is read only when the
+    closure holds a plain `dict`, listed in one call as every dictionary above is;
+    anything else there is refused, unread.
+  - *Not found, by design.* A dispatch written by hand in a function's body; a dispatcher
+    another library builds; an implementation registered after a gate has read the tool; a
+    dispatcher reached through a wrapper or a helper that names nothing as `__wrapped__`;
+    a dispatcher whose closure was rewritten by hand. A registered single-dispatch method
+    that a wrapper holds, on Python 3.14 and later, where what is handed out is an object
+    outside the closed set. A process in which `functools.singledispatch` was wrapped or
+    replaced before the first walk: none of that code is run and the dispatcher's code is
+    then not identified, so this whole check is off there (it refuses nothing, and a
+    base-only single-dispatch method is walked as before); a `functools.singledispatchmethod`
+    that was replaced, or whose `__get__` was patched (on 3.14 and later also the class it
+    hands out, or that class's `__init__` or `__call__`), turns off the method half only.
+    A dispatcher built by a `functools` reloaded (`importlib.reload`) after the first walk:
+    the dispatcher is known by the code object of the standard library's function as it
+    stood then, and a reload compiles new ones. And a Python that builds
+    `functools.singledispatch` another way than 3.9 to 3.15 do (a test fails there first).
+- **Kernel: `recusal.invocation` refuses a `functools.partialmethod` that shows
+  parameters not its own.** Found by review round twelve of `recusal-pydantic-ai`, and
+  closed in the kernel so that every gate that uses the walk gets it.
+  `functools.partialmethod(f, ...)` over a callable that does not bind as a method (a
+  callable object, a class-based decorator's instance; a plain function too, when the
+  method is taken from the class) hands out a method of a function `functools` builds.
+  That function calls `f` from its closure, names nothing as `__wrapped__`, and carries
+  a mark (`_partialmethod` up to Python 3.12, `__partialmethod__` from 3.13) that
+  `inspect.signature` reads in place of its own parameters: it shows the parameters of
+  `f` less what is bound. So `reached_parameters` read one level that was no callable's
+  own and nothing of `f`: not its `__call__`, not a wrapper under it, not a default any
+  of them fills. A policy judged `table='orders'` and the object ran with the bound
+  `'customers'`; a wrapper under a class-based decorator ran `table='archive'` from a
+  default no policy saw. The walk now raises the new public
+  `recusal.invocation.PartialMethodSignature`, a subclass of `TypeError`, which every
+  gate that refuses on a failure of the walk already refuses. Its message names the
+  cause and what to do: register a plain function that calls it, or put the
+  `partialmethod` over a plain function. `unsupported_signature` returns that message,
+  and asks for it before it looks at the parameters: the one such tool it accepted was
+  a `partialmethod` that leaves no parameter to judge, and one that leaves a parameter
+  was refused as "`limit` is not annotated with a supported data type", which was about
+  a signature that is not the tool's own (the function `functools` builds carries no
+  annotations). Every other reason is given in the order it was. Nothing that 0.15.0
+  refused is now accepted.
+  - *What is refused.* A callable that `inspect.signature` would read as a
+    `functools.partialmethod`: one that shows, under either name (both are looked for on
+    every Python), an instance of `functools.partialmethod`. It is looked for wherever
+    `inspect.signature` looks: on the callable, on a method's function, on a
+    `functools.partial`'s function and on a callable object's `__call__`.
+    `functools.update_wrapper` copies the mark onto every wrapper of such a method
+    (`functools.wraps`, `functools.lru_cache`, a class-based decorator), and
+    `inspect.signature` then shows the partialmethod's parameters in place of that
+    wrapper's own, so those are refused too.
+  - *What is not.* A `functools.partialmethod` over a plain function, a `classmethod` or
+    a `staticmethod`, read from an instance: that is a `functools.partial` of the bound
+    function, it carries no mark, and it is walked as before. An attribute of one of the
+    two names that is not a `functools.partialmethod`: `inspect.signature` does not read
+    it, and neither does the walk.
+  - *Nothing is prepared and nothing is run.* The test is the one `inspect.signature`
+    makes, an attribute lookup on a callable of the walk and an `isinstance`, made only
+    for a callable that shows something under one of the two names, and only while
+    `functools.partialmethod` is a plain class (its type is exactly `type`, as the
+    standard library's is). It needs none of what the first walk prepares, and holds
+    where the two checks above are off. Where something else stands in `functools` under
+    that name (a tracing function, a class with a metaclass of its own), or nothing does,
+    the check asks nothing and refuses nothing: a callable without a mark is read as
+    0.15.0 reads it, and one with a mark is left to `inspect.signature`, as in 0.15.0.
+  - *Not found, by design.* A partial application written by hand, and a callable that
+    reaches such a method through a helper that names nothing as `__wrapped__` and does
+    not carry the mark.
+  - Run on Python 3.9 to 3.15, 3.14 free-threaded included.
+- **Kernel: four more shapes the walk read wrongly are refused, found by review round
+  six.** Each was accepted by 0.15.0 too, and each ran a value no policy judged. Nothing
+  that 0.15.0 refused is now accepted.
+  - *A `__wrapped__` carried by a `functools.partial`.* A decorator written as
+    `functools.wraps(f)(functools.partial(helper, f))` shows the signature of `f`, and
+    the walk followed the partial's function (the helper) and never the name the partial
+    itself carries: a wrapper under it with a parameter of its own was not read (judged
+    `limit=5`, ran `limit=10`). The walk now follows that name like any other
+    `__wrapped__`, so what is under it gets the verdict it would get under a nested
+    function. The decorator alone, over a plain function, is read and accepted.
+  - *A `functools.lru_cache` wrapper that names one function and calls another.*
+    `@functools.wraps(f)` above `@functools.lru_cache` above a wrapper (or
+    `functools.update_wrapper(cached, f)`) overwrites the cache's `__wrapped__` with `f`;
+    the walk read the cache as `f`, and the wrapper the cache really calls is held only
+    in C. `gc.get_referents` lists what a cache refers to from the wrapper's own C type,
+    without looking up an attribute or calling anything the application wrote, and in a
+    fixed order: on Python 3.10 to 3.15 the wrapper's type, then for each entry of a
+    bounded cache its key, its result and the entry's type, then the cache's dictionary,
+    the function, an `object()`, the entry type, the `CacheInfo` class and the wrapper's
+    own `__dict__`; on 3.9 the entries' keys and results, then the function, the cache's
+    dictionary, `CacheInfo` and the `__dict__`. So the function is the fifth from the
+    end (the fourth on 3.9) and is never one of the cached keys and results, which all
+    come before the cache's dictionary; `tests/test_invocation.py` holds each of the
+    eight interpreters to that layout, for unbounded, bounded, typed and zero-size
+    caches, empty and used, with functions among the cached keys and results. The walk
+    picks the function out by its place and READS it as what the cache calls: a caching
+    decorator whose wrapper only passes its arguments on is accepted, and one whose
+    wrapper has a parameter of its own gets the refusal that wrapper gets without the
+    cache, naming the parameter. What that wrapper holds (a second wrapper in its
+    closure) and what it is (a single-dispatch function) is judged as for a wrapper that
+    names the function itself, and a cache a wrapper holds is read the same way. On a
+    method the same: a method over such a cache is read as what the cache calls, with
+    the object bound, whether that is a plain function, a `functools.partial`, a
+    callable object or a second cache named again (until review round seven it was read
+    by the name unless the cache called a plain function). A cache on the function
+    itself is read as before. Where the list is not laid out either
+    way, the cache is refused, whatever is listed and a cache on the function itself
+    included (no supported interpreter lays it out another way, and a test holds each
+    to that), with the new public `recusal.invocation.UnreadCache`, a subclass of
+    `HiddenWrapper` ("a `functools.lru_cache` wrapper names one function as
+    `__wrapped__` and calls another, which cannot be told from what the cache refers to;
+    apply the cache to the function itself, or call the cached function from a plain
+    function and register that one"). *Not found, by design:* all of it where `gc`
+    could not be imported, is not the interpreter's own module at the first walk, or has
+    anything under `get_referents` but its own built-in function of that name (another
+    function of `gc` put there would list something else); where the listing raises (an
+    audit hook on `gc.get_referents`, whatever it raises but an interrupt from the
+    keyboard); where the checks are off; and for an instance of a subclass of the cache
+    type, which only Python 3.9 lets a class be: the cache is then read by its name, as
+    in 0.15.0. A hook that stops the listing is not passed on, because 0.15.0 asked no
+    such question and reads every such tool; a `BaseException` a hook raises at any
+    other read of the walk is passed on, as in 0.15.0. What a cache calls cannot change,
+    so it is told once per cache and kept for the next walk: a full cache of 100,000
+    entries is listed once (about 5 milliseconds on 3.12) and not on every call. It is
+    kept in a plain `dict` under the cache's `id()`, beside a weak reference to the
+    cache that tells it from a later object at the same address, and holds the function
+    weakly too: neither lives longer for it, no code written in Python runs to read or
+    write it (no `weakref.WeakKeyDictionary`, no callback), and where `weakref` could
+    not be imported or its `ref` is not the interpreter's own weak reference type
+    nothing is kept (that type is known as the one C code defines whose own dictionary
+    lays out `__callback__` as a member; a class written in Python, or another
+    built-in type under the name, is not used). Two costs remain, stated. The FIRST
+    walk of each cache lists it, and on a free-threaded build a listing stops every
+    thread: review round eight measured, on 3.14 free-threaded, 16 threads that each
+    walk a new cache named again at 570 walks a second where 0.15.0, which lists
+    nothing, made 103,061 (a cache walked before: 85,186 against 113,458). And an entry
+    whose object is gone is dropped only at the next sweep, when the dictionary has
+    reached twice the entries that were live at the last one (256 at least): the same
+    round measured, on 3.12, 100,000 such caches alive and walked at 35.6 MiB, and
+    dropped at once their entries at 29.3 MiB (about 300 bytes each) until 12,116 more
+    objects had been walked. One reading is
+    kept as 0.15.0 made it, so that nothing it refused is now accepted: a method over a
+    cache NAMED for something that is not a plain function (a cache of a cache) is read
+    by the names alone, without the object bound, which refuses it for the method's
+    `self` though such a call runs clean. The wrapper a cache of that kind calls is read
+    all the same, as a callable of its own.
+  - *What the `__call__` of a class-based decorator holds.* The instance attributes of a
+    callable object that names a `__wrapped__` were read; the closure cells of its
+    class's `__call__`, and the module globals that method names, were not. A class
+    written inside the decorator, whose `__call__` calls a second wrapper the decorator
+    built, is now refused like the same decorator written as a function, and so is a
+    class at module level whose `__call__` names the wrapper as a global (listed as not
+    found until now).
+  - *A bound argument a wrapper takes under another name.* The walk binds the object of
+    a method, and the positional arguments of a `functools.partial`, to what the function
+    names as `__wrapped__`, as if the wrapper handed them on. A method that delegates to
+    a free function under `functools.wraps` of it
+    (`def search(self, *args, **kwargs): return search(*args, **kwargs)`) keeps the
+    object: the free function ran with its first parameter at its default, which the
+    signature the tool shows no longer had. And every argument bound after a kept one
+    fills the parameter before its own: under `functools.partial(tools.search, "acme")`
+    the bound `"acme"` filled the first parameter of the free function and its SECOND
+    ran at its default (review round eight: declared `(limit=10)`, judged
+    `{'limit': 5}`, ran `region='eu'`). The walk now raises the new public
+    `recusal.invocation.BoundArgumentKept`, a subclass of `ValueError`, when a bound
+    argument is taken on a wrapper by a named parameter, would fill, on the function
+    that wrapper reaches, a parameter of ANOTHER name, and the LAST parameter the bound
+    arguments would fill there has a default and is not given by name (the tool does not
+    declare it, or a wrapper on the way that passes the call on, read by the walk or held
+    by a decorator, takes it by name itself and so keeps the keyword); the message names
+    both parameters and what to do, and `unsupported_signature` returns it. The name
+    goes with the argument down the walk, through every callable that takes it in
+    `*args` and names nothing for it, so the free function is refused bare and under any
+    number of layers that only pass arguments on: a `(*args, **kwargs)` wrapper, a
+    class-based decorator, a caching decorator, a `functools.partial` (review round
+    seven: with one such decorator on the free function the method was accepted again).
+    The doubt goes with it: it goes to every argument bound after the
+    doubted one, and stays with the same arguments further in until a callable settles it
+    (the last parameter they fill there has no default and is not given by name, so a
+    call that had kept an argument fails there). A parameter that is given by name, on
+    a callable that passes the call on to nothing, is not refused for this: it is
+    judged whatever a wrapper above keeps. (On a callable that passes the call on, it
+    is refused: review round nine, below.) *Read as before:*
+    an ordinary bound method, decorated or not, cached, a `classmethod`, a wrapper that
+    takes `(*args, **kwargs)`, one that takes the argument under the same name
+    (`def wrapper(self, *args, **kwargs)` over a method), a facade that hands its
+    receiver on to a method, a wrapped function whose parameter has no default
+    (`self`), and, on Python 3.9, a pass-through decorator over the BOUND delegating
+    method, which `inspect.signature` shows there with every parameter of the free
+    function. *Refused although it runs correctly, and accepted by 0.15.0:* a wrapper
+    with the signature of the one that keeps the argument cannot be told from it, because
+    the walk reads parameters and not bodies. So a tenant-scoped facade that passes a
+    value of its own in the argument's place
+    (`def search(self, *args, **kwargs): return search(self.tenant, *args, **kwargs)`
+    under `functools.wraps(search)`, where `tenant` has a default) is refused, and the
+    message says that a wrapper which runs correctly is refused too. So are a wrapper
+    that hands the argument on to a function that calls it otherwise
+    (`def wrapper(client, *args, **kwargs): return f(client, *args, **kwargs)` over
+    `def f(session=None, limit=10)`, bound by a `functools.partial`), a
+    `functools.partial` that binds a defaulted parameter of a method whose decorator
+    calls the receiver otherwise than the method does (`instance` over `self`), and
+    bound arguments under a doubt that are more than the function has parameters for,
+    where its last one has a default. The remedy for each: register a plain function
+    that names every parameter the tool takes and calls the facade.
+    *Not found, by design:* a wrapper that takes the bound
+    argument in `*args` and drops it in its body, and one that takes it under the same
+    name and does not hand it on (a method that takes `self` and wraps another class's
+    method without passing its own object).
+  - *Fixed in this change before release:* the `partialmethod` check asked
+    `isinstance(..., functools.partialmethod)` of every callable, so a process in which
+    another object stands under that name refused every tool. See the entry above.
+  - `recusal-pydantic-ai` had rules of its own for the first and the last of these and
+    keeps its reasons for them; it now refuses the other two through the kernel.
+    `recusal-crewai`, which reads a tool with a walk of its own, had all four: beside a
+    kernel later than 0.15.1 it asks the kernel's walk and holds every level it returns
+    to the schema. Beside 0.15.1 or older it has them still, and its page says so.
+  - `recusal-crewai` also did not refuse a forwarding wrapper that names a parameter
+    the function it wraps takes too (`def wrapper(*args, limit=1000, **kwargs)` around
+    `def fetch(query, limit=10)`: judged `limit=5`, ran `limit=10`), which the kernel
+    has refused since 0.15.0. Its own walk now refuses it, beside every kernel.
+  - `UnreadCache` has a reason of its own in `recusal-pydantic-ai`, `recusal-langgraph`
+    and `recusal-crewai` (it is a `HiddenWrapper`, and was reported as a decorator that
+    holds a second wrapper), and reaches `recusal-openai` and `recusal-google-adk` as the
+    kernel's own words.
+  - The module globals a wrapper names are looked up by name, and the names are found
+    once for each code object: a walk no longer passes over the namespace. In a module
+    of 5,000 globals, on 3.12, a wrapper that names one global is walked in about 21
+    microseconds (it was about 280, and 0.15.0 takes 16), and five such
+    decorators stacked in about 53 (it was about 1,320; 0.15.0 takes 37).
+    Any wrapper that names a global paid the pass, one written inside a decorator
+    included (a logger, `time`, a helper).
+  - Run on Python 3.9 to 3.15, 3.14 free-threaded included.
+- **Kernel: what review round seven found in the change above, closed before release.**
+  Nothing that 0.15.0 refused is now accepted, and the bound methods and partials of the
+  standard library and of the third-party packages the review had installed are read as
+  0.15.0 reads them (on Python 3.12; run again after round eight, with the same result).
+  - *A bound argument kept, under layers.* See "a bound argument a wrapper takes under
+    another name" above: a delegating method was accepted again as soon as the free
+    function wore one decorator that passes its arguments on (judged `{'limit': 5}`, ran
+    a first parameter no signature showed). Refused now under any number of such layers.
+  - *A cache named again, over a method.* See "a `functools.lru_cache` wrapper that
+    names one function and calls another" above: over a method, a cache that calls a
+    `functools.partial`, a callable object or a second cache was read by its name
+    (judged `{'query', 'limit'}`, ran a wrapper's `skip_review=True`). It is read as what
+    it calls.
+  - *The import.* `import gc` at the top of the module raised where a process had put
+    None in `sys.modules` under that name, and 0.15.0 imports there. The two imports
+    0.15.0 did not make are guarded, and made when the module is imported, never at a
+    walk: a walk can be the first thing a worker thread does, and an import there would
+    wait on the import lock of whichever thread holds it.
+  - *A listing a hook stops, and a replaced `gc.get_referents`.* An audit hook that
+    stopped the listing with a `BaseException` stopped every tool with a cache, and
+    another function of `gc` under the name refused every one; 0.15.0 reads them all.
+    Both now leave the cache read by its name.
+  - *A listing a collection interrupts.* `list(d.items())` is not one step on Python
+    3.9 to 3.11 and could raise out of the walk; it is made again. See "nothing held is
+    run" above.
+  - *What is kept between walks* is no longer a `weakref.WeakKeyDictionary`, whose
+    Python code and callbacks ran during a walk and which a stand-in under that name
+    could replace. See the cache entry above.
+  - *A reason for a callable object that defines `__get__`.* `inspect.signature` shows
+    no signature for an object whose class defines `__get__` (it takes it for a method
+    descriptor of a built-in type), and the walk, which now follows a
+    `functools.partial`'s own `__wrapped__`, refused a decorator written as
+    `functools.wraps(f)(functools.partial(helper, f))` over such an object as "its
+    signature cannot be inspected". The walk raises the same `ValueError` as before,
+    and its message, which `unsupported_signature` returns, now says the cause and what
+    to do: register a plain function that calls the object, or give the class no
+    `__get__`. No exception class is added for it, so a gate that names the class of
+    what the walk raised goes on naming `ValueError`.
+  - Run on Python 3.9 to 3.15, 3.14 free-threaded included.
+- **Kernel: what review round eight found in the change above, closed before release.**
+  Nothing that 0.15.0 refused is now accepted.
+  - *A kept bound argument moves the ones bound after it.* See "a bound argument a
+    wrapper takes under another name" above. The walk tested the parameter the kept
+    argument would fill, which has no default in
+    `def search(tenant, region="eu", limit=10)`, while the parameter left without a
+    value is the one the LAST bound argument would fill: declared `(limit=10)`, judged
+    `{'limit': 5}`, ran `region='eu'`. Refused now for a `functools.partial` of the
+    delegating method, a `functools.partialmethod` of it, one partial that binds the
+    object and the argument, two partials merged, a `classmethod`, a callable object's
+    `__call__`, a method of a method, and a wrapper that keeps a context under a
+    partial. Found while closing it, and closed: with a wrapper between the facade and
+    the function that takes the next argument under the function's own name and hands
+    it on, one partial that binds both was still accepted.
+  - *A false refusal on Python 3.9 only.* A pass-through decorator over the bound
+    delegating method is shown by 3.9's `inspect.signature` with every parameter of the
+    free function, a call judged by those names runs with them, and 0.15.0 accepts it;
+    it was refused with a reason that was not true of it. A parameter the tool declares
+    is no longer refused for a kept argument, unless a wrapper on the way that passes
+    the call on takes that parameter by name itself (or is the callable that has it:
+    round nine, below): two delegating methods under a
+    wrapper that keeps `limit`, applied directly or held by a decorator, were accepted on 3.9 by the first form of this fix
+    (judged `limit=5`, ran the function's own default), because the walk had bound the
+    second receiver to the function's `limit` and the rule that refuses a kept name no
+    longer saw it. Found by the generated shapes on 3.9, and closed: it is asked at the end of the walk, where the wrappers held are known.
+  - *A refusal of code that runs correctly, kept and stated.* A facade that passes a
+    field of its object in the bound argument's place has the signature of the facade
+    that keeps the argument. The refusal stays, in the safe direction; the entry above,
+    the message and `BoundArgumentKept` now say so, with the remedy.
+  - *The weak reference type.* What stands under `weakref.ref` was used if it was any
+    type C code defines: with `type`, `str` or `bool` put there before the first walk,
+    the walk of every tool that wears a `functools.wraps` decorator raised `TypeError`
+    from the second time on. Only the interpreter's own weak reference type is used
+    now, and with another under the name nothing is kept and every tool is read as
+    0.15.0 reads it.
+  - *A cache laid out another way is refused outright.* Where what a cache refers to is
+    not laid out as either known way, the name stood if the named function was among
+    what is listed, which proves nothing about what the cache calls. No supported
+    interpreter lays it out another way; one that did would now get `UnreadCache`.
+  - *Two costs, stated* in the cache entry above: the first walk of a new cache on a
+    free-threaded build, and the memory dead entries hold until the next sweep.
+  - *Said more exactly:* what importing the module can raise, what a hidden wrapper
+    reached through a proxy is (not found), and the count of packages scanned, which
+    was given as 90 and was not verified to the number.
+  - *Simpler.* Seven simplifications the review listed are applied
+    (one reason for the refusals that say their own cause, one form for "no weak
+    reference type", the rebound callable built in one place) and behave as before,
+    but for the cache laid out another way.
+  - Run on Python 3.9 to 3.15, 3.14 free-threaded included.
+- **Kernel: a signature declared on the class of what a method binds is refused.**
+  Accepted by 0.15.0 too, and found while a simplification of the change above was
+  tried (it was not kept: `docs/REVIEW-LOG.md`). `inspect.signature` reads a bound
+  method of a callable object as the object: the `__signature__` its class declares,
+  less the receiver. The walk refused a declared signature on a callable, on a
+  `functools.partial`'s function and on a callable object's `__call__`, and looked at a
+  method only through the attributes it shows, which are those of what it binds and
+  not those of that object's class. So a class-based decorator that declares a
+  signature on its class (a `__signature__` property) and is bound as a method was read
+  as the signature it declared: one that shows `(query, limit=10)` over a function with
+  `skip_review=True` was judged `{'query', 'limit'}` and ran `skip_review=True`. That
+  held for an object bound by its own `__get__` (`types.MethodType(self, obj)`), by
+  `types.MethodType` directly, by a `classmethod`, as a method of a method, and under
+  a `functools.wraps` wrapper used as a method. (A signature declared on the object's
+  `__call__` was refused already, when the walk reached that method.) The walk now
+  looks at what a method binds as it looks at the method itself (its own `__dict__`,
+  its class, a `functools.partial`'s function, a callable object's `__call__`, a
+  method of a method in turn) and raises
+  `DeclaredSignature`, or `PartialMethodSignature` for the mark of a
+  `functools.partialmethod` found there; `unsupported_signature` returns "it declares
+  a signature that is not its own". Nothing that 0.15.0 refused is now accepted.
+  - *Refused although it runs correctly, and accepted by 0.15.0:* the walk does not
+    compare a declared signature with the function behind it, so a bound object that
+    declares a signature is refused whatever the signature says, one that declares the
+    true parameters included. Among them: a `functools.wraps` wrapper, used as a
+    method, of a `toolz.curry` object (its class declares `__signature__`); and a
+    method over a `functools.lru_cache`
+    wrapper that is named for the method (`functools.wraps(method)` over the cache)
+    and calls such an object, where the tool shows every parameter of the method and a
+    call judged by them runs with them. The remedy for each: register a plain function
+    that names every parameter the tool takes and calls the object.
+  - *Read as before:* a plain bound method, a `classmethod`, a method under
+    `functools.wraps`, a method over a cache, a class-based decorator that declares
+    nothing, and a method whose RECEIVER's class declares a signature (a model class):
+    the receiver is not looked at. A method of a method is not counted as one wrapper
+    more, so no depth of them is refused for this.
+  - *A reason that changed.* A `functools.partial` of a `functools.partialmethod` read
+    from its class is refused as a `functools.partialmethod`. Under a decorator that is
+    itself a bound method (`functools.wraps` on a method of a holder object) it was
+    refused for a parameter that is not annotated or is variadic: what that method
+    binds is looked at now, and it gets the partialmethod reason there too.
+  - *Not found, by design:* a signature declared on a wrapper a callable only holds
+    (see the hidden wrapper above: a held wrapper is judged by its parameters alone).
+  - Run on Python 3.9 to 3.15, 3.14 free-threaded included.
+- **Kernel: what review rounds nine to fifteen found in the changes above, closed
+  before release.** Each of these is accepted by 0.15.0 as well. Run on Python 3.9 to 3.15,
+  3.14 free-threaded included.
+  - *A bound argument handed on by keyword.* See "a bound argument a wrapper takes
+    under another name" above. A facade that hands its tenant on BY KEYWORD
+    (`def search(self, *args, **kwargs): return capped(*args, tenant=self.tenant,
+    **kwargs)`, under `functools.wraps(capped)`) over a wrapper that has a leading
+    parameter of its own and keeps it (`def wrapper(limit=100, *args, **kwargs):
+    return function(*args, **kwargs)`): the walk binds the facade's receiver to that
+    leading `limit`, so it read the wrapper as taking nothing by that name, while in
+    the call the receiver never reaches it and the judged `limit` does. Declared
+    `(limit=10)`, judged `{'limit': 5}`, ran `limit=10`; through
+    `recusal_openai.judge_and_run` the same. With a leading parameter that has no
+    default: judged `region='us'`, ran `region='eu'`. Refused now with
+    `BoundArgumentKept`: bound arguments under a doubt, where the last parameter they
+    would fill is one the tool declares and the callable that has it passes the call
+    on (`*args` or `**kwargs`). Refused for a method, a `classmethod`, and with
+    pass-through decorators between or over them. *Read as before:* a facade that
+    hands its argument on, by position or by keyword, to a function that passes the
+    call on to nothing.
+  - *The same, with the keeping wrapper held* (round ten). A method decorator that
+    applies the keeping wrapper inside itself, hands its tenant on to it by keyword and
+    names the function as `__wrapped__`
+    (`held = capped(function)` ... `return held(*args, tenant=self.tenant, **kwargs)`):
+    the rule above is made where the walk binds an argument, which a held wrapper is
+    never reached by, and the held wrapper's leading `limit` was left out as the place
+    of the receiver. Declared `(limit=10)`, judged `{'limit': 5}`, ran `limit=10`.
+    Refused now with `HiddenWrapper`: a held wrapper that passes the call on, whose
+    leading parameter in the place of a bound argument is one the tool declares, or
+    (round eleven) one of its own that has a default: with
+    `def wrapper(skip_review=True, *args, **kwargs)` held the same way, nothing fills
+    `skip_review`, and the wrapper ran with a default the tool does not show.
+    And (round fourteen) a held wrapper that passes the call on to NOTHING, where
+    such a parameter has a default the tool does not declare: a method decorator that
+    holds `def wrapper(tenant="public", limit=10): return function(tenant, limit)`
+    and keeps its receiver ran `tenant='public'`. A name the framework injects is not
+    excepted from this, as it is not for a wrapper the walk reads.
+    *Read as before:* a held wrapper whose leading parameter is the receiver's own
+    (`self`, which no tool declares and which has no default), and one that passes
+    the call on to nothing and takes there a name the tool declares: it runs with the
+    judged keyword.
+  - *A signature only the lookup finds.* `inspect.signature` asks the callable for
+    `__signature__`. The check looked in the callable's `__dict__` and on its class,
+    so it did not see one a class answers for in `__getattr__` or `__getattribute__`:
+    a forwarding proxy with a plain `__call__` over a function that declares one
+    showed `(query, limit=10)` and ran `skip_review=True`. The check now makes the
+    lookup `inspect.signature` makes. Asking runs what the class of a callable on the
+    walk defines for the names asked: `__signature__`, and `__text_signature__` and
+    `__code__` for the two entries below. Where that raises anything but
+    `AttributeError`, the callable is refused as one that cannot be inspected.
+    `inspect.signature` raises there too for `__signature__`; for `__text_signature__`
+    it does from Python 3.13, and before that it does not ask an ordinary callable
+    object for it, so such an object, which 0.15.0 reads, is refused on 3.9 to 3.12.
+  - *A text signature.* `inspect.signature` reads `__text_signature__`, the attribute
+    the interpreter uses for callables written in C, wherever Python code sets one:
+    on a plain function (Python 3.9 to 3.15), and so on a method, a
+    `functools.partial`, a cache, a `staticmethod` and a `functools.wraps` wrapper of
+    one; on an object whose class defines `__get__`; and, from Python 3.13, on any
+    callable object. The check did not look for it. The review found the object whose
+    class defines `__get__`; the plain function and the rest were found while closing
+    that. `f.__text_signature__ = "(query, limit=10)"` on
+    `def f(query, limit=10, skip_review=True)` showed two parameters and ran
+    `skip_review=True`. A text that is declared is refused now with
+    `DeclaredSignature`, on every Python, also where that Python would not read it
+    (which callables it reads so has changed between versions). The text of a
+    callable written in C is its own and is not refused, bare or bound as a method: it
+    is told by where the lookup finds the name (the accessor the interpreter defines
+    on the callable's type, with nothing in the callable's own `__dict__`; a method
+    is asked as what it binds).
+  - *An object that looks like a function* (round ten). `inspect.signature` reads a
+    callable object that shows a code object, a name and defaults (`__code__`,
+    `__name__`, `__defaults__`) as a function, from those, in place of its `__call__`.
+    The walk read the `__call__` as well, so no parameter could be hidden, but a
+    default could: shown `limit=10`, ran `limit=999999` when the call left it out. An
+    object called through a `__call__` written in Python that shows a code object and
+    names nothing as `__wrapped__` is refused now with `DeclaredSignature`. *Read as
+    before:* a transparent proxy, which shows the code of what it wraps and names it
+    as `__wrapped__` (`inspect.signature` follows that first, and so does the walk),
+    and a function a C extension builds.
+  - *A signature declared on a wrapper the walk looks through.* `inspect.signature`
+    stops at a `__signature__` set on a `functools.lru_cache` wrapper itself, or on a
+    `staticmethod` object, and reads it in place of the function underneath. The walk
+    looked through those wrappers without asking them. The function under them was
+    still read, so no parameter could be hidden, but a default could: shown
+    `limit=10`, ran `limit=999999` when the call left it out. Found while closing the
+    two above. They are asked now, a method over a cache included.
+  - *A refusal that was not true, ended.* A callable object whose METACLASS declares
+    `__signature__` shows none itself, and `inspect.signature` reads its `__call__`.
+    It was refused with "it declares a signature that is not its own", and the entry
+    above had extended that to such an object bound as a method. It is read now, by
+    the parameters of its `__call__`. The same for a class whose `__signature__` is a
+    property that raises `AttributeError` for the instance: `inspect.signature` finds
+    none there either. These are the two shapes 0.15.0 refused that are accepted, and
+    every parameter their call takes is read and judged. (Each earlier entry's
+    "nothing that 0.15.0 refused is now accepted" is said of its own change.)
+  - *Refused although it runs correctly:* a callable that declares a text signature,
+    answers for `__signature__` in a hook, or looks like a function, whatever the
+    declaration says; and a facade that hands its argument on, by keyword or by
+    position, to a wrapper, read or held, that takes the judged name in the bound
+    argument's place and does hand it on, or whose leading parameter has a default
+    and does receive the bound argument by position
+    (`def wrapper(self=None, *args, **kwargs)` held by a method decorator, or
+    `def wrapper(session=None, *args, **kwargs)` under a `functools.partial` that
+    binds the session); and a `functools.partial` that binds, by position, the
+    defaulted first parameter of a function whose decorator HOLDS a wrapper that
+    names that parameter again (the same partial over a decorator the walk reads
+    through `__wrapped__` is read). The walk reads parameters, not bodies. The remedy for
+    each: register a plain function that names every parameter the tool takes.
+  - *Said more exactly.* `detached` "calls no function written in Python for a value"
+    with one exception it has always had, now stated: telling a value's type compares
+    the type with each supported one, and a class whose metaclass defines `__eq__`
+    answers that comparison. And a caller that counted on the `RecursionError` is
+    named in the `detached` entry above: `recusal-pydantic-ai`.
+  - *Not found, by design, and stated for the first time* (round eleven): the walk
+    compares the NAMES each callable takes, not their defaults. A wrapper that
+    declares the tool's parameters again with another default
+    (`@functools.wraps(f) def wrapper(query, limit=999999): return f(query, limit)`
+    over `def f(query, limit=10)`) shows `limit=10` and runs `limit=999999` when the
+    call leaves `limit` out. A caller that fills every default from the signature the
+    tool shows and passes each by name, as `recusal-openai` does, runs what it
+    judged. The declarations refused above (a `__signature__` on a cache, an object
+    that looks like a function) can hide a default the same way; they are refused
+    because a declared signature is refused wherever it stands, not because defaults
+    are compared.
+  - *The same, where no wrapper names the bound argument* (round twelve). A facade
+    that takes its receiver in `*args` (`self, rest = args[0], args[1:]`) and hands
+    the tenant on by keyword raises no name doubt, and the rule above acted only
+    under one. Over the keeping wrapper: judged `{'limit': 5}`, ran `limit=10`; over
+    `def wrapper(skip_review=True, *args, **kwargs)`: ran `skip_review=True`. A
+    wrapper the walk reads now gets the rule a held one gets: where it passes the
+    call on, and any parameter the bound arguments would fill on it is one the tool
+    declares or has a default, it is refused with `BoundArgumentKept`, doubt or no
+    doubt. Any parameter, not the last (round thirteen): with two arguments bound by
+    one `functools.partial` and both handed on by keyword, over
+    `def wrapper(limit, context, *args, **kwargs)`, the last place is a required name
+    of the wrapper's own and the first is the judged one. Judged `{'limit': 5}`, ran
+    `limit=10`.
+  - *The family of the bound argument, in one sentence* (the reviewer's, round
+    eleven): the walk knows the place of a bound argument only at the callable that
+    binds it; at each callable further in that passes the call on, read or held, it
+    takes the argument to arrive by position in the leading parameter, and a wrapper
+    that hands it on by keyword, or keeps it, leaves that parameter to the judged
+    keyword or to its own default. What is refused now: on a callable that passes
+    the call on, read or held, a leading parameter in a bound argument's place that
+    the tool declares or that has a default (on a held one, but for the places a
+    `functools.partial` or a method directly over it fills itself); and on a callable
+    that passes the call on to nothing, such a parameter with a default the tool does
+    not declare: on a held one always, and on one the walk reads where a wrapper
+    above took the argument under another name.
+    *Still not found, by design:* a wrapper the walk reads that takes the bound
+    argument in `*args`, or under the very name the function has for it, and keeps it
+    or hands it on by keyword, over a function the walk reads that passes the call on
+    to nothing, where a parameter the bound arguments would fill there has a default
+    the tool does not declare (the first, or a later one: a kept argument moves the
+    ones bound after it). It has the signature of a `functools.partial` that binds a
+    defaulted parameter of a decorated function, which is ordinary and is read.
+    Refusing bound arguments wherever they would fill a defaulted parameter was tried
+    and not kept for that reason (`docs/REVIEW-LOG.md`).
+- **Adapters: the refusals the kernel's walk makes by name are reported as what they
+  are, and the same `partialmethod` gap is closed in `recusal-crewai`.** Not released;
+  each package changed still allows `recusal` 0.15.0, which has neither `HiddenWrapper` nor
+  `DispatchedAtCallTime`, and handles a stand-in there that nothing raises.
+  - `recusal-pydantic-ai`: beside a kernel with `DispatchedAtCallTime`, a
+    single-dispatch tool was refused as "the function this tool runs, or a decorator on
+    it, cannot be inspected", because the kernel's walk raised before the gate's own
+    check was asked. It is refused with the gate's own reason for a single-dispatch
+    function again, and a `HiddenWrapper` with a reason that says a decorator holds a
+    second wrapper, names the parameter, and says what to do.
+  - `recusal-langgraph` (and `recusal-langchain`, which gates through it): the two were
+    reported as "cannot be inspected for its parameters (HiddenWrapper)", with a
+    class-based descriptor as the example. Each now has its own reason and remedy.
+  - `recusal-openai`, `recusal-google-adk`: the kernel's reason is passed on with what
+    the kernel found and what to do, added only when the walk raises that very reason.
+  - A `PartialMethodSignature` has a reason of its own in `recusal-pydantic-ai` and
+    `recusal-langgraph` (it was "cannot be inspected", in LangGraph with a class-based
+    descriptor as the example), and reaches `recusal-openai` and `recusal-google-adk` as
+    the kernel's own reason, in place of "not annotated". `recusal-crewai` raises and
+    reports its own, beside every kernel.
+  - `recusal-crewai` reads a tool with a walk of its own, which had the `partialmethod`
+    gap (judged `{'amount': 5}`, ran a wrapper's `force=True`): it refuses the same
+    mark. That walk follows `__wrapped__` alone, so it also found neither a decorator
+    that holds a second wrapper nor a single-dispatch function; the gate now asks a
+    kernel that has the two refusals for exactly those, and refuses with the cause.
+    Beside `recusal` 0.15.1 or older, neither is found.
+  - `recusal-openai-agents` and `recusal-openai-agents-mcp` are not changed here.
+
+## [0.15.1] - 2026-11-23
+
+A PATCH release of the kernel under `STABILITY.md`: one correctness fix in the audit log,
+under Fixed below. `AuditLog.append` handed the same mutable entry to every sink, to the
+`entries` mirror and to its caller, so a sink or a caller that changed it changed what the
+others held; each now gets a copy of its own. The file on disk was never affected. No
+verdict, decision path, reason string of the frozen kernel or import path changed. Under
+`recusal/`, 0.15.1 differs from 0.15.0 in `recusal.audit` and the version string.
+
+Everything else listed here was added to the repository since 0.15.0 and is not part of
+the `recusal` wheel: the adapter packages, each a separate distribution on PyPI under its
+own version and tag, and documentation. Since 0.15.0 every adapter has had a release, most
+of them security releases, listed under Security and Changed below: `recusal-crewai`
+0.2.2, `recusal-google-adk` 0.2.1, `recusal-langchain` 0.2.0, `recusal-langgraph` 0.3.0,
+`recusal-openai` 0.2.2, `recusal-openai-agents` 0.2.1, `recusal-openai-agents-mcp` 0.2.0
+and `recusal-pydantic-ai` 0.2.0. If you gate one of those frameworks, upgrade that
+package.
+
+### Added
+
+- **The `recusal-google-adk` wheel is checked on its minimum Python.** CI builds the
+  wheel once and installs those same files on Python 3.12 and on the package's declared
+  minimum, read from `pyproject.toml`; both environments run the smoke test, `pip check`
+  and the installed-package type check, and a test holds the job to that. Thanks to
+  @hananbahi527 for the work (#310, the first part of #262).
+- **The review tooling for `recusal-openai` is in the repository, and its README says
+  what was tested.** `tools/review/openai/` holds the three scripts the numbers come
+  from: `corpus.py` runs a generated corpus of model output through the plain and the
+  audited loop and compares them, `keyword_matrix.py` calls the three entry points
+  with every combination of the recording keywords, and `mutate.py` switches one
+  check off at a time in a temporary copy of the checkout and runs the package's
+  tests against it. Each prints one line of counts and exits with status 1 on any
+  finding. `docs/REVIEW.md` says what a review round is, the threat model, each
+  method, how to reproduce each number and what none of it shows, and the package's
+  README has a "How it was tested" section. `tests/test_review_tooling_openai.py`
+  holds every number on both pages to what the scripts compute, and both OpenAI lanes
+  run it. No change to the gate, and no release.
+- **A review log, package by package.** `docs/REVIEW-LOG.md` records each review round of
+  the kernel and the eight adapters: what it found, what changed, what is still open, and
+  where help is welcome, each statement with the commit, test or changelog entry that
+  backs it. The commits of the rounds of branches merged as one commit are kept on the
+  `review-history/*` branches.
+
+### Changed
+
+- **Every page says what Recusal does not enforce.** Recusal judges the tool calls that
+  reach a gate; it does not stop an agent that can reach a resource another way. The
+  kernel README says so under its status line, and each adapter page, which is its PyPI
+  page, says so just before its Status, with the layers to put around it and a link to
+  the limits in full in SECURITY.md. A test keeps the paragraph on all nine pages. The
+  adapter pages reach PyPI with each package's next release.
+
+- **`recusal-crewai` 0.2.2: it requires a CrewAI that does not install `chromadb`, and
+  every function is annotated.** No change to the gate: it is the one 0.2.1 shipped,
+  and its tests pass unchanged on `crewai` 1.15.44. The floor rises to
+  `crewai>=1.15.42` (see Security below). The functions that had no annotations have
+  them, and CI checks the installed wheel with `--disallow-untyped-defs
+  --disallow-incomplete-defs`, so the package's inline types are complete. Thanks to
+  @hananbahi527 for the work (#303). The README, which is the PyPI page, carries the
+  website and OpenSSF Scorecard badges and a Status section that says what review the
+  adapter has had.
+
+- **`recusal-google-adk` 0.2.1: every function is annotated, and its page shows where the
+  project stands.** No change to the gate: it is the one 0.2.0 shipped. The three
+  functions that had no annotations have them (the `Finding` contract, the callback's
+  return type and the SDK's own `BeforeToolCallback`), and CI now checks the installed
+  wheel with `--disallow-untyped-defs --disallow-incomplete-defs`, so the package's
+  inline types are complete. Thanks to @hananbahi527 for the work (#301). The README,
+  which is the PyPI page, carries the website and OpenSSF Scorecard badges and a Status
+  section that says what review the adapter has had.
+
+### Fixed
+
+- **An audit sink, or the caller of `append`, could change what another sink received
+  and what the log kept in memory.** `AuditLog.append` handed one entry dict to every
+  sink in turn, kept that same dict in `entries`, and returned it. A sink that changed
+  its argument without raising (one that uppercased `entry["action"]["tool"]` to format
+  it, say), a sink that kept its argument and changed it later, or a caller that changed
+  the returned entry therefore changed the entry the next sink was handed and the one in
+  `entries`: that sink's record and `verify(log.entries)` then failed verification, or
+  held a value nobody adjudicated, with no error raised. On a file-backed log a sink that
+  rewrote `entry["hash"]` also set that process's `last_hash` until the next append read
+  the head back from the file. Sinks have behaved this way since they were added in
+  0.6.0, and the returned entry has been the retained one since the audit log first
+  shipped in 0.1.0. Now each sink is handed a copy of its own, decoded from the line the
+  file stores, with the same `seq` and `hash`, and `append` returns another copy to its
+  caller, so nothing a sink or a caller does to its entry, at once or later, reaches
+  another sink, `entries`, the head, or the returned entry. Each copy is the stored form
+  and verifies on its own. **The file was never affected:** the line is written before
+  any sink is called and was never rewritten, so an on-disk chain verified throughout
+  and existing logs are unchanged. Order and failure handling are as they were: the file
+  is written first, sinks are called in order inside the append lock, and a sink that
+  raises fails the append. The cost is one decode of the entry per sink and one for the
+  returned entry when `entries` is kept (an in-memory log also encodes the entry once).
+  Code that relied on `append` returning the very object held in `entries`
+  (`log.append(...) is log.entries[-1]`) now gets an equal dict that is a different
+  object.
+
+### Security
+
+- **`recusal-openai-agents` 0.2.1: every `functools.singledispatch` function is refused
+  as a tool, registered or not, and so are a `functools.partialmethod` and a
+  `weakref.proxy`.** Found by review rounds five and six; round five's items were stated
+  as open on the 0.2.0 package page. Reproduced on `openai-agents` 0.24.0.
+  - A single-dispatch tool with nothing registered was accepted, and the guardrail
+    looked at its registry again on every call. The SDK checks every call of a model
+    turn before any tool body runs, so an implementation registered during a turn, by
+    another tool call of it or by the tool's own first use, ran for a later call of that
+    turn with a parameter no policy saw (judged `{target, overwrite}`, ran with
+    `recursive=True`). A `functools.singledispatch` function and a
+    `singledispatchmethod` are now refused when the agent is built, whether or not
+    anything is registered, with a `TypeError` that names the cause and what to do:
+    register one plain function as the tool and branch on the type inside its body (a
+    single-dispatch function called from that body is not read). **This refuses tools
+    0.2.0 accepted**: a single-dispatch function with nothing registered.
+  - A dispatcher that is a callable object's `__call__` was not found under a
+    `functools.wraps` wrapper, and its registered implementation ran with its own
+    default. The question is now asked of every callable the gate's walk reaches (the
+    function, a `functools.partial`'s function, a bound method's function, the function
+    under a `staticmethod` or a `classmethod`, what `__wrapped__` names, a callable
+    object's `__call__` and the callable a `functools.partialmethod` holds). A test
+    holds that every step the 0.15.0 kernel's walk takes from one callable to the next
+    (`recusal.invocation._next_callables`) is among them; the gate's walk also steps
+    into a partialmethod and into the `__wrapped__` a `functools.partial` carries,
+    which that kernel's walk does not, so a parameter of a wrapper under such a
+    partial is still not held to the tool's schema (open, stated on the page). A walk
+    that does not finish,
+    and a callable the question cannot be asked of, are refused.
+  - A `functools.partialmethod` hid the callable it holds (round six, and in 0.2.0).
+    Read from a class, or from an object when the callable it holds has no `__get__` (a
+    class-based decorator's instance; a `functools.partial` up to Python 3.13), a
+    partialmethod is a function of `functools`' own, and `inspect` reads the held
+    callable's parameters as that function's. Neither the gate nor the kernel's walk
+    read what is under the held callable: a single-dispatch function there ran its
+    registered implementation, and a wrapper there ran its own parameter, with a value
+    no policy saw (judged `{sql, force}`, ran with `dry_run` at its default). A callable
+    the call reaches that is or carries a partialmethod is now refused when the agent
+    is built, whatever the partialmethod holds, and a single-dispatch function under it
+    is named as that. **This refuses tools 0.2.0 accepted**: a partialmethod over a
+    plain function read from its class, and one over a class-based decorator. A
+    partialmethod over a plain method read from an object is a `functools.partial`,
+    which the SDK refuses itself. Register a plain function that calls it.
+  - A `weakref.proxy` of a single-dispatch function was accepted (round six): the walk
+    read `__wrapped__` through the proxy and stepped past the dispatcher. A weak proxy
+    anywhere among the callables the call reaches is now refused. **This refuses tools
+    0.2.0 accepted**: a weak proxy of a plain function.
+  - A dispatcher was recognised by one code object read when the package was imported.
+    After `importlib.reload(functools)` a new dispatcher was not recognised; with
+    `functools.singledispatch` replaced before the import, an earlier dispatcher could
+    pass, and a replacement with no `__code__` made the import raise. A dispatcher is
+    now recognised in three ways, any one of which is enough: by that code object, as
+    read at import and as `functools` stands at the check; by how `functools` builds
+    the function (its closure holds a `dispatch` function whose closure holds a
+    `registry` dict beside a `dispatch_cache` and a `cache_token`, which every
+    dispatcher has on Python 3.10 to 3.15); and by a `registry` that is exactly a
+    `types.MappingProxyType` beside a callable `dispatch` and a callable `register`.
+    These tests read the object's type, its closure cells and, with
+    `inspect.getattr_static`, its attributes, so they run no property and no
+    `__getattr__` of the object (an `isinstance` test among them reads `__class__`). The
+    walk that finds the callables is another matter: it reads `__wrapped__` the ordinary
+    way, as the kernel's walk and `inspect.signature` do, so a `__wrapped__` property or
+    a `__getattr__` of a callable object does run when a tool is checked. The import
+    reads the code object without raising, whatever stands at
+    `functools.singledispatch`. A `functools.wraps` wrapper over a dispatcher carries a
+    copy of its attributes and is refused with it; a service object with a `dispatch`
+    method and a `registry` that is not a mapping proxy is still gated, and so is an
+    event bus whose function closes over a `dispatch` function and a `registry` dict
+    (round six: the closure test without the two other names refused it as a
+    single-dispatch function).
+  - Should the kernel's walk itself refuse a dispatcher (`DispatchedAtCallTime`, in a
+    kernel later than 0.15.1), the tool is refused with the same reason, not as
+    "cannot be inspected". The same holds for a wrapper that holds a second wrapper
+    (`HiddenWrapper`) and for a callable read through a partialmethod
+    (`PartialMethodSignature`): each is known by its name and gets a reason that says
+    the cause and what to do.
+  - The README said a change to a tool's function after it was gated is refused on
+    every call. The guardrail does ask again on every call, but the SDK runs every
+    guardrail of a model turn before any tool body of that turn, so a change a tool
+    body makes is seen from the next model turn. The README now says so, and lists the
+    same-turn case under what the gate does not see.
+  - The refusal of an agent tool's `parameters` type named a type the data-only set
+    admits: a field with a pattern was reported as "pydantic core type `str`" and a
+    list of nested models as "`list`", and a model with a `model_validator` as a type
+    that "is not a Pydantic model". The refusal now names what puts the field outside:
+    a string pattern, what a list, a mapping or a union holds, a `Literal` of other
+    values, a validator, or the pydantic core type; a validator on the type as a whole
+    is named as that.
+  - Not changed, and listed in the README under what the gate does not see: a
+    dispatcher that a wrapper calls from a closure, a global or an attribute, and not
+    through `__wrapped__`, is not found.
+
+- **The CrewAI test lock no longer installs `chromadb`, and `recusal-crewai` requires a
+  CrewAI that does not either.** `crewai` 1.15.40 required `chromadb` 1.5.9, which has
+  four published advisories (GHSA-36p7-vc44-83pf and GHSA-f4j7-r4q5-qw2c, critical;
+  GHSA-2wm9-hf6c-p5cr and GHSA-xph7-9rjv-w5fr, high) and no fixed release. `crewai`
+  1.15.42 made `chromadb` an optional extra. The pull request lanes now test against
+  exactly `crewai==1.15.44`, and `requirements/adapter-crewai.txt` holds no `chromadb`
+  and none of the twenty packages only it needed; every one of its pins was checked
+  against the OSV database, with no advisory found. `crewai`, `crewai-cli` and
+  `crewai-core` 1.15.44 were published on 2026-11-19, less than the seven days a lock
+  waits, so `tools/lock.py` takes those three early under `COOLING_OFF_EXCEPTIONS`,
+  which names the advisories they close; the lock states it in its header, every other
+  package keeps the seven days, and a test asks for the exception to be removed once the
+  lock's own cutoff reaches it. The floor of `recusal-crewai` rises from
+  `crewai>=1.15.40` to `crewai>=1.15.42`, so an install can no longer resolve to a
+  CrewAI that installs `chromadb`; it reaches users in `recusal-crewai` 0.2.2.
+  The adapter's own tests pass unchanged on 1.15.44, its compatibility probes included.
+
+- **`recusal-openai` 0.2.2: the gate refuses what it cannot tie to what
+  would run, tells the model the truth about what ran, and both loops decide the same
+  way.** Found by the adapter review of 2026-11-21 and reproduced on `openai` 3.49.0.
+  - Arguments were parsed with Python's JSON defaults, which read `NaN`, `Infinity` and
+    `-Infinity` and turn `1e999` into infinity. A policy written as `if amount > 100:
+    refuse` let `{"amount": NaN}` and `{"amount": -Infinity}` run in the plain loop,
+    while the audited loop refused them. Both loops now refuse these before the policy
+    runs: the three tokens as arguments that are not valid JSON, and a number that is
+    not finite by that name. The copy the policy judges is now made by the kernel's
+    `recusal.invocation.detached`.
+  - In the audited loop, a call to a known tool with arguments nested about 600 deep was
+    refused without an audit entry, with a reason that said "policy error" although the
+    policy never ran. At about 5000 levels the parser raised out of the whole turn after
+    an earlier call in it had run, so that call's answer was lost. Arguments nested more
+    than 64 levels below the arguments object (the line the kernel draws for JSON data), or
+    too deeply to parse, are now refused as that one call, with a reason that says so, and
+    are one audit entry. Arguments nested between 65 and a few hundred levels ran
+    before and are refused now.
+  - A Responses function call can carry a `namespace`. The gate read only the bare name,
+    so a call to `delete` in namespace `prod_db` ran the application's `delete` and the
+    policy saw `delete`. A function call that carries a namespace is now refused before
+    the policy runs: namespaced calls are not supported.
+  - The refusal for arguments that do not bind quoted Python's own message, which quotes
+    an unexpected argument's key. That key is the model's text, and it was written into
+    the audit log's reasons. The refusal now names only parameters the tool declares and
+    counts the arguments it does not take.
+  - A call that was not finished ran: a `function_call` item whose `status` was
+    `in_progress` or `incomplete`, a call in a response whose `status` was `incomplete`,
+    and a tool call in a Chat Completions choice whose `finish_reason` was `length`.
+    Empty arguments are a call with no arguments, so a call cut off before its arguments
+    ran on the tool's defaults. A `function_call` item or a response whose `status` is
+    anything but `completed` (no status passes), and a choice whose `finish_reason` is
+    anything but `stop`, `tool_calls` or `function_call`, now refuse their calls before
+    the policy runs.
+  - Arguments that are not a string (`None`, `0`, `False`, a list, a dict, bytes) on an
+    item the SDK did not validate were read as no arguments, or as JSON. Only a string
+    is parsed now; an empty string is still a call with no arguments.
+  - A generator function used as a tool was answered with the generator's `repr`, its
+    body never ran, and the log said allowed. It is now refused before the policy runs,
+    as an `async def` tool is. Both are read through a `functools.partial`, a
+    `staticmethod`, a bound method and `functools.lru_cache`; a wrapper the application
+    wrote (`functools.wraps` included) is not looked through, because it may await or
+    consume what it wraps. An ordinary function that returned a generator or any other
+    iterator (an async generator, `iter(...)`, `map(...)`) was answered with the
+    object's `repr` too. Its own body has run by then, so it is now answered as having
+    run, with its result not available because the gate does not consume it, and never
+    as not run.
+  - A Chat Completions message carrying only the legacy `function_call` field was
+    skipped without a word. It now raises `TypeError` before anything runs, alone or
+    beside `tool_calls`, as every other shape the gate does not handle does.
+  - A mistyped keyword such as `allow_hosted_record=True` was reported as a policy error
+    on every call and accepted silently when the turn had no calls. A keyword the gate
+    does not take now raises `TypeError` naming it, before anything is judged.
+  - With `audit=` and `fail_closed=False`, a policy that raised let the tool run. The
+    loops and `judge_and_run` no longer take `fail_closed`: the gate always fails closed.
+  - A model-chosen tool name was written raw between the backticks of a refusal and onto
+    the audit entry, with no bound: a name could close the backticks and add text that
+    read as a verdict, and a 1 MB name gave a 1 MB answer and a 2 MB entry. A refusal now
+    names a tool the application has by its name. Any other name is used as sent only if
+    it is 1 to 64 printable characters with no backtick, and is otherwise described by
+    its length (`<a tool name of 1000000 characters, not shown>`), in the answer and on
+    the entry.
+  - A tool name that is a list or a dict, on an item the SDK did not validate, raised
+    `TypeError` out of the turn after earlier calls in it had run. A name that is not a
+    string is now an unknown tool: one refusal under the call's own id, and one audit
+    entry.
+  - A `functools.lru_cache` tool handed a list or an object, which the cache cannot
+    hash, raised `TypeError` out of the turn. That call is now refused with a reason
+    before the policy runs, also when the cached function is in the tool table as a
+    `staticmethod` object.
+  - The package allowed `recusal>=0.14.0`. The check of a decorated tool's wrappers is
+    the kernel's and is new in 0.15.0: with a 0.14 kernel a `functools.wraps` wrapper's
+    own parameter ran with a value no policy judged (26 such calls in the review's
+    probe). The package now requires `recusal>=0.15.0`, and raises `ImportError` if it
+    is imported beside an older kernel. Whatever the kernel's signature check says, a
+    reason or an error, refuses the one call before the policy runs and is one audit
+    entry.
+  - With an audit log, a `surface=` or `control=` that `recusal.decide` does not record
+    (an empty surface, one with a leading space, the reserved `claude_code.pretooluse`,
+    a value that is not a string; a control that is not a dict) refused every call as
+    a "policy error" and wrote no entry. Each now raises `ValueError` naming the
+    keyword before any tool call is looked at, as does an empty `tool_use_id=` given to
+    `judge_and_run`. The rule is `decide`'s own: the gate asks it and restates nothing.
+  - A model-chosen call id had no bound: a 1,000,000 character id was written to the
+    audit entry and listed in the message of a duplicate-id refusal. The id goes back
+    in the answer and onto the entry exactly as sent, so it cannot be shortened there;
+    the gate now takes a call id of at most 256 characters, and a longer one raises
+    `ValueError` before anything in the turn runs. A message the gate raises quotes an
+    id only if it is printable with no backtick, names at most four, and otherwise
+    describes each by its length.
+  - In the audited loop, a call refused before decoding whose arguments, on an item
+    the SDK did not validate, were not JSON data (bytes, a number that is not finite,
+    an object with a key that is not a string) was answered "tool_input cannot be
+    fingerprinted" where the plain loop said what was refused. Both loops now give
+    the same reason, and the one deny entry is bound to a fixed stand-in.
+
+  One change accepts what was refused:
+  - Any recording keyword without a log (`audit=None`, `actor=`, `surface=`, `control=`,
+    `allow_on_pass=`) refused every call as a "policy error" although no policy had run,
+    so a loop with an optional log (`audit=maybe_log`) ran nothing. `audit=None`, passed
+    explicitly, is now the plain gate, and `surface=`, `actor=` and `control=` beside it
+    are accepted and not used, so such a loop is one call (`audit=maybe_log,
+    surface=...`). When `audit=` is not passed at all, `surface=`, `actor=` or
+    `control=` with a value raises `TypeError` before anything is judged, whether or
+    not the turn has calls, as do `audit=` with a log and no `surface=` and a caller's
+    own `tool_use_id=` (each call is recorded under its own id). The two audited
+    functions need a log and raise `TypeError` for `None`.
+
+  The README now also says which tools and annotations the gate can judge and what to
+  write instead, that the gate keeps no state between turns, that it has no helper
+  for streaming, and that a function call marked `async` or made by a program is judged
+  and run like any other. It names two shapes the gate does not see: a
+  `functools.wraps` wrapper that restates the function's parameters and does not pass
+  one on in its body, which no check of a signature can read, and, with a kernel that
+  does not detect it, a decorator applied inside another decorator's closure.
+- **`recusal-langgraph` 0.3.0: the policy is shown the call id and the
+  defaults that run, and the gate refuses a function it cannot read to the end and an
+  answer it cannot tie to what it judged.** Found by the two adapter reviews of
+  2026-11-21 and reproduced on `langgraph` 1.2.20 with `langchain-core` 1.7.7. No bypass
+  by the model against an ordinary setup was found; these are values the function ran
+  with that the policy never saw, tools that were always refused, and refusals that did
+  not say why. This is why the release is 0.3.0: calls that ran are now refused, and a
+  policy can be shown an argument it was not shown before. What the gate still does not
+  read is listed in the README under what it does not see: with a kernel that does not
+  detect it, a decorator that applies another decorator inside itself; a function that
+  names its parameters and then calls another function, whose defaults run unseen; a
+  default an MCP server applies to an argument the model left out; a tool that a hook
+  between the gate and the tool ran besides the judged call, when the answer still fits;
+  `runtime.tool_call_id`; and a `run_manager` or `callbacks` parameter LangChain leaves
+  out of the schema and does not fill.
+  - The tool call id is written by the model, and a parameter annotated
+    `InjectedToolCallId` receives it. It counted as the host's and was left out of
+    judgment (judged `{'title': 'x'}`, ran with the id `DELETE-ALL'; --`). The policy is
+    now shown it under the parameter's own name. `runtime.tool_call_id` cannot be shown
+    that way; the README says not to use it as data.
+  - A `functools.wraps` decorator between the tool and its function was read as the
+    function it wraps. Its own keyword default ran unseen (`force=True`), and a parameter
+    it named that the function also names was kept by the decorator while the function ran
+    its own default (judged `timeout=5`, ran `timeout=999999`, and the audit entry bound
+    the judged value). A function with a declared `__signature__` hid a parameter the same
+    way. The gate now walks every callable the call reaches with the kernel's
+    `recusal.invocation.reached_parameters` and refuses all three, naming the parameter and
+    never its default. It therefore requires `recusal>=0.15.0`, and a test pins the floor.
+    Whatever that walk raises is a refusal before the policy runs.
+  - A decorator built without `functools.wraps`, on a tool with an explicit
+    `args_schema`, was read as the whole tool: the gate judged `timeout=5`, the decorator
+    kept it, and the function ran `timeout=999999`; and a default the schema omits ran
+    unseen behind `def wrapper(*args, **kwargs)`. The innermost function the gate reaches
+    must now account for the schema: if it takes `*args` or `**kwargs`, every schema
+    field must be one of its parameters, or the call is refused before the policy runs.
+    This also refuses a function that takes only `**kwargs` under a schema, which the
+    gate cannot tell from a forwarding decorator: `RunnableLambda(...).as_tool(args_schema=...)`
+    and a `BaseTool` with an `args_schema` whose `_run` is `(**kwargs)`. These ran judged
+    before. The README says what to give the node instead. A function that takes
+    `**kwargs` and names every schema field still runs. A function that takes nothing but
+    `*args` and `**kwargs` is refused: under the schema
+    `@tool` infers from `def wrapper(*args, **kwargs)`, whose fields are `args` and
+    `kwargs`, the policy judged `{}` and the function behind the wrapper ran
+    `limit=1000000`. For this rule a parameter never counts as the function's own when
+    LangChain or ToolNode fills it for the tool, when the tool marks it injected, when
+    it is named `run_manager`, `callbacks`, `config` or `runtime` (whatever its
+    annotation or default), or when its annotation is, or is built from,
+    `RunnableConfig`, `ToolRuntime`, an injected-argument marker or a callback manager
+    or run manager type. The annotation is resolved with `typing.get_type_hints`, as the
+    frameworks resolve it, and then opened through the forms the README lists (a class
+    and its bases, `Optional` and other generics, `Annotated`, a `TypeVar`, a `NewType`,
+    a `type` alias, a forward reference); a name that cannot be resolved is matched by
+    its text, and the refusal says so:
+    `def wrapper(*args, config: RunnableConfig, **kwargs)`, a `BaseTool` with no
+    `args_schema` whose `_run` is `(*args, run_manager=None, **kwargs)`, and one whose
+    `_run` is `(*args, config: Optional[RunnableConfig] = None, **kwargs)` ran the same
+    unseen default, and are refused. Such a forwarder runs only under an explicit
+    Pydantic schema that declares no field and does not allow extras: the model can send
+    nothing through it, and the call is judged as `{}`. A forwarder that names a
+    parameter of its own is not told from an ordinary function, and the README lists it
+    under what the gate does not see.
+  - The tools `langchain-mcp-adapters` builds are the one exception to that rule, and
+    still run judged on the async routes: their function hands the judged arguments to
+    the MCP server as they stand. It is recognised by the code object the library holds,
+    so a function of the same shape, or a forwarder in front of it, is not excepted.
+    A tool built with `tool_interceptors=` is now refused: an interceptor can replace
+    the arguments after the policy judged them (judged `depth=3`, the server received
+    `depth=99`). A default the server applies to an argument the model left out is not
+    seen, and the README says so.
+  - A `BaseTool` subclass with no `args_schema` whose `_arun(*args, **kwargs)` hands the
+    call to `_run` ran `_run`'s default unseen on `ainvoke` (judged `{'table': 'users'}`,
+    ran `limit=1000000`, while `invoke` judged the limit and refused). It is refused on
+    the async routes by the rule above.
+  - An injected argument that nothing filled ran the function's default unseen: the
+    default behind `InjectedState("role")` when the state has no `role`, and the default of
+    an `InjectedToolArg` no host supplies. An argument now counts as the host's only when
+    ToolNode put it in the tool's input; the default that runs is judged. ToolNode fills
+    state, store and runtime and nothing else, so a value under any other injected name
+    is judged: a hook after the gate that rewrote such a value had it read as the host's
+    (judged `{'x': 1}`, ran `secret='evil'`).
+  - A call whose name is not the name of the tool that would run is refused before the
+    policy runs, under the tool's own registered name. An earlier hook can attach a tool
+    to a call ToolNode could not resolve (`request.override(tool=...)`); the policy then
+    judged, and the record named, the model's string (`Run_SQL` judged and passed,
+    `run_sql` ran a `DELETE`).
+  - When execution answers without the judging copy's parse step having run, the gate no
+    longer passes the answer on: it returns a refusal saying the call was never judged and
+    that the tool may have run, and an audited gate records it. A ToolNode that ran the
+    registered tool instead of the copy returned the tool's result as a success with the
+    policy never asked. The same holds when that step refused the call and the answer is
+    not that refusal, and when it allowed the call and the answer is a `ToolMessage`
+    under another tool's name: a hook between the gate and the tool that answered a
+    refused `DELETE` by running it on another tool had its success passed on. An audited
+    gate writes one more entry for the withheld answer. An answer under the judged tool's
+    name after an allowed call is passed on; the README says so. A tool that returns its
+    own `ToolMessage` under a `name` other than the tool's now has that answer withheld,
+    after it ran; the README says to leave the name out or use the tool's.
+  - An audited gate given a call with an empty id answered "policy error", never called
+    the policy and wrote nothing, while the plain gate ran the same call. Both now refuse a
+    call whose id is empty or not a string, before the policy, and the audited form writes
+    one entry for it, without a call id.
+  - A private framework name that cannot be read refuses the call. A tool without
+    `_injected_args_keys` was silently treated as having no host arguments.
+  - Tools that were always refused now run judged: a `BaseTool` subclass with no
+    `args_schema` (held to the schema LangChain infers from `_run`, and completed from
+    the defaults of the method the route runs, `_run` or the class's own `_arun`, since
+    LangChain validates nothing for it), and a single-input `Tool(name, func,
+    description)` or `@tool(infer_schema=False)` whose function takes exactly one named
+    parameter (judged under that parameter's name, `config` included: the build-time
+    check for a parameter named `config` leaves the first parameter of a single-input
+    `Tool` alone, since it receives the tool's one value by position).
+  - A Pydantic v1 `args_schema` refuses the call with that reason; its parameters were
+    refused one by one as absent from the schema, and a function taking only `**kwargs`
+    under it was not refused at all. A callable Python cannot inspect is refused with
+    what to do about it: `@tool` over `cachetools.cached` is one, new in this release.
+    The README names the decorators and tool builders it refuses (LangSmith's
+    `@traceable`, `decorator.decorator`, `cachetools.cached`,
+    `RunnableLambda(...).as_tool()`, `Tool(func=str.upper)`) and what to use instead.
+  - A function parameter named `config` on a `@tool` or `StructuredTool` function never
+    receives the model's value, because LangChain writes the run configuration there. It
+    was refused after the policy had run, as "arguments other than the ones the gate
+    judged". It is now refused before the policy with that reason, and `gated_tool_node`
+    and `audited_tool_node` raise `TypeError` for such a tool when the node is built. A
+    call that sets a name the function would not receive the value under is refused
+    the same way, and only such a call: `config` or `run_manager` on a `@tool` or
+    `StructuredTool`, `callbacks` on a function that names it, `run_manager` on a
+    `BaseTool` whose `_run` names it. A `callbacks` the function does receive (through
+    `**kwargs`, or on a `BaseTool` subclass's `_run`) is judged; it was refused with a
+    reason that was not true of it. For a tool `langchain-mcp-adapters` built, the
+    refusal says the MCP server would not receive the argument. A call that sets `self`
+    is refused before the policy where the schema lets the key through; it raised
+    `TypeError` after the policy had allowed it. So is one that sets `func` or
+    `executor_or_config` (or whose own `_run` parameter has one of those names) on the
+    async route of a `BaseTool` subclass with no `_arun` of
+    its own, which raised the same way. Anything else that fails while the invocation
+    is prepared for judgment is a refusal too, not an exception out of the gate.
+    A function under more than 31 decorators is refused with that reason.
+  - The package declares `langgraph-prebuilt` and `pydantic`, which it imports, each with
+    an upper bound. The README lists the argument types the gate can judge and the ones it
+    refuses, every refusal with what to do instead, what the gate does not see, and the
+    ten private LangChain and LangGraph names it depends on (it said two).
+- **`recusal-langchain` 0.2.0: one middleware for both routes, the name the
+  policy judges is the tool that runs, and a provider-run tool refuses the model call.**
+  Found by the adapter review of 2026-11-21 and reproduced on `langchain` 1.4.10. It
+  requires `recusal-langgraph>=0.3.0` and takes every change listed above; a test pins the
+  floor.
+  - `gate_middleware(policy)` and `audited_gate_middleware(policy, log)` each return one
+    middleware object that implements the sync and the async tool-call hook, so one agent
+    is gated under `invoke` and under `ainvoke`. The four middleware shared one name, so
+    an agent could not list a sync and an async one, and each raised on the other route.
+    `agate_middleware` and `audited_agate_middleware` remain and return the same
+    middleware.
+  - A call the model made as `Run_SQL`, repaired by an earlier middleware that attached
+    the registered `run_sql`, was judged and recorded as `Run_SQL` and its `DELETE` ran
+    past a policy keyed on `run_sql`. It is refused before the policy runs and recorded
+    under `run_sql`.
+  - A tool given to `create_agent` as a dict is run by the model provider and reaches no
+    tool-call middleware. The gate now reads the tools of every model call and, if one is
+    a dict, does not call the model: the agent's answer is the refusal. This is why the
+    release is 0.2.0: an agent that carried a provider-run tool is now refused instead of
+    silently ungated for that tool.
+  - A middleware listed after the gate that swaps the tool object or answers in the
+    tool's place (a human-in-the-loop edit that redirects the call to another tool, a tool
+    emulator) still leaves the call unjudged, and a swapped-in tool still runs. The gate
+    now withholds that answer and refuses, and the audited form records the refusal; the
+    call was unrecorded before. It also withholds the answer of a middleware listed after
+    it that answers a refused call by running another tool (a fallback to a replica ran a
+    refused `DELETE` and its success was passed on), and an answer under another tool's
+    name after an allowed call; the audited form records one more entry for it. An answer
+    under the judged tool's name after an allowed call is passed on, and the README says
+    so. `docs/FRAMEWORKS.md` said a human-in-the-loop edit listed after the gate always
+    reaches the judging copy; it does only when the edit keeps the tool.
+  - The README lists what the gate does not see: a middleware listed before the gate that
+    runs a tool itself, a provider-run tool the gate was not shown, a sub-agent's tools
+    and `runtime.tools`.
+- **`recusal-pydantic-ai` 0.2.0: the gate judges what ran outside the tool
+  hook, and refuses a run whose toolsets could rewrite a call.** Found by the adapter
+  review of 2026-11-19 and reproduced on `pydantic-ai-slim` 2.67.0:
+  - An output function (`output_type=fn`) runs the application's function with values the
+    model chose, and ran with no policy asked. `RecusalGate` now judges it in
+    `before_output_process`, under the function's name, before it runs; a refusal asks
+    the model again and the function does not run.
+  - A `Choices` output whose value is callable ran that action when the model picked
+    it, with no policy asked. A final `Choices` pick is now judged, as `choice` with the
+    key and the set's name.
+  - A `WrapperToolset` subclass whose `call_tool` changed the arguments ran after the gate
+    judged them: judged `force=False`, ran `force=True`. A toolset runs after every
+    capability hook, so a run with such a wrapper in its toolsets now has every call
+    refused, on the record; the wrappers Pydantic AI ships route a call and are not. The
+    gate reads the run's toolset at the time of each call, so a wrapper another
+    capability adds, or one a dynamic toolset returns, is refused too. The check is not a
+    list of wrapper classes: an application toolset is refused when it holds other
+    toolsets and has its own `call_tool`, when it replaces the `call_tool` of the Pydantic
+    AI toolset it extends, or when it has a `process_tool_call` function.
+  - A call handed to the application to run (an `ExternalToolset`, `CallDeferred`) left
+    the run with no policy asked. It is now judged in `handle_deferred_tool_calls`: a
+    refused one is answered with the refusal, an allowed one handed on as judged.
+    Pydantic AI offers deferred calls to every other capability before the gate, so
+    `HandleDeferredToolCalls` executed an external call unjudged: a run with another
+    capability that answers deferred calls is now refused, and the handler goes to the
+    gate, `RecusalGate(policy, deferred=handler)`, which judges first and hands it the
+    calls it allowed.
+  - A gated agent that offers the model a tool the provider runs (web search, code
+    execution and the like) is now refused before the request is sent: no hook sees
+    those calls. Provider-side tool search is allowed, and so is a tool the model drops
+    or replaces with its local version.
+  - A gate marked `defer_loading=True`, or placed in a group loaded on demand, judged
+    nothing while `is_gated` said `True`. The first is now refused when the gate is
+    built, and the second does not count for `is_gated`.
+  - Another `innermost` capability listed after the gate ran after it and could rewrite
+    the call (a documented limit until now), and so could any hook listed after a gate
+    placed inside a `WrapperCapability`. The gate now reads the order the run dispatches
+    in and refuses a call when a `before_tool_execute` of the application's comes after
+    it.
+  - A tool given its schema by hand (`Tool.from_schema`) is not validated, so a
+    parameter the model left out ran with the function's Python default, which no
+    policy had seen: judged `{"table": "t"}`, ran `mode="hard"`. All four forms of the
+    gate (the two capabilities and the two hook functions) now add the innermost
+    function's own defaults that the arguments leave out, judge them, and pass them
+    written out; a default that is not plain data is refused, and so is such a tool
+    whose function takes `*args` or `**kwargs` (the tools `pydantic_ai.ext.langchain`
+    builds).
+  - A decorated tool is several functions, and a wrapper's own parameter was read by
+    nothing: a decorator with `skip_review=True` in the middle of a stack ran the
+    transfer with it, and a keyword a wrapper shared with the function let the model
+    send `refresh=False` while the function ran on its own `refresh=True`. The stack
+    from the callable Pydantic AI calls down to the innermost function is now read, and
+    a wrapper must be transparent (take only `*args` and `**kwargs`, restate the
+    function's own parameters, or forward `**kwargs` and name required parameters where
+    name and position cannot differ) or the call is refused before the policy runs, with
+    a reason that says what the wrapper does. A function that declares a signature of
+    its own and a decorator that cannot be inspected (such as `cachetools.cached`) are
+    refused as well.
+  - Pydantic AI passes a function's values by position when the function takes `*args`
+    or a positional-only parameter, so a wrapper that names a parameter can be handed
+    another one's value: `wrapper(dst, *args, **kwargs)` over
+    `copy_file(src, dst, *flags)` was judged with `dst` under `/tmp` and wrote to the
+    path sent as `src`. A wrapper that names a parameter and also forwards is refused
+    over such a function; elsewhere the positional parameters it names must be the
+    function's first ones in order, and it may forward `*args` only while no wrapper
+    above it names more positional parameters. For a tool that takes the run context, a
+    wrapper's first positional parameter is the context, whatever the wrapper calls it,
+    unless it has the name of another parameter of the function; a refusal names the
+    parameter as the wrapper calls it.
+  - A `functools.singledispatch` function picks the implementation that runs at call
+    time, and a registered implementation's own default ran unjudged. A single-dispatch
+    function with an implementation registered beside its base one, or in its place
+    (`register(object)`), is refused. A function that only has attributes called
+    `registry` and `dispatch` is not taken for one.
+  - A `functools.partial` that binds a value by position hides the leading parameter of
+    every wrapper under it, with that parameter's default: `partial(scoped(purge),
+    "acme")` was judged `{"limit": 5}` and ran `table="prod"`; with a wrapper that kept
+    the value and passed the rest on by position, `{"limit": 5, "dry": True}` ran
+    `table=5, limit=True, dry=False`; and `partial(scoped(default_table(purge)), "acme")`
+    ran the lower wrapper's own `table="archive"`. Such a partial is now allowed only
+    over the function itself or over wrappers that take nothing but `*args` and
+    `**kwargs`: any wrapper under it that names a parameter refuses the call, with no
+    reasoning about what the wrapper's body would do. Refused as well: such a partial
+    over a function whose bound parameter is positional-only and which takes `**kwargs`
+    (an argument sent under that name landed in `**kwargs` while the function ran the
+    bound value).
+  - A partial named with `functools.update_wrapper` carries `__wrapped__`, and
+    `inspect.signature`, which Pydantic AI validates against and builds the positional
+    call from, reads past it: `update_wrapper(partial(insert, "acme"), insert)` was
+    judged `tenant="DROP TABLE"` and ran `tenant="acme"` with that text as a row. It is
+    refused, and for every tool built from its signature the parameters Pydantic AI
+    reads must be those of the function the call reaches.
+  - The object of a bound method past a wrapper that names a positional parameter is
+    refused where a wrapper that kept it might not fail the call, which includes the
+    values after it moving up a place into a parameter with a default. That also
+    refuses a method decorator that restates the method's parameters over a method
+    with a defaulted positional parameter, which is conservative.
+  - A `functools.partial` with a keyword shows every later parameter as keyword-only,
+    on a wrapper and on the function alike, so a wrapper that takes a parameter as
+    another kind than the function was refused alone and allowed behind the partial:
+    `wrapper(table, limit=10)` over `delete_rows(table, *ids, limit=10)` behind
+    `partial(delete_rows, table="orders")` was judged `limit=500` and ran `ids=(500,)`,
+    `limit=10`. The wrappers under such a partial are now read without its keywords as
+    well. A keyword that names a positional-only parameter is not bound to it
+    (`partial(fetch, limit=77)` over `fetch(table, limit=10, /, **extra)` ran `limit=10`,
+    which nothing showed) and is refused.
+  - A class used as the tool function was let through as validated also where a hook of
+    the application's supplied the arguments in place of validation: judged
+    `{"table": "t"}`, ran `force=True`. Its arguments are now completed from the
+    signature Pydantic AI validates against, like any other tool's.
+  - Two output functions with the same name (`output_type=[review.submit, prod.submit]`)
+    were both judged as `submit`, and the model picked which ran. Such an output is now
+    refused before the policy, naming the name.
+  - The package allowed `recusal>=0.14.0`, a kernel without the walk the gate imports,
+    so the adapter failed at import beside it. It requires `recusal>=0.15.0`.
+  - Where a hook of the application's skips validation, a value for a function's `*args`
+    that is not a list was judged whole and handed to the function item by item. It is
+    refused.
+  - The order check holds for output functions and `Choices` picks as for tool calls,
+    and counts a `Hooks` subclass that writes a hook as a method. A container the
+    search for held toolsets cannot finish (4,000 values) is refused instead of passed.
+  - A realtime session, which calls none of the hooks the gate judges in, is refused
+    when it starts. Provider-tool settings on the model, and on each candidate of a
+    `FallbackModel`, are read as well as the run's.
+  - Refused rather than run unjudged, and documented: an output function taking a
+    Pydantic model, and a union of output functions under `NativeOutput` or
+    `PromptedOutput` (use tool output).
+  - `agent.override(spec=...)` with a spec naming capabilities replaces the gate, and
+    `is_gated` still said `True` while the tool ran unjudged; it now reads the
+    capabilities in effect.
+  - The audited gate records each of these on its own surface
+    (`pydantic_ai.before_output_process`, `pydantic_ai.handle_deferred_tool_calls`), by
+    the plain gate's own decision. The README now says which tool name the policy is
+    given (the prefixed or renamed one) and corrects two sentences on ordering: another
+    `innermost` capability listed after the gate runs after it, and the plain `Hooks`
+    form is safe only where no `innermost` capability is added.
+- **`recusal-openai-agents` 0.2.0: the policy judges the arguments under the
+  names the function receives them by, and a tool the gate could never judge is refused
+  when the agent is built.** Found by the adapter review of 2026-11-21 and reproduced on
+  `openai-agents` 0.24.0:
+  - The gate worked out for itself which parameter is the context the SDK fills, from the
+    text of the annotation. For a callable-object tool whose context was annotated
+    through an alias in a module with string annotations it found none, so every argument
+    was named one parameter off: the policy saw `{"ctx": "DELETE FROM audit_log"}`, raised
+    no objection, and the tool ran the `DELETE`. The names are now read from the SDK's own
+    schema for the tool (`takes_context` and its signature), and a call whose prepared
+    values are not one for each parameter is refused.
+  - A `functools.wraps` wrapper under `function_tool` ran with values the policy never
+    saw: a wrapper's own keyword default (`dry_run=False`) was in no schema, and a
+    wrapper that took a parameter of the function left the function at its own default
+    (judged `SELECT 1`, ran `DELETE`). The gate now walks the callables the call reaches
+    with the kernel's `reached_parameters` (the function, what its `__wrapped__` chain
+    leads to, a bound method's function and a callable object's `__call__`), at every
+    level of a stack of wrappers, and refuses the tool unless each one takes exactly the
+    parameters the SDK prepared for, or forwards `*args, **kwargs` and names none of its
+    own. This is why the package now requires `recusal>=0.15.0`. A
+    `functools.singledispatch` function with an implementation registered is refused as
+    well: the implementation that runs is chosen by the type of an argument, and a
+    registered one ran with a default (`include_deleted=True`) that was in no schema.
+    One with nothing registered is the function it wraps and is gated, an implementation
+    registered afterwards refuses its next call in a later model turn (in the same turn it
+    runs unjudged, which is open and stated in the README), and a callable object that happens to
+    have a `dispatch` method and a `registry` attribute is not taken for one. The
+    dispatcher is known by the code of `functools.singledispatch`'s own wrapper function
+    and its registry is read from that function's closure, so it is found as a method or
+    a class method (`function_tool(service.handle)`, where a registered implementation
+    ran with its own default) and under `functools.wraps` wrappers, and one with nothing
+    registered is gated there too. A stack of
+    more than 31 wrappers is refused for that reason, not as "cannot be inspected". A
+    wrapper that calls a function it holds in a closure or an attribute is not read; the
+    README lists it under what the gate does not see.
+  - With `agent.as_tool(parameters=Model)` the parent's policy was handed the model's raw
+    JSON while the sub-agent was given the validated input: `{"confirm": "true", "rows":
+    "9"}` was judged as two strings and reached the sub-agent as `true` and `9`, a
+    default left out was judged as absent, and a key the model drops was judged as
+    present. The policy is now handed what the sub-agent is given, worked out with the
+    SDK's own adapter for that tool, and arguments the model does not accept are refused
+    before the policy runs. A `parameters` type that is not a data-only Pydantic model
+    (a validator, a serializer, a computed field, `Field(exclude_if=...)`, a nested
+    model, a dataclass, a field of a type outside the data-only set) is refused when the
+    tool is gated, with a reason that names the field and its pydantic core type; the
+    README lists the types and what to declare in their place. The default `as_tool` is
+    judged by the arguments as proposed, as before.
+  - `gated_agent` returned a copy that shared the original agent's `handoffs` and
+    `mcp_servers` lists, so a handoff appended to the original after gating was the gated
+    copy's too, and the agent it handed off to ran ungated. The copy now has its own
+    lists.
+  - `gated_agent` and `is_gated` now refuse an agent with a `prompt`: a prompt stored on
+    OpenAI's servers can configure tools that are not in the agent's `tools` list.
+  - A non-finite number (`NaN`, `Infinity`, a literal too large for a float, the string
+    `"nan"` for a `float` parameter) ran on the plain gate, where a policy that compares
+    it (`amount > 1000`) raises no objection, and was refused only on the audited gate.
+    Both now refuse it before the policy runs, for the same reason, so "the audited forms
+    are the plain ones with a recording passed in" holds. The same was true of deeply
+    nested arguments: at about 488 levels the plain gate ran the call and the audited
+    gate refused it, and deeper the two refused for different stated causes. The gate
+    now refuses arguments that hold a value more than 64 levels down, before anything
+    else reads them, with one reason and one audit entry; the limit is fixed and does not
+    move with the interpreter's recursion limit.
+  - `gate_tools` and `gated_agent` now raise `TypeError`, naming the tool and the
+    parameter, for a function tool they used to accept and then refuse on every call: a
+    parameter the SDK prepares only by running the tool's own code (an `Enum`, a model, a
+    dataclass, a `TypedDict`, `datetime`, `date`, `tuple`, `set`, `Sequence`,
+    `Iterable`, `bytes`, `Field(pattern=...)`, a custom validator), a mapping whose key
+    type is neither `str` nor a `Literal` of strings (`dict[int, str]`) and a variadic
+    parameter. A default that is not JSON data
+    (`tags: list[str] = ()`) and a default factory other than `list` or `dict` are named
+    as what they are. A decorator whose signature cannot be read (a class-based decorator
+    that is also a descriptor, such as `cachetools.cached`) is refused with what to do
+    about it. The README lists the parameter types that are gated. This is why the
+    release is 0.2.0: an agent that carried such a tool was built and is now refused.
+  - `gated_agent` and `is_gated` now refuse an agent whose `model_settings` can put
+    tools into the request themselves: `extra_body` or `extra_args` with a `tools`,
+    `prompt`, `plugins`, `web_search_options` or `mcp_servers` key. In `extra_body` a
+    `tools` key replaces the agent's own tool list in the request and the others are sent
+    beside it; in `extra_args` a `prompt` is sent with a Responses request, and a `tools`
+    key makes the SDK's OpenAI models raise before anything is sent. Settings given to a
+    run (`RunConfig(model_settings=...)`) are not known when the agent is gated and are
+    not read.
+  - Corrected: two tools under one name in different `tool_namespace` groups were refused
+    with a reason that was not true of them (the SDK resolves those by namespace, not
+    last-wins). They are still refused, for the reason that is: the policy and the audit
+    record are given a tool's own name without its namespace. A call that gives
+    arguments to a tool that takes none, and arguments that do not validate, now each say
+    so in place of "its schema runs custom validation".
+  - Corrected in the README and `docs/FRAMEWORKS.md`: "a call a person rejected is not on
+    the log" does not hold under the SDK's `pre_approval_tool_input_guardrails=True`,
+    where the guardrail also runs before the approval. A call then has an entry before a
+    person decides, and a second one if it is approved. Nothing runs without the second
+    judgment. Also in the README now: the calls the SDK itself rejects before the
+    guardrail runs (a tool call id reused for another call, within one response or in a
+    later turn, a blank one, arguments nested about a thousand levels deep, and an
+    unknown tool, which raises unless the run asks for the error to go to the model),
+    that `Field(default_factory=list)` is gated, and that a `dict` parameter needs
+    `strict_mode=False`.
+  - New public names for a gate on another seam of the SDK: `shared_name_reason`,
+    `settings_reason`, `too_deep`, `tools_gated`, and the `agent_gated` argument of
+    `gate_tools`.
+- **`recusal-openai-agents-mcp` 0.2.0: the policy judges the arguments
+  checked against and completed from the server's listed schema; an object or a list the
+  schema offers more than one form for, and a string a server may read as another type
+  the schema lists, are refused; and the server is sent what was judged, less a listed
+  default that cannot be sent, which is judged as listed and not sent.** Found by the
+  same review and reproduced against a real stdio
+  server built with the MCP Python SDK (`mcp` 2.3.0) and one built with the TypeScript
+  SDK and zod:
+  - The gate judged the arguments as sent and never read the tool's listed `inputSchema`,
+    and the server then ran values no policy judged: `{"dry_run": "false"}` (a string,
+    which a policy reading `if not args.get("dry_run")` takes as set) ran as
+    `dry_run=False`, `{"amount": "500"}` ran as `500`, and `{}` ran with every default in
+    the schema (`recursive=True`), under an audit entry that fingerprinted `{}`. The same
+    held one level down and for every shape Pydantic publishes: an `Optional[bool]`
+    (`anyOf`), a nested model (`$ref`, with its own defaults), a `dict[str, bool]`
+    (`additionalProperties`), a tuple (`prefixItems`), and JSON text sent for a model
+    parameter, which the SDK's server parses. Before the policy runs, the arguments must
+    now be valid against the whole listed schema as they stand, validated with
+    `jsonschema` in the draft the schema declares and stricter where a server would
+    still convert (`5.0` is not an integer; an `enum` value must be of the listed JSON
+    type), and every default the schema lists for a property they leave out, at any
+    depth, is written into them: the property's own `default`, or, when its schema lists
+    none itself, the one listed by the schema its `$ref` names, by a member of its
+    `allOf` or by an alternative of its `anyOf` or `oneOf`, which is where zod publishes
+    the default of `z.boolean().default(true).nullable()`. The policy judges the
+    completed arguments, the server is sent the completed arguments, and the entry is
+    bound to them. What the gate cannot check or complete is refused, with a reason that
+    names the place in the arguments and what the schema requires there and carries no
+    argument text: a schema that is not a valid JSON Schema or declares a draft other
+    than draft-07, 2019-09 and 2020-12, a `$ref` that does not resolve inside the schema
+    (a remote one is never fetched), a default under a keyword the walk does not follow
+    or under a keyword the gate does not know, a property left out whose alternatives
+    list different defaults. To read the schema, `gate_mcp_server` now also wraps the server's
+    `list_tools`, in place; each listing replaces the one before, so a call to a tool the
+    server does not list, or no longer lists, is refused. Where the server object keeps
+    its listing as fetched, before any `tool_filter` (`cached_tools`, as the SDK's own
+    servers do), that whole listing is kept, so two agents under a dynamic filter share
+    one server. This is why the release is 0.2.0: a call that relied on the server
+    converting a string is now refused with a reason the model can act on. The package
+    now requires `jsonschema>=4.26.0` and `referencing>=0.37.0`; the MCP SDK requires
+    `jsonschema` itself, and `referencing` comes with `jsonschema`.
+  - JSON text for a parameter that may be null ran as null. The MCP Python SDK's server
+    decodes the text of a string argument as JSON when the parameter is not annotated
+    exactly `str`: `{"scope": "null"}` for `scope: Optional[str]` was judged as the
+    string and ran as `None`. A string that holds JSON text for null, a list or an
+    object, which is what that server decodes, is now refused where the schema of the
+    argument allows another JSON type than string. A property whose schema allows only
+    strings keeps every string. A listed default that is such text
+    (`mode: Optional[str] = "null"`) is judged and not sent: the server runs with the
+    string when the parameter is left out, and would decode it if the gate sent it.
+  - A model could stall the agent's process, in four ways, inside the event loop. Where
+    two alternatives of a recursive `anyOf` both accept a value, the cost of checking
+    more than doubled with every level of the arguments: ten levels took several seconds
+    and twelve more than a minute. A server's `pattern` ran on the model's text with
+    Python's `re`: `^(\w+\s?)+$` took eleven seconds on forty bytes, and a
+    `patternProperties` pattern nine on a member's name. `uniqueItems` compared every
+    item with every other (fifteen seconds for 12,000), and an `enum` every value with
+    every choice. And the types a subschema admits were read again for every way the
+    schema reaches it. Now nothing is validated twice for one schema and one value, a
+    list or an object is walked once for a schema, `uniqueItems`, `enum` and `const`
+    read each value once (except integers chosen to share one hash under `uniqueItems`,
+    which is open), and what the schema alone says is read once, at the first call after
+    each listing. No regular expression of a server's is evaluated at all: `pattern` is not
+    checked (the server checks it), and a member beside `patternProperties` must meet
+    the schema of every pattern listed. The work is bounded by counting it, not by a
+    timer: each keyword applied to a value (and one more for each member or item the
+    value holds), each value walked or read for a comparison, and each part of the place
+    of a validation error is a step, counted against an allowance that grows with the
+    number of values in the arguments; a call over it is refused before the policy runs,
+    as one deny entry. The 12,000 items now take about a tenth of a second.
+  - Which of several object forms a server runs is not in its schema, and the gate had
+    worked it out by JSON Schema's rule. A server built on Pydantic takes the member of a
+    `Union` of models with more of the fields that are set, converting strings to fit
+    it; one built on zod takes the first member of a `z.union` that parses and drops the
+    members that one does not know, although it lists `additionalProperties: false`. So
+    `{"target": {"path": "/data", "pattern": "*.tmp", "dry_run": true}}` was judged as
+    written and ran as `{"path": "/data", "recursive": true}`. An object is now refused
+    wherever the schema offers more than one object form for it (two or more
+    alternatives of an `anyOf` or `oneOf` that admit an object), whatever it holds and
+    at any depth, unless every form fixes one same-named property to a `const` of its
+    own and the object carries the value of exactly one, which is then the only form
+    used. A list is refused where the schema offers more than one list form. One form
+    beside alternatives that are not one (`Optional[Model]`, `Model | str`) is as
+    before. A `Union` of models needs a `Literal` tag on each, sent with the call, or
+    one tool for each form.
+  - The text of a number ran as the number. Pydantic converts a string wherever the
+    value is not taken as a string first: `{"since": "1700000000"}` for
+    `since: Union[int, datetime]` ran as the integer, and `"true"` for
+    `Union[bool, Path]` as `True`. A string that reads as a number, or as one of the
+    words Pydantic reads as a boolean, is now refused where the schema names that type
+    beside string, at any depth. This is one rule with the JSON text above: a string is
+    refused where the schema also admits the type a server reads its text as. It costs
+    the same strings for `Union[int, str]`, which a server would have kept as strings
+    and whose schema is no different.
+  - A listed default with a member its own schema does not allow is refused when it
+    would apply: a Pydantic model with aliased fields and `extra="forbid"`, used as a
+    parameter's default, lists the default under the field names and the schema under
+    the aliases, and was judged under names the schema does not have.
+  - Refused without cause, now accepted: a legal chain of a recursive model
+    (`child: Optional[Node]`) deeper than 42 levels, refused as a schema that "refers to
+    itself without end" (only a schema that leads back to itself with no value in
+    between is one, and it is refused when the tool is called); a `pattern` Python
+    cannot compile (`\p{L}`), which made every call "not a valid JSON Schema" (no
+    pattern is compiled now); and a draft declared under its `https` address.
+  - A listed default that cannot be sent is judged as listed and not sent: one that is
+    not valid against its own property schema (Pydantic publishes `{"default": null,
+    "type": "string"}` for `q: str = None`, and its server would reject the `null` if it
+    were sent), and text a call would be refused for sending. The gate judges the
+    default as the schema lists it. A server that derives its real default another way
+    runs that: zod's `z.number().default(Infinity)` lists `default: null` and runs
+    `Infinity`, `.default(1).optional()` on a schema the `1` fails runs with the
+    parameter absent, a `Set` default is listed as `{}`, and an object default that
+    fails its own schema is parsed again through it. The README says so. A default that
+    holds an object or a list where the schema offers more than one form refuses the
+    call that leaves its property out.
+  - The README says what is not seen: a parameter left out with no listed default (a
+    `default_factory` default among them), a server whose code does more than its schema
+    says (the MCP Python SDK's server parses a string for a parameter without an
+    annotation, which it lists as `type: string`; a numeric string runs as a date; a
+    validator that strips or lowers a string changes it, a default the gate wrote
+    included; zod's `.catch` is in no schema; `str | SkipJsonSchema[None]` lists a
+    string and runs `"null"` as `None`; a `Json[...]` parameter runs what its string
+    decodes to), an integer above 2^53 for a float parameter, a member an object's
+    schema does not name, a schema that changes after it was listed, and the server's
+    handling of a hosted MCP call. It also says what the rules mean for ordinary schemas:
+    a `Union` of two models, a list of two forms, `Union[int, str]`, a tuple with a
+    defaulted member, zod's `additionalProperties: false`, and OpenAPI's `nullable`.
+  - A non-finite number in a local server call (`1e400`) left an audit entry with no
+    fingerprint and the kernel's "cannot be fingerprinted" in place of the gate's reason.
+    Arguments that are not JSON data are now refused with the gate's own reason, in one
+    entry bound to the text the gate writes them as. Arguments that hold a value more
+    than 64 levels down are refused the same way.
+  - Arguments nested about 900 deep were refused with no audit entry, because the copy
+    for the policy was made, and failed, before `decide` ran. Every refusal before the
+    policy runs is now one entry.
+  - `gated_agent` refused a parent whose sub-agent behind `as_tool` was itself gated by
+    this package and held an MCP server or a hosted tool, with advice to do what had been
+    done. The sub-agent is now judged by this package's own `is_gated`.
+  - `gated_agent` and `is_gated` now refuse an agent with a `prompt` and an agent whose
+    `model_settings` put tools into the request, and the gated copy has its own
+    `handoffs` list, as in `recusal-openai-agents`. Requires
+    `recusal-openai-agents>=0.2.0`.
+  - Now in the README's list of what the gate does not see: request metadata from a
+    `tool_meta_resolver`, a hosted approval the SDK answers again from its own memory
+    when the provider repeats a request, and a call the SDK rejects before `call_tool`.
+
+## [0.15.0] - 2026-11-21
+
+A MINOR release of the kernel under `STABILITY.md`: `recusal.invocation` gains public
+helpers (`reached_parameters`, `own_parameters`, `DeclaredSignature`) that walk every
+callable a tool call reaches, and `unsupported_signature` uses them. It is also a security
+release, under Security below: a `functools.wraps` wrapper that adds a parameter of its own
+ran with its default while a gate judged a call without it, and `json_data` and
+`supported_annotation` took look-alike types. Each change refuses something that was
+accepted; nothing that was refused is accepted now. No verdict, decision path, reason
+string of the frozen kernel or import path changed.
+
+Everything else listed here was added to the repository since 0.14.2 and is not part of
+the `recusal` wheel: two adapter packages, each a separate distribution on PyPI under its
+own version and tag. `recusal-crewai` 0.2.1 is released; `recusal-google-adk` 0.2.0, which
+requires this kernel, is released next. If you gate a CrewAI crew or a Google ADK agent,
+read the Security section and upgrade that package.
+
+### Changed
+
+- The project has a website, [recusal.io](https://recusal.io). The README links to it,
+  and the `Homepage` URL of the kernel and of all eight adapter packages now points to it
+  (shown on PyPI from each package's next release); `Repository` still points to GitHub.
+
+### Fixed
+
+- The two verify workflows could not install their Sigstore client. They check nothing
+  out, since they verify published artifacts, and the hash lock they were pointed at
+  when workflow installs were locked is a file in the repository. They now check out that
+  one file, into its own directory, and nothing else. Found when the verification of
+  `recusal-langgraph` 0.2.1 failed on a missing file; the release itself was unaffected.
+  A test now requires a checkout before any job reads a lock or the lock tool.
+
+### Security
+
+- **Kernel: `recusal.invocation` finds a parameter a wrapper adds, and takes only exact
+  types.** `unsupported_signature` read a callable with `inspect.signature`, which reads a
+  `functools.wraps` wrapper as the function it wraps and honours a declared
+  `__signature__`. A wrapper that adds a parameter of its own (`force=True`) therefore ran
+  with its default while a gate judged a call without it. It now also walks every callable
+  a call reaches (`reached_parameters`: through a method, a `functools.partial`, a callable
+  object's `__call__`, a class-based decorator and every `__wrapped__`) and refuses a named
+  parameter one of them declares that the callable does not, a parameter a forwarding
+  wrapper names that the function it wraps also takes (the wrapper keeps the argument and
+  the function runs with its own default), and a declared `__signature__` anywhere on the
+  way. `json_data` now accepts only the exact JSON types
+  (not a subclass of one, whose own copying or comparison could make the value judged
+  differ from the value run) and only finite floats; `supported_annotation` compares the
+  scalar types by identity, not equality. Nothing that was refused is now accepted; a
+  `functools.partial` is still refused because its annotations cannot be read, and a
+  callable object is still read through its class's annotations, as before. The same walk
+  was first built inside `recusal-crewai` 0.2.1; it now lives here, and `recusal-crewai`
+  moves to it from its own copy in its next release.
+- **`recusal-google-adk` 0.2.0: the gate refuses what it cannot see and holds a
+  tool's whole run path to the stock one.** Found by the adapter review of 2026-11-19 and
+  reproduced on `google-adk` 2.14.0:
+  - The built-in tools the model provider runs on its own side (`google_search`,
+    `url_context` and the like) never reach a before-tool callback, yet `gated_agent`
+    accepted them and `is_gated` returned `True`. `gated_agent` now raises, and `is_gated`
+    is `False`, for any tool that is not a function, a `FunctionTool` or a plain
+    `AgentTool` (default-deny, so a kind added in a later ADK release is refused too), and
+    for tools declared in `generate_content_config`. This is why the release is 0.2.0: an
+    agent that carried a built-in tool is now refused instead of silently ungated.
+  - A `FunctionTool` subclass that overrode `_prepare_invocation_args` or
+    `_invoke_callable` changed the arguments after the policy judged them (judged
+    `force=False`, ran `force=True`). Every method `FunctionTool` defines on its run path is
+    now held to `FunctionTool`'s own, read from `FunctionTool` itself so a method added
+    later is held too; so is a method set on the tool object, a class with its own
+    attribute lookup, and a function swapped in after the tool was built. The ADK
+    validates the arguments the gate writes once more before the function runs, so the
+    gate judges them only when that validation gives them back exactly, type for type.
+  - Every `AgentTool` call was refused although the README said it is gated. A call to a
+    plain `AgentTool` is now judged as the sub-agent receives it, and the sub-agent's
+    calls by its own gate; one whose agent declares an `input_schema`, a subclass, and
+    the tools the ADK makes for sub-agents in `single_turn` or `task` mode are refused.
+    An `AgentTool` call is judged only when the sub-agent's own calls are judged too (it
+    is gated, or it inherits `RecusalPlugin`); under the plugin with
+    `include_plugins=False` the sub-agent's calls would otherwise have run unjudged.
+    `gated_agent` now keeps every setting of an `AgentTool` it rebuilds; it dropped
+    `include_plugins` and `propagate_grounding_metadata`.
+  - The `set_model_response` call the ADK adds for an agent with an `output_schema` and
+    tools was always refused, so such an agent never gave its structured answer. It now
+    passes without the policy: it runs nothing, and the model can set the same answer as
+    plain final text, which no callback sees, so judging the call guarded nothing (an
+    explicit `null` even brought back a default the policy never saw). An agent's answer
+    is its output, not a tool call, and no Recusal gate judges it; the README says so. A
+    plugin is handed tool calls only, so under
+    `RecusalPlugin` a `task` delegation and a `code_executor` (at the root, or on an agent
+    behind an `AgentTool`) ran with no policy asked; the plugin now checks every agent a
+    run can reach with the rules `gated_agent` applies and refuses the run before any
+    agent starts. A call that sets `tool_context` or `input_stream`, which the ADK fills
+    itself, is refused, and a subclass of a workflow agent is no longer taken for one.
+    The run check walks the tree from its root, since a continued session can start at a
+    sub-agent and transfer back to one the check had not seen, and refuses a run whose
+    `RunConfig` sets `support_cfc` (`gated_agent` is handed the agent, not the run, so
+    the README says not to set it there).
+  - `preload_memory` and `load_artifacts`, local ADK tools, are accepted on an agent
+    again (a `load_artifacts` call is refused, as before); an agent in `task` mode is
+    refused with that reason.
+  - The gate now validates a call's arguments against the function's types itself,
+    whatever the ADK's `FUNCTION_TOOL_ARG_VALIDATION` setting (off by default). With it
+    off, the policy judged the model's raw `"5000"` and `"on"` while a function behind
+    `pydantic.validate_call` ran with `5000` and `True`; the converted values are now
+    the ones judged and the ones every function receives. A value that does not convert
+    is refused, naming the parameter (an `int` given `"abc"`, a `str` given `94107`); a
+    parameter whose default is `None` and that the call leaves out or sets to `null` is
+    judged as `None` and runs as `None`, written into the call when a wrapper on the way
+    declares another default for it.
+  - A model object that passes its provider the option turning on the provider's own web
+    search (`LiteLlm(..., web_search_options=...)`, also nested in `extra_body`, or an
+    OpenRouter web plugin) is refused, in a `FallbackModel` too; the provider's search ran
+    with no callback asked.
+    `is_gated` now requires the gate to be the agent's last
+    before-tool callback, as `gated_agent` places it, and a `process_llm_request` set on
+    a tool object is refused.
+  - The README and the example give plugins to an `App`; the `plugins=` argument of a
+    runner is deprecated.
+  - It requires `recusal>=0.15.0`: with an older kernel the wrapper check is absent, so
+    the floor is raised and a test pins it.
+- **`recusal-crewai` 0.2.1: the gate holds the tool it is handed to the tool that runs.**
+  CrewAI finds a tool by its normalised name ("Run SQL" becomes `run_sql`) in more than
+  one place, and the places disagree once two of the tools a call is chosen from
+  normalise alike. On its text (ReAct) route the hook was handed the last tool of that
+  name while the first one ran, so the policy judged the arguments prepared for one tool
+  and another ran with its own defaults: a policy that refused `force=True` was shown a
+  call without `force` while a tool that forces by default ran. On the native routes
+  CrewAI renames the second tool (`run_sql_2`), a name a third tool may hold, and on the
+  plan-and-execute route a call to that name handed the hook the third tool while the
+  renamed one ran.
+  - A hook's context carries neither the tools a call is chosen from nor the function
+    about to run, and no list reachable from the agent or the task is reliably that
+    list. The gate now reads both where they are, in the CrewAI function that ran the
+    hooks and is about to run the tool, and judges a call only when the handed tool is
+    the one that will run. It refuses, before the policy: on the text route a call to a
+    name two different tools there share (one tool listed twice counts as one); on the
+    native routes a call whose function is not the handed tool's own `run`, and a call
+    to a name CrewAI made up for a renamed tool; and a call whose hooks CrewAI ran from a
+    function the gate does not know, so a release that adds a route through the same
+    hooks is refused there, not waved through.
+  - Also refused now, because the native routes run the original tool while the text
+    route runs the structured one, and the gate must be judging both: a tool class that
+    overrides `to_structured_tool`; a structured tool whose argument schema is not its
+    original tool's; a `Tool` subclass with its own `_run` (the native routes call its
+    function directly, so the function's defaults ran unjudged); and a tool object with
+    a run or validation method set on the object itself.
+  - Found by independent reviews of the adapter, repeated on each fix. Two earlier
+    attempts, which counted names on the lists reachable from the agent and task, were
+    each broken by the next review (tools passed to `Task.execute_sync`, tools a crew
+    adds, a plan-and-execute executor kept from an earlier run) and refused setups
+    CrewAI supports (the hierarchical process with `manager_llm`); neither was released.
+  - The tests drive the native and text routes on `kickoff`, `akickoff`,
+    `Task.execute_sync` and `Agent.kickoff`, the plan-and-execute route and the
+    hierarchical process; negative controls pin what CrewAI does without the gate, and a
+    test pins each local variable and attribute the gate reads in CrewAI's functions.
+    A tracing wrapper around CrewAI's hook entry is walked past, whether it is a
+    `functools.wraps` wrapper or a `wrapt` one as OpenTelemetry instrumentors install;
+    before, a `wrapt` wrapper there made the gate refuse every call.
+  - Three more gaps in how the arguments are judged, older than this release and found
+    by the same reviews, are closed. On the text route a call with no arguments was
+    invoked with a new empty dict, not the hook's, so what the gate prepared, and what an earlier hook had
+    written, was judged and thrown away; the gate now makes that dict the one CrewAI
+    executes. A hook that replaces the argument dict outright, rather than editing it,
+    had the replacement judged while CrewAI ran its own on the native routes; that is
+    now refused on every route, as is, on the text route, a hook that points the context
+    at another tool (`context.tool_name`, `context.tool`): CrewAI runs the tool it
+    selected itself, so the gate now holds the call to the name CrewAI selects by. A
+    function behind `functools.wraps`, or showing a `__signature__` on itself, its
+    `__call__`, a `partial`'s function or a method's function, showed the gate other
+    parameters than those Python binds; the gate now reads the callable's own and those
+    of every function a `functools.wraps` wrapper stands in front of (a tracer of
+    `(*args, **kwargs)` around a `_run` that defaults `force=True` hid `force`), looks
+    through pass-through wrappers (`lru_cache`, `cache`, `staticmethod`, also over a
+    method), and refuses a declared signature. A hook that runs the gate on another
+    thread is refused, since the gate cannot find the call there.
+  - No longer refused: a field whose `default_factory` is `list` or `dict` itself (by
+    identity: an object that only compares equal to `list` is refused), as in
+    CrewAI's own spreadsheet query tool, which CrewAI adds to an agent given spreadsheet
+    inputs. The gate completes the empty container, judges it and hands that value to
+    the tool. Any other factory is still refused.
+  - No longer refused: a field whose default is not a valid value of its own type, such
+    as the `limit: int = None` CrewAI generates for `def f(limit: int = None)`. Pydantic
+    does not validate a default, so CrewAI runs `limit=None`; the gate wrote the default
+    into the call as an explicit value, which failed validation, and refused the call.
+    It now leaves an omitted field whose default is `None` for the schema to supply, as
+    CrewAI's own validation does on every route (an empty call included), and judges
+    `limit=None`. Only `None` is left out: it is one object, so the value judged and the
+    value run cannot differ.
+  - Also refused now, each a way a tool's own code could show the gate one thing and run
+    another, found by the last review rounds: a `functools.wraps` tracer that hides the
+    wrapped function's defaults from behind a `functools.partial`, as a callable object's
+    `__call__`, or as a callable object bound as a method (the gate now follows every
+    callable a call reaches, bound as Python binds it); a plain `BaseTool` that takes
+    `Tool.run` (a `Tool` must keep `Tool`'s methods and any other `BaseTool` keeps
+    `BaseTool`'s); a default that is not of the exact JSON types (a subclass, or an object
+    whose `__deepcopy__` returns something else); a schema with a metaclass of its own;
+    and a class as the tool's callable.
+  - The arguments are now judged only at a fixed point: CrewAI validates and dumps the
+    dict the gate writes once more before the tool runs, so the gate judges arguments
+    only when they are plain JSON and validating them again gives them back exactly. A
+    schema whose validation changes them again (a validator or serializer set in
+    Pydantic's place, an annotation with a schema of its own that appends to a value)
+    is refused, as is a validator or serializer that is not Pydantic's own. Also
+    refused: a tool class with its own `__getattribute__` or `__getattr__` (CrewAI reads
+    `self._run` through them), and a callable object whose `__call__` is a
+    `staticmethod`, a `partial` or anything but a plain method; a class-based decorator
+    (`functools.update_wrapper`) is followed through both what it wraps and its
+    `__call__`.
+  - A test now pins that a policy which edits a nested argument (appends to a list)
+    changes only its own copy, never the call that runs.
+  - Changed by this release: on the text route an empty call to a tool that raises, when
+    the tool's schema has a default the gate writes into the call, is now retried by
+    CrewAI as a call with arguments is, up to six runs in all instead of three, because
+    the gate gives it the dict it judged. A tool with no fields runs as before.
+  - The README now says which name the policy is given (the normalised one), which tools
+    CrewAI runs without its hooks and the gate therefore never sees
+    (`LLM.call(available_functions=...)`, a Flow's tool action, CrewAI's agent adapters,
+    a provider's built-in tools, A2A delegation), and what an audit entry does not say:
+    on the text route CrewAI calls a tool that raises again, up to six times in all,
+    under one decision. Tests pin the repeated runs, the calls CrewAI declines after the
+    gate allowed them, and a function run inside the LLM class.
+  - `pydantic` is now a declared dependency (`>=2,<3`); the gate imports it and had left
+    it to CrewAI's own requirement.
+
+- Every adapter is now tested against, and requires, a recent release of its framework.
+  With the workflow installs hash-locked, GitHub could see the full dependency tree of
+  each test environment for the first time, and it reported known vulnerabilities in
+  several: none in anything Recusal ships (`recusal` has no runtime dependencies, and an
+  adapter depends only on the kernel and its framework), but in the framework versions
+  the adapters named as their minimum and in what those pull in. An adapter's tested
+  version is also the minimum it declares, so the minimums rise with it:
+
+  | Package | Now requires | Was |
+  |---|---|---|
+  | `recusal-langgraph` 0.2.1 | `langgraph>=1.2.20`, `langchain-core>=1.7.7` | 1.2.12, 1.6.5 |
+  | `recusal-langchain` 0.1.3 | `langchain>=1.4.10` | 1.4.3 |
+  | `recusal-openai` 0.2.1 | `openai>=3.49.0` | 3.34.0 |
+  | `recusal-google-adk` 0.1.2 | `google-adk>=2.14.0` | 2.13.0 |
+  | `recusal-pydantic-ai` 0.1.3 | `pydantic-ai-slim>=2.67.0` | 2.64.0 |
+  | `recusal-crewai` 0.2.0 | `crewai>=1.15.40`, **Python 3.11+** | 1.15.34, Python 3.10+ |
+
+  `recusal-openai-agents` and `recusal-openai-agents-mcp` 0.1.2 keep
+  `openai-agents>=0.24.0`, the newest release that is a week old, and are tested with
+  `openai==3.49.0`.
+  - `langgraph` before 1.2.14 has a published advisory (GHSA-3fx2-cqw9-xr3c), and
+    `google-adk` 2.13.0 held `opentelemetry-api` below the release that fixes two.
+  - **`recusal-crewai` no longer supports Python 3.10.** On 3.10, CrewAI requires a Pillow
+    and a filelock release with published advisories, and the fixed releases of both
+    need Python 3.11. The package's version is 0.2.0 for that.
+  - Still open, and why: `crewai` up to 1.15.43 requires `chromadb`, every release of
+    which has published advisories with no fix; `crewai` 1.15.44 makes it optional, and
+    the pin moves to it once that release is a week old. `pytest` on Python 3.9 stays on
+    the last release that supports 3.9; it is a test tool, and the kernel still supports
+    Python 3.9.
+
+### Added
+
+- Probes in `tests/test_compat_langgraph.py` for the two private framework helpers
+  `recusal-langgraph` imports, `_get_runnable_config_param` (LangChain Core) and
+  `_get_all_injected_args` (LangGraph). Each pins only what the gate reads from its
+  helper, including a parameter renamed from `config`, and each has a negative control
+  (a tool with nothing injected gives the empty answer), so a release that renames,
+  moves or changes either fails on a test naming that helper. Both run in the pinned
+  lane and the weekly newest lane. No public API yet replaces either helper.
+  Contributed by @BuildWithPranav in #285. (#264)
+
+- `tools/raise_tested.py` raises the framework versions the adapters are tested with,
+  everywhere they are written: each `tested-with.txt` and declared minimum, the READMEs,
+  the examples, the documentation and the tests that hold those to each other, then the
+  locks. It takes the newest release that is a week old and that installs on the oldest
+  Python the adapter declares, so a framework release that has dropped that Python is
+  passed over. A raise is one command and one reviewed diff.
+- Every install a workflow makes from the network is hash-locked. `requirements/` holds
+  one lock per purpose (the dev tools, each adapter's tested framework versions, the
+  workflow auditor, the Sigstore client), written by the new `tools/lock.py` and
+  installed with `pip install --require-hashes`, so a job installs the exact files that
+  were reviewed. The roots are read from where they already live, `pyproject.toml`'s dev
+  extra and each adapter's `tested-with.txt`, and a test fails, naming the command, when
+  a pin changes without its lock. One file covers every Python version and platform it
+  is used on. `recusal` has no runtime dependencies and is installed beside a lock with
+  `--no-deps`; a wheel installed that way is then checked against the lock with
+  `pip check`. A release less than seven days old is not taken into a lock.
+  `requirements/README.md` says how to change a pin.
+- The weekly newest-release lane installs by hash too. It still resolves the newest
+  release of each framework, with no pin and no cooling-off, since that is its purpose;
+  it now does so with `python tools/lock.py --resolve`, which writes a lock with the hash
+  of every file, and installs that lock with `--require-hashes`. The adapter wheel smoke
+  job installs its frameworks the same way, then the local wheels without their
+  dependencies, and `pip check` fails the job if an adapter does not accept what was
+  resolved. No install in any workflow now lets a package index choose a file at install
+  time.
+- Each release now carries its build provenance as a file. The builder's signed
+  attestation bundle, which until now lived only in GitHub's attestation store, is also
+  attached to the GitHub Release as `<distribution>-<version>.intoto.jsonl`, for the
+  kernel and for every adapter. A verifier can check an artifact against it with
+  `gh attestation verify --bundle`, without the attestation API; `docs/VERIFY.md` has the
+  command, and both verify workflows run it when the file is present. Releases up to
+  `v0.14.2`, and adapter releases up to 2026-11-19, carry no such file and verify as
+  before.
+
+### Fixed
+
+- `docs/VERIFY.md` still said of the adapter packages that "none has been released yet".
+  All eight are on PyPI; the section now says so.
+
+## [0.14.2] - 2026-11-19
+
+A PATCH release of the kernel under `STABILITY.md`, with one fix: the audit log's tolerant
+reader skips a line that is not valid UTF-8 where it used to raise (under Fixed, below).
+Under `recusal/`, the only other lines that differ from 0.14.1 are the read check in
+`recusal audit verify`, which keeps that command's exit code as it was, and the version
+string. No verdict, decision path, reason string or import path changed.
+
+Everything else listed here was added to the repository since 0.14.1 and is not part of the
+`recusal` wheel: coverage-guided fuzzing of the kernel, and the releases of three adapter
+packages, each a separate distribution on PyPI under its own version and tag
+(`recusal-langgraph` 0.2.0, `recusal-langchain` 0.1.2, `recusal-openai` 0.2.0 and, before
+them, `recusal-pydantic-ai` 0.1.2). The Security section is about `recusal-langgraph`: if
+you gate a LangGraph `ToolNode`, read it and upgrade that package.
+
+### Security
+
+- `recusal-langgraph` 0.2.0 closes a way to run a LangGraph `ToolNode` with the gate
+  attached and never consulted. A `ToolNode` has a sync hook slot and an async one, and
+  its sync route (`invoke`, `stream`) looks only at the sync slot. A node built as this
+  package's README described for async graphs,
+  `ToolNode(tools, awrap_tool_call=recusal_agate(policy))`, and then run with `invoke` or
+  `stream`, executed every tool call with no policy call and no audit entry. The same
+  node refused correctly under `ainvoke` and `astream`, and a node with the sync gate, or
+  both, was never affected. `recusal-langchain` was not affected: `create_agent` refuses
+  a sync run when given an async hook. **If you attached only the async gate to a
+  ToolNode, upgrade and switch to one of the forms below.**
+  - `gated_tool_node(tools, policy)` and `audited_tool_node(tools, policy, log)` return a
+    `ToolNode` with the gate on both slots. `recusal_gates(policy)` and
+    `recusal_audited_gates(policy, log)` return the same pair for a node you build:
+    `ToolNode(tools, **recusal_gates(policy))`.
+  - `recusal_agate(policy)` and `recusal_audited_agate(policy, log)` now raise
+    `TypeError` unless called with `host_refuses_sync_runs=True`. **This breaks code that
+    built the async hook on its own**, which is the shape that was unsafe.
+  - `recusal_gate` and `recusal_audited_gate` raise `TypeError` when they run from a
+    ToolNode's async slot, where they would leave the sync slot empty. A ToolNode calls no
+    hook on the sync route of such a node, so nothing can raise there; the error comes on
+    the async route.
+  - `is_gated(node)` is True only for a node it can vouch for: exactly a `ToolNode`, with
+    nothing on the instance replacing how it runs calls, a sync gate from this package in
+    the sync slot, and in the async slot nothing or this package's async gate for the same
+    policy and audit log. A hook is recognised by being the object built here, not by an
+    attribute, so a wrapper around a gate, a hook from elsewhere, two hooks for different
+    policies and any subclass are answered False.
+  - What remains outside any hook's reach, stated in the README: a node whose sync slot
+    is empty, built by passing `host_refuses_sync_runs=True` for a ToolNode or by putting
+    the sync gate in the async slot, and only ever run with `invoke` or `stream`. A
+    ToolNode calls no hook there, so nothing can raise. `gated_tool_node` builds the node
+    correctly and `is_gated` answers False for that one.
+  - A test runs every supported shape on `invoke`, `stream`, `ainvoke` and `astream`, as
+    a node and inside a subgraph, and another pins the framework behaviour that made the
+    old shape unsafe.
+- `recusal-langgraph` 0.2.0 judges every argument the model sent. Arguments the host
+  supplies (state, store, runtime) are left out of judgment, and the gate decided which
+  those were from the tool's annotations. ToolNode decides which model arguments to
+  strip from the argument schema alone, so the two could disagree: a tool whose function
+  marked a parameter `InjectedToolArg` while its explicit `args_schema` declared it an
+  ordinary argument received the model's value for it, and the policy was never shown
+  that value. `@tool` builds the schema from the function, so tools made that way were
+  not affected; a `StructuredTool` given its own `args_schema` could be. An argument now
+  counts as the host's only when ToolNode really replaced it for this call, and a value
+  the model sent that arrives unchanged is judged. `recusal-langchain` uses this gate
+  and gets the fix with `recusal-langgraph` 0.2.0.
+- `recusal-langgraph` 0.2.0: the tool's function now runs only for an invocation the
+  gate's judging step just allowed, once, and only with the argument objects that step
+  judged. The gate judges inside the tool's parse step, a private part of LangChain's
+  tool lifecycle; if a framework release reached the function without that step, the
+  call would have run unjudged. It is now refused, and recorded as a deny in the audited
+  gate. The versions this package is tested with (`langchain-core` 1.6.5 and 1.8.3) both
+  go through the parse step.
+- `recusal-langgraph` 0.2.0 refuses a `StructuredTool` or `Tool` subclass that replaces
+  `_run` or `_arun`. Such a tool executes its own method while the gate held the
+  invocation to the function the tool carries, so the policy could be shown an
+  invocation other than the one that ran. **A tool built this way was judged and run
+  before; it is now refused with the reason.** Build the tool with `@tool` or
+  `StructuredTool.from_function`, or subclass `BaseTool` directly.
+- `recusal-langchain` 0.1.2 requires `recusal-langgraph>=0.2.0` and states
+  `host_refuses_sync_runs=True` for its async middleware. `recusal-langchain` 0.1.1
+  installed beside `recusal-langgraph` 0.2.0 raises that `TypeError` from
+  `agate_middleware`; upgrade both together.
+
+### Fixed
+
+- `recusal` (the kernel): the audit log's tolerant reader no longer
+  raises on a line that is not valid UTF-8. `recusal.audit.load`, resuming an `AuditLog`
+  from an existing file, and every `append` after it raised `UnicodeDecodeError` when the
+  file held one such byte, although the reader's own contract is that a corrupt line is
+  skipped so that a damaged tail cannot brick the log. The backward tail reader already
+  skipped such a line; the forward one opened the file as text and did not. It now reads
+  bytes and decodes each line on its own, so the damage costs that line only. Found by
+  the fuzzing below, in its first few thousand inputs. Unchanged: `verify_file` and
+  `recusal audit verify` still report such a file as unreadable (exit 2), an append still
+  refuses an unterminated damaged tail with `AuditFramingError`, and a file of valid
+  UTF-8 reads exactly as before. It failed safe (a gate with an unwritable log refuses
+  the call), so no decision was ever allowed by it.
+- `recusal-openai` 0.2.0: an `async def` tool is refused with a reason before the policy
+  runs. The gate for a loop you own on the OpenAI API calls tools synchronously; before,
+  it allowed an async tool, recorded the call as allowed, and answered the model with the
+  text of a coroutine that was never awaited, so the tool did not run. A tool declared
+  async behind a `functools.partial`, a `staticmethod`, a bound method, an object with an
+  async `__call__` or an async generator is refused the same way, and so is a function
+  marked with `inspect.markcoroutinefunction`. The policy is no longer consulted for such
+  a call, and in the audited loop its entry is one deny for `recusal_unjudgeable_input`,
+  where it used to be whatever the policy decided. An ordinary function that returns a
+  coroutine or an async generator is now answered as not run, where it used to be
+  answered with the object's `repr`; a coroutine that was never started is closed, and
+  one that has started is left alone.
+- `recusal-openai`: the README and `docs/FRAMEWORKS.md` said a hosted tool call both
+  raises in the loop and never reaches it. The provider's record of the call does reach
+  the loop, and it raises. They now say so, and say that a remote MCP
+  `mcp_approval_request` is not gated: it raises, so it is never approved through the
+  gate.
+
+### Added
+
+- Coverage-guided fuzzing of the kernel's untrusted-input seams, with
+  [ClusterFuzzLite](https://google.github.io/clusterfuzzlite/) (libFuzzer through
+  atheris). Five harnesses under `fuzz/`, each stating the contract it holds its target
+  to: the audit log readers, the Claude Code `PreToolUse` hook's event parser, the MCP
+  manifest loader, `compute_verdict`, and the reference deny-list. `.github/workflows/fuzz.yml`
+  runs them briefly on every pull request that touches the kernel or a harness and for
+  longer each week against `main`; the build image is pinned by digest and the build
+  downloads nothing. `tests/test_fuzz_harnesses.py` runs the same harnesses on their seeds
+  and on deterministic mutations in the ordinary suite, on every supported Python, with a
+  negative control showing a harness fails when its target misbehaves. `fuzz/README.md`
+  says how to run one locally.
+- `recusal-openai` 0.2.0: two keywords, both off by default. A loop that passes neither
+  gets the outcome 0.1.1 gave, with three exceptions: the async tool and the returned
+  coroutine above, and the text of the `TypeError` for a provider's record, which now
+  names the keyword below.
+  - `answer_tool_errors=True` (on `gate_function_calls`, `gate_tool_calls`, their audited
+    forms and `judge_and_run`). By default a tool that raises still reaches the
+    application, after earlier calls in the turn have run, and no later call runs. With
+    the keyword the failed call is answered with `` Tool `name` raised <ExceptionClass> ``
+    under its own id, the earlier answers are kept, **the calls after it are judged and
+    run**, and the traceback goes to the `recusal_openai` logger. The class named is the
+    exception's nearest built-in one: never the message, and never a class name an
+    application or a library chose.
+  - `allow_hosted_records=True` (on `gate_function_calls` and `audited_function_calls`),
+    with the public `HOSTED_RECORD_TYPES` and `HOSTED_RECORD_FINISHED`. By default the
+    provider's record of a hosted tool call still raises, now with a message that names
+    the keyword. With it, a finished `web_search_call`, `file_search_call`,
+    `code_interpreter_call`, `image_generation_call`, `mcp_call`, `mcp_list_tools` or
+    `compaction` item passes, unjudged, unanswered and off the audit log. A record whose
+    status is not finished still raises, and so does every other item type the SDK
+    defines, held by a test that reads the SDK's own union.
+  - The package's smoke test proves each of these on the installed wheel.
+- `recusal-pydantic-ai` now declares complete, framework-compatible function annotations
+  and is checked by CI with strict missing-annotation flags, contributed by
+  [@hananbahi527](https://github.com/hananbahi527) in
+  [#270](https://github.com/philpaz/recusal/pull/270). The package's version is now 0.1.2
+  for this change: annotations only, with the same behaviour and the same requirements
+  as 0.1.1.
+- The weekly latest-framework workflow (`compat.yml`) now also builds each adapter's
+  wheel, installs it beside the newest release of its framework and runs its
+  `smoke_test.py` from outside the checkout, one row per adapter, with a test that holds
+  the rows to the adapter directories on disk. Contributed by
+  [@noqt](https://github.com/noqt) in
+  [#268](https://github.com/philpaz/recusal/pull/268).
+
 ### Removed
 
 - `assets/banner-gate.png`, `assets/banner-ledger.png` and `assets/banner-seal-light.png`:

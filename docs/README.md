@@ -37,6 +37,8 @@ certify a tool call *before* it runs. Start with whichever door fits you:
 - **[MCP](MCP.md)**: MCP governance in full: the call-time gate, discovery-integrity
   pinning (`recusal mcp pin` / `verify` / `manifest_policy`), the three tool-call
   boundaries, and every named residual and scope statement.
+- **[CLI](CLI.md)**: every command and flag of `python -m recusal`, as `--help` prints them,
+  kept complete by a test that reads the parser.
 - **[EXAMPLE](EXAMPLE.md)**: one complete, copy-paste configuration for a real use case
   (a database-admin agent left in auto mode), shown end to end: install, hook, settings,
   and what the agent experiences when it tries something it shouldn't.
@@ -60,6 +62,11 @@ certify a tool call *before* it runs. Start with whichever door fits you:
   observability, and the closest documented peers (Microsoft's toolkit, AEGIS, Anthropic's auto mode).
 - **[PROVEN](PROVEN.md)**: Recusal governs its own repository: a real Claude Code hook
   refusing real destructive tool calls, CI-locked and reproducible verbatim.
+- **[REVIEW](REVIEW.md)**: what an in-depth review of a package consisted of: the threat
+  model, the generated corpus, the keyword matrix and mutation testing, with the
+  command that reproduces each number and a plain statement of what none of it shows.
+- **[REVIEW-LOG](REVIEW-LOG.md)**: the review of each package, round by round: what each
+  round found, what is fixed, what is still open, and where you can help.
 - **[VERIFY](VERIFY.md)**: check the artifacts yourself: build provenance naming the
   reusable builder, Sigstore bundles, and PyPI's own attestation, with the negative
   controls and an honest statement of what none of it establishes. The project's own

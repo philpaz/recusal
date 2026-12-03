@@ -33,15 +33,20 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # 0.14.0 is the first release where `decide` and `recusal.invocation` are public.
-    "recusal>=0.14.0,<1",
+    # 0.18.0 is the first release in which the kernel owns the whole reading of a tool:
+    # `judged_parameters` says whether a call to it can be judged and gives the
+    # parameters a judged call fills with their defaults, and `refusal_reason` gives the
+    # reason for each refusal. The gate imports both and holds no rule and no reason of
+    # its own for a decorated tool, so beside an older kernel it fails at import rather
+    # than run.
+    "recusal>=0.18.0,<1",
     # The lower bound is the version the pinned CI lane tests; the weekly latest lane
     # (.github/workflows/compat.yml) tests the newest release.
-    "google-adk>=2.13.0,<3",
+    "google-adk>=2.14.0,<3",
 ]
 
 [project.urls]
-Homepage = "https://github.com/philpaz/recusal"
+Homepage = "https://recusal.io"
 Documentation = "https://github.com/philpaz/recusal/tree/main/adapters/google-adk"
 Repository = "https://github.com/philpaz/recusal"
 Issues = "https://github.com/philpaz/recusal/issues"

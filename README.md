@@ -1,8 +1,10 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/philpaz/recusal/main/assets/banner-gate-strip.png">
-    <img alt="recusal, deterministic governance for AI agents" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/banner-gate-strip-light.png" width="880">
-  </picture>
+  <a href="https://recusal.io">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/philpaz/recusal/main/assets/banner-gate-strip.png">
+      <img alt="recusal, deterministic governance for AI agents" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/banner-gate-strip-light.png" width="880">
+    </picture>
+  </a>
 </p>
 
 # Recusal
@@ -17,6 +19,25 @@ are [eight adapter packages](#the-kernel-and-its-adapters), each tested against 
 framework: LangGraph, LangChain, the OpenAI API and Agents SDK, Google ADK, CrewAI and
 Pydantic AI. The kernel has zero runtime dependencies and runs on Python 3.9+.
 
+**Website: [recusal.io](https://recusal.io)**, with an interactive demo of the gate.
+
+**On PyPI: [recusal](https://pypi.org/project/recusal/)**, with the
+[eight adapter packages](#the-kernel-and-its-adapters), each published under its own name.
+
+**Status:** Beta (`0.x`) and in active development, not a finished or certified security
+product. The adapters are at different stages of security review, and help is welcome:
+[project status](#project-status).
+
+**What it does not enforce:** Recusal judges the tool calls that reach a gate you have
+installed. It does not stop an agent that can reach a resource another way: a credential
+with wider rights, a shell or network path outside the governed session, a file it can
+write that configures the gate, or the Python environment the hook runs in. Use it as
+one layer of several: least-privilege credentials for the agent, a sandbox or container,
+limits on its network egress, Claude Code managed settings for the hook configuration,
+and an audit anchor the writer cannot reach ([the limits in
+full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-knowing)).
+
+[![Website](https://img.shields.io/badge/website-recusal.io-2453c4)](https://recusal.io)
 [![PyPI](https://img.shields.io/pypi/v/recusal)](https://pypi.org/project/recusal/)
 [![CI](https://github.com/philpaz/recusal/actions/workflows/ci.yml/badge.svg)](https://github.com/philpaz/recusal/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/philpaz/recusal/badge)](https://scorecard.dev/viewer/?uri=github.com/philpaz/recusal)
@@ -26,28 +47,36 @@ Pydantic AI. The kernel has zero runtime dependencies and runs on Python 3.9+.
 
 **Contents:** [See it refuse](#see-it-refuse-20-seconds-no-api-key-no-clone) ·
 [Works with](#works-with) · [Adapters](#the-kernel-and-its-adapters) ·
+[Status](#project-status) ·
 [Install](#install) · [Policies](#write-the-policy-two-postures-one-principle) ·
 [MCP](#mcp-tools-the-same-gate) · [Audit](#tamper-evident-audit) ·
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.14.1**
+> **New with 0.18.2**
 >
-> - **Eight adapter packages**, one per agent framework, each a separate package with its
->   own version: [the kernel and its adapters](#the-kernel-and-its-adapters).
-> - **Every framework gate can put its decisions on a hash-chained audit log**, through the
->   same code path as the plain gate:
->   [how a gate puts its decision on the record](https://github.com/philpaz/recusal/blob/main/docs/ARCHITECTURE.md#how-a-gate-puts-its-decision-on-the-record).
-> - **A signed, verifiable release path for each adapter**, separate from the kernel's:
->   [releasing an adapter](https://github.com/philpaz/recusal/blob/main/adapters/README.md#releasing-an-adapter-maintainer).
-> - **A reference architecture for an isolated enterprise deployment.** It is a position on
->   how it would be built, and nothing in it is built yet:
->   [`docs/ENTERPRISE.md`](https://github.com/philpaz/recusal/blob/main/docs/ENTERPRISE.md).
+> - **A wrapper that restates a function's parameters, a run context's place with
+>   them, is refused where it could run the judged values one place off.** Where a
+>   framework passes a run context first, by position (`leading` in `judge_tool`), a
+>   `functools.wraps` wrapper with the function's own signature (`def wrapper(ctx,
+>   table, limit=10)`) that passes the values on without the context ran each one place
+>   off and the last at its default. The kernel now asks of such an argument the rules
+>   it asks of a method's object:
+>   [the entry](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0182---2026-12-01).
+> - **Refused although it runs correctly: the same wrapper handing the context on.** Its
+>   signature is the same. A pass-through (`def wrapper(*args, **kwargs)`) is read, and
+>   so is the restating wrapper over a function that gives no parameter after the
+>   context a default, where dropping the context fails the call.
+> - **Two adapters pass a run context ahead of the judged values:
+>   `recusal-openai-agents` and `recusal-pydantic-ai`.** Its 0.2.7 requires 0.18.2, and
+>   so does `recusal-pydantic-ai` 0.2.3, prepared and not released, the first of that
+>   package to hand the kernel a leading argument. No other adapter hands the kernel a
+>   leading argument, so no other adapter's verdicts change.
 >
-> Each adapter is on PyPI under its own name and version. `recusal` 0.14.1 is the
-> same kernel code as 0.14.0: no behaviour changed, and the adapters are not part of its
-> wheel. The full list is in the
-> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0141---2026-11-14).
+> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.18.2
+> differs from 0.18.1 in `recusal.invocation` and the version string; the adapters
+> are not part of its wheel. The full list is in the
+> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0182---2026-12-01).
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -88,7 +117,8 @@ the **no**.
 The core is plain Python with no dependencies, so it gates any agent loop that lets you
 check a tool call before it runs. Each row says how far that is proved today: **Tested**
 means a runnable example with its own tests in this repository's CI. **Coming** links
-the pull request or claimed issue where the work is happening. **Wanted** links an open
+the pull request or claimed issue where the work is happening, or the pull request that
+brought in a draft adapter that is not released yet. **Wanted** links an open
 issue nobody has taken yet: comment there to pick it up.
 
 <!-- works-with:start -->
@@ -115,7 +145,8 @@ issue nobody has taken yet: comment there to pick it up.
 | CrewAI audit trail | Tested | [`examples/crewai_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/crewai_audit.py) |
 | Pydantic AI `Agent`, capability and hook | Tested | [`examples/pydantic_ai_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/pydantic_ai_gate.py) |
 | Pydantic AI audit trail | Tested | [`examples/pydantic_ai_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/pydantic_ai_audit.py) |
-| LlamaIndex | Wanted | [#109](https://github.com/philpaz/recusal/issues/109) |
+| OpenAI Codex CLI, `PreToolUse` hook | Coming | [#290](https://github.com/philpaz/recusal/issues/290) |
+| LlamaIndex `FunctionTool`, a draft adapter in progress by @Varma0604, not released | Coming | [#311](https://github.com/philpaz/recusal/pull/311) |
 <!-- works-with:end -->
 
 xAI documents its Grok API as using the same request formats as OpenAI's, so #81 is
@@ -153,16 +184,16 @@ change is answered by a release of that framework's adapter, not by a release of
 kernel.
 
 <!-- adapter-packages:start -->
-| Package | For | Import |
-|---|---|---|
-| [`recusal-crewai`](https://github.com/philpaz/recusal/tree/main/adapters/crewai) | every agent, task and crew in a CrewAI process | `from recusal_crewai import install_recusal_hooks` |
-| [`recusal-google-adk`](https://github.com/philpaz/recusal/tree/main/adapters/google-adk) | a Google ADK `LlmAgent`, or every agent a runner drives | `from recusal_google_adk import gated_agent, RecusalPlugin` |
-| [`recusal-langchain`](https://github.com/philpaz/recusal/tree/main/adapters/langchain) | a LangChain `create_agent` agent | `from recusal_langchain import gate_middleware, agate_middleware` |
-| [`recusal-langgraph`](https://github.com/philpaz/recusal/tree/main/adapters/langgraph) | a LangGraph `ToolNode` | `from recusal_langgraph import recusal_gate, recusal_agate` |
-| [`recusal-openai`](https://github.com/philpaz/recusal/tree/main/adapters/openai) | a Responses or Chat Completions loop you own | `from recusal_openai import gate_function_calls, gate_tool_calls` |
-| [`recusal-openai-agents`](https://github.com/philpaz/recusal/tree/main/adapters/openai-agents) | the function tools of an OpenAI Agents SDK `Agent` | `from recusal_openai_agents import gated_agent, gate_tools` |
-| [`recusal-openai-agents-mcp`](https://github.com/philpaz/recusal/tree/main/adapters/openai-agents-mcp) | MCP tools on an OpenAI Agents SDK `Agent`: local servers and hosted MCP | `from recusal_openai_agents_mcp import gated_agent, gate_mcp_server` |
-| [`recusal-pydantic-ai`](https://github.com/philpaz/recusal/tree/main/adapters/pydantic-ai) | a Pydantic AI `Agent` | `from recusal_pydantic_ai import RecusalGate` |
+| Package | On PyPI | For | Import |
+|---|---|---|---|
+| [`recusal-crewai`](https://github.com/philpaz/recusal/tree/main/adapters/crewai) | [![PyPI](https://img.shields.io/pypi/v/recusal-crewai)](https://pypi.org/project/recusal-crewai/) | every agent, task and crew in a CrewAI process | `from recusal_crewai import install_recusal_hooks` |
+| [`recusal-google-adk`](https://github.com/philpaz/recusal/tree/main/adapters/google-adk) | [![PyPI](https://img.shields.io/pypi/v/recusal-google-adk)](https://pypi.org/project/recusal-google-adk/) | a Google ADK `LlmAgent`, or every agent a runner drives | `from recusal_google_adk import gated_agent, RecusalPlugin` |
+| [`recusal-langchain`](https://github.com/philpaz/recusal/tree/main/adapters/langchain) | [![PyPI](https://img.shields.io/pypi/v/recusal-langchain)](https://pypi.org/project/recusal-langchain/) | a LangChain `create_agent` agent | `from recusal_langchain import gate_middleware, agate_middleware` |
+| [`recusal-langgraph`](https://github.com/philpaz/recusal/tree/main/adapters/langgraph) | [![PyPI](https://img.shields.io/pypi/v/recusal-langgraph)](https://pypi.org/project/recusal-langgraph/) | a LangGraph `ToolNode` | `from recusal_langgraph import gated_tool_node, recusal_gates` |
+| [`recusal-openai`](https://github.com/philpaz/recusal/tree/main/adapters/openai) | [![PyPI](https://img.shields.io/pypi/v/recusal-openai)](https://pypi.org/project/recusal-openai/) | a Responses or Chat Completions loop you own | `from recusal_openai import gate_function_calls, gate_tool_calls` |
+| [`recusal-openai-agents`](https://github.com/philpaz/recusal/tree/main/adapters/openai-agents) | [![PyPI](https://img.shields.io/pypi/v/recusal-openai-agents)](https://pypi.org/project/recusal-openai-agents/) | the function tools of an OpenAI Agents SDK `Agent` | `from recusal_openai_agents import gated_agent, gate_tools` |
+| [`recusal-openai-agents-mcp`](https://github.com/philpaz/recusal/tree/main/adapters/openai-agents-mcp) | [![PyPI](https://img.shields.io/pypi/v/recusal-openai-agents-mcp)](https://pypi.org/project/recusal-openai-agents-mcp/) | MCP tools on an OpenAI Agents SDK `Agent`: local servers and hosted MCP | `from recusal_openai_agents_mcp import gated_agent, gate_mcp_server` |
+| [`recusal-pydantic-ai`](https://github.com/philpaz/recusal/tree/main/adapters/pydantic-ai) | [![PyPI](https://img.shields.io/pypi/v/recusal-pydantic-ai)](https://pypi.org/project/recusal-pydantic-ai/) | a Pydantic AI `Agent` | `from recusal_pydantic_ai import RecusalGate` |
 <!-- adapter-packages:end -->
 
 
@@ -172,11 +203,58 @@ a pinned version of its framework and weekly against the newest release. How the
 packages are built, signed and released is in
 [`adapters/README.md`](https://github.com/philpaz/recusal/blob/main/adapters/README.md).
 
-Each is on PyPI under its own name. Install the one for your framework:
+Each is on PyPI under its own name. The badge in the table links its page there and
+shows the version PyPI serves now. Install the one for your framework:
 
 ```bash
 pip install recusal-pydantic-ai
 ```
+
+## Project status
+
+Recusal is a Beta (`0.x`) open-source project in active development, built in the open to
+help teams develop and evolve security controls for AI agents. It is not a finished or
+certified security product, and it is provided under Apache-2.0 without warranty.
+[`STABILITY.md`](https://github.com/philpaz/recusal/blob/main/STABILITY.md) says what is stable and what may still change.
+
+The adapters are at different stages of security review. Of the 8 adapters,
+5 have completed the in-depth review and 3 are in it now:
+
+| Package | Security review | Where it stands |
+|---|---|---|
+| [`recusal-crewai`](https://github.com/philpaz/recusal/tree/main/adapters/crewai) | In-depth review complete | Its fixes are released in 0.2.3. |
+| [`recusal-google-adk`](https://github.com/philpaz/recusal/tree/main/adapters/google-adk) | In-depth review complete | Its fixes are released in 0.2.2. |
+| [`recusal-langchain`](https://github.com/philpaz/recusal/tree/main/adapters/langchain) | In-depth review complete | Its fixes are released in 0.2.0. |
+| [`recusal-langgraph`](https://github.com/philpaz/recusal/tree/main/adapters/langgraph) | In-depth review complete | Its fixes are released in 0.3.0. |
+| [`recusal-openai`](https://github.com/philpaz/recusal/tree/main/adapters/openai) | In-depth review complete | Its fixes are released in 0.2.3. |
+| [`recusal-openai-agents`](https://github.com/philpaz/recusal/tree/main/adapters/openai-agents) | In-depth review under way | Its fixes so far are released in 0.2.5, and the review continues. |
+| [`recusal-openai-agents-mcp`](https://github.com/philpaz/recusal/tree/main/adapters/openai-agents-mcp) | In-depth review under way | Its fixes so far are released in 0.2.1, and the review continues. |
+| [`recusal-pydantic-ai`](https://github.com/philpaz/recusal/tree/main/adapters/pydantic-ai) | In-depth review under way | Its fixes so far are released in 0.2.2, and the review continues. |
+
+What the two reviews are:
+
+- **The first review** was one pass over all eight adapters against the newest versions
+  of their frameworks, on 2026-11-19. What it found and fixed is in the
+  [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md).
+- **The in-depth review** is repeated adversarial review of one adapter against a stated
+  threat model: the model is untrusted, and the application's own code is trusted but
+  ordinary. Each finding is reproduced, fixed and pinned by a test, and the rounds
+  continue until one finds no way for a model to get a call past the gate.
+
+Both are the project's own reviews, not a third-party audit, and a review finds what it
+looks for: a reviewed adapter can still have gaps. Each adapter's README says what its
+gate refuses and what it does not see.
+
+[What a review consisted of](https://github.com/philpaz/recusal/blob/main/docs/REVIEW.md)
+describes the in-depth review method by method (the threat model, the generated corpus,
+the keyword matrix, mutation testing) and gives the command that reproduces each number
+it states. A package has a section there once the scripts that produce its numbers are
+in this repository. Today that is `recusal-openai`.
+
+**Help make it better.** Read the code, test an adapter against your own stack and tell
+us what you find. Reviews, bug reports and pull requests are all welcome:
+[how to contribute](https://github.com/philpaz/recusal/blob/main/CONTRIBUTING.md), [open issues](https://github.com/philpaz/recusal/issues). Please report a
+security gap [privately](https://github.com/philpaz/recusal/security/advisories/new), not in a public issue.
 
 ## The problem
 
@@ -508,11 +586,23 @@ whenever `audit=` is passed and names the runtime that adjudicated, so every ent
 where its decision was made; `claude_code.pretooluse` is reserved for the hook. Without
 `audit=`, `decide` is the same pure function it has always been.
 
+If an append reports `AuditFramingError` for an incomplete final record, recover with
+`recusal audit repair audit.jsonl`. The command accepts only an unterminated, invalid
+JSON tail, saves the exact original bytes to a timestamped `.damaged` backup created
+exclusively, then truncates at the reported offset and runs strict verification. A
+healthy log or complete final record is left untouched. Verification must pass before
+the command exits successfully. If verification fails, the backup and truncated file
+remain in place; stop and investigate the verifier's findings before resuming.
+
 The external anchor is first-class: `AuditLog(..., sinks=[...])` mirrors every committed
 entry to any object with a `write(entry)` method (a WORM bucket, another host, a signer;
 `recusal.AuditSink` is the protocol), and a sink failure surfaces as a failed append, so
 the hook fails closed to a deny rather than adjudicating off the record. Each entry
 carries its `seq` and `hash`, so a sink holds the head anchor `(seq + 1, hash)` directly.
+Each sink is handed a copy of its own, the entry as the file stores it, and `append`
+returns another to its caller: a sink that changes or keeps its copy, or a caller that
+changes the returned entry, changes nothing any other sink receives and nothing the log
+holds.
 Opening a log can then refuse instead of trusting: `AuditLog(path, verify_on_open=True)`
 raises `AuditIntegrityError` rather than extend a file that fails strict verification,
 and `AuditLog(path, expected_head=(count, hash))` also refuses truncation, a tail-suffix
@@ -677,14 +767,14 @@ the policy runs and what its hook cannot see is in
 <!-- framework-gates:start -->
 | Framework | Package | Tested with | Offline examples | More |
 |---|---|---|---|---|
-| LangGraph | [`recusal-langgraph`](https://github.com/philpaz/recusal/tree/main/adapters/langgraph) | `langgraph==1.2.12` `langchain-core==1.6.5` | [`langgraph_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/langgraph_gate.py), [`langgraph_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/langgraph_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#langgraph) |
-| LangChain `create_agent` | [`recusal-langchain`](https://github.com/philpaz/recusal/tree/main/adapters/langchain) | `langgraph==1.2.12` `langchain-core==1.6.5` `langchain==1.4.3` | [`langchain_agent_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/langchain_agent_gate.py), [`langchain_agent_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/langchain_agent_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#langchain-createagent) |
-| OpenAI Agents SDK, function tools | [`recusal-openai-agents`](https://github.com/philpaz/recusal/tree/main/adapters/openai-agents) | `openai-agents==0.24.0` `openai==3.34.0` | [`openai_agents_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/openai_agents_gate.py), [`openai_agents_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/openai_agents_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#openai-agents-sdk-function-tools) |
-| OpenAI Agents SDK, MCP tools | [`recusal-openai-agents-mcp`](https://github.com/philpaz/recusal/tree/main/adapters/openai-agents-mcp) | `openai-agents==0.24.0` `openai==3.34.0` | [`openai_agents_mcp_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/openai_agents_mcp_gate.py), [`openai_agents_mcp_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/openai_agents_mcp_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#openai-agents-sdk-mcp-tools) |
-| OpenAI API, your own loop | [`recusal-openai`](https://github.com/philpaz/recusal/tree/main/adapters/openai) | `openai==3.34.0` | [`openai_responses_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/openai_responses_gate.py), [`openai_responses_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/openai_responses_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#openai-api-your-own-loop) |
-| Google ADK | [`recusal-google-adk`](https://github.com/philpaz/recusal/tree/main/adapters/google-adk) | `google-adk==2.13.0` `google-genai==2.34.0` | [`google_adk_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/google_adk_gate.py), [`google_adk_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/google_adk_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#google-adk) |
-| CrewAI | [`recusal-crewai`](https://github.com/philpaz/recusal/tree/main/adapters/crewai) | `crewai==1.15.34` | [`crewai_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/crewai_gate.py), [`crewai_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/crewai_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#crewai) |
-| Pydantic AI | [`recusal-pydantic-ai`](https://github.com/philpaz/recusal/tree/main/adapters/pydantic-ai) | `pydantic-ai-slim==2.64.0` | [`pydantic_ai_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/pydantic_ai_gate.py), [`pydantic_ai_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/pydantic_ai_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#pydantic-ai) |
+| LangGraph | [`recusal-langgraph`](https://github.com/philpaz/recusal/tree/main/adapters/langgraph) | `langgraph==1.2.20` `langchain-core==1.7.7` `langgraph-prebuilt==1.1.1` | [`langgraph_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/langgraph_gate.py), [`langgraph_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/langgraph_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#langgraph) |
+| LangChain `create_agent` | [`recusal-langchain`](https://github.com/philpaz/recusal/tree/main/adapters/langchain) | `langgraph==1.2.20` `langchain-core==1.7.7` `langchain==1.4.10` | [`langchain_agent_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/langchain_agent_gate.py), [`langchain_agent_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/langchain_agent_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#langchain-create_agent) |
+| OpenAI Agents SDK, function tools | [`recusal-openai-agents`](https://github.com/philpaz/recusal/tree/main/adapters/openai-agents) | `openai-agents==0.24.0` `openai==3.49.0` | [`openai_agents_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/openai_agents_gate.py), [`openai_agents_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/openai_agents_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#openai-agents-sdk-function-tools) |
+| OpenAI Agents SDK, MCP tools | [`recusal-openai-agents-mcp`](https://github.com/philpaz/recusal/tree/main/adapters/openai-agents-mcp) | `openai-agents==0.24.0` `openai==3.49.0` | [`openai_agents_mcp_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/openai_agents_mcp_gate.py), [`openai_agents_mcp_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/openai_agents_mcp_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#openai-agents-sdk-mcp-tools) |
+| OpenAI API, your own loop | [`recusal-openai`](https://github.com/philpaz/recusal/tree/main/adapters/openai) | `openai==3.49.0` | [`openai_responses_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/openai_responses_gate.py), [`openai_responses_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/openai_responses_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#openai-api-your-own-loop) |
+| Google ADK | [`recusal-google-adk`](https://github.com/philpaz/recusal/tree/main/adapters/google-adk) | `google-adk==2.14.0` `google-genai==2.34.0` | [`google_adk_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/google_adk_gate.py), [`google_adk_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/google_adk_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#google-adk) |
+| CrewAI | [`recusal-crewai`](https://github.com/philpaz/recusal/tree/main/adapters/crewai) | `crewai==1.15.44` | [`crewai_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/crewai_gate.py), [`crewai_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/crewai_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#crewai) |
+| Pydantic AI | [`recusal-pydantic-ai`](https://github.com/philpaz/recusal/tree/main/adapters/pydantic-ai) | `pydantic-ai-slim==2.67.0` | [`pydantic_ai_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/pydantic_ai_gate.py), [`pydantic_ai_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/pydantic_ai_audit.py) | [detail](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md#pydantic-ai) |
 <!-- framework-gates:end -->
 
 LangGraph pause, resume and replay are covered in the
@@ -747,6 +837,8 @@ recusal audit verify audit.jsonl --expect-head "42:<hash>"   # a missing log is 
 recusal doctor                         # "the gate silently isn't installed" fails CI, not prod
 ```
 
+Every command and flag of the command line is in [`docs/CLI.md`](https://github.com/philpaz/recusal/blob/main/docs/CLI.md).
+
 Or as a GitHub Action ([`action.yml`](https://github.com/philpaz/recusal/blob/main/action.yml), dogfooded by this repo's own CI,
 including the negative case: a tampered audit log must make the gate refuse):
 
@@ -754,12 +846,25 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.14.1   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.18.2   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl
     doctor-dir: "."
 ```
+
+Every input is optional. `findings`, `audit-log` and `doctor-dir` each run a check, and
+the action exits with the highest code any of them returns.
+
+| Input | What it does | Default |
+|---|---|---|
+| `findings` | A findings JSON file to adjudicate (an array, or an object with a `findings` array). PASS exits 0, RETRY 1, FAIL 2. | none |
+| `lenient` | With `findings`: `"true"` accepts findings that omit `status` or `passed` instead of failing closed. | `"false"` |
+| `audit-log` | A hash-chained JSONL audit log to verify: 0 intact, 1 broken, 2 missing or unreadable. | none |
+| `expect-head` | With `audit-log`: the head you recorded elsewhere, as `COUNT:HASH`, so truncation, a rewritten tail and a forged append are caught. | none |
+| `doctor-dir` | A project directory whose scaffolded Claude Code gate is health-checked: 0 healthy, 1 degraded, 2 not installed. | none |
+| `version` | Installs this recusal release from PyPI instead of the source bundled with the action ref. | none |
+| `use-installed` | `"true"` keeps a recusal that is already importable instead of the action ref's bundled source. | `"false"` |
 
 The action ref selects the implementation: the action force-installs the recusal bundled
 with the selected ref, replacing whatever happens to be on the runner, so pinning the
@@ -823,6 +928,7 @@ Everything is indexed in [`docs/`](https://github.com/philpaz/recusal/blob/main/
 |  | [`docs/COOKBOOK.md`](https://github.com/philpaz/recusal/blob/main/docs/COOKBOOK.md) | Copy-paste policies for the actions people actually gate. |
 |  | [`docs/EXAMPLE.md`](https://github.com/philpaz/recusal/blob/main/docs/EXAMPLE.md) | One complete configuration for a real use case, end to end. |
 |  | [`docs/MCP.md`](https://github.com/philpaz/recusal/blob/main/docs/MCP.md) | MCP governance in full: pinning, verification, the call-time gate, every named residual. |
+|  | [`docs/CLI.md`](https://github.com/philpaz/recusal/blob/main/docs/CLI.md) | Every command and flag of the command line, kept complete by a test that reads the parser. |
 |  | [`docs/EXTENDING.md`](https://github.com/philpaz/recusal/blob/main/docs/EXTENDING.md) | Write your own checks, bundle policies, add a gate for another framework. |
 | **Understand the design** | [`CONSTITUTION.md`](https://github.com/philpaz/recusal/blob/main/CONSTITUTION.md) | The four rules, and why each one helps. |
 |  | [`docs/EVIDENCE.md`](https://github.com/philpaz/recusal/blob/main/docs/EVIDENCE.md) | The contract: `Finding`, `Verdict`, `Severity`, `Decision`, `compute_verdict`. |
@@ -830,6 +936,8 @@ Everything is indexed in [`docs/`](https://github.com/philpaz/recusal/blob/main/
 |  | [`docs/ENTERPRISE.md`](https://github.com/philpaz/recusal/blob/main/docs/ENTERPRISE.md) | A reference architecture for an isolated enterprise deployment. A position; nothing in it is built. |
 | **Check it yourself** | [`docs/PROVEN.md`](https://github.com/philpaz/recusal/blob/main/docs/PROVEN.md) | Recusal governing its own repository: a real hook refusing real destructive calls, verbatim. |
 |  | [`docs/VERIFY.md`](https://github.com/philpaz/recusal/blob/main/docs/VERIFY.md) | Verify a release's provenance, signatures and PyPI bytes, with the negative controls. |
+|  | [`docs/REVIEW.md`](https://github.com/philpaz/recusal/blob/main/docs/REVIEW.md) | What an in-depth review of a package consisted of, and the command that reproduces each number it states. |
+|  | [`docs/REVIEW-LOG.md`](https://github.com/philpaz/recusal/blob/main/docs/REVIEW-LOG.md) | The review of each package, round by round: what was found, what is fixed, what is open, and where to help. |
 |  | [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md) | The threat model, what the gate does not defend against, and how to report a vulnerability. |
 |  | [`docs/REFERENCES.md`](https://github.com/philpaz/recusal/blob/main/docs/REFERENCES.md) | Primary sources for every empirical claim, with what each does and does not support. |
 | **Depend on it** | [`STABILITY.md`](https://github.com/philpaz/recusal/blob/main/STABILITY.md) | What is frozen, what each version number promises, and what 1.0 has to earn. |
@@ -912,6 +1020,21 @@ Thank you to the people who have made Recusal better:
   [#178](https://github.com/philpaz/recusal/pull/178).
 - [@ZYZ666-RGB](https://github.com/ZYZ666-RGB) (yuzhou): Hypothesis property tests for
   the MCP name helpers, in [#183](https://github.com/philpaz/recusal/pull/183).
+- [@hananbahi527](https://github.com/hananbahi527): complete type annotations and strict
+  mypy checks for three adapters, `recusal-pydantic-ai`, `recusal-google-adk` and
+  `recusal-crewai`, in [#270](https://github.com/philpaz/recusal/pull/270),
+  [#301](https://github.com/philpaz/recusal/pull/301) and
+  [#303](https://github.com/philpaz/recusal/pull/303); and the check that the
+  wheel of every adapter installs, runs and type-checks on its minimum Python as well as
+  on 3.12, in [#310](https://github.com/philpaz/recusal/pull/310) and
+  [#320](https://github.com/philpaz/recusal/pull/320).
+- [@noqt](https://github.com/noqt): the weekly lane that smoke-tests each installed adapter
+  wheel against the newest framework release, in
+  [#268](https://github.com/philpaz/recusal/pull/268).
+- [@BuildWithPranav](https://github.com/BuildWithPranav) (Pranav): probes that name the
+  two private framework helpers `recusal-langgraph` relies on, each with a negative
+  control, so a LangGraph or LangChain release that changes one fails on a test that
+  says which, in [#285](https://github.com/philpaz/recusal/pull/285).
 
 Want to join them? Issues labeled `good first issue` are a friendly place to start;
 see the [open issues](https://github.com/philpaz/recusal/issues).

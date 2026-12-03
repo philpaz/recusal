@@ -33,15 +33,24 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # 0.14.0 is the first release where `decide` and `recusal.invocation` are public.
-    "recusal>=0.14.0,<1",
+    # 0.18.2 is the floor: 0.18.0 is the first release whose `recusal.invocation` owns the
+    # reading of a decorated tool, and 0.18.2 adds rule L, which refuses a wrapper that
+    # restates the parameters of a function that takes the run context first where it
+    # could run the judged values one place off (this gate asks with one leading argument
+    # where Pydantic AI passes the run context). In 0.18.0, the reading of a
+    # decorated tool: `judged_parameters` says whether a call to it can be judged and gives
+    # the parameters a judged call fills, and `refusal_reason` gives the reason for each
+    # refusal. The gate asks both, keeps none of the kernel's rules for a wrapper, and asks
+    # itself only what the kernel of 0.18.0 does not answer; the package refuses to import
+    # beside an older kernel, with an error that names this floor.
+    "recusal>=0.18.2,<1",
     # The lower bound is the version the pinned CI lane tests; the weekly latest lane
     # (.github/workflows/compat.yml) tests the newest release.
-    "pydantic-ai-slim>=2.64.0,<3",
+    "pydantic-ai-slim>=2.67.0,<3",
 ]
 
 [project.urls]
-Homepage = "https://github.com/philpaz/recusal"
+Homepage = "https://recusal.io"
 Documentation = "https://github.com/philpaz/recusal/tree/main/adapters/pydantic-ai"
 Repository = "https://github.com/philpaz/recusal"
 Issues = "https://github.com/philpaz/recusal/issues"

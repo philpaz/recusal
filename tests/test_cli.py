@@ -17,14 +17,15 @@ import re
 import pytest
 
 from recusal import AuditLog, Finding, compute_verdict
-from recusal.audit import GENESIS
 from recusal.__main__ import (
+    audit_repair_command,
     audit_verify_command,
     doctor_command,
     init,
     main,
     verdict_command,
 )
+from recusal.audit import GENESIS
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -44,6 +45,12 @@ def _verdict(path, **kwargs):
 def _audit_verify(path, **kwargs):
     buf = io.StringIO()
     rc = audit_verify_command(path, stdout=buf, **kwargs)
+    return rc, buf.getvalue()
+
+
+def _audit_repair(path, **kwargs):
+    buf = io.StringIO()
+    rc = audit_repair_command(path, stdout=buf, **kwargs)
     return rc, buf.getvalue()
 
 
@@ -162,6 +169,175 @@ def test_verdict_failed_closed_json_carries_the_flag(tmp_path):
     assert payload["failed_closed"] is True
 
 
+# --- audit repair ---------------------------------------------------------------------------
+
+
+def test_audit_repair_incomplete_tail_backups_truncates_verifies_and_appends(tmp_path):
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(str(path))
+    log.append(compute_verdict([Finding.ok("probe", severity="CRITICAL")]), action={"n": 1})
+    original = path.read_bytes() + b'{"partial":'
+    path.write_bytes(original)
+    offset = len(original) - len(b'{"partial":')
+
+    rc, out = _audit_repair(str(path))
+
+    assert rc == 0
+    assert f"offset {offset}" in out and "verification passed" in out
+    backup_text = out.split("backup: ", 1)[1].split(";", 1)[0]
+    assert open(backup_text, "rb").read() == original
+    assert path.read_bytes() == original[:offset]
+    log.append(compute_verdict([Finding.ok("probe", severity="CRITICAL")]), action={"n": 2})
+    assert _audit_verify(str(path))[0] == 0
+
+
+@pytest.mark.parametrize("shape", [b"", b" ", b"\r", b'{"a": 1}\n', b'{"a": 1}'])
+def test_audit_repair_refuses_ineligible_shapes_unchanged(tmp_path, shape):
+    path = tmp_path / "audit.jsonl"
+    path.write_bytes(shape)
+    rc, _ = _audit_repair(str(path))
+    assert rc == 1
+    assert path.read_bytes() == shape
+    assert list(tmp_path.glob("*.damaged")) == []
+
+
+def test_audit_repair_missing_exits_2(tmp_path):
+    rc, _ = _audit_repair(str(tmp_path / "missing.jsonl"))
+    assert rc == 2
+
+
+def test_audit_repair_healthy_log_refuses_without_changes(tmp_path):
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(str(path))
+    log.append(compute_verdict([Finding.ok("probe", severity="CRITICAL")]))
+    original = path.read_bytes()
+    rc, _ = _audit_repair(str(path))
+    assert rc == 1
+    assert path.read_bytes() == original
+    assert list(tmp_path.glob("*.damaged")) == []
+
+
+def test_audit_repair_json_reports_offset_backup_and_verification(tmp_path):
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(str(path))
+    log.append(compute_verdict([Finding.ok("probe", severity="CRITICAL")]))
+    offset = path.stat().st_size
+    with path.open("ab") as fh:
+        fh.write(b"{")
+    rc, out = _audit_repair(str(path), as_json=True)
+    payload = json.loads(out)
+    assert rc == 0 and payload["offset"] == offset
+    assert payload["tail_length"] == 1
+    assert payload["backup"] and payload["verification"] == "passed"
+
+
+def test_main_dispatches_audit_repair(tmp_path, capsys):
+    path = tmp_path / "audit.jsonl"
+    path.write_bytes(b"{")
+    assert main(["audit", "repair", str(path)]) == 0
+    output = capsys.readouterr().out
+    assert "removed incomplete tail at offset 0" in output
+    assert "strict verification passed" in output
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_audit_repair_verification_failure_keeps_truncation_and_backup(tmp_path, as_json):
+    path = tmp_path / "audit.jsonl"
+    original = b"not-json\n{"
+    path.write_bytes(original)
+    rc, out = _audit_repair(str(path), as_json=as_json)
+    if as_json:
+        payload = json.loads(out)
+        assert rc == 1 and payload["repaired"] and payload["verification"] == "failed"
+        assert any("not valid JSON" in problem for problem in payload["problems"])
+        backup = payload["backup"]
+    else:
+        assert rc == 1
+        assert "removed incomplete tail" in out
+        assert "backup:" in out and "verification failed" in out
+        assert "not valid JSON" in out
+        backup = out.split("backup: ", 1)[1].split(";", 1)[0]
+    assert path.read_bytes() == b"not-json\n"
+    assert open(backup, "rb").read() == original
+
+
+def test_audit_repair_backup_collision_does_not_overwrite_or_modify_log(tmp_path, monkeypatch):
+    import recusal.__main__ as cli
+
+    class FixedDateTime:
+        @staticmethod
+        def now(_tz):
+            from datetime import datetime
+
+            return datetime(2026, 1, 2, 3, 4, 5, 6)
+
+    monkeypatch.setattr(cli, "datetime", FixedDateTime)
+    path = tmp_path / "audit.jsonl"
+    original = b"{"
+    path.write_bytes(original)
+    collision = tmp_path / "audit.jsonl.20260102T030405.000006Z.damaged"
+    collision.write_bytes(b"keep me")
+    rc, _ = _audit_repair(str(path))
+    assert rc == 2
+    assert path.read_bytes() == original
+    assert collision.read_bytes() == b"keep me"
+
+
+def test_audit_repair_backup_write_failure_leaves_original_untouched(tmp_path, monkeypatch):
+    import recusal.__main__ as cli
+
+    path = tmp_path / "audit.jsonl"
+    original = b"{"
+    path.write_bytes(original)
+    monkeypatch.setattr(cli.os, "fsync", lambda _fd: (_ for _ in ()).throw(OSError("disk error")))
+    rc, out = _audit_repair(str(path))
+    assert rc == 2 and "could not create damaged backup" in out
+    assert path.read_bytes() == original
+    assert list(tmp_path.glob("*.damaged")) == []
+
+
+def test_audit_repair_truncation_failure_keeps_original_and_backup(tmp_path, monkeypatch):
+    import recusal.__main__ as cli
+
+    path = tmp_path / "audit.jsonl"
+    original = b"{"
+    path.write_bytes(original)
+    real_open = open
+
+    class TruncateFailure:
+        def __init__(self, wrapped):
+            self.wrapped = wrapped
+
+        def __enter__(self):
+            self.wrapped.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self.wrapped.__exit__(*args)
+
+        def read(self, *args):
+            return self.wrapped.read(*args)
+
+        def truncate(self, *_args):
+            raise OSError("simulated truncate failure")
+
+        def __getattr__(self, name):
+            return getattr(self.wrapped, name)
+
+    def fail_truncate(file_path, mode="r", *args, **kwargs):
+        opened = real_open(file_path, mode, *args, **kwargs)
+        if file_path == str(path) and mode == "r+b":
+            return TruncateFailure(opened)
+        return opened
+
+    monkeypatch.setattr(cli, "open", fail_truncate, raising=False)
+    rc, out = _audit_repair(str(path))
+    assert rc == 2 and "truncation failed" in out
+    assert path.read_bytes() == original
+    backup = out.split("backup: ", 1)[1].split(";", 1)[0]
+    assert open(backup, "rb").read() == original
+
+
 # --- audit verify ---------------------------------------------------------------------------
 
 
@@ -203,9 +379,31 @@ def test_audit_verify_unparseable_line_is_a_break_not_a_skip(tmp_path):
     path, _ = _make_log(tmp_path)
     with open(path, "a", encoding="utf-8") as fh:
         fh.write("{this line is not json\n")
-    rc, out = _audit_verify(path)
+    rc, out = _audit_verify(path, print_head=True)
     assert rc == 1
     assert "not valid JSON" in out
+    assert re.search(r"(?m)^\d+:[0-9a-f]{64}$", out) is None
+
+
+@pytest.mark.parametrize("contents", [b"{not json}\n", b"[]\n"])
+def test_audit_verify_print_head_malformed_records_never_print_anchor(tmp_path, contents):
+    path = tmp_path / "malformed.jsonl"
+    path.write_bytes(contents)
+    rc, out = _audit_verify(str(path), print_head=True)
+    assert rc == 1
+    assert re.search(r"(?m)^\d+:[0-9a-f]{64}$", out) is None
+
+
+@pytest.mark.parametrize("kind", ["directory", "invalid-utf8"])
+def test_audit_verify_print_head_unreadable_log_never_prints_anchor(tmp_path, kind):
+    path = tmp_path / "unreadable.jsonl"
+    if kind == "directory":
+        path.mkdir()
+    else:
+        path.write_bytes(b"\xff\n")
+    rc, out = _audit_verify(str(path), print_head=True)
+    assert rc == 2
+    assert re.search(r"(?m)^\d+:[0-9a-f]{64}$", out) is None
 
 
 def test_audit_verify_expect_head_good_and_bad(tmp_path):
@@ -257,6 +455,24 @@ def test_audit_verify_printed_head_round_trips_and_detects_append(tmp_path):
     assert anchor not in output
 
 
+def test_audit_verify_print_head_binds_output_to_verified_snapshot(tmp_path, monkeypatch):
+    import recusal.__main__ as cli
+
+    path, _ = _make_log(tmp_path)
+    verify_file = cli._verify_audit_file
+
+    def append_before_verification(log_path, *, expected_head=None):
+        log = AuditLog(log_path)
+        log.append(compute_verdict([Finding.ok("probe", severity="CRITICAL")]))
+        return verify_file(log_path, expected_head=expected_head)
+
+    monkeypatch.setattr(cli, "_verify_audit_file", append_before_verification)
+    rc, out = _audit_verify(path, print_head=True)
+
+    assert rc == 1
+    assert re.search(r"(?m)^\d+:[0-9a-f]{64}$", out) is None
+
+
 def test_audit_verify_print_head_tamper_never_prints_anchor(tmp_path):
     path, _ = _make_log(tmp_path)
     text = open(path, encoding="utf-8").read()
@@ -285,7 +501,9 @@ def test_audit_verify_print_head_json_is_rejected(tmp_path, capsys):
     with pytest.raises(SystemExit) as exc:
         main(["audit", "verify", path, "--print-head", "--json"])
     assert exc.value.code == 2
-    assert "cannot be used together" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "not allowed with argument" in error
+    assert "--json" in error and "--print-head" in error
 
 
 # --- doctor ---------------------------------------------------------------------------------

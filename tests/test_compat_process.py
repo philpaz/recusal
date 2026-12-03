@@ -15,6 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 CI = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
 COMPAT = (WORKFLOWS / "compat.yml").read_text(encoding="utf-8")
+#: The dev tools every lane's lock starts with, as pyproject.toml lists them.
+DEV = re.search(r"^dev = \[(.+)\]$", (ROOT / "pyproject.toml").read_text("utf-8"), re.M)
+DEV = re.findall(r'"([^"]+)"', DEV.group(1))
 
 
 def _jobs(workflow: str):
@@ -35,9 +38,14 @@ def pinned_lane():
         name = re.search(r"^    name: (.+) example \(Python [\d.]+\)$", body, re.M)
         if not name:
             continue
-        install = re.search(r'pip install -e "\.\[dev\]" (.+)$', body, re.M)
+        install = re.search(
+            r"pip install --require-hashes -r (requirements/adapter-[\w-]+\.txt)$", body, re.M
+        )
         assert install, f"{name.group(1)}: no install line"
-        pins = install.group(1).split()
+        # the lane's packages are the roots of its hash-locked file, after the dev tools
+        roots = (ROOT / install.group(1)).read_text(encoding="utf-8").splitlines()[0]
+        pins = [p for p in roots.split(": ", 1)[1].split(" | ")[0].split() if p not in DEV]
+        assert pins, f"{name.group(1)}: the lock names no framework"
         assert all("==" in p for p in pins), f"{name.group(1)}: every package must be pinned"
         tests = set(re.findall(r"tests/test_\w+\.py", body))
         slug = _slug(name.group(1))
@@ -61,6 +69,18 @@ def latest_lane():
         previous = lane.setdefault(runtime, value)
         assert previous == value, f"{runtime}: its latest-lane entries disagree"
     return lane
+
+
+def latest_wheel_matrix():
+    """Adapter directory and unpinned framework packages in the wheel smoke matrix."""
+    job = _jobs(COMPAT).get("wheel-smoke-latest")
+    assert job, "compat.yml: missing the latest adapter wheel smoke job"
+    include = re.search(r"(?ms)^        include:\n(.*?)(?=^    steps:)", job)
+    assert include, "wheel-smoke-latest: missing its adapter matrix"
+    return re.findall(
+        r'(?m)^          - directory: ([\w-]+)\n            packages: "([^\"]+)"$',
+        include.group(1),
+    )
 
 
 def test_the_parsers_find_the_known_runtime():
@@ -97,6 +117,26 @@ def test_the_latest_lane_never_gates_a_pull_request():
     assert "workflow_dispatch:" in triggers
     assert "pull_request" not in triggers
     assert "push:" not in triggers
+
+
+def test_latest_wheel_matrix_matches_every_adapter_directory_once():
+    rows = latest_wheel_matrix()
+    assert rows, "wheel-smoke-latest: parsed no adapter rows"
+    directories = [directory for directory, _ in rows]
+    on_disk = sorted(path.parent.name for path in (ROOT / "adapters").glob("*/pyproject.toml"))
+    assert directories == sorted(directories), "wheel-smoke-latest: adapter rows are not sorted"
+    assert len(directories) == len(set(directories)), "wheel-smoke-latest: duplicate adapter row"
+    assert directories == on_disk, (
+        "wheel-smoke-latest: matrix and adapters/*/pyproject.toml disagree"
+    )
+    assert all(
+        packages
+        and all(
+            re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", package)
+            for package in packages.split()
+        )
+        for _, packages in rows
+    ), "wheel-smoke-latest: framework package lists must contain bare distribution names"
 
 
 def test_the_process_is_written_down_where_contributors_look():

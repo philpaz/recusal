@@ -50,10 +50,20 @@ jobs:
         with:
           python-version: "3.12"
 
+      # The verifier's own client is installed from this repository's hash lock, so that one
+      # file is checked out, into its own directory. Nothing else of the repository is
+      # used: everything under verification comes from the release and from PyPI.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # no job here pushes; the default keeps a live token in .git
+          sparse-checkout: requirements/sigstore.txt
+          sparse-checkout-cone-mode: false
+          path: verifier
+
       # Pinned exactly, for the reason ruff is: an unpinned verifier defines what
       # "verified" means by whatever released last.
       - name: Install the Sigstore client
-        run: pip install "sigstore==4.4.0"
+        run: python -m pip install --require-hashes -r verifier/requirements/sigstore.txt
 
       # The names follow from the adapter: the distribution is recusal-<adapter>, its
       # files use the normalized name (underscores), and its tag is
@@ -85,6 +95,21 @@ jobs:
         run: |
           for f in "$WHEEL" "$SDIST"; do
             gh attestation verify "$f" --repo "$REPO" \
+              --signer-workflow "${REPO}/.github/workflows/build-adapter-dist.yml"
+          done
+
+      # The same provenance, from the file attached to the release, with no call to the
+      # attestation API. A release made before the bundle was attached carries no such
+      # file; the check above, which asks GitHub for the attestation, covers it.
+      - name: The provenance bundle attached to the release verifies the same files
+        run: |
+          BUNDLE="${SDIST%.tar.gz}.intoto.jsonl"
+          if [ ! -f "$BUNDLE" ]; then
+            echo "no provenance bundle is attached to this release"
+            exit 0
+          fi
+          for f in "$WHEEL" "$SDIST"; do
+            gh attestation verify "$f" --repo "$REPO" --bundle "$BUNDLE" \
               --signer-workflow "${REPO}/.github/workflows/build-adapter-dist.yml"
           done
 

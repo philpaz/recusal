@@ -1,0 +1,179 @@
+"""Generated file endings preserve audit records or refuse without changing bytes."""
+
+import io
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pytest
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
+
+from recusal import AuditFramingError, AuditLog, compute_verdict
+from recusal.__main__ import audit_repair_command
+from recusal.audit import verify_file
+
+DETERMINISTIC = settings(derandomize=True, max_examples=150)
+VERDICT = compute_verdict([])
+
+
+def _record(label):
+    entry = AuditLog().append(VERDICT, action={"label": label}, timestamp="2026-01-01T00:00:00")
+    return json.dumps(entry, ensure_ascii=True).encode("utf-8")
+
+
+def _parsed_lines(raw):
+    parsed = []
+    for line in raw.split(b"\n"):
+        try:
+            parsed.append(json.loads(line.decode("utf-8")))
+        except (ValueError, UnicodeDecodeError):
+            pass
+    return parsed
+
+
+def _tail_must_refuse(before):
+    # Predict the outcome from the file's final bytes, independently of append().
+    fragment = before.rsplit(b"\n", 1)[-1]
+    if not fragment.strip():
+        return False
+    try:
+        json.loads(fragment.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return True
+    return False
+
+
+def _assert_append_boundary(before, resume):
+    expects_refusal = _tail_must_refuse(before)
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "audit.jsonl"
+        path.write_bytes(before)
+        log = AuditLog(str(path), resume=resume)
+        try:
+            appended = log.append(VERDICT, action={"label": "new"})
+        except AuditFramingError as error:
+            assert expects_refusal
+            assert path.read_bytes() == before
+            fragment = before.rsplit(b"\n", 1)[-1]
+            assert error.offset == len(before) - len(fragment)
+            assert error.length == len(fragment)
+            return
+
+        assert not expects_refusal
+        after = path.read_bytes()
+        assert after.startswith(before)
+        assert after.endswith(b"\n")
+        separator = os.linesep.encode("ascii") if before and not before.endswith(b"\n") else b""
+        added = after[len(before) :]
+        assert added.startswith(separator)
+        new_line = added[len(separator) :]
+        assert len(new_line.splitlines()) == 1
+        assert json.loads(new_line.decode("utf-8")) == appended
+        assert _parsed_lines(after) == _parsed_lines(before) + [appended]
+
+
+@DETERMINISTIC
+@example(tail=b"\xff", terminated=False, crlf=False, resume="tail")
+@example(tail=b"1", terminated=False, crlf=False, resume="tail")
+@example(tail=b"null", terminated=False, crlf=False, resume="full")
+@example(tail=b" \t\r", terminated=False, crlf=True, resume="full")
+@example(tail=b"{" + b"x" * 65536, terminated=False, crlf=False, resume="tail")
+@example(tail=b"x" * 65537, terminated=True, crlf=True, resume="full")
+@given(
+    tail=st.binary(max_size=1024),
+    terminated=st.booleans(),
+    crlf=st.booleans(),
+    resume=st.sampled_from(["full", "tail"]),
+)
+def test_arbitrary_endings_never_fuse_or_rewrite_existing_records(tail, terminated, crlf, resume):
+    newline = b"\r\n" if crlf else b"\n"
+    before = _record("existing") + newline + tail + (newline if terminated else b"")
+    _assert_append_boundary(before, resume)
+
+
+@DETERMINISTIC
+@given(
+    label=st.text(max_size=100),
+    newline=st.sampled_from([b"", b"\n", b"\r\n"]),
+    resume=st.sampled_from(["full", "tail"]),
+)
+def test_complete_records_with_any_terminator_remain_readable(label, newline, resume):
+    _assert_append_boundary(_record(label) + newline, resume)
+
+
+@st.composite
+def truncated_records(draw):
+    record = _record(draw(st.text(max_size=100)))
+    # The empty prefix is a valid empty file, not an interrupted record.
+    offset = draw(st.integers(min_value=1, max_value=len(record) - 1))
+    return record[:offset]
+
+
+@DETERMINISTIC
+@given(fragment=truncated_records(), resume=st.sampled_from(["full", "tail"]))
+def test_every_nonempty_partial_record_refuses_without_a_write(fragment, resume):
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "audit.jsonl"
+        before = _record("existing") + b"\n" + fragment
+        path.write_bytes(before)
+        log = AuditLog(str(path), resume=resume)
+        with pytest.raises(AuditFramingError) as raised:
+            log.append(VERDICT)
+        assert path.read_bytes() == before
+        assert raised.value.offset == len(before) - len(fragment)
+        assert raised.value.length == len(fragment)
+
+
+@pytest.mark.parametrize("resume", ["full", "tail"])
+def test_every_byte_offset_of_one_record_is_classified(resume):
+    existing = _record("existing") + b"\n"
+    record = _record("every offset")
+    for offset in range(len(record) + 1):
+        before = existing + record[:offset]
+        # Empty and complete records append; every nonempty proper prefix refuses.
+        assert _tail_must_refuse(before) == (0 < offset < len(record))
+        _assert_append_boundary(before, resume)
+
+
+@DETERMINISTIC
+@given(resume=st.sampled_from(["full", "tail"]))
+def test_complete_record_larger_than_the_tail_window_is_terminated(resume):
+    _assert_append_boundary(_record("x" * 65537), resume)
+
+
+@DETERMINISTIC
+@given(resume=st.sampled_from(["full", "tail"]))
+def test_empty_file_appends_without_a_spurious_separator(resume):
+    _assert_append_boundary(b"", resume)
+
+
+@DETERMINISTIC
+@given(
+    tail=st.binary(max_size=256).filter(lambda fragment: b"\n" not in fragment),
+    terminated=st.booleans(),
+    crlf=st.booleans(),
+)
+def test_repair_changes_only_the_incomplete_tail(tail, terminated, crlf):
+    newline = b"\r\n" if crlf else b"\n"
+    before = _record("repair") + newline + tail + (newline if terminated else b"")
+    refuses = _tail_must_refuse(before)
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "audit.jsonl"
+        path.write_bytes(before)
+        output = io.StringIO()
+        result = audit_repair_command(str(path), as_json=True, stdout=output)
+        payload = json.loads(output.getvalue())
+        if refuses:
+            assert result == 0
+            assert payload["verification"] == "passed"
+            assert payload["offset"] == before.rfind(b"\n") + 1
+            assert Path(payload["backup"]).read_bytes() == before
+            assert path.read_bytes() == before[: payload["offset"]]
+            assert verify_file(str(path)) == (True, [])
+        else:
+            assert result == 1
+            assert not payload["repaired"]
+            assert payload["backup"] is None
+            assert path.read_bytes() == before

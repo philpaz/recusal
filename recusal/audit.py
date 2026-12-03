@@ -36,6 +36,8 @@ What this does and does not guarantee (read before relying on it):
 - To keep such an anchor, or to mirror the record into a store the attacker cannot
   rewrite (WORM, another host), pass ``sinks=[...]``: every committed entry is handed to
   each :class:`AuditSink`, and a sink failure surfaces as a failed append (fail closed).
+  Each sink gets a copy of its own, and so does the caller of ``append``: nothing either
+  does to its copy reaches another sink, the ``entries`` mirror or the head.
 - **The log contains what you put in it.** ``tool_input`` is never embedded by the hook
   wiring (fingerprint only), but finding *messages*, verdict reasons, and exception text
   are stored in plaintext - a policy that writes a secret or a regulated value into a
@@ -146,6 +148,11 @@ class AuditSink(Protocol):
     - ``write(entry)`` receives the entry dict AFTER the local record is committed,
       in chain order (on a file-backed log it is called inside the append lock, so a
       shared sink sees one global order even under concurrent writers).
+    - The dict is the sink's own: a separate copy of the entry in its stored form, the
+      line of the file decoded, made for that sink alone. A sink may keep it and may
+      change it, during ``write`` or later; no other sink, the log's ``entries`` mirror,
+      its head, or the entry ``append`` returns sees the change. The copy verifies with
+      ``verify`` as received.
     - Each entry carries its own ``seq`` and ``hash``, so a sink can maintain the
       external head anchor directly: ``(entry["seq"] + 1, entry["hash"])`` is exactly
       the ``expected_head`` that ``verify``/``verify_file``/``verify_on_open`` accept.
@@ -255,8 +262,11 @@ def _tail_state(path: str) -> Tuple[int, str]:
                     continue
                 try:
                     entry = json.loads(raw.decode("utf-8"))
-                except (ValueError, UnicodeDecodeError):
-                    continue  # corrupt/partial tail line: keep walking backward
+                except (ValueError, UnicodeDecodeError, RecursionError):
+                    # corrupt/partial tail line, or one nested too deeply to parse (the
+                    # parser raises RecursionError, which is not a ValueError): keep
+                    # walking backward, as ``_scan`` skips the same line
+                    continue
                 if (
                     isinstance(entry, dict)
                     and isinstance(entry.get("seq"), int)
@@ -325,6 +335,25 @@ def _stored_form(entry: Dict[str, Any]) -> Dict[str, Any]:
     """
     stored: Dict[str, Any] = json.loads(json.dumps(entry, ensure_ascii=True, default=str))
     return stored
+
+
+def _line(entry: Dict[str, Any]) -> str:
+    """The one line a file-backed log writes for an entry (without its terminator)."""
+    return json.dumps(entry, ensure_ascii=True, default=str)
+
+
+def _decoded(line: str) -> Dict[str, Any]:
+    """A separate copy of an entry, decoded from its line as a reader of the file does.
+
+    Every holder of an entry other than the log itself (each sink, the caller of
+    ``append``) gets one of these, so no two of them share a dict, a nested dict or a
+    list. An entry is in its stored form before its line is written, and the stored form
+    decodes back equal to itself, so the copy carries the same ``seq`` and ``hash`` and
+    verifies on its own. ``_stored_form`` has already made this same round trip on the
+    entry, so the decode here is one that has succeeded once.
+    """
+    copy: Dict[str, Any] = json.loads(line)
+    return copy
 
 
 def _summarize(verdict: Verdict) -> Dict[str, Any]:
@@ -472,7 +501,9 @@ class AuditLog:
     ) -> Dict[str, Any]:
         """Record one verdict. ``action`` is any JSON-serializable description of what
         was adjudicated (e.g. ``{"tool": "Bash", "command": "..."}``); ``actor`` is an
-        optional agent/session id. Returns the written entry (including its hash).
+        optional agent/session id. Returns the written entry (including its hash) as
+        a dict the caller owns: it is a copy, so changing it changes neither the record
+        nor ``entries``.
 
         A file-backed append is one serialized transaction: an inter-process lock
         (``<path>.lock``) is held while the chain head is re-read from the END of the
@@ -487,7 +518,11 @@ class AuditLog:
         concurrent writers). A sink that raises makes this call raise - the caller must
         fail closed - while the local entry remains on record; the in-memory head/mirror
         is then stale until the next append re-derives it from the file, which is why
-        under concurrency you verify the FILE, not one process's mirror.
+        under concurrency you verify the FILE, not one process's mirror. (An in-memory
+        log has no file to re-derive from: its entry and head have already advanced
+        when a sink raises.) Each sink is handed a copy of its own, decoded from the
+        entry's stored line, so a sink that changes or keeps its argument cannot alter
+        what the next sink receives, what ``entries`` holds, or what this call returns.
 
         Within one process, concurrent threads (an agent runtime that runs the calls of
         one turn on a thread pool) are serialized by a process-level lock around the whole
@@ -511,33 +546,38 @@ class AuditLog:
                     if fragment.strip():
                         try:
                             json.loads(fragment.decode("utf-8"))
-                        except (ValueError, UnicodeDecodeError):
+                        except (ValueError, UnicodeDecodeError, RecursionError):
+                            # RecursionError: bytes nested too deeply to parse cannot be
+                            # shown to be a complete record, so they refuse like the rest
                             raise AuditFramingError(self.path, offset, len(fragment)) from None
                         terminate_first = True
                     elif fragment:
                         terminate_first = True  # whitespace with no newline: same boundary
                     entry = self._build(verdict, next_seq, last_hash, action, actor, ts)
+                    line = _line(entry)
                     with open(self.path, "a", encoding="utf-8") as fh:
                         if terminate_first:
                             fh.write("\n")
-                        fh.write(json.dumps(entry, ensure_ascii=True, default=str) + "\n")
+                        fh.write(line + "\n")
                         fh.flush()
                         if self._fsync:
                             os.fsync(fh.fileno())
                     for sink in self._sinks:
-                        sink.write(entry)
+                        sink.write(_decoded(line))  # its own copy: see AuditSink
                 self._next_seq = next_seq + 1
                 self.last_hash = entry["hash"]
-                if self._retain:
-                    self.entries.append(entry)
-                return entry
+                if not self._retain:
+                    return entry  # nothing else holds it, so it is the caller's already
+                self.entries.append(entry)
+                return _decoded(line)
             entry = self._build(verdict, self._next_seq, self.last_hash, action, actor, ts)
+            line = _line(entry)
             self._next_seq += 1
             self.entries.append(entry)
             self.last_hash = entry["hash"]
             for sink in self._sinks:
-                sink.write(entry)
-            return entry
+                sink.write(_decoded(line))  # its own copy: see AuditSink
+            return _decoded(line)
 
 
 def _scan(path: str) -> Iterator[Dict[str, Any]]:
@@ -545,18 +585,31 @@ def _scan(path: str) -> Iterator[Dict[str, Any]]:
 
     A line that is not valid JSON (e.g. a partial final line left by a process killed
     mid-append) is skipped rather than crashing the read, so a half-written tail can never
-    brick the log. ``verify`` still surfaces any resulting chain break.
+    brick the log. A line that is not valid UTF-8 is skipped the same way, which is what
+    ``_tail_state`` already does: the file is read as bytes and each line decoded on its
+    own, so one damaged byte costs that line and not every read, resume and append after
+    it. A line nested too deeply for the parser (it raises ``RecursionError``, which is
+    not a ``ValueError``) is skipped as well: it is one more line this reader cannot
+    read. ``verify`` still surfaces any resulting chain break, and ``verify_file``, the
+    strict reader, reports such a file as unreadable.
     """
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
+        with open(path, "rb") as fh:
+            for raw in fh:
                 try:
-                    yield json.loads(line)
-                except json.JSONDecodeError:
-                    continue  # skip a corrupt/partial line instead of bricking the log
+                    text = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    continue  # skip a line that is not UTF-8 instead of bricking the log
+                # a lone carriage return ends a line too, as it did when this file was
+                # opened in text mode
+                for line in text.split("\r"):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        yield json.loads(line)
+                    except (json.JSONDecodeError, RecursionError):
+                        continue  # skip a corrupt/partial line instead of bricking the log
     except FileNotFoundError:
         return
 
@@ -605,7 +658,16 @@ def verify(
             problems.append(f"entry {i} (seq {seq}): hash is not a sha256 hex digest")
         if entry.get("prev_hash") != prev:
             problems.append(f"entry {i} (seq {seq}): broken link - prev_hash does not match")
-        if entry.get("hash") != _digest(entry):
+        try:
+            digest: Optional[str] = _digest(entry)
+        except RecursionError:
+            # an entry the parser read can still nest too deeply to serialize for its
+            # hash, a few frames further down; that is a problem to name, not a crash
+            digest = None
+            problems.append(
+                f"entry {i} (seq {seq}): nested too deeply to hash - its content cannot be checked"
+            )
+        if digest is not None and entry.get("hash") != digest:
             problems.append(f"entry {i} (seq {seq}): content tampered - hash does not match")
         if entry.get("decision") not in ("PASS", "RETRY", "FAIL"):
             problems.append(
@@ -642,10 +704,14 @@ def verify_file(
     *verifier* must not share that tolerance - skipping an unreadable line and blessing
     the rest would certify a log whose most recent entries are unreadable or tampered.
     So here a nonblank line that does not parse as JSON is a verification failure, and a
-    missing file is a failure too: a missing log is not an intact log.
+    missing file is a failure too: a missing log is not an intact log. A line nested too
+    deeply for the parser to read is a failure of the same kind, named apart from the
+    lines that are not JSON: the answer is ``(False, problems)``, never a
+    ``RecursionError``.
     """
     entries: List[Dict[str, Any]] = []
     bad_lines: List[int] = []
+    deep_lines: List[int] = []
     try:
         with open(path, "r", encoding="utf-8") as fh:
             for lineno, raw in enumerate(fh, 1):
@@ -656,6 +722,8 @@ def verify_file(
                     entries.append(json.loads(line))
                 except json.JSONDecodeError:
                     bad_lines.append(lineno)
+                except RecursionError:
+                    deep_lines.append(lineno)
     except FileNotFoundError:
         return False, [f"no audit log at {path!r} - a missing log is not an intact log"]
     except (OSError, UnicodeDecodeError) as exc:
@@ -670,5 +738,13 @@ def verify_file(
         problems.append(
             f"{len(bad_lines)} nonblank line(s) are not valid JSON (line {shown}{more}) - "
             "the log's most recent entries may be unreadable or tampered"
+        )
+    if deep_lines:
+        intact = False
+        shown = ", ".join(str(n) for n in deep_lines[:5])
+        more = ", ..." if len(deep_lines) > 5 else ""
+        problems.append(
+            f"{len(deep_lines)} nonblank line(s) are nested too deeply to parse (line "
+            f"{shown}{more}) - a line this verifier cannot read is not a verified entry"
         )
     return intact, problems

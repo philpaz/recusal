@@ -101,7 +101,12 @@ def manifest_policy(
             # a cache hit means these exact bytes were validated before
             _digest_var.set(f"sha256:{digest}")
             return cached_names
-        data = json.loads(raw.decode("utf-8"))  # parse outside the lock
+        try:
+            data = json.loads(raw.decode("utf-8"))  # parse outside the lock
+        except RecursionError:
+            # not a ValueError: without this the refusal below would not be reached and
+            # the policy would raise in place of returning its finding
+            raise ValueError("manifest is nested too deeply to parse") from None
         from .mcp import _validate_manifest  # the artifact half owns validation; imported
         # here, not at module load, because recusal.mcp re-exports this function
 

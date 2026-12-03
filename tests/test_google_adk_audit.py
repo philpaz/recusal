@@ -23,12 +23,21 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "google_adk_audit.py"
 SURFACE = "google_adk.before_tool_callback"
-PINS = ("google-adk==2.13.0", "google-genai==2.34.0")
+PINS = ("google-adk==2.14.0", "google-genai==2.34.0")
 
 SELECT = "SELECT * FROM audit_log"
 DELETE = "DELETE FROM audit_log"
 
 ROUTES = pytest.mark.parametrize("via_plugin", [False, True], ids=["callback", "plugin"])
+
+
+@pytest.fixture(autouse=True)
+def _the_adks_default_argument_validation(monkeypatch):
+    """These tests are written for the ADK's default setting of its own argument
+    validation (off), and the ones that need it on set it themselves: the variables
+    that set it for a process are taken out of the environment for each test."""
+    monkeypatch.delenv("ADK_ENABLE_FUNCTION_TOOL_ARG_VALIDATION", raising=False)
+    monkeypatch.delenv("ADK_DISABLE_FUNCTION_TOOL_ARG_VALIDATION", raising=False)
 
 
 @pytest.mark.parametrize("minor", [9, 10])

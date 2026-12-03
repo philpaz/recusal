@@ -1399,6 +1399,8 @@ class DecisionReceipt:
             loaded = json.loads(text)
         except ValueError as exc:
             raise ValueError(f"not a receipt document: {exc}") from None
+        except RecursionError:
+            raise ValueError("not a receipt document: nested too deeply to parse") from None
         if not isinstance(loaded, dict) or set(loaded) != {"body", "digest"}:
             raise ValueError("not a receipt document: expected exactly body and digest")
         if not isinstance(loaded["body"], dict):
@@ -1407,9 +1409,17 @@ class DecisionReceipt:
             frozen = _freeze(loaded["body"], "receipt")
         except ValueError as exc:
             raise ValueError(f"malformed receipt body: {exc}") from None
+        except RecursionError:
+            # a body the parser read but this walk cannot: the same refusal, not a crash
+            raise ValueError("malformed receipt body: nested too deeply to read") from None
         if not _is_hex64(loaded["digest"]):
             raise ValueError("receipt digest is not a 64-character lowercase sha256")
-        return cls(frozen, loaded["digest"])
+        try:
+            return cls(frozen, loaded["digest"])
+        except RecursionError:
+            # the checks of the body take more frames for each level than the walk that
+            # froze it, so a body of nested objects can pass that walk and fail here
+            raise ValueError("malformed receipt body: nested too deeply to validate") from None
 
     def digest_matches(self) -> bool:
         """True when ``digest`` is the SHA-256 of the canonical body; False for any

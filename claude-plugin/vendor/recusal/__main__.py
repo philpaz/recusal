@@ -9,7 +9,8 @@ Subcommands:
 - ``verdict``: adjudicate a findings JSON file into PASS / RETRY / FAIL with blocking
   exit codes (0 / 1 / 2), the CI primitive - any tool can emit findings, recusal
   adjudicates them, and a nonzero exit blocks the merge;
-- ``audit verify``: check a hash-chained audit log's integrity (``recusal.audit``);
+- ``audit verify`` / ``audit repair``: verify a hash-chained log or back up and remove
+  an incomplete final record before strict verification (``recusal.audit``);
 - ``doctor``: health-check a scaffolded gate, so "the gate silently isn't installed"
   is caught by CI instead of discovered during an incident;
 - ``mcp pin`` / ``mcp verify``: pin an MCP server tool catalog to a deterministic
@@ -45,18 +46,29 @@ standard library only, and nothing here participates in verdict computation.
 """
 
 import argparse
+import errno
 import json
 import os
 import re
 import shutil
+import stat
 import sys
-from typing import Any, Dict, List, NamedTuple, Optional, TextIO, Tuple
+from datetime import datetime, timezone
+from typing import Any, BinaryIO, Dict, List, NamedTuple, Optional, TextIO, Tuple
 
 from . import __version__
 from ._demo import SCENARIO_NAMES, list_scenarios, run_demo
-from .audit import GENESIS
-from .audit import load as _load_audit_entries
-from .audit import verify_file as _verify_audit_file
+from .audit import (
+    GENESIS,
+    _interprocess_lock,
+    _tail_fragment,
+)
+from .audit import (
+    load as _load_audit_entries,
+)
+from .audit import (
+    verify_file as _verify_audit_file,
+)
 from .evidence import Decision, Finding, Verdict, compute_verdict
 from .mcp import (
     MANIFEST_VERSION,
@@ -500,6 +512,33 @@ def _has_recusal_hook(settings: dict) -> bool:
     return bool(_recusal_hook_commands(settings))
 
 
+#: The deepest ``settings.json`` that ``init`` and the launcher repair write back. Both
+#: rewrite the whole file with indentation, so what they write grows with the square of
+#: its depth. Up to Python 3.12 the encoder stopped near 1,000 levels; on 3.13 it follows
+#: the parser to nearly 10,000 and from 3.14 to tens of thousands. Settings people write
+#: nest a few levels; a file past this is refused as one that cannot be edited, before
+#: it is encoded.
+SETTINGS_MAX_DEPTH = 1_000
+
+
+def _nests_deeper_than(value: Any, limit: int) -> bool:
+    """Whether ``value`` holds a dict or a list more than ``limit`` levels down, the
+    outermost being level 1. A walk with its own stack: no recursion, whatever the depth."""
+    pending = [(value, 1)]
+    while pending:
+        item, level = pending.pop()
+        if isinstance(item, dict):
+            children: Any = item.values()
+        elif isinstance(item, list):
+            children = item
+        else:
+            continue
+        if level > limit:
+            return True
+        pending.extend((child, level + 1) for child in children if isinstance(child, (dict, list)))
+    return False
+
+
 def merge_settings(
     existing_text: Optional[str], *, launcher: str = "auto"
 ) -> Tuple[Optional[str], str]:
@@ -509,6 +548,8 @@ def merge_settings(
     ``already-installed`` / ``unparseable`` / ``unexpected-shape``. ``new_text`` is
     ``None`` whenever the file must not be written (idempotent no-op or refusal),
     so a caller cannot accidentally clobber a file this function refused to merge.
+    Settings nested past ``SETTINGS_MAX_DEPTH`` are ``unparseable``: a file this will
+    not write back whole is one it must not edit.
     """
     entries = _hook_entries(launcher)
     if existing_text is None:
@@ -517,7 +558,8 @@ def merge_settings(
 
     try:
         settings = json.loads(existing_text)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: nested too deeply to parse, which is not a ValueError
         return None, "unparseable"
     if not isinstance(settings, dict):
         return None, "unexpected-shape"
@@ -531,7 +573,15 @@ def merge_settings(
     if not isinstance(pre, list):
         return None, "unexpected-shape"
     pre.extend(entries)
-    return json.dumps(settings, indent=2) + "\n", "merged"
+    if _nests_deeper_than(settings, SETTINGS_MAX_DEPTH):
+        return None, "unparseable"
+    try:
+        return json.dumps(settings, indent=2) + "\n", "merged"
+    except RecursionError:
+        # under the bound the encoder can still stop first (up to Python 3.12 it stops at
+        # the recursion limit, a few levels short of the bound from here): a file this
+        # cannot rewrite whole is one it must not edit, so it is refused the same way
+        return None, "unparseable"
 
 
 def _manual_snippet(launcher: str = "auto") -> str:
@@ -560,7 +610,7 @@ def repair_launcher(project_dir: str, launcher: str = "auto", stdout=None) -> in
         existing_text = f.read()
     try:
         settings = json.loads(existing_text)
-    except ValueError:
+    except (ValueError, RecursionError):
         out.write(f"REFUSING to edit {settings_path} (unparseable); fix it by hand\n")
         return 1
     if not isinstance(settings, dict):
@@ -596,7 +646,17 @@ def repair_launcher(project_dir: str, launcher: str = "auto", stdout=None) -> in
             kept_groups.append({**group, "hooks": kept_hooks} if "hooks" in group else group)
     entries = _hook_entries(launcher)
     settings.setdefault("hooks", {})["PreToolUse"] = kept_groups + entries
-    new_text = json.dumps(settings, indent=2) + "\n"
+    new_text: Optional[str] = None
+    if not _nests_deeper_than(settings, SETTINGS_MAX_DEPTH):
+        try:
+            new_text = json.dumps(settings, indent=2) + "\n"
+        except RecursionError:
+            pass  # under the bound and still too deep for this interpreter's encoder
+    if new_text is None:
+        # past the bound, or too deep for the encoder: refused as merge_settings refuses
+        # it, before anything is written
+        out.write(f"REFUSING to edit {settings_path} (unparseable); fix it by hand\n")
+        return 1
     if new_text == existing_text:
         out.write("launcher already matches this host; no change\n")
         return 0
@@ -657,7 +717,7 @@ def init(
         out.write(f"settings already register the gate, no change: {settings_path}\n")
         try:
             installed = json.loads(existing or "{}")
-        except ValueError:
+        except (ValueError, RecursionError):
             installed = {}
         if isinstance(installed, dict) and any(
             h.get("onFailure") != HOOK_ON_FAILURE for h in _recusal_hooks(installed)
@@ -772,6 +832,10 @@ def verdict_command(
         data = json.loads(text)
     except ValueError as exc:
         return _fail_closed(f"findings are not valid JSON: {exc}", as_json, out)
+    except RecursionError:
+        # the parser's error for nesting past what it can read is not a ValueError; left
+        # uncaught it ended the command with a traceback and exit 1, which is RETRY here
+        return _fail_closed("findings are nested too deeply to parse", as_json, out)
     if isinstance(data, dict):
         data = data.get("findings")
     if not isinstance(data, list):
@@ -800,6 +864,7 @@ def audit_verify_command(
     *,
     expect_head: Optional[str] = None,
     as_json: bool = False,
+    print_head: bool = False,
     stdout: Optional[TextIO] = None,
 ) -> int:
     """Verify a hash-chained audit log. Exit: 0 intact, 1 broken, 2 operational error.
@@ -823,19 +888,36 @@ def audit_verify_command(
             out,
         )
     try:
+        # the tolerant reader skips a line that is not UTF-8; here such a file is still
+        # one this command cannot read, so the strict pass comes first
+        with open(log_path, encoding="utf-8") as strict:
+            for _ in strict:
+                pass
         entries = _load_audit_entries(log_path)
     except (OSError, UnicodeDecodeError) as exc:
         # operational inability to read is exit 2, not a "broken chain" exit 1
         return _fail_closed(f"cannot read audit log: {exc}", as_json, out)
 
-    # ONE strict verifier for the library and the CLI (recusal.audit.verify_file):
-    # malformed nonblank lines, non-object records, and shape violations are failures.
-    intact, problems = _verify_audit_file(log_path, expected_head=expected)
-
     head = GENESIS
     for entry in entries:
         if isinstance(entry, dict) and isinstance(entry.get("hash"), str):
             head = entry["hash"]
+
+    # When printing an anchor, bind the strict pass to the count and hash from the
+    # loaded entries. verify_file reads the path itself; this expected head prevents a
+    # concurrent append, truncation, or rewrite between the two reads from yielding an
+    # anchor for data other than the chain that was verified.
+    snapshot_head = (len(entries), head)
+    verification_head = expected
+    if print_head and verification_head is None:
+        verification_head = snapshot_head
+    intact, problems = _verify_audit_file(log_path, expected_head=verification_head)
+    if print_head and expected is not None and expected != snapshot_head:
+        intact = False
+        problems.append("audit log changed while it was being verified")
+
+    # ONE strict verifier for the library and the CLI (recusal.audit.verify_file):
+    # malformed nonblank lines, non-object records, and shape violations are failures.
     if as_json:
         payload = {
             "intact": intact,
@@ -845,6 +927,8 @@ def audit_verify_command(
             "exit_code": 0 if intact else 1,
         }
         out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    elif intact and print_head:
+        out.write(f"{len(entries)}:{head}\n")
     elif intact:
         out.write(f"intact - {len(entries)} entries, head {head}\n")
     else:
@@ -852,6 +936,197 @@ def audit_verify_command(
         for problem in problems:
             out.write(f"  {problem}\n")
     return 0 if intact else 1
+
+
+def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
+    """Return ``(offset, fragment, refusal)``; an empty refusal means it can be repaired.
+
+    Repaired only where the parser says the record is cut short. One it cannot finish
+    reading (nested too deep, a number too long) may be complete, and so may a line the
+    strict verifier ends at a carriage return.
+    """
+    offset, fragment = _tail_fragment(log_path)
+    if not fragment.strip():
+        return offset, fragment, "audit log has no incomplete final record to repair"
+    too_large = "audit log ends in a record too large to read; nothing changed"
+    try:
+        json.loads(fragment.decode("utf-8"))
+        return offset, fragment, "audit log ends in a complete JSON record; nothing changed"
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        pass
+    except (ValueError, RecursionError):
+        return offset, fragment, too_large
+    for piece in fragment.split(b"\r"):
+        text = piece.decode("utf-8-sig", errors="replace").strip()
+        try:
+            record, _ = json.JSONDecoder().raw_decode(text)
+        except json.JSONDecodeError:
+            continue
+        except (ValueError, RecursionError):
+            return offset, fragment, too_large
+        if isinstance(record, dict):
+            return (
+                offset,
+                fragment,
+                "audit log's last line holds a complete record and other bytes; nothing changed. "
+                "Correct its line endings, encoding or stray bytes, and do not truncate it",
+            )
+    return offset, fragment, ""
+
+
+def _sync_directory(path: str) -> None:
+    """Make a new file's directory entry durable, where the platform has a way to."""
+    if os.name == "nt":
+        return  # Windows gives no handle on a directory to sync
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except PermissionError:
+        return  # a directory that can be written and not read has no handle to sync
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+            raise  # those two say the filesystem has no directory sync
+    finally:
+        os.close(fd)
+
+
+def _write_damaged_backup(log_fh: BinaryIO, backup: str, size: int) -> None:
+    """Copy the ``size`` bytes of the open log to a new, durable file, or leave no file.
+
+    Created exclusively and readable by its owner alone, then given the log's own group and
+    mode; where the group cannot be given, it stays with its owner. On Windows a new file
+    takes its folder's access list. The size is read again last, just before the caller
+    truncates, so what a writer outside the lock appended meanwhile is kept.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(backup, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as backup_fh:
+            log_fh.seek(0)
+            shutil.copyfileobj(log_fh, backup_fh, 1024 * 1024)
+            if log_fh.tell() != size:
+                raise OSError("the audit log changed while it was being copied")
+            backup_fh.flush()
+            info = os.fstat(log_fh.fileno())
+            mode = stat.S_IMODE(info.st_mode)
+            if sys.platform != "win32" and os.fstat(backup_fh.fileno()).st_gid != info.st_gid:
+                try:
+                    os.chown(backup, -1, info.st_gid)
+                except OSError:
+                    mode &= 0o700
+            os.chmod(backup, mode)
+            os.fsync(backup_fh.fileno())
+        _sync_directory(os.path.dirname(os.path.abspath(backup)))
+        if os.fstat(log_fh.fileno()).st_size != size:
+            raise OSError("the audit log changed while it was being copied")
+    except BaseException:
+        try:
+            os.unlink(backup)
+        except OSError:
+            pass
+        raise
+
+
+def _verify_repaired(log_path: str) -> Tuple[bool, List[str]]:
+    """The strict verifier, with a log it cannot finish reading reported as not verified."""
+    try:
+        return _verify_audit_file(log_path)
+    except MemoryError:
+        return False, ["not enough memory to verify the audit log"]
+    except (ValueError, RecursionError) as exc:
+        return False, [f"the audit log cannot be read ({type(exc).__name__})"]
+
+
+def audit_repair_command(
+    log_path: str,
+    *,
+    as_json: bool = False,
+    stdout: Optional[TextIO] = None,
+) -> int:
+    """Back up and remove only an incomplete final JSONL record, then verify."""
+    out = stdout if stdout is not None else sys.stdout
+    base: Dict[str, Any] = {
+        "repaired": False,
+        "offset": None,
+        "tail_length": None,
+        "backup": None,
+        "verification": None,
+        "problems": [],
+    }
+
+    def emit(message: str, code: int, problems: Optional[List[str]] = None) -> int:
+        base["problems"] = [message] if problems is None else problems
+        base["exit_code"] = code
+        if as_json:
+            out.write(json.dumps(base, indent=2, sort_keys=True) + "\n")
+        else:
+            out.write(message + "\n")
+        return code
+
+    if not os.path.exists(log_path):
+        return emit(f"audit log not found: {log_path}", 2)
+    if os.path.islink(log_path):
+        # a writer's append lock is named for the path it was given
+        return emit(
+            "audit log is a symbolic link; stop every writer, then repair the file it points to", 1
+        )
+    try:
+        offset, fragment, refusal = _incomplete_tail(log_path)
+    except (OSError, MemoryError) as exc:
+        return emit(f"cannot read audit log: {str(exc) or 'out of memory'}", 2)
+    if refusal:
+        return emit(refusal, 1)
+
+    base["offset"] = offset
+    base["tail_length"] = len(fragment)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    backup = f"{log_path}.{stamp}.damaged"
+    truncate_error: Optional[OSError] = None
+    step = "lock the audit log"
+    try:
+        with _interprocess_lock(log_path + ".lock"):
+            step = "open the audit log for repair"
+            with open(log_path, "r+b") as log_fh:
+                # the first look was outside the lock: a writer may have appended since
+                if _tail_fragment(log_path) != (offset, fragment):
+                    return emit("audit log changed during repair; original left untouched", 2)
+                step = f"create damaged backup {backup}"
+                _write_damaged_backup(log_fh, backup, offset + len(fragment))
+                base["backup"] = backup
+                try:
+                    log_fh.truncate(offset)
+                    log_fh.flush()
+                    os.fsync(log_fh.fileno())
+                except OSError as exc:
+                    truncate_error = exc
+            if truncate_error is not None and os.path.getsize(log_path) != offset:
+                return emit(
+                    f"backup: {backup}; truncation failed: {truncate_error}",
+                    2,
+                    [f"could not truncate audit log: {truncate_error}"],
+                )
+            base["repaired"] = True
+            intact, problems = _verify_repaired(log_path)
+    except (OSError, MemoryError) as exc:
+        reason = str(exc) or "out of memory"
+        if base["backup"] is None:
+            return emit(f"could not {step}: {reason}; original left untouched", 2)
+        return emit(f"backup: {backup}; repair did not finish: {reason}", 2)
+
+    base["verification"] = "passed" if intact else "failed"
+    note = "" if truncate_error is None else f" (truncation reported an error: {truncate_error})"
+    removed = f"removed incomplete tail at offset {offset}; backup: {backup}; strict verification"
+    if truncate_error is not None:
+        problems = [*problems, f"truncation reported an error: {truncate_error}"]
+    if intact:
+        return emit(f"{removed} passed{note}", 0, problems)
+    return emit(
+        f"{removed} failed; leave the truncated file in place and investigate the "
+        "reported problems: " + "; ".join(problems),
+        1,
+        problems,
+    )
 
 
 def _launcher_platform_findings(gate_hooks: List[dict]) -> List[Finding]:
@@ -1010,7 +1285,7 @@ def doctor_findings(project_dir: str) -> List[Finding]:
         try:
             with open(settings_path, encoding="utf-8") as fh:
                 settings = json.load(fh)
-        except ValueError:
+        except (ValueError, RecursionError):
             findings.append(
                 Finding.fail(
                     "hook_registered",
@@ -1215,7 +1490,11 @@ def _collect_catalog(
 
     if from_file:
         with open(from_file, encoding="utf-8") as fh:
-            data = json.load(fh)
+            try:
+                data = json.load(fh)
+            except RecursionError:
+                # not a ValueError, so both commands' fail-closed handlers would miss it
+                raise ValueError(f"{from_file} is nested too deeply to parse") from None
         # The MODE is chosen by --server, not by sniffing a "tools" key: with --server the
         # file is a single server's raw tools/list result; without it, a {server: tools}
         # mapping. This removes the ambiguity where a mapping with a server literally named
@@ -1619,7 +1898,7 @@ def mcp_pin_command(
         # replaced wholesale and holds no comparable scope claim.
         try:
             prior = json.loads(existing)
-        except ValueError:
+        except (ValueError, RecursionError):
             prior = None
         if isinstance(prior, dict) and prior.get("manifest_version") == MANIFEST_VERSION:
             try:
@@ -1888,7 +2167,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         metavar="COUNT:HASH",
         help="external anchor for the head; catches truncation, tail rewrite, forged appends",
     )
-    p_verify.add_argument(
+    verify_output = p_verify.add_mutually_exclusive_group()
+    verify_output.add_argument(
+        "--json", action="store_true", help="emit the result as JSON instead of text"
+    )
+    verify_output.add_argument(
+        "--print-head",
+        action="store_true",
+        help="print COUNT:HASH after successful verification, for use as --expect-head",
+    )
+    p_repair = audit_sub.add_parser(
+        "repair", help="back up and remove an incomplete final record, then verify"
+    )
+    p_repair.add_argument("log", help="path to the JSONL audit log")
+    p_repair.add_argument(
         "--json", action="store_true", help="emit the result as JSON instead of text"
     )
 
@@ -2035,7 +2327,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         return verdict_command(args.findings, as_json=args.json, lenient=args.lenient)
     if args.command == "audit":
         if args.audit_command == "verify":
-            return audit_verify_command(args.log, expect_head=args.expect_head, as_json=args.json)
+            return audit_verify_command(
+                args.log,
+                expect_head=args.expect_head,
+                as_json=args.json,
+                print_head=args.print_head,
+            )
+        if args.audit_command == "repair":
+            return audit_repair_command(args.log, as_json=args.json)
         p_audit.print_help()
         return 2
     if args.command == "mcp":

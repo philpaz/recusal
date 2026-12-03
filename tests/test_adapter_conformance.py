@@ -22,7 +22,8 @@ shows up as a failure here rather than as a gap in prose. The invariants:
    either judges the value the tool would execute (and refuses it) or refuses what it cannot
    judge; either way nothing runs. Registered for the adapters whose framework validates
    arguments between the hook and the function: the OpenAI Agents function tools (the
-   parameter model the SDK generates), LangGraph's ``ToolNode`` and the LangChain middleware
+   parameter model the SDK generates; that gate refuses the rewriting tool when the agent
+   is built, and its guardrail gives the same refusal for a call), LangGraph's ``ToolNode`` and the LangChain middleware
    built on it (``args_schema``). Not registered where the hook already sits after
    validation or no schema layer exists: Pydantic AI's ``before_tool_execute`` receives the
    validated arguments by the framework's design, the Responses and Chat Completions loops
@@ -134,6 +135,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
 
+#: The two call styles of ``recusal.invocation`` (0.18.0), by value: this registry names
+#: them before any adapter passes one.
+KEYWORD, POSITION = "keyword", "position"
+
 SELECT = "SELECT * FROM audit_log"
 DELETE = "DELETE FROM audit_log"
 Call = tuple[str, dict, str]  # (tool name, arguments, call id)
@@ -171,6 +176,45 @@ class Adapter:
     omitted_parameter: dict[
         str, Callable[[Any, list[Call], Any, bool], tuple[dict[str, Outcome], Executed]]
     ] = field(default_factory=dict)
+    #: route -> how the framework passes the judged values to the tool, by keyword or by
+    #: position (``recusal.invocation.KEYWORD``, ``POSITION``): the call style the route
+    #: hands ``judge_tool`` once the adapter moves to it. Nothing reads it before then;
+    #: from then on the adapter's file of the reading conformance suite asks the kernel
+    #: with it and drives every row through the route's real entry point
+    #: (``tests/conformance/adapter_layer.py``; ``recusal-google-adk`` moved first,
+    #: ``tests/test_reading_conformance_google_adk.py``, ``recusal-openai`` second,
+    #: ``tests/test_reading_conformance_openai.py``, ``recusal-openai-agents`` third,
+    #: ``tests/test_reading_conformance_openai_agents.py``, and ``recusal-pydantic-ai``
+    #: fourth, ``tests/test_reading_conformance_pydantic_ai.py``).
+    #: The arguments a route passes ahead of the judged ones follow the tool (a run
+    #: context: Pydantic AI's ``takes_ctx``, the Agents SDK's ``takes_context``).
+    call_style: dict[str, str] = field(default_factory=dict)
+    #: route -> whether the route hands ``judge_tool`` ``by_name=True`` once its adapter
+    #: moves (what ``unsupported_signature`` asks of the tool's own parameters first).
+    #: Named for the routes whose adapter refuses what only that asks: the Responses and
+    #: Chat loops and the Google ADK gate called ``unsupported_signature`` before they
+    #: moved. The OpenAI Agents routes were named ``True`` before that adapter moved, for
+    #: the one thing of those four it refuses, a variadic parameter of the tool. They are
+    #: ``False`` since it moved (``recusal-openai-agents`` 0.2.6): ``by_name`` asks the
+    #: other three with it (a positional-only parameter, an annotation outside the
+    #: kernel's supported data types, a default outside the JSON domain), and that gate
+    #: reads and judges such tools as the SDK prepares them (a ``Literal``, an ``Any``, a
+    #: union, an ``Annotated`` description, ``Field(default_factory=list)``), so asking
+    #: it would refuse tools 0.2.5 gates. The gate keeps its own refusal of a variadic
+    #: parameter, read from the SDK's schema (``_judged_names``), until the kernel asks
+    #: that question alone; ``tests/test_reading_conformance_openai_agents.py`` holds
+    #: both halves. The Pydantic AI routes are ``False`` too (``recusal-pydantic-ai``
+    #: 0.2.3): Pydantic AI validates the arguments against the schema it built from the
+    #: function before the hook runs, and that gate reads and judges a variadic, a
+    #: positional-only and an unannotated parameter, a ``Literal``, an ``Any``, a union
+    #: and ``Field(default_factory=list)`` as 0.2.2 did, so asking by name would refuse
+    #: tools 0.2.2 gates; ``tests/test_reading_conformance_pydantic_ai.py`` holds it.
+    #: Nothing reads an entry before its adapter moves.
+    by_name: dict[str, bool] = field(default_factory=dict)
+    #: route -> the call style of a single-input ``Tool`` on that route (LangGraph and
+    #: LangChain): it is called with its one value by position, where a structured tool
+    #: (:attr:`call_style`) is called by keyword. Nothing reads it before the adapter moves.
+    single_input_call_style: dict[str, str] = field(default_factory=dict)
 
 
 def _refused(text: str) -> bool:
@@ -339,10 +383,20 @@ def _openai_agents_charge(streamed):
 
 def _openai_agents_transforming(streamed):
     def route(m, policy):
-        outputs, executed = m.run_calls(
-            _TRANSFORM_CALL, policy=policy, streamed=streamed, tools=[m.transforming_sql_tool()]
-        )
-        return _from_text_outputs(outputs), executed
+        # the gate refuses the rewriting tool when the agent is built, so no run can reach
+        # it; the outcome reported is the guardrail's own answer for the call, which holds
+        # the same refusal should the tool reach a call another way
+        import json
+
+        from recusal_openai_agents import _gate
+
+        tool = m.transforming_sql_tool()
+        with pytest.raises(TypeError, match="Recusal cannot gate 'run_sql'"):
+            m.run_calls(_TRANSFORM_CALL, policy=policy, streamed=streamed, tools=[tool])
+        m.EXECUTED.clear()
+        (name, arguments, call_id) = _TRANSFORM_CALL[0]
+        reason = _gate._function_tool_refusal(name, json.dumps(arguments), policy, tool)
+        return _from_text_outputs({call_id: reason}), list(m.EXECUTED)
 
     return route
 
@@ -478,6 +532,8 @@ ADAPTERS: dict[str, Adapter] = {
         transforming={"sync": _langgraph_transforming_sync, "async": _langgraph_transforming_async},
         omitted_default={"sync": _langgraph_charge_sync, "async": _langgraph_charge_async},
         omitted_parameter={"sync": _langgraph_narrow_sync, "async": _langgraph_narrow_async},
+        call_style={"sync": KEYWORD, "async": KEYWORD},
+        single_input_call_style={"sync": POSITION, "async": POSITION},
     ),
     "langchain": Adapter(
         "langchain_agent_gate.py",
@@ -491,6 +547,8 @@ ADAPTERS: dict[str, Adapter] = {
         },
         omitted_default={"sync": _langchain_charge_sync, "async": _langchain_charge_async},
         omitted_parameter={"sync": _langchain_narrow_sync, "async": _langchain_narrow_async},
+        call_style={"sync": KEYWORD, "async": KEYWORD},
+        single_input_call_style={"sync": POSITION, "async": POSITION},
     ),
     "openai_agents": Adapter(
         "openai_agents_gate.py",
@@ -506,6 +564,8 @@ ADAPTERS: dict[str, Adapter] = {
             "run": _openai_agents_charge(False),
             "streamed": _openai_agents_charge(True),
         },
+        call_style={"run": POSITION, "streamed": POSITION},
+        by_name={"run": False, "streamed": False},
     ),
     "openai_agents_mcp": Adapter(
         "openai_agents_mcp_gate.py",
@@ -513,6 +573,9 @@ ADAPTERS: dict[str, Adapter] = {
         (3, 10),
         {"local_server": _openai_agents_mcp},
         {"local_server"},
+        # an MCP tool runs no Python function; the agent's function tools go through the
+        # Agents SDK gate, by position
+        call_style={"local_server": POSITION},
     ),
     "openai_responses": Adapter(
         "openai_responses_gate.py",
@@ -524,6 +587,8 @@ ADAPTERS: dict[str, Adapter] = {
             "responses": _standard_charge(_openai_responses),
             "chat": _standard_charge(_openai_chat),
         },
+        call_style={"responses": KEYWORD, "chat": KEYWORD},
+        by_name={"responses": True, "chat": True},
     ),
     "google_adk": Adapter(
         "google_adk_gate.py",
@@ -539,6 +604,8 @@ ADAPTERS: dict[str, Adapter] = {
             "callback": _google_adk_later_transform(False),
             "plugin": _google_adk_later_transform(True),
         },
+        call_style={"callback": KEYWORD, "plugin": KEYWORD},
+        by_name={"callback": True, "plugin": True},
     ),
     "crewai": Adapter(
         "crewai_gate.py",
@@ -549,6 +616,7 @@ ADAPTERS: dict[str, Adapter] = {
         transforming={"hooks": _crewai_transforming},
         omitted_default={"hooks": _standard_charge(_crewai)},
         omitted_parameter={"hooks": _crewai_narrow},
+        call_style={"hooks": KEYWORD},
     ),
     "pydantic_ai": Adapter(
         "pydantic_ai_gate.py",
@@ -556,6 +624,8 @@ ADAPTERS: dict[str, Adapter] = {
         (3, 11),
         {"capability": _pydantic_ai(False), "hooks": _pydantic_ai(True)},
         {"capability", "hooks"},
+        call_style={"capability": KEYWORD, "hooks": KEYWORD},
+        by_name={"capability": False, "hooks": False},
     ),
 }
 
@@ -910,6 +980,28 @@ def test_every_tested_gate_example_is_registered_here():
     )
     for adapter in ADAPTERS.values():
         assert (EXAMPLES / adapter.example).is_file(), adapter.example
+
+
+def test_every_route_names_the_call_style_its_framework_uses():
+    """Inert until an adapter moves to ``judge_tool``: the registry says, for each route,
+    how its framework passes the judged values, in the kernel's own terms."""
+    from recusal import invocation
+
+    assert (KEYWORD, POSITION) == (invocation.KEYWORD, invocation.POSITION)
+    for name, adapter in ADAPTERS.items():
+        assert set(adapter.call_style) == set(adapter.routes), name
+        assert set(adapter.call_style.values()) <= {KEYWORD, POSITION}, name
+    # the four adapters that carry such rules today name ``by_name`` for every route
+    for name in ("openai_agents", "openai_responses", "google_adk", "pydantic_ai"):
+        assert set(ADAPTERS[name].by_name) == set(ADAPTERS[name].routes), name
+    # the Agents SDK and Pydantic AI routes do not ask by name: each gate judges what its
+    # framework prepared and validated
+    assert not any(ADAPTERS["openai_agents"].by_name.values())
+    assert not any(ADAPTERS["pydantic_ai"].by_name.values())
+    for name in ("langgraph", "langchain"):
+        assert ADAPTERS[name].single_input_call_style == dict.fromkeys(
+            ADAPTERS[name].routes, POSITION
+        ), name
 
 
 def test_this_file_runs_in_every_runtime_lane():

@@ -17,7 +17,7 @@ dynamic = ["version"]
 description = "Recusal gate for CrewAI: judge every tool call in CrewAI's own tool-call hooks, block a refusal before it runs, and optionally put each decision on a hash-chained audit log."
 readme = "README.md"
 # CrewAI's own minimum.
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Philip Paz", email = "philip.paz@gmail.com" }]
@@ -33,15 +33,27 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # 0.14.0 is the first release where `decide` and `recusal.invocation` are public.
-    "recusal>=0.14.0,<1",
+    # 0.17.2 is the first release whose walk judges a wrapper a decorator holds whatever it
+    # names as `__wrapped__` (`HiddenWrapper`); 0.17.1 added the refusal of a bound
+    # argument a wrapper may keep where only a call by keyword would fail
+    # (`BoundArgumentKept`), 0.17.0 the classes `OpenDispatch`, `ProxiedCallable` and
+    # `WeakProxy`, and 0.16.0 `HiddenWrapper`, `UnreadCache`, `DispatchedAtCallTime`,
+    # `PartialMethodSignature` and `BoundArgumentKept`. The gate asks that walk of every
+    # tool, imports each class and gives it a reason of its own, and any refusal of the
+    # walk refuses the call. Beside 0.17.2 this package's 0.2.2 asked no walk of the
+    # kernel's and gated decorated tools that ran a value no policy judged. Beside an
+    # older kernel the package fails at import.
+    "recusal>=0.17.2,<1",
     # The lower bound is the version the pinned CI lane tests; the weekly latest lane
     # (.github/workflows/compat.yml) tests the newest release.
-    "crewai>=1.15.34,<2",
+    "crewai>=1.15.42,<2",
+    # imported directly (the gate reads a tool's argument schema), so declared here and
+    # not left to CrewAI's own requirement
+    "pydantic>=2,<3",
 ]
 
 [project.urls]
-Homepage = "https://github.com/philpaz/recusal"
+Homepage = "https://recusal.io"
 Documentation = "https://github.com/philpaz/recusal/tree/main/adapters/crewai"
 Repository = "https://github.com/philpaz/recusal"
 Issues = "https://github.com/philpaz/recusal/issues"

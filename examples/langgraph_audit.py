@@ -9,19 +9,19 @@ own tool call id, so a quiet edit, a reordering, or a dropped entry is detectabl
 never the arguments themselves.
 
 The audited gate is the ``recusal-langgraph`` package (``adapters/langgraph`` in this
-repository): ``recusal_audited_gate(policy, log)`` and ``recusal_audited_agate(policy,
+repository): ``recusal_audited_gate(policy, log)`` and ``recusal_audited_gates(policy,
 log)`` are imported from it. They call the plain gate's own judging function with the
 recording arguments passed through to ``recusal.decide``, which writes the entry before
 returning. If the log cannot be written the decision becomes a deny, so nothing runs
 unrecorded.
 
-Requires Python 3.10+ and is tested with exactly langgraph==1.2.12 and
-langchain-core==1.6.5. Recusal itself remains Python 3.9+ and has no LangGraph dependency.
+Requires Python 3.10+ and is tested with exactly langgraph==1.2.20 and
+langchain-core==1.7.7. Recusal itself remains Python 3.9+ and has no LangGraph dependency.
 
 No LLM, API key or database is used. run_sql only records SQL text.
 
 Run after installing:
-    pip install langgraph==1.2.12 langchain-core==1.6.5
+    pip install langgraph==1.2.20 langchain-core==1.7.7
     python examples/langgraph_audit.py
 """
 
@@ -34,8 +34,8 @@ import sys
 import tempfile
 from typing import Any, Optional
 
-LANGGRAPH_VERSION = "1.2.12"
-LANGCHAIN_CORE_VERSION = "1.6.5"
+LANGGRAPH_VERSION = "1.2.20"
+LANGCHAIN_CORE_VERSION = "1.7.7"
 
 if sys.version_info < (3, 10):
     print(
@@ -63,8 +63,10 @@ sys.path.insert(0, os.path.join(_ROOT, "adapters", "langgraph", "src"))
 from recusal_langgraph import (  # noqa: E402
     SURFACE,
     Policy,
+    audited_tool_node,
     recusal_audited_agate,
     recusal_audited_gate,
+    recusal_audited_gates,
 )
 
 from examples.langgraph_gate import (  # noqa: E402
@@ -77,7 +79,13 @@ from examples.langgraph_gate import (  # noqa: E402
 )
 from recusal.audit import AuditLog  # noqa: E402
 
-__all__ = ["SURFACE", "recusal_audited_agate", "recusal_audited_gate"]
+__all__ = [
+    "SURFACE",
+    "audited_tool_node",
+    "recusal_audited_agate",
+    "recusal_audited_gate",
+    "recusal_audited_gates",
+]
 
 
 def run_calls(
@@ -109,7 +117,7 @@ async def run_calls_async(
     EXECUTED.clear()
     node = ToolNode(
         [echo, run_sql],
-        awrap_tool_call=recusal_audited_agate(policy, log, actor=actor, control=control),
+        **recusal_audited_gates(policy, log, actor=actor, control=control),
     )
     return await run_in_graph_async(node, calls), list(EXECUTED)
 

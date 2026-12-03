@@ -48,7 +48,7 @@ if verdict.refused or verdict.retryable:
 Runnable LangGraph adapter: [`../examples/langgraph_gate.py`](../examples/langgraph_gate.py)
 uses LangGraph's `ToolNode(..., wrap_tool_call=recusal_gate(policy))` to gate each tool call
 immediately before execution and return a refusal as an error `ToolMessage`. It is offline, requires **Python 3.10+**, and is tested with exactly
-`langgraph==1.2.12` and `langchain-core==1.6.5`; neither package is a Recusal dependency.
+`langgraph==1.2.20` and `langchain-core==1.7.7`; neither package is a Recusal dependency.
 [`../examples/langgraph_audit.py`](../examples/langgraph_audit.py) is the same gate with a
 record: `recusal_audited_gate(policy, log)` writes each decision, allowed or refused, to a
 hash-chained `AuditLog` entry labeled `langgraph.toolnode` under LangGraph's tool call id,
@@ -64,10 +64,10 @@ review node before the `ToolNode`. Pinned, with zero executions on every refusal
 
 LangChain's [`create_agent` middleware example](../examples/langchain_agent_gate.py)
 imports the same `recusal_gate` and uses `wrap_tool_call` with scripted model messages.
-It also requires Python 3.10+ and exactly `langchain==1.4.3` on top of the LangGraph pins;
+It also requires Python 3.10+ and exactly `langchain==1.4.10` on top of the LangGraph pins;
 no model key or database is used and the Recusal package has no new dependency. List the
-gate last in `middleware=`, so it judges the call exactly as it will run, and use
-`recusal_agate` for `agent.ainvoke`.
+gate last in `middleware=`, so it judges the call exactly as it will run. The one
+middleware serves `agent.invoke` and `agent.ainvoke`.
 [`../examples/langchain_agent_audit.py`](../examples/langchain_agent_audit.py) is the same
 middleware with a record: `audited_gate_middleware(policy, log)` writes each decision to
 a hash-chained `AuditLog` entry labeled `langchain.create_agent`.
@@ -76,7 +76,7 @@ The [OpenAI Agents SDK example](../examples/openai_agents_gate.py) judges each f
 tool call in a tool input guardrail, and `gated_agent(agent, policy)` refuses an agent
 that could run something the guardrail never sees: a non-function tool, `mcp_servers`,
 handoffs, an ungated sub-agent behind `as_tool`, or an `Agent` subclass. It requires
-Python 3.10+ and exactly `openai-agents==0.24.0` and `openai==3.34.0`; neither package is
+Python 3.10+ and exactly `openai-agents==0.24.0` and `openai==3.49.0`; neither package is
 a Recusal dependency, and no API key is used.
 [`../examples/openai_agents_audit.py`](../examples/openai_agents_audit.py) is the same gate
 with a record: `audited_agent(agent, policy, log)` writes each decision, allowed or
@@ -99,7 +99,7 @@ judges each `function_call` item (Responses API) or `tool_calls` entry (Chat Com
 in your own loop before you run it and answers every call once under its own id; an item
 type it does not handle raises rather than slipping past. Hosted tools (web search, file
 search, code interpreter, remote MCP) run on the provider's side and never reach this
-loop. Offline, Python 3.10+, tested with exactly `openai==3.34.0`.
+loop. Offline, Python 3.10+, tested with exactly `openai==3.49.0`.
 [`../examples/openai_responses_audit.py`](../examples/openai_responses_audit.py) is the
 same loop with a record: `audited_function_calls` and `audited_tool_calls` write each
 decision, run or refused, to a hash-chained `AuditLog` entry under the API's call id, and
@@ -113,7 +113,7 @@ gate as the last callback, and refuses a `code_executor` or an `LlmAgent` subcla
 when an agent callback or a later plugin that is not a Recusal gate would run after it
 (plugin callbacks run before agent callbacks; gate such an agent with `gated_agent`, list
 the plugin last). Python 3.11+, tested
-with exactly `google-adk==2.13.0` and `google-genai==2.34.0`; neither is a Recusal dependency.
+with exactly `google-adk==2.14.0` and `google-genai==2.34.0`; neither is a Recusal dependency.
 [`../examples/google_adk_audit.py`](../examples/google_adk_audit.py) is the same gate with
 a record: `audited_agent(agent, policy, log)` and `audited_plugin(policy, log)` write each
 decision, allowed or refused, to a hash-chained `AuditLog` entry under the ADK's function
@@ -126,7 +126,7 @@ every crew in the process and returns the uninstall. The hook judges the invocat
 tool receives (defaults completed, the tool's own schema validation run once, the values
 written back) and supports CrewAI's stock tools and generated schemas; a customised schema
 or an unsupported annotation is refused. Install it after your other hooks.
-Python 3.10+, tested with exactly `crewai==1.15.34`; not a Recusal dependency.
+Python 3.11+, tested with exactly `crewai==1.15.44`; not a Recusal dependency.
 [`../examples/crewai_audit.py`](../examples/crewai_audit.py) is the same gate with a
 record: `install_audited_hooks(policy, log)` writes each decision, allowed or refused, to
 a hash-chained `AuditLog` entry labeled `crewai.before_tool_call`, and
@@ -142,7 +142,7 @@ Enum member or other object is refused before policy evaluation; declare data-on
 parameters (a `str` or `int` in place of an Enum) and resolve application types inside the
 tool body. No application copy method or serializer is invoked.
 An agent called from inside a tool needs its own gate. Python 3.11+, tested with exactly
-`pydantic-ai-slim==2.64.0`; not a Recusal dependency.
+`pydantic-ai-slim==2.67.0`; not a Recusal dependency.
 [`../examples/pydantic_ai_audit.py`](../examples/pydantic_ai_audit.py) is the same gate with
 a record: `RecusalAuditedGate(policy, log=log)` writes each decision, allowed or refused, to
 a hash-chained `AuditLog` entry labeled `pydantic_ai.before_tool_execute` under Pydantic
@@ -947,6 +947,117 @@ the digest their own invocation verified. Verify the
 file (`recusal audit verify audit.jsonl --expect-head "N:<hash>"`) with the head anchored
 somewhere the agent cannot write. Appends are lock-serialized, so parallel tool calls
 extend one chain.
+
+## 23. Bind HTTP destinations to the active tenant
+
+Use the same trusted active-subject context as recipe 4 to select the hosts an
+agent may contact for the current tenant. The model's URL arguments cannot change
+that binding. The [runnable policy](../examples/tenant_http_policy.py) reuses
+recipe 5's HTTP URL parser and takes an exact-host snapshot when it is built.
+
+```python
+from examples.tenant_http_policy import make_tenant_http_policy
+
+policy = make_tenant_http_policy(
+    active_id="C1001",  # supplied by the host's trusted session context
+    hosts_by_tenant={
+        "C1001": {"a.example.com"},
+        "C2002": {"b.example.com"},
+    },
+    http_tools=("WebFetch", "http_get"),
+)
+assert policy("WebFetch", {"url": "https://a.example.com/tickets"}) == []
+assert policy("WebFetch", {"url": "https://b.example.com/tickets"})
+```
+
+A missing active tenant, unknown tenant, missing URL, or host outside that tenant's
+set refuses. Host matching is case-insensitive and permits trailing DNS dots;
+subdomains must be listed separately. Backslashes, userinfo, control characters,
+IP literals and numeric-address spellings refuse. Configure ASCII DNS names,
+using their ASCII punycode spelling when needed. Rebuild the policy when the
+trusted active tenant or its approved destinations change. Supply `http_tools` and
+all tenant host sets as collections of names; a bare string is invalid configuration.
+
+Run `python examples/tenant_http_policy.py` offline. Copy both example modules
+into the hook project when using an installed wheel: they are repository examples,
+not installed package APIs. Tests cover cross-tenant destinations, URL ambiguity,
+unbound sessions, configuration snapshots and uninspected-tool negative controls;
+the code block above also runs in the cookbook CI tests.
+
+This gate only checks literal URL hosts for the tools named in `http_tools`.
+Ports, URL paths, redirects, DNS changes, HTTP response data and requests made
+inside other tools remain application or transport responsibilities. Shared hosts
+whose tenants are separated by path need another tenant check. A clean result
+defers to the host's existing permissions; it does not authorize the request.
+
+## 24. Operate the audit log when it refuses
+
+A refused audit append also refuses the tool call **when the gate is wired to
+fail closed**: `decide(..., audit=log, fail_closed=True)` and the Claude Code
+`run_pretooluse_hook(..., audit=log, fail_closed=True)` turn audit-write failures
+into denials. `fail_closed=True` is the default for both; without that wiring
+(or with `fail_closed=False`), an audit refusal alone does not guarantee that the
+tool call is denied. Stop all log writers before investigating or recovering the
+file, and preserve a copy of the damaged bytes first.
+The [offline operations example](../examples/audit_operations.py) creates three
+temporary logs and demonstrates these different recovery paths:
+
+| Refusal | What it establishes | Operator response |
+|---|---|---|
+| `AuditFramingError` from `append` | The unterminated final line is not complete JSON. No new entry was written. | Keep a copy of the damaged file; truncate the log to the error's `offset`; verify (`recusal audit verify`) before resuming. |
+| `AuditIntegrityError` with `verify_on_open=True` | The existing file fails strict verification. | Investigate. Do not delete failing records or recompute hashes to make it pass. Restore from an independently trusted source when one is available, then verify. |
+| `AuditIntegrityError` with `expected_head` | The local file does not match the protected external count and hash, even if its remaining prefix verifies alone. | Keep the external head authoritative. Recover the missing or altered records from a trusted source; require the recovered file to match that head before resuming. |
+
+For an incomplete final record, `recusal audit repair audit.jsonl` automates the
+framing recovery. It accepts only a nonempty, unterminated tail that is not valid
+JSON, saves the exact original bytes to an exclusive
+`audit.jsonl.<utc-timestamp>.damaged` backup, truncates at the reported offset, and
+runs the strict verifier. A clean or complete record is left untouched. The command
+exits 0 only when strict verification passes. If verification fails, it exits 1,
+reports the removed tail, backup path and verifier findings, and leaves both the
+truncated log and backup in place for investigation; it never restores the incomplete
+tail. Missing logs exit 2.
+
+```console
+recusal audit repair audit.jsonl
+recusal audit repair audit.jsonl --json
+```
+
+To truncate by hand instead, first confirm the file still ends exactly at
+`error.offset + error.length` bytes. If its size has changed since the refusal,
+stop and investigate rather than risk removing new data. The example creates
+the `.damaged` backup exclusively before checking and truncating; it does not
+replace an existing file or follow an existing backup symlink.
+
+Run all three cases without touching an existing log:
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from examples.audit_operations import run_examples
+
+with TemporaryDirectory(prefix="recusal-audit-operations-") as directory:
+    run_examples(Path(directory))
+```
+
+The module also runs directly with `python examples/audit_operations.py`. Its tests
+check that the damaged copies retain the evidence, recovered files verify, and a
+following append extends the preserved chain. The code block above runs in CI.
+`examples/` is repository teaching code, not an installed package API; copy the
+module into a checkout or hook project when adapting it.
+
+Framing recovery only removes the incomplete tail identified by the error. It
+does not establish that earlier records are trustworthy: if verification still
+fails, stop and investigate. A complete final JSON record that only lost its
+newline is handled automatically by `append` and must not be truncated.
+
+This example retains trusted copies and head anchors in memory because it runs
+offline in one process. Production recovery needs durable copies and anchors
+outside the agent's write reach. If those cannot establish a trustworthy history,
+keep the gate stopped. Changing the external anchor to match damaged local data
+would erase the evidence of loss. This is an operator procedure, not an automatic
+repair service or a concurrent file-recovery tool.
 
 ---
 

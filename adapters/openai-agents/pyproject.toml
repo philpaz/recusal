@@ -33,15 +33,21 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # 0.14.0 is the first release where `decide` and `recusal.invocation` are public.
-    "recusal>=0.14.0,<1",
+    # 0.18.0 is the first release with `judged_parameters` and `refusal_reason`, the
+    # kernel's one reading of a decorated tool and its one reason for each refusal, and
+    # with `POSITION`, the call style this gate asks them with: the gate holds no rule
+    # and no reason of its own for a wrapper on the way to a tool's function. 0.18.2 is
+    # the first that refuses a wrapper restating the parameters of a function that takes
+    # the run context first (rule L), which an older kernel reads and the SDK's call can
+    # run one place off. With an older kernel the package does not import.
+    "recusal>=0.18.2,<1",
     # The lower bound is the version the pinned CI lane tests; the weekly latest lane
     # (.github/workflows/compat.yml) tests the newest release.
     "openai-agents>=0.24.0,<1",
 ]
 
 [project.urls]
-Homepage = "https://github.com/philpaz/recusal"
+Homepage = "https://recusal.io"
 Documentation = "https://github.com/philpaz/recusal/tree/main/adapters/openai-agents"
 Repository = "https://github.com/philpaz/recusal"
 Issues = "https://github.com/philpaz/recusal/issues"
