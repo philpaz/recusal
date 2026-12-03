@@ -16,14 +16,16 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE / "src"), str(HERE.parents[2] / "tests")]
 
 from conformance import adapter_layer, bindings, shapes  # noqa: E402
+from llama_index.core import SummaryIndex  # noqa: E402
 from llama_index.core.agent.workflow.base_agent import BaseWorkflowAgent  # noqa: E402
 from llama_index.core.tools import FunctionTool  # noqa: E402
 from llama_index.core.tools.calling import call_tool  # noqa: E402
+from llama_index.core.tools.ondemand_loader_tool import OnDemandLoaderTool  # noqa: E402
 from llama_index.core.workflow.context import Context  # noqa: E402
 from pydantic import validate_call  # noqa: E402
-from recusal_llamaindex import _gate, gated_tool  # noqa: E402
+from recusal_llamaindex import _gate, gated_tool, is_gated  # noqa: E402
 
-from recusal import invocation  # noqa: E402
+from recusal import Finding, invocation  # noqa: E402
 
 ROWS = shapes.rows()
 ROUTES = ("call", "acall")
@@ -96,6 +98,9 @@ def test_a_gated_tool_hands_out_no_function_that_runs_unjudged():
     for read in (
         lambda: gated.fn,
         lambda: gated.async_fn,
+        lambda: gated._fn,
+        lambda: gated._async_fn,
+        lambda: OnDemandLoaderTool.from_tool(gated, index_cls=SummaryIndex, name="load"),
         gated.to_langchain_tool,
         gated.to_langchain_structured_tool,
     ):
@@ -124,7 +129,8 @@ def test_a_tool_with_a_function_for_each_form_runs_and_judges_each():
     assert ran == seen == ["sync", "async"]
 
 
-def test_a_context_written_as_data_is_refused():
+@pytest.mark.parametrize("written", [{"user": "admin"}, {"x": float("nan")}, "admin", None])
+def test_a_context_written_as_data_is_refused(written):
     ran = []
 
     def write(table: str, ctx: Context) -> str:
@@ -132,8 +138,9 @@ def test_a_context_written_as_data_is_refused():
         return "ok"
 
     gated = gated_tool(_tool(write), lambda name, judged: [])
-    output = call_tool(gated, {"table": "orders", "ctx": {"user": "admin"}})
+    output = call_tool(gated, {"table": "orders", "ctx": written})
     assert output.is_error and "host's Context" in output.content
+    assert "ctx" not in output.raw_input["kwargs"]
     assert ran == []
 
 
@@ -191,3 +198,86 @@ def test_no_bound_value_is_in_a_refusal_or_in_what_the_policy_sees(bound, route)
     driven = _drive(route)(build(), dict(args))
     assert bindings.SECRET not in f"{driven.refused} {driven.seen}"
     assert (driven.refused is None) == read, driven
+
+
+def _run(gated, route, **args):
+    return gated.call(**args) if route == "call" else asyncio.run(gated.acall(**args))
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_each_route_runs_the_judged_values_and_not_the_ones_it_was_called_with(route):
+    ran = []
+
+    def scale(value: int, mode: str = "soft") -> str:
+        ran.append((value, mode))
+        return "ok"
+
+    _run(gated_tool(_tool(scale), lambda name, judged: []), route, value="5")
+    assert ran == [(5, "soft")]
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_policy_that_raises_runs_nothing_and_its_text_is_not_shown(route):
+    ran = []
+
+    def write(table: str) -> str:
+        ran.append(table)
+        return "ok"
+
+    def policy(name, judged):
+        raise RuntimeError("a secret")
+
+    output = _run(gated_tool(_tool(write), policy), route, table="orders")
+    assert output.is_error and "a secret" not in output.content
+    assert ran == []
+
+
+def test_a_failure_in_decide_or_in_preparation_runs_nothing(monkeypatch):
+    ran = []
+
+    def write(table: str) -> str:
+        ran.append(table)
+        return "ok"
+
+    def fails(*args, **kwargs):
+        raise RuntimeError("a secret")
+
+    for name in ("decide", "_converted"):
+        with monkeypatch.context() as patched:
+            patched.setattr(_gate, name, fails)
+            output = gated_tool(_tool(write), lambda name, judged: []).call(table="orders")
+        assert output.is_error and "a secret" not in output.content
+    assert ran == []
+
+
+def test_an_unknown_parameter_is_refused():
+    gated = gated_tool(_tool(lambda: None), lambda name, judged: [])
+    assert "unknown parameter(s) ['force']" in gated.call(force=True).content
+
+
+def test_only_a_stock_tool_is_gated_and_its_own_attributes_are_left_behind():
+    class Own(FunctionTool):
+        pass
+
+    def write(table: str) -> str:
+        return "ok"
+
+    with pytest.raises(TypeError, match="stock"):
+        gated_tool(Own.from_defaults(fn=write), lambda name, judged: [])
+    source = FunctionTool.from_defaults(fn=write, partial_params={"table": "a"})
+    source.call = lambda **kwargs: "unjudged"
+    seen = []
+    gated = gated_tool(source, lambda name, judged: seen.append(judged["table"]) or [])
+    source.partial_params["table"] = "b"
+    assert gated.call().content == "ok" and seen == ["a"]
+    assert not is_gated([]) and is_gated([gated]) and not is_gated([gated, source])
+
+
+def test_a_refusal_does_not_repeat_the_partial_parameters():
+    def write(table: str, token: str) -> str:
+        return "ok"
+
+    source = FunctionTool.from_defaults(fn=write, partial_params={"token": "a secret"})
+    denied = [Finding.fail("no", severity="CRITICAL", message="blocked")]
+    output = gated_tool(source, lambda name, judged: denied)(table="orders")
+    assert output.is_error and "a secret" not in str(output.raw_input)

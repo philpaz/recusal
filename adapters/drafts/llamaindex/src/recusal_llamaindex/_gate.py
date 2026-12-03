@@ -21,7 +21,7 @@ from llama_index.core.tools.types import ToolOutput
 from pydantic import TypeAdapter, ValidationError
 
 from recusal import decide
-from recusal.invocation import KEYWORD, detached, json_data, judged_parameters, refusal_reason
+from recusal.invocation import KEYWORD, detached, judged_parameters, refusal_reason
 
 Policy = Callable[[str, dict], List[Any]]
 
@@ -32,8 +32,8 @@ Policy = Callable[[str, dict], List[Any]]
 #: argument.
 _CALL: dict[str, Any] = {"call_style": KEYWORD, "leading": 0, "by_name": True}
 
-#: What a FunctionTool keeps that a call of it uses. Copied by name, so an attribute set on
-#: the source object (a ``call`` of its own, say) does not replace a method of the gate.
+#: What a FunctionTool keeps that a call of it uses. Copied by name into a tool of the gate's
+#: own, so an attribute set on the source object (a ``call`` of its own, say) is left behind.
 _KEPT = (
     "_real_fn",
     "_fn",
@@ -43,8 +43,11 @@ _KEPT = (
     "_metadata",
     "_callback",
     "_async_callback",
-    "_field_defaults",
 )
+
+#: What parsed model output is made of. An agent puts its own ``Context`` in the context
+#: parameter; a value of one of these types there can be the model's.
+_DATA = (dict, list, str, int, float, bool, type(None))
 
 
 async def _nothing() -> None:
@@ -70,10 +73,9 @@ def _own_function(fn: Any) -> Any:
 def _converted(function: Any, values: dict[str, Any], unset: set[str]) -> dict[str, Any]:
     """``values`` converted to the types the function declares, less the ``unset`` ones.
 
-    LlamaIndex passes the model's values as they are, and a validating decorator
-    (``pydantic.validate_call``) would convert them after judgment: ``"on"`` judged, ``True``
-    run. Converted first, they are given back unchanged by any later validation. Raises
-    ``ValueError`` naming the parameter and never its value.
+    LlamaIndex passes the model's values as they are, and a plain ``pydantic.validate_call``
+    would convert them after judgment: ``"on"`` judged, ``True`` run. Raises ``ValueError``
+    naming the parameter and never its value.
     """
     hints = get_type_hints(inspect.unwrap(function), include_extras=True)
     made = {}
@@ -81,13 +83,9 @@ def _converted(function: Any, values: dict[str, Any], unset: set[str]) -> dict[s
         if name not in unset:
             declared: TypeAdapter[Any] = TypeAdapter(hints[name])
             try:
-                value = detached(declared.validate_python(value))
-                again = detached(declared.validate_python(detached(value)))
+                value = declared.validate_python(value)
             except ValidationError:
                 raise ValueError(f"`{name}` does not validate against its type") from None
-            # data only, so equal text is equal values of equal types
-            if repr(again) != repr(value):
-                raise ValueError(f"validating `{name}` again would change it")
         made[name] = value
     return made
 
@@ -103,8 +101,17 @@ class GatedFunctionTool(FunctionTool):
     def __init__(self, source: FunctionTool, policy: Policy) -> None:
         if type(source) is not FunctionTool:
             raise TypeError("gated_tool supports a stock llama_index FunctionTool only")
+        # LlamaIndex reads a tool's ``_fn`` in places (``OnDemandLoaderTool``), so the function
+        # is kept by a stock tool of the gate's own and not by this object
+        inner = FunctionTool.__new__(FunctionTool)
         for name in _KEPT:
-            setattr(self, name, getattr(source, name))
+            setattr(inner, name, getattr(source, name))
+        inner.partial_params = {}  # the gate fills these in, and defaults, before judgment
+        inner._field_defaults = {}
+        self._recusal_inner = inner
+        self._metadata = source.metadata
+        self.requires_context = source.requires_context
+        self.ctx_param_name = source.ctx_param_name
         self.partial_params = dict(source.partial_params)
         self._recusal_policy = policy
         self._recusal_gated = True
@@ -116,14 +123,26 @@ class GatedFunctionTool(FunctionTool):
         )
 
     @property
+    def real_fn(self) -> Callable[..., Any]:
+        """The function, whose signature LlamaIndex reads here. Calling it is not gated."""
+        return self._recusal_inner.real_fn
+
+    @property
     def fn(self) -> Callable[..., Any]:
-        """Refused: the function alone runs without the policy. LlamaIndex reads this, and
-        ``async_fn``, only to build a LangChain tool, which is refused with it."""
+        """Refused: the function alone runs without the policy."""
         self._hands_out_no_function()
 
     @property
     def async_fn(self) -> Callable[..., Any]:
         """Refused, as ``fn`` is."""
+        self._hands_out_no_function()
+
+    @property
+    def _fn(self) -> Callable[..., Any]:  # type: ignore[override]
+        self._hands_out_no_function()
+
+    @property
+    def _async_fn(self) -> Callable[..., Any]:  # type: ignore[override]
         self._hands_out_no_function()
 
     def to_langchain_tool(self, **langchain_tool_kwargs: Any) -> Any:
@@ -164,8 +183,7 @@ class GatedFunctionTool(FunctionTool):
             if context_name not in given:
                 return refused("Context is required for this tool")
             host[context_name] = given.pop(context_name)
-            if json_data(host[context_name]):
-                # an agent puts its own Context there; plain data can be the model's
+            if isinstance(host[context_name], _DATA):
                 return refused(f"`{context_name}` is the host's Context and was given as data")
 
         try:
@@ -202,17 +220,22 @@ class GatedFunctionTool(FunctionTool):
             return {}, reason
         return {**values, **host}, None
 
+    def __call__(self, *args: Any, **kwargs: Any) -> ToolOutput:
+        return self.call(*args, **kwargs)
+
     def call(self, *args: Any, **kwargs: Any) -> ToolOutput:
-        prepared, reason = self._prepare(_own_function(self._fn), args, kwargs)
+        inner = self._recusal_inner
+        prepared, reason = self._prepare(_own_function(inner._fn), args, kwargs)
         if reason is not None:
             return self._refusal(reason, args, kwargs)
-        return super().call(**prepared)
+        return inner.call(**prepared)
 
     async def acall(self, *args: Any, **kwargs: Any) -> ToolOutput:
-        prepared, reason = self._prepare(_own_function(self._async_fn), args, kwargs)
+        inner = self._recusal_inner
+        prepared, reason = self._prepare(_own_function(inner._async_fn), args, kwargs)
         if reason is not None:
             return self._refusal(reason, args, kwargs)
-        return await super().acall(**prepared)
+        return await inner.acall(**prepared)
 
 
 def gated_tool(tool: FunctionTool, policy: Policy) -> GatedFunctionTool:
