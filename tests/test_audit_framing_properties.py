@@ -39,7 +39,9 @@ def _tail_must_refuse(before):
     if not fragment.strip():
         return False
     try:
-        json.loads(fragment.decode("utf-8"))
+        for piece in fragment.split(b"\r"):  # a carriage return ends a line too
+            if piece.strip():
+                json.loads(piece.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return True
     return False
@@ -177,3 +179,51 @@ def test_repair_changes_only_the_incomplete_tail(tail, terminated, crlf):
             assert not payload["repaired"]
             assert payload["backup"] is None
             assert path.read_bytes() == before
+
+
+ENDINGS = st.sampled_from([b"\n", b"\r\n", b"\r"])
+
+
+@DETERMINISTIC
+@example(endings=[b"\n", b"\r"], last=b"\n", resume="tail")  # the next entry forked the chain
+@example(endings=[b"\r"], last=b"\r", resume="tail")  # the next append refused
+@given(
+    endings=st.lists(ENDINGS, max_size=6),
+    last=st.sampled_from([b"", b"\n", b"\r\n", b"\r"]),
+    resume=st.sampled_from(["full", "tail"]),
+)
+def test_a_log_that_verifies_takes_the_next_entry_and_still_verifies(endings, last, resume):
+    """Every reader of a log ends a line in the same places, whatever its line endings."""
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "audit.jsonl"
+        log = AuditLog(str(path))
+        for _ in range(len(endings) + 1):
+            log.append(VERDICT)
+        records = [line for line in path.read_bytes().splitlines() if line]
+        path.write_bytes(b"".join(r + e for r, e in zip(records, [*endings, last])))
+        assert verify_file(str(path)) == (True, [])
+        appended = AuditLog(str(path), resume=resume).append(VERDICT)
+        assert appended["seq"] == len(records)
+        assert verify_file(str(path), expected_head=(len(records) + 1, appended["hash"])) == (
+            True,
+            [],
+        )
+
+
+@DETERMINISTIC
+@given(endings=st.lists(ENDINGS, min_size=1, max_size=4), cut=st.integers(min_value=1))
+def test_a_record_cut_short_after_any_line_ending_still_refuses(endings, cut):
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "audit.jsonl"
+        log = AuditLog(str(path))
+        for _ in range(len(endings) + 1):
+            log.append(VERDICT)
+        records = [line for line in path.read_bytes().splitlines() if line]
+        last = records.pop()
+        before = (
+            b"".join(r + e for r, e in zip(records, endings)) + last[: 1 + cut % (len(last) - 1)]
+        )
+        path.write_bytes(before)
+        with pytest.raises(AuditFramingError):
+            AuditLog(str(path), resume="tail").append(VERDICT)
+        assert path.read_bytes() == before

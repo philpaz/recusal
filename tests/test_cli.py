@@ -457,22 +457,41 @@ def test_audit_verify_printed_head_round_trips_and_detects_append(tmp_path):
     assert "length mismatch" in output and "changed while" not in output
 
 
-def test_audit_verify_print_head_binds_output_to_verified_snapshot(tmp_path, monkeypatch):
+@pytest.mark.parametrize("form", ["print_head", "json", "text"])
+def test_audit_verify_reports_the_head_it_verified_where_a_writer_appends(
+    tmp_path, monkeypatch, form
+):
+    """The log is read once: an entry that lands at any point of the command is in both the
+    verdict and the head it reports, or in neither."""
     import recusal.__main__ as cli
 
-    path, _ = _make_log(tmp_path)
-    verify_file = cli._verify_audit_file
+    path, log = _make_log(tmp_path)
+    before = (len(log.entries), log.last_hash)
+    reads = []
+    real_open = open
 
-    def append_before_verification(log_path, *, expected_head=None):
-        log = AuditLog(log_path)
-        log.append(compute_verdict([Finding.ok("probe", severity="CRITICAL")]))
-        return verify_file(log_path, expected_head=expected_head)
+    def counting(file, *args, **kwargs):
+        if str(file) == str(path):
+            reads.append(file)
+        return real_open(file, *args, **kwargs)
 
-    monkeypatch.setattr(cli, "_verify_audit_file", append_before_verification)
-    rc, out = _audit_verify(path, print_head=True)
+    verify_read = cli._verify_read
 
-    assert rc == 1
-    assert re.search(r"(?m)^\d+:[0-9a-f]{64}$", out) is None
+    def append_after(*args):
+        monkeypatch.setattr("builtins.open", counting)
+        answer = verify_read(*args)
+        monkeypatch.undo()
+        AuditLog(path).append(compute_verdict([]))
+        return answer
+
+    monkeypatch.setattr(cli, "_verify_read", append_after)
+    rc, out = _audit_verify(path, print_head=form == "print_head", as_json=form == "json")
+    assert rc == 0 and len(reads) == 1
+    if form == "json":
+        payload = json.loads(out)
+        assert (payload["entries"], payload["head"]) == before
+    else:
+        assert before[1] in out and str(before[0]) in out
 
 
 def test_audit_verify_print_head_tamper_never_prints_anchor(tmp_path):

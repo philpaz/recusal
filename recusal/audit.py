@@ -258,7 +258,8 @@ def _tail_state(path: str) -> Tuple[int, str]:
         while size > 0:
             start = max(0, size - window)
             fh.seek(start)
-            lines = fh.read(size - start).split(b"\n")
+            # a lone carriage return ends a line, as it does for every reader of the file
+            lines = fh.read(size - start).replace(b"\r", b"\n").split(b"\n")
             if start > 0:
                 lines = lines[1:]  # the first piece may be a partial line; drop it
             for raw in reversed(lines):
@@ -550,7 +551,10 @@ class AuditLog:
                     terminate_first = False
                     if fragment.strip():
                         try:
-                            json.loads(fragment.decode("utf-8"))
+                            # records a carriage return ends are complete too
+                            for piece in fragment.split(b"\r"):
+                                if piece.strip():
+                                    json.loads(piece.decode("utf-8"))
                         except (ValueError, UnicodeDecodeError, RecursionError):
                             # RecursionError: bytes nested too deeply to parse cannot be
                             # shown to be a complete record, so they refuse like the rest
@@ -729,42 +733,26 @@ def verify(
     return (not problems), problems
 
 
-def verify_file(
-    path: str, *, expected_head: Optional[Tuple[int, str]] = None
-) -> Tuple[bool, List[str]]:
-    """Load a JSONL audit file and verify its chain, **strictly**.
-
-    Reading and verifying have different duties. ``load`` (and a resume) is tolerant: a
-    half-written tail must not brick an application reading the earlier entries. A
-    *verifier* must not share that tolerance - skipping an unreadable line and blessing
-    the rest would certify a log whose most recent entries are unreadable or tampered.
-    So here a nonblank line that does not parse as JSON is a verification failure, and a
-    missing file is a failure too: a missing log is not an intact log. A line nested too
-    deeply for the parser to read is a failure of the same kind, named apart from the
-    lines that are not JSON: the answer is ``(False, problems)``, never a
-    ``RecursionError``.
+def _verify_read(
+    path: str, expected_head: Optional[Tuple[int, str]] = None
+) -> Tuple[bool, List[str], int, str]:
+    """``verify_file``, with the count and the head of the entries it checked, from the one
+    read that gave the verdict. Raises where the file cannot be read.
     """
     entries: List[Dict[str, Any]] = []
     bad_lines: List[int] = []
     deep_lines: List[int] = []
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            for lineno, raw in enumerate(fh, 1):
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    entries.append(json.loads(line))
-                except json.JSONDecodeError:
-                    bad_lines.append(lineno)
-                except RecursionError:
-                    deep_lines.append(lineno)
-    except FileNotFoundError:
-        return False, [f"no audit log at {path!r} - a missing log is not an intact log"]
-    except (OSError, UnicodeDecodeError) as exc:
-        # permission denied, a directory, invalid UTF-8, an I/O failure mid-read: an
-        # operational inability to inspect the log must not read as an intact log.
-        return False, [f"cannot read audit log at {path!r}: {exc}"]
+    with open(path, "r", encoding="utf-8") as fh:
+        for lineno, raw in enumerate(fh, 1):
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                entries.append(json.loads(line))
+            except json.JSONDecodeError:
+                bad_lines.append(lineno)
+            except RecursionError:
+                deep_lines.append(lineno)
     intact, problems = verify(entries, expected_head=expected_head)
     if bad_lines:
         intact = False
@@ -782,4 +770,34 @@ def verify_file(
             f"{len(deep_lines)} nonblank line(s) are nested too deeply to parse (line "
             f"{shown}{more}) - a line this verifier cannot read is not a verified entry"
         )
+    head = GENESIS
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(entry.get("hash"), str):
+            head = entry["hash"]
+    return intact, problems, len(entries), head
+
+
+def verify_file(
+    path: str, *, expected_head: Optional[Tuple[int, str]] = None
+) -> Tuple[bool, List[str]]:
+    """Load a JSONL audit file and verify its chain, **strictly**.
+
+    Reading and verifying have different duties. ``load`` (and a resume) is tolerant: a
+    half-written tail must not brick an application reading the earlier entries. A
+    *verifier* must not share that tolerance - skipping an unreadable line and blessing
+    the rest would certify a log whose most recent entries are unreadable or tampered.
+    So here a nonblank line that does not parse as JSON is a verification failure, and a
+    missing file is a failure too: a missing log is not an intact log. A line nested too
+    deeply for the parser to read is a failure of the same kind, named apart from the
+    lines that are not JSON: the answer is ``(False, problems)``, never a
+    ``RecursionError``.
+    """
+    try:
+        intact, problems, _, _ = _verify_read(path, expected_head)
+    except FileNotFoundError:
+        return False, [f"no audit log at {path!r} - a missing log is not an intact log"]
+    except (OSError, UnicodeDecodeError) as exc:
+        # permission denied, a directory, invalid UTF-8, an I/O failure mid-read: an
+        # operational inability to inspect the log must not read as an intact log.
+        return False, [f"cannot read audit log at {path!r}: {exc}"]
     return intact, problems

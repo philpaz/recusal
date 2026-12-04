@@ -59,12 +59,9 @@ from typing import Any, BinaryIO, Dict, List, NamedTuple, Optional, TextIO, Tupl
 from . import __version__
 from ._demo import SCENARIO_NAMES, list_scenarios, run_demo
 from .audit import (
-    GENESIS,
     _interprocess_lock,
     _tail_fragment,
-)
-from .audit import (
-    load as _load_audit_entries,
+    _verify_read,
 )
 from .audit import (
     verify_file as _verify_audit_file,
@@ -892,51 +889,29 @@ def audit_verify_command(
             out,
         )
     try:
-        # the tolerant reader skips a line that is not UTF-8; here such a file is still
-        # one this command cannot read, so the strict pass comes first
-        with open(log_path, encoding="utf-8") as strict:
-            for _ in strict:
-                pass
-        entries = _load_audit_entries(log_path)
+        # the count and the head reported are those of the entries this verdict is on
+        intact, problems, count, head = _verify_read(log_path, expected)
     except (OSError, UnicodeDecodeError) as exc:
         # operational inability to read is exit 2, not a "broken chain" exit 1
         return _fail_closed(f"cannot read audit log: {exc}", as_json, out)
-
-    head = GENESIS
-    for entry in entries:
-        if isinstance(entry, dict) and isinstance(entry.get("hash"), str):
-            head = entry["hash"]
-
-    # When printing an anchor, bind the strict pass to the count and hash from the
-    # loaded entries. verify_file reads the path itself; this expected head prevents a
-    # concurrent append, truncation, or rewrite between the two reads from yielding an
-    # anchor for data other than the chain that was verified.
-    snapshot_head = (len(entries), head)
-    verification_head = expected
-    if print_head and verification_head is None:
-        verification_head = snapshot_head
-    intact, problems = _verify_audit_file(log_path, expected_head=verification_head)
-    if print_head and intact and verification_head != snapshot_head:
-        intact = False
-        problems.append("audit log changed while it was being verified")
 
     # ONE strict verifier for the library and the CLI (recusal.audit.verify_file):
     # malformed nonblank lines, non-object records, and shape violations are failures.
     if as_json:
         payload = {
             "intact": intact,
-            "entries": len(entries),
+            "entries": count,
             "head": head,
             "problems": problems,
             "exit_code": 0 if intact else 1,
         }
         out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     elif intact and print_head:
-        out.write(f"{len(entries)}:{head}\n")
+        out.write(f"{count}:{head}\n")
     elif intact:
-        out.write(f"intact - {len(entries)} entries, head {head}\n")
+        out.write(f"intact - {count} entries, head {head}\n")
     else:
-        out.write(f"BROKEN - {len(entries)} entries\n")
+        out.write(f"BROKEN - {count} entries\n")
         for problem in problems:
             out.write(f"  {problem}\n")
     return 0 if intact else 1
@@ -1053,7 +1028,11 @@ def audit_repair_command(
     as_json: bool = False,
     stdout: Optional[TextIO] = None,
 ) -> int:
-    """Back up and remove only an incomplete final JSONL record, then verify."""
+    """Back up and remove only an incomplete final JSONL record, then verify.
+
+    Exit: 0 repaired and intact, 1 refused or still broken, 2 operational error, which a
+    repaired log that could not be synced to disk is too.
+    """
     out = stdout if stdout is not None else sys.stdout
     base: Dict[str, Any] = {
         "repaired": False,
@@ -1124,16 +1103,22 @@ def audit_repair_command(
         return emit(f"backup: {backup}; repair did not finish: {reason}", 2)
 
     base["verification"] = "passed" if intact else "failed"
-    note = "" if truncate_error is None else f" (truncation reported an error: {truncate_error})"
+    unsynced = 0 if truncate_error is None else 2
+    note = (
+        ""
+        if truncate_error is None
+        else f" (truncation reported an error: {truncate_error}); the repair may not be on disk yet, so "
+        "check the disk before any writer resumes"
+    )
     removed = f"removed incomplete tail at offset {offset}; backup: {backup}; strict verification"
     if truncate_error is not None:
         problems = [*problems, f"truncation reported an error: {truncate_error}"]
     if intact:
-        return emit(f"{removed} passed{note}", 0, problems)
+        return emit(f"{removed} passed{note}", unsynced, problems)
     return emit(
         f"{removed} failed; leave the truncated file in place and investigate the "
         "reported problems: " + "; ".join(problems),
-        1,
+        unsynced or 1,
         problems,
     )
 

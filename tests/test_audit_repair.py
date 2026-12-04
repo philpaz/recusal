@@ -322,14 +322,16 @@ def test_an_error_syncing_the_truncated_log_is_in_the_report(log, monkeypatch):
         return real_fsync(fd)
 
     monkeypatch.setattr(cli.os, "fsync", fsync)
-    _, payload = _repair(log)
+    code, payload = _repair(log)
+    assert code == payload["exit_code"] == 2
     assert payload["repaired"] is True
+    assert payload["backup"]
     assert "truncation reported an error: I/O error" in payload["problems"]
     for backup in log.parent.glob("*.damaged"):
         backup.unlink()  # the clock may not have moved on since it was named
     log.write_bytes(DAMAGED)
     buf = io.StringIO()
-    cli.audit_repair_command(str(log), stdout=buf)
+    assert cli.audit_repair_command(str(log), stdout=buf) == 2
     assert buf.getvalue().count("truncation reported an error: I/O error") == 1
 
 
@@ -375,3 +377,29 @@ def test_a_log_in_a_directory_that_cannot_be_read_is_repaired(log, monkeypatch):
     monkeypatch.setattr(cli.os, "open", open_)
     _, payload = _repair(log)
     assert payload["repaired"] is True
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_a_repair_that_could_not_be_synced_is_an_operational_error(tmp_path, monkeypatch, as_json):
+    """The chain verifies, and nothing shows that the shorter file reached the disk."""
+    path = tmp_path / "audit.jsonl"
+    AuditLog(str(path)).append(compute_verdict([]))
+    size = path.stat().st_size
+    with open(path, "ab") as fh:
+        fh.write(b'{"seq": 1, "timest')
+    real_fsync = os.fsync
+
+    def fsync(fd):
+        if os.fstat(fd).st_size == size:
+            raise OSError("I/O error")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(cli.os, "fsync", fsync)
+    buf = io.StringIO()
+    assert cli.audit_repair_command(str(path), as_json=as_json, stdout=buf) == 2
+    if as_json:
+        payload = json.loads(buf.getvalue())
+        assert payload["exit_code"] == 2 and payload["backup"]
+        assert payload["repaired"] is True and payload["verification"] == "passed"
+    else:
+        assert "check the disk before any writer resumes" in buf.getvalue()
