@@ -20,11 +20,12 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Fixed
 
-- **`recusal-google-adk` 0.2.4 and `recusal-crewai` 0.2.4: a refusal no longer repeats an argument
-  name the model made up.** A call with an argument the tool does not take was refused, and nothing
-  ran, but the reason held the argument's name whole, at any length, and the reason is on the audit
-  log. Now a name is shown only where it could be a parameter's name (an identifier of at most 40
-  characters). What is refused does not change. One test holds it for every adapter
+- **`recusal-google-adk` 0.2.4 and `recusal-crewai` 0.2.4: a refusal no longer repeats free text
+  the model wrote as an argument's name.** A call with an argument the tool does not take was
+  refused, and nothing ran, but the reason held the argument's name whole, at any length, and the
+  reason is on the audit log. Now a name is shown only where it could be a parameter's name (an
+  identifier of at most 40 characters). What is refused does not change. A test drives every
+  adapter with such a name, and reads the reason wherever the gate refuses the call
   (`tests/test_adapter_conformance.py`).
 
 - **`recusal-openai-agents` 0.2.5: function tools are gated beside `openai-agents` 0.26.1

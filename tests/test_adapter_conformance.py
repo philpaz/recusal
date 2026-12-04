@@ -729,7 +729,7 @@ def test_2_a_refusal_runs_nothing_and_its_reason_reaches_the_model(modules, name
 
 
 @pytest.mark.parametrize("name, route", ROWS, ids=[f"{n}-{r}" for n, r in ROWS])
-def test_2b_a_refusal_never_repeats_an_argument_name_the_model_made_up(modules, name, route):
+def test_2b_a_refusal_never_repeats_free_text_written_as_an_arguments_name(modules, name, route):
     """A model can write anything as an argument's name, at any length, and the reason of a
     refusal is on the audit log. What the framework itself says about the call is not ours,
     so only the text that begins with the gate's own words is read."""

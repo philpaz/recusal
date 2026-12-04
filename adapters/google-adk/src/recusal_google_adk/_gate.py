@@ -247,6 +247,8 @@ def _unknown(names: list[Any]) -> str:
     """The reason for arguments the tool does not take. The model wrote their names, and the
     reason is on the audit log, so only a few that could be a parameter's name are shown."""
     shown = [n for n in names if isinstance(n, str) and n.isidentifier() and len(n) <= 40][:5]
+    if not shown:
+        return f"{len(names)} argument(s) the tool does not take"
     more = f" and {len(names) - len(shown)} more" if len(names) > len(shown) else ""
     return f"unknown parameter(s) {shown!r}{more}"
 
