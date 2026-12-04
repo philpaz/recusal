@@ -9,7 +9,8 @@ said it could go ahead.
 
 **What changed.** An entry is never edited, since the log is a hash chain. From 0.19.0 a second entry
 follows the first, with the deny, the reason and `supersedes_seq`, the number of the entry it
-corrects.
+corrects. From 0.19.2 it also has `supersedes_hash`, that entry's hash: a log renamed between the two
+starts its numbers again, and the hash still names the one entry.
 
 ```python
 from recusal import AuditLog, decide
@@ -44,6 +45,7 @@ log: 1 deny 0
 - The sink that failed is not asked again, so it may hold the first entry alone.
 - If only the disk sync of the second entry fails, that entry is in the local log and in no sink.
 
-**If you read these logs.** Treat an entry that a later `supersedes_seq` names as corrected. In a log
+**If you read these logs.** Treat an entry that a later `supersedes_hash` names as corrected, or
+`supersedes_seq` in a log written by 0.19.0 or 0.19.1. In a log
 written by 0.18.2 or earlier, with sinks or `fsync=True`, an entry that let a call go ahead may
 belong to a call that was refused.

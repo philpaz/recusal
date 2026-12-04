@@ -247,13 +247,14 @@ def _reset_control_identity(policy: Policy) -> None:
 
 
 class _Receipt:
-    """What one append left on record before it raised: the log that committed an entry and
-    its ``seq`` (None for none), and the sinks that took it. A caller that must correct the
-    record sets :data:`_RECEIPT` around the append, and ``correcting`` for the correction."""
+    """What one append left on record before it raised: the log that committed an entry, its
+    ``seq`` and ``hash`` (None for none), and the sinks that took it. A caller that must correct
+    the record sets :data:`_RECEIPT` around the append, and ``correcting`` for the correction."""
 
     def __init__(self) -> None:
         self.log: Any = None
         self.seq: Optional[int] = None
+        self.hash: Optional[str] = None
         self.reached: List["AuditSink"] = []
         self.correcting = False
 
@@ -332,6 +333,8 @@ def _correct(
         "decision": "deny",
         "reason": reason,
         "supersedes_seq": receipt.seq,
+        # the number starts again in a log renamed meanwhile: the hash is the entry's own
+        "supersedes_hash": receipt.hash,
     }
     receipt.correcting = True
     try:

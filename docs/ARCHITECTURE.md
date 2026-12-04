@@ -77,7 +77,7 @@ Three rules hold on every row, and each gate's audit tests hold them:
   decision into a deny, and so does a recording callable that raises.
 
 Where an entry that said otherwise was already written when a sink failed, the kernel adds
-a second one with the deny, which names the first in `supersedes_seq`.
+a second one with the deny, which names the first in `supersedes_seq` and `supersedes_hash`.
 
 What a gate never sees is not on its log, and each companion file names it: a call the
 framework rejects before the hook runs (a validation failure in Pydantic AI, an unknown

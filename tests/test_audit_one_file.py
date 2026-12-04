@@ -16,7 +16,7 @@ import time
 import pytest
 
 import recusal.audit as audit
-from recusal import AuditLog, compute_verdict
+from recusal import AuditLog, compute_verdict, decide
 from recusal.__main__ import audit_verify_command
 from recusal.audit import load, verify, verify_file
 
@@ -276,3 +276,20 @@ def test_an_interrupt_as_the_file_closes_reaches_the_caller(path, monkeypatch):
         AuditLog(path).append(VERDICT)
     monkeypatch.undo()
     assert verify_file(path) == (True, []) and len(load(path)) == 4
+
+
+def test_a_correction_names_its_entry_where_the_log_was_renamed_in_between(tmp_path):
+    """Both files start at 0, so the number alone would make the correction name itself."""
+    path, rotated = tmp_path / "audit.jsonl", tmp_path / "audit.1.jsonl"
+
+    class RotatesAndFails:
+        def write(self, entry):
+            path.rename(rotated)
+            raise OSError("down")
+
+    log = AuditLog(str(path), sinks=[RotatesAndFails()])
+    assert decide("t", {}, lambda tool, args: [], audit=log, surface="app")[0] == "deny"
+    (first,), (correction,) = load(str(rotated)), load(str(path))
+    assert first["action"]["decision"] != "deny" and correction["action"]["decision"] == "deny"
+    assert correction["action"]["supersedes_hash"] == first["hash"] != correction["hash"]
+    assert verify_file(str(rotated)) == verify_file(str(path)) == (True, [])

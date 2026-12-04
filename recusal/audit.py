@@ -172,7 +172,8 @@ class AuditSink(Protocol):
       local entry remains on record, and a retry appends a NEW entry with a new seq -
       a sink must tolerate a seq gap, never assume it saw every attempt.
     - Where that local entry says the call may run, ``decide`` and the hook follow it with
-      one that says deny and names it (``action.supersedes_seq``). It goes to the local
+      one that says deny and names it (``action.supersedes_seq`` and
+      ``supersedes_hash``). It goes to the local
       record and to the sinks that took the first entry, not to the one that failed. A
       log of your own that hands entries to several logs, retries them or writes on another
       thread is outside this: it answers for its own record.
@@ -699,7 +700,7 @@ class AuditLog:
             self.entries.append(entry)
         receipt = _RECEIPT.get()
         if receipt is not None and receipt.log is None:
-            receipt.log, receipt.seq = self, entry["seq"]
+            receipt.log, receipt.seq, receipt.hash = self, entry["seq"], entry["hash"]
 
     def _deliver(self, line: str) -> None:
         """Hand a committed entry to each sink; a correction, to those that took the first."""

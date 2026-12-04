@@ -634,7 +634,7 @@ The external anchor is first-class: `AuditLog(..., sinks=[...])` mirrors every c
 entry to any object with a `write(entry)` method (a WORM bucket, another host, a signer;
 `recusal.AuditSink` is the protocol), and a sink failure surfaces as a failed append, so
 the hook fails closed to a deny rather than adjudicating off the record. The local log
-then holds a second entry with that deny, whose `supersedes_seq` names the first; the sink
+then holds a second entry with that deny, whose `supersedes_seq` and `supersedes_hash` name the first; the sink
 that failed is not asked again, so it may hold the first alone. Each entry
 carries its `seq` and `hash`, so a sink holds the head anchor `(seq + 1, hash)` directly.
 Each sink is handed a copy of its own, the entry as the file stores it, and `append`

@@ -1001,6 +1001,13 @@ def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
         pass
     except (ValueError, RecursionError):
         return offset, fragment, too_large
+    cut = fragment.rfind(b"\r") + 1
+    try:
+        if any(isinstance(entry, dict) for entry in _parse_fragment(fragment[:cut])):
+            # whole records that a lone carriage return ends: what follows is the last line
+            offset, fragment = offset + cut, fragment[cut:]
+    except (ValueError, RecursionError):
+        pass
     for piece in fragment.split(b"\r"):
         text = piece.decode("utf-8-sig", errors="replace").strip()
         # the writer's opening: its first place is the record's own, never one nested in it
@@ -1125,7 +1132,7 @@ def audit_repair_command(
             step = "open the audit log for repair"
             with open(log_path, "r+b") as log_fh:
                 # the first look was outside the lock: a writer may have appended since
-                if _tail_fragment(log_path) != (offset, fragment):
+                if _incomplete_tail(log_path) != (offset, fragment, ""):
                     return emit("audit log changed during repair; original left untouched", 2)
                 step = f"create damaged backup {backup}"
                 _write_damaged_backup(log_fh, backup, offset + len(fragment))

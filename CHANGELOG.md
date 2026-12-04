@@ -1953,6 +1953,9 @@ and the rules of every policy do not change. The plugin's vendored copy is regen
   meanwhile keeps its own entry. On Windows such a rename can be refused while an entry is
   written. A log that cannot be opened is an error and not a new log. With `fsync=True`, a new log's
   directory is synced too.
+- **A correction names its entry by hash too** (`supersedes_hash`). Where the log was renamed
+  between the two, the number alone could name the correction itself.
+- **`audit repair` keeps every complete record of a log whose lines end in a lone carriage return.**
 - **After a sink fails, `entries` and `last_hash` include the entry the file holds.**
 
 ## [0.19.1] - 2026-12-03

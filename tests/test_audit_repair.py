@@ -239,7 +239,6 @@ def test_a_directory_sync_that_fails_stops_the_repair_unless_unsupported(
 @pytest.mark.parametrize(
     "tail",
     [
-        b'{"b": 2}\r{"par',
         b'{"b": 2}\r',
         b'\xef\xbb\xbf{"b": 2}',
         b'{"b": "\xff"}',
@@ -404,3 +403,21 @@ def test_a_repair_that_could_not_be_synced_is_an_operational_error(tmp_path, mon
         assert payload["repaired"] is True and payload["verification"] == "passed"
     else:
         assert "check the disk before any writer resumes" in buf.getvalue()
+
+
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n", b"\r"])
+def test_repair_keeps_every_complete_record_whatever_ends_its_line(tmp_path, ending):
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(str(path))
+    for _ in range(3):
+        log.append(compute_verdict([]))
+    first, second, third = path.read_bytes().splitlines()
+    kept = first + ending + second + ending
+    for cut in (1, 20, len(third) - 1):
+        path.write_bytes(kept + third[:cut])
+        assert cli.audit_repair_command(str(path), stdout=io.StringIO()) == 0
+        assert path.read_bytes() == kept
+        for backup in tmp_path.glob("*.damaged"):  # named for the time, which can be the same
+            backup.unlink()
+        AuditLog(str(path)).append(compute_verdict([]))
+        assert cli.audit_verify_command(str(path), stdout=io.StringIO()) == 0
