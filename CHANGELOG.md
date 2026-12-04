@@ -1903,9 +1903,24 @@ adapter is a separate distribution on PyPI under its own version and tag.
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
 
+## [0.19.3] - 2026-12-04
+
+A PATCH release. **Existing Claude Code projects:** run `recusal init --repair-launcher` once in each
+repository set up with `recusal init`, also after 0.19.2. The plugin's vendored copy is regenerated.
+
+### Fixed
+
+- **On Windows the gate could run on another Python than the one that was asked for recusal.** `py`
+  follows the `#!` line of the gate file, so an upgrade in a virtual environment could leave the hook
+  on an older recusal. Every launcher now starts the gate with `-u`, with which `py` does not follow
+  that line. `doctor` names the launcher of 0.19.2.
+- **`init` and `init --repair-launcher` keep an edit that is saved to `settings.json` while they
+  run.** They stop and ask to be run again.
+- **`init` and `mcp pin` refuse a file planted under the name of their temporary file.**
+
 ## [0.19.2] - 2026-12-04
 
-A PATCH release with security fixes. **If `recusal init` installed your Claude Code hook, upgrade
+A PATCH release. **If `recusal init` installed your Claude Code hook, upgrade
 and then run `recusal init --repair-launcher` in each project:** the launcher is in the project's own
 settings, and an upgrade does not change it. Move the GitHub Action to `v0.19.2`. The kernel's fold
 and the rules of every policy do not change. The plugin's vendored copy is regenerated.

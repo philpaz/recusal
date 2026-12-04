@@ -314,6 +314,8 @@ def test_every_launcher_copy_refuses_an_empty_root_first():
         assert head.endswith(
             f"{name} is empty, so the gate script cannot be found; failing closed' >&2"
         ), rel
+        if "for p in " in tail:  # with no option first, Windows' py follows the gate's #! line
+            assert f'"$p" -u "{root}/' in tail, rel
         # the path the launcher runs starts with the SAME token the guard read
         assert (
             tail.startswith("unset PYTHONPATH; for p in ") or tail == f'sh "{root}/scripts/gate.sh"'
@@ -351,6 +353,8 @@ def test_unguarded_launchers_are_the_current_ones_without_the_guard():
     assert UNGUARDED_LAUNCHERS == {
         command.replace(_PROBE_RECUSAL, _PROBE_OPEN)
         .replace("unset PYTHONPATH; ", "")
+        .replace("$p -u ", "$p ")
+        .replace('"$p" -u ', '"$p" ')
         .replace("$env:PYTHONPATH = $null; ", "")
         for command in (
             LAUNCHER_COMMAND_POSIX.split(" exit 2; }; ", 1)[1],

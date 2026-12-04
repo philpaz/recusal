@@ -124,6 +124,10 @@ from .mcp_fetch import (
 #: project: the probe takes that entry off before it imports anything, so no file there is run.
 #: The launcher clears ``PYTHONPATH`` first: an empty or relative entry in it is the project
 #: directory too, and the interpreter imports from there before any program starts.
+#:
+#: The gate is started with ``-u``, which changes nothing it does: given a script as its first
+#: argument, Windows' ``py`` follows the script's ``#!`` line, and would run the gate on another
+#: interpreter than the one that was asked for recusal.
 _PROBE_RECUSAL = (
     "import sys; sys.path[:] = filter(None, sys.path); "
     "sys.version_info >= (3, 9) or sys.exit(1); import recusal"
@@ -141,11 +145,11 @@ def _empty_root_message(name: str) -> str:
     return f"recusal gate: {name} is empty, so the gate script cannot be found; failing closed"
 
 
-def _posix_loop(gate: str, probe: str) -> str:
+def _posix_loop(gate: str, probe: str, option: str = "") -> str:
     """The interpreter loop alone: the whole launcher from 0.10.1 through 0.12.0."""
     missing = _NO_INTERPRETER_PYTHON if probe == _PROBE_PYTHON else _NO_INTERPRETER_RECUSAL
     return (
-        f'for p in python3 python py; do "$p" -c \'{probe}\' 2>/dev/null && {{ "$p"'
+        f'for p in python3 python py; do "$p" -c \'{probe}\' 2>/dev/null && {{ "$p"{option}'
         f' {gate}; rc=$?; [ "$rc" = 0 ] ||'
         " { echo 'recusal gate: hook did not run cleanly; failing closed' >&2; exit 2; };"
         f" exit 0; }}; done; echo 'recusal gate: {missing}; failing"
@@ -154,7 +158,10 @@ def _posix_loop(gate: str, probe: str) -> str:
 
 
 def posix_launcher(
-    gate: str, probe: str = _PROBE_RECUSAL, root: str = "$CLAUDE_PROJECT_DIR"
+    gate: str,
+    probe: str = _PROBE_RECUSAL,
+    root: str = "$CLAUDE_PROJECT_DIR",
+    option: str = " -u",
 ) -> str:
     """The fail-closed POSIX launcher for ``gate`` (a quoted path expression).
 
@@ -168,7 +175,7 @@ def posix_launcher(
     return (
         f"[ -n \"{root}\" ] || {{ echo '{_empty_root_message(name)}' >&2; exit 2; }}; "
         + ("" if probe == _PROBE_OPEN else "unset PYTHONPATH; ")
-        + _posix_loop(gate, probe)
+        + _posix_loop(gate, probe, option)
     )
 
 
@@ -212,7 +219,7 @@ _POWERSHELL_LOOP = (
     " if (-not (Get-Command $p -ErrorAction SilentlyContinue)) { continue };"
     f" & $p -c '{_PROBE_RECUSAL}' *> $null;"
     " if ($LASTEXITCODE -ne 0) { continue };"
-    ' & $p "$env:CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py";'
+    ' & $p -u "$env:CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py";'
     " if ($LASTEXITCODE -eq 0) { exit 0 };"
     " [Console]::Error.WriteLine('recusal gate: hook did not run cleanly; failing closed');"
     " exit 2 };"
@@ -225,12 +232,14 @@ _POWERSHELL_GUARD = (
 )
 LAUNCHER_COMMAND_POWERSHELL = _POWERSHELL_GUARD + "$env:PYTHONPATH = $null; " + _POWERSHELL_LOOP
 
+_POWERSHELL_LOOP_0_19_2 = _POWERSHELL_LOOP.replace("& $p -u ", "& $p ")
+
 #: The launchers ``init`` registered before 0.10.1 (version-only probe). ``--repair-launcher``
 #: recognizes them as canonical and replaces them; ``doctor`` names them as outdated.
 LEGACY_LAUNCHERS = frozenset(
     {
         _posix_loop(_PROJECT_GATE, _PROBE_PYTHON),
-        _POWERSHELL_LOOP.replace(_PROBE_RECUSAL, _PROBE_PYTHON).replace(
+        _POWERSHELL_LOOP_0_19_2.replace(_PROBE_RECUSAL, _PROBE_PYTHON).replace(
             _NO_INTERPRETER_RECUSAL, _NO_INTERPRETER_PYTHON
         ),
     }
@@ -241,7 +250,7 @@ LEGACY_LAUNCHERS = frozenset(
 UNGUARDED_LAUNCHERS = frozenset(
     {
         _posix_loop(_PROJECT_GATE, _PROBE_OPEN),
-        _POWERSHELL_LOOP.replace(_PROBE_RECUSAL, _PROBE_OPEN),
+        _POWERSHELL_LOOP_0_19_2.replace(_PROBE_RECUSAL, _PROBE_OPEN),
     }
 )
 
@@ -249,10 +258,22 @@ UNGUARDED_LAUNCHERS = frozenset(
 #: import from the project directory while they look for an interpreter.
 OPEN_PATH_LAUNCHERS = frozenset(
     {
-        posix_launcher(_PROJECT_GATE, _PROBE_OPEN),
-        _POWERSHELL_GUARD + _POWERSHELL_LOOP.replace(_PROBE_RECUSAL, _PROBE_OPEN),
+        posix_launcher(_PROJECT_GATE, _PROBE_OPEN, option=""),
+        _POWERSHELL_GUARD + _POWERSHELL_LOOP_0_19_2.replace(_PROBE_RECUSAL, _PROBE_OPEN),
     }
 )
+
+
+#: The launchers of 0.19.2, which started the gate without ``-u``.
+SHEBANG_LAUNCHERS = frozenset(
+    {
+        posix_launcher(_PROJECT_GATE, option=""),
+        _POWERSHELL_GUARD + "$env:PYTHONPATH = $null; " + _POWERSHELL_LOOP_0_19_2,
+    }
+)
+#: Every launcher ``init`` has registered and no longer does.
+OLD_LAUNCHERS = LEGACY_LAUNCHERS | UNGUARDED_LAUNCHERS | OPEN_PATH_LAUNCHERS | SHEBANG_LAUNCHERS
+
 
 _WINDOWS = os.name == "nt"
 
@@ -651,12 +672,7 @@ def repair_launcher(project_dir: str, launcher: str = "auto", stdout=None) -> in
     if not isinstance(settings, dict):
         out.write(f"REFUSING to edit {settings_path} (unexpected shape)\n")
         return 1
-    canonical = (
-        {LAUNCHER_COMMAND_POSIX, LAUNCHER_COMMAND_POWERSHELL}
-        | LEGACY_LAUNCHERS
-        | UNGUARDED_LAUNCHERS
-        | OPEN_PATH_LAUNCHERS
-    )
+    canonical = {LAUNCHER_COMMAND_POSIX, LAUNCHER_COMMAND_POWERSHELL} | OLD_LAUNCHERS
     hooks = settings.get("hooks")
     groups = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
     if not isinstance(groups, list):
@@ -696,7 +712,7 @@ def repair_launcher(project_dir: str, launcher: str = "auto", stdout=None) -> in
     if new_text == existing_text:
         out.write("launcher already matches this host; no change\n")
         return 0
-    _atomic_write(settings_path, new_text)
+    _atomic_write(settings_path, new_text, expected=existing_text)
     launchers = ", ".join(
         "powershell" if h["hooks"][0].get("shell") == "powershell" else "posix" for h in entries
     )
@@ -764,7 +780,7 @@ def init(
             )
     else:
         assert new_text is not None  # created/merged always carry a body
-        _atomic_write(settings_path, new_text)
+        _atomic_write(settings_path, new_text, expected=existing)
         out.write(f"{status} {settings_path}\n")
 
     out.write(
@@ -1266,6 +1282,16 @@ def _launcher_platform_findings(gate_hooks: List[dict]) -> List[Finding]:
                 "--repair-launcher` to replace it (a customized launcher is yours to edit)",
             )
         )
+    if any(str(h.get("command", "")) in SHEBANG_LAUNCHERS for h in gate_hooks):
+        findings.append(
+            Finding.fail(
+                "launcher_interpreter",
+                severity="WARNING",
+                message="a launcher registered by 0.19.2 is in use: on Windows the gate may run on "
+                "another Python than the one that has this recusal - run `recusal init "
+                "--repair-launcher` to replace it",
+            )
+        )
     if not findings and (posix or powershell):
         findings.append(
             Finding.ok(
@@ -1489,22 +1515,28 @@ class Observation(NamedTuple):
     resolved: Dict[str, Optional[Dict[str, str]]]
 
 
-def _atomic_write(path: str, text: str) -> None:
+def _atomic_write(path: str, text: str, expected: Optional[str] = None) -> None:
     """Write ``text`` to ``path`` atomically: a crash or a full disk mid-write never leaves a
     truncated manifest, gate or ``settings.json``. Same-directory temp so the ``os.replace``
     is atomic on one filesystem. A link is written through, and an existing file keeps its
-    mode."""
+    mode. Where ``text`` was made from what the file held, ``expected`` is that: an edit saved
+    since is kept, and the write refused."""
     path = os.path.realpath(path)
     if os.path.exists(path) and not os.access(path, os.W_OK):
         raise PermissionError(f"{path} is read-only")
-    tmp = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.tmp")
+    # named for the process, and never opened where something is already there under that name
+    tmp = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.{os.getpid()}.tmp")
     try:
-        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        with open(tmp, "x", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
         if os.path.exists(path):
             shutil.copymode(path, tmp)
+        if expected is not None:
+            with open(path, encoding="utf-8") as fh:
+                if fh.read() != expected:
+                    raise OSError(f"{path} changed while it was being updated; run this again")
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
@@ -2450,14 +2482,18 @@ def _run(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "init":
-        if args.repair_launcher:
-            return repair_launcher(args.dir, launcher=args.launcher)
-        return init(
-            args.dir,
-            posture=args.posture,
-            writable_root=args.writable_root,
-            launcher=args.launcher,
-        )
+        try:
+            if args.repair_launcher:
+                return repair_launcher(args.dir, launcher=args.launcher)
+            return init(
+                args.dir,
+                posture=args.posture,
+                writable_root=args.writable_root,
+                launcher=args.launcher,
+            )
+        except OSError as exc:
+            sys.stderr.write(f"recusal init: {exc}\n")
+            return 1
     if args.command == "verdict":
         return verdict_command(args.findings, as_json=args.json, lenient=args.lenient)
     if args.command == "audit":

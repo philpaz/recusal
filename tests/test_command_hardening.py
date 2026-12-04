@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -71,10 +72,10 @@ def test_the_action_runs_recusal_and_not_a_file_of_the_checkout(tmp_path):
     assert ran.returncode == 2 and b"PASS" not in ran.stdout, ran
 
 
-OLD_LAUNCHERS = sorted(cli.OPEN_PATH_LAUNCHERS | cli.UNGUARDED_LAUNCHERS)
+OPEN_LAUNCHERS = sorted(cli.OPEN_PATH_LAUNCHERS | cli.UNGUARDED_LAUNCHERS)
 
 
-@pytest.mark.parametrize("command", OLD_LAUNCHERS)
+@pytest.mark.parametrize("command", OPEN_LAUNCHERS)
 def test_doctor_names_a_launcher_that_imports_from_the_project_and_repair_replaces_it(
     tmp_path, command
 ):
@@ -91,6 +92,91 @@ def test_doctor_names_a_launcher_that_imports_from_the_project_and_repair_replac
     assert [f.passed for f in named()] == [False]
     assert cli.repair_launcher(str(tmp_path), launcher=kind, stdout=io.StringIO()) == 0
     assert named() == []
+
+
+def _doctor_refuses(tmp_path):
+    """What ``doctor`` says of the registration. Which shell it is for is the test's choice."""
+    failed = {f.check for f in cli.doctor_findings(str(tmp_path)) if not f.passed}
+    return {c for c in failed if c.startswith(("hook_", "launcher_"))} - {"launcher_shell_strategy"}
+
+
+def _registered(tmp_path, command):
+    """A project as an early release left it: an old command, and no ``onFailure``."""
+    kind = "powershell" if "foreach" in command else "posix"
+    assert cli.init(str(tmp_path), launcher=kind, stdout=io.StringIO()) == 0
+    path = tmp_path / ".claude" / "settings.json"
+    current = json.loads(path.read_text(encoding="utf-8"))
+    # the same text under another event is not the gate's registration
+    current["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": command}]}]
+    old = json.loads(json.dumps(current))
+    hook = old["hooks"]["PreToolUse"][0]["hooks"][0]
+    hook["command"] = command
+    del hook["onFailure"]
+    path.write_text(json.dumps(old), encoding="utf-8")
+    return kind, path, current
+
+
+@pytest.mark.parametrize("command", sorted(cli.OLD_LAUNCHERS))
+def test_repair_replaces_every_launcher_init_has_written_and_nothing_else(tmp_path, command):
+    kind, path, current = _registered(tmp_path, command)
+    assert _doctor_refuses(tmp_path)
+    assert cli.repair_launcher(str(tmp_path), launcher=kind, stdout=io.StringIO()) == 0
+    assert json.loads(path.read_text(encoding="utf-8")) == current
+    assert not _doctor_refuses(tmp_path)
+
+
+@pytest.mark.parametrize("run", ["repair", "init"])
+def test_an_edit_saved_while_the_settings_are_updated_is_kept(tmp_path, monkeypatch, capsys, run):
+    if run == "repair":
+        path = _registered(tmp_path, sorted(cli.OLD_LAUNCHERS)[0])[1]
+    else:
+        path = tmp_path / ".claude" / "settings.json"
+        assert cli.init(str(tmp_path), stdout=io.StringIO()) == 0  # the gate is there already
+        path.write_text("{}", encoding="utf-8")
+    edited = '{"permissions": {"deny": ["Read(./secrets/**)"]}}'
+    fsync = os.fsync
+
+    def saved_meanwhile(fd):
+        fsync(fd)
+        path.write_text(edited, encoding="utf-8")
+
+    monkeypatch.setattr(cli.os, "fsync", saved_meanwhile)
+    option = ["--repair-launcher"] if run == "repair" else []
+    assert cli.main(["init", "--dir", str(tmp_path), *option]) == 1
+    assert "run this again" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == edited
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
+def test_a_file_planted_under_the_temporary_name_is_not_written_through(tmp_path):
+    path, notes = tmp_path / "settings.json", tmp_path / "notes.txt"
+    path.write_text("old", encoding="utf-8")
+    notes.write_text("mine", encoding="utf-8")
+    os.link(str(notes), str(tmp_path / f".settings.json.{os.getpid()}.tmp"))
+    with pytest.raises(FileExistsError):
+        cli._atomic_write(str(path), "new")
+    assert (path.read_text(encoding="utf-8"), notes.read_text(encoding="utf-8")) == ("old", "mine")
+
+
+@pytest.mark.skipif(os.name != "nt" or not shutil.which("py"), reason="needs Windows' py")
+def test_the_gate_runs_on_the_interpreter_that_was_asked_for_recusal(tmp_path):
+    """``py`` follows a script's ``#!`` line, unless an option comes first."""
+    venv = tmp_path / "v"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    (venv / "Lib" / "site-packages" / "recusal.pth").write_text(str(ROOT))
+    assert cli.init(str(tmp_path), launcher="powershell", stdout=io.StringIO()) == 0
+    gate = tmp_path / ".claude" / "hooks" / cli.GATE_FILENAME
+    gate.write_text("#!/usr/bin/env python3\nimport sys\nprint(sys.prefix)\n")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env.update(VIRTUAL_ENV=str(venv), CLAUDE_PROJECT_DIR=str(tmp_path))
+    ran = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", cli.LAUNCHER_COMMAND_POWERSHELL],
+        env=env,
+        input=b"{}",
+        capture_output=True,
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert os.path.samefile(ran.stdout.decode().strip(), str(venv))
 
 
 # --- the hook reads the event Claude Code wrote -------------------------------------------
