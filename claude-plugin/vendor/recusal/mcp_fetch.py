@@ -156,7 +156,9 @@ def _resolve_command(command: Sequence[str]) -> List[str]:
     return [resolved or argv[0]] + argv[1:]
 
 
-def resolve_executable_identity(command: Sequence[str]) -> Dict[str, str]:
+def resolve_executable_identity(
+    command: Sequence[str], *, cwd: Optional[str] = None
+) -> Dict[str, str]:
     """The ``{path, sha256}`` identity of the file a command's argv[0] resolves to.
 
     Uses the SAME resolution the fetcher uses before spawning (:func:`_resolve_command`,
@@ -167,8 +169,16 @@ def resolve_executable_identity(command: Sequence[str]) -> Dict[str, str]:
     the launch-template boundary, not this one. Raises :class:`McpFetchError` when the
     command cannot be resolved or the resolved file cannot be read; the caller decides
     whether that fails the pin outright or becomes the explicit ``None`` observation.
+
+    ``cwd`` is the directory the server is started in. A relative command is then read from
+    there on some systems and from this process's directory on others, so it is refused: the
+    file hashed here may not be the one that runs.
     """
     argv = _resolve_command(command)
+    if cwd is not None and not os.path.isabs(argv[0]):
+        raise McpFetchError(
+            f"{argv[0]!r} is relative and the server sets a cwd; give the command's full path"
+        )
     path = os.path.abspath(argv[0])
     digest = hashlib.sha256()
     try:

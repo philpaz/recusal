@@ -1903,6 +1903,53 @@ adapter is a separate distribution on PyPI under its own version and tag.
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
 
+## [0.19.2] - 2026-12-04
+
+A PATCH release with security fixes. **If `recusal init` installed your Claude Code hook, upgrade
+and then run `recusal init --repair-launcher` in each project:** the launcher is in the project's own
+settings, and an upgrade does not change it. Move the GitHub Action to `v0.19.2`. The kernel's fold
+and the rules of every policy do not change. The plugin's vendored copy is regenerated.
+
+### Security
+
+- **The hook's launcher ran Python files from the project directory.** While it looked for an
+  interpreter that has recusal, it imported from that directory first, so a file an agent had
+  written there under the name of a standard module ran on the next call, before the gate was
+  asked. `SECURITY.md` said this was closed, and for the launcher it was not. `doctor` reports an
+  older launcher as an ERROR. The Claude Code plugin's launcher does not have the defect.
+- **The GitHub Action ran `python -m recusal` in the checkout it was judging**, so a `recusal.py` in
+  a pull request could answer in its place. It now imports nothing from there.
+- **On Windows the hook read its event in the system's code page, not as UTF-8.** A path with a
+  letter outside ASCII was judged as another path, so a link with such a name could lead to a
+  protected file.
+- **`mcp pin` read the configuration twice**, so a command could change between the approval and
+  the launch. It is read once.
+
+### Fixed
+
+- **`verdict` passed failures that did not count:** one that names no severity, one whose `status`
+  and `passed` disagree, and one hidden by a key given twice. Each is refused with exit 2. The first
+  two are still accepted with `--lenient`.
+- **`doctor` passed a gate that could refuse nothing**, a hook narrowed with `if`, and a project
+  whose `settings.local.json` turns hooks off.
+- **An error a command cannot answer is exit 2**, where a traceback gave 1, which means RETRY.
+  Text the console cannot show is escaped, and `-` is read as UTF-8.
+- **`init` and `--repair-launcher` write a whole file or none.**
+- **`mcp --from`** no longer counts instructions a dump does not hold as observed, and refuses one
+  page of a longer tool list. A strict pin refuses a relative command for a server that sets a `cwd`.
+- **The Action fails where `expect-head` is set and `audit-log` is not.**
+- **Every reader of an audit log ends a line, and reads one, in the same way.** A log with mixed line
+  endings, or whose last line ended in some Unicode spaces, verified, and the next entry broke it.
+- **`audit verify` reports the head of what it verified**, from one read. It refuses an entry that
+  names a key twice, reports a number too long to read as a broken line, and reads again a log
+  that was written to meanwhile.
+- **`audit repair` exits 2 where the shortened file could not be synced.**
+- **An append reads the head and writes the entry through one file handle**, so a log renamed
+  meanwhile keeps its own entry. On Windows such a rename can be refused while an entry is
+  written. A log that cannot be opened is an error and not a new log. With `fsync=True`, a new log's
+  directory is synced too.
+- **After a sink fails, `entries` and `last_hash` include the entry the file holds.**
+
 ## [0.19.1] - 2026-12-03
 
 A PATCH release of the kernel: documentation and package metadata only. Under `recusal/` only the

@@ -63,7 +63,18 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Iterator, List, Optional, Protocol, Sequence, Tuple
+from typing import (
+    Any,
+    BinaryIO,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Protocol,
+    Sequence,
+    Tuple,
+)
 
 from ._adjudicate import _RECEIPT
 from .evidence import Verdict
@@ -228,7 +239,41 @@ def _acquire_windows_lock(fh: Any, lock_path: str) -> None:
             time.sleep(_LOCK_RETRY_SECONDS)
 
 
+_BLANK = object()
+#: What :func:`_parse` raises for a line it cannot read: not UTF-8, not JSON, a number past the
+#: interpreter's limit, or nesting past the parser's (which is not a ``ValueError``).
+_UNREADABLE = (ValueError, RecursionError)
+
+
+def _lines(fh: BinaryIO) -> Iterator[bytes]:
+    """Each line of a log. ``\\n``, ``\\r\\n`` and a lone ``\\r`` end one, for every reader here."""
+    for raw in fh:
+        if raw.endswith(b"\n"):
+            raw = raw[: -2 if raw.endswith(b"\r\n") else -1]
+        yield from raw.split(b"\r")
+
+
+def _parse(line: bytes, object_pairs_hook: Any = None) -> Any:
+    """The value a line holds, or ``_BLANK``: what is blank is the same for every reader."""
+    text = line.decode("utf-8").strip()
+    return json.loads(text, object_pairs_hook=object_pairs_hook) if text else _BLANK
+
+
+def _parse_fragment(fragment: bytes) -> List[Any]:
+    """The values in what follows a file's last ``\\n``. Raises where one is not complete."""
+    return [v for v in map(_parse, fragment.split(b"\r")) if v is not _BLANK]
+
+
 def _tail_state(path: str) -> Tuple[int, str]:
+    """``(next_seq, last_hash)`` of a log, which is a new one if there is no file."""
+    try:
+        with open(path, "rb") as fh:
+            return _head(fh)
+    except FileNotFoundError:
+        return 0, GENESIS
+
+
+def _head(fh: BinaryIO) -> Tuple[int, str]:
     """Recover ``(next_seq, last_hash)`` from the END of a JSONL audit file.
 
     Seeks backward in growing windows to the last nonblank line that parses as an entry
@@ -242,76 +287,107 @@ def _tail_state(path: str) -> Tuple[int, str]:
         # Matches the resume="full" accounting exactly: every parseable line counts
         # toward seq; the head is the last entry that carries a hash.
         next_seq, last_hash = 0, GENESIS
-        for entry in _scan(path):
+        fh.seek(0)
+        for entry in _entries(fh):
             next_seq += 1
             head = entry.get("hash") if isinstance(entry, dict) else None
             if isinstance(head, str) and head:
                 last_hash = head
         return next_seq, last_hash
 
-    try:
-        size = os.path.getsize(path)
-    except OSError:
-        return 0, GENESIS
+    size = fh.seek(0, os.SEEK_END)
     window = 64 * 1024
-    with open(path, "rb") as fh:
-        while size > 0:
-            start = max(0, size - window)
-            fh.seek(start)
-            lines = fh.read(size - start).split(b"\n")
-            if start > 0:
-                lines = lines[1:]  # the first piece may be a partial line; drop it
-            for raw in reversed(lines):
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    entry = json.loads(raw.decode("utf-8"))
-                except (ValueError, UnicodeDecodeError, RecursionError):
-                    # corrupt/partial tail line, or one nested too deeply to parse (the
-                    # parser raises RecursionError, which is not a ValueError): keep
-                    # walking backward, as ``_scan`` skips the same line
-                    continue
-                if (
-                    isinstance(entry, dict)
-                    and isinstance(entry.get("seq"), int)
-                    and entry["seq"] >= 0
-                    and isinstance(entry.get("hash"), str)
-                    and entry["hash"]
-                ):
-                    return entry["seq"] + 1, entry["hash"]
-                # Parseable but not a usable entry: walking PAST it could recover a
-                # stale head and fork the chain; only a full scan accounts for it.
-                return _full_scan()
-            if start == 0:
-                break
-            window *= 4
+    while size > 0:
+        start = max(0, size - window)
+        fh.seek(start)
+        lines = re.split(rb"[\r\n]", fh.read(size - start))
+        if start > 0:
+            lines = lines[1:]  # the first piece may be a partial line; drop it
+        for raw in reversed(lines):
+            try:
+                entry = _parse(raw)
+            except _UNREADABLE:
+                continue  # corrupt or partial: keep walking backward, as ``_scan`` skips it
+            if entry is _BLANK:
+                continue
+            if (
+                isinstance(entry, dict)
+                and isinstance(entry.get("seq"), int)
+                and entry["seq"] >= 0
+                and isinstance(entry.get("hash"), str)
+                and entry["hash"]
+            ):
+                return entry["seq"] + 1, entry["hash"]
+            # Parseable but not a usable entry: walking PAST it could recover a
+            # stale head and fork the chain; only a full scan accounts for it.
+            return _full_scan()
+        if start == 0:
+            break
+        window *= 4
     return _full_scan()
 
 
 def _tail_fragment(path: str) -> Tuple[int, bytes]:
+    """``_fragment`` of the file at a path: ``(0, b"")`` if there is none."""
+    try:
+        with open(path, "rb") as fh:
+            return _fragment(fh)
+    except FileNotFoundError:
+        return 0, b""
+
+
+def _fragment(fh: BinaryIO) -> Tuple[int, bytes]:
     """Return ``(offset, bytes)`` of whatever follows the final line terminator.
 
     ``(size, b"")`` for an empty file or one that ends in a newline: the next entry has
     its line boundary. Anything else is an unterminated final line; ``append`` decides
     whether it is a complete record that lost its newline or an incomplete one.
     """
-    try:
-        size = os.path.getsize(path)
-    except OSError:
-        return 0, b""
+    size = fh.seek(0, os.SEEK_END)
     window = 64 * 1024
-    with open(path, "rb") as fh:
-        while True:
-            start = max(0, size - window)
-            fh.seek(start)
-            chunk = fh.read(size - start)
-            cut = chunk.rfind(b"\n")
-            if cut >= 0:
-                return start + cut + 1, chunk[cut + 1 :]
-            if start == 0:
-                return 0, chunk
-            window *= 4
+    while True:
+        start = max(0, size - window)
+        fh.seek(start)
+        chunk = fh.read(size - start)
+        cut = chunk.rfind(b"\n")
+        if cut >= 0:
+            return start + cut + 1, chunk[cut + 1 :]
+        if start == 0:
+            return 0, chunk
+        window *= 4
+
+
+def _lock_log(fh: BinaryIO, release: bool = False) -> None:
+    """Lock the log itself, where a lock file can be deleted while a writer holds it (POSIX).
+
+    The next writer then takes a new lock file, and the log is what the two still share.
+    Released by name: a process forked meanwhile holds the handle too, and closing this one
+    would leave the log locked for as long as that process lives.
+    """
+    if sys.platform != "win32":
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN if release else fcntl.LOCK_EX)
+
+
+def _existing(path: str, flags: int) -> int:
+    """An opener for a log that is there: a new one is not created before its first entry."""
+    return os.open(path, flags & ~os.O_CREAT)
+
+
+def _sync_directory(path: str) -> None:
+    """Make a new file's directory entry durable, where the platform has a way to."""
+    if os.name == "nt":
+        return  # Windows gives no handle on a directory to sync
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except PermissionError:
+        return  # a directory that can be written and not read has no handle to sync
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+            raise  # those two say the filesystem has no directory sync
+    finally:
+        os.close(fd)
 
 
 def _canonical(entry: Dict[str, Any]) -> str:
@@ -521,13 +597,12 @@ class AuditLog:
         Sinks are notified AFTER the local record is committed (on a file-backed log,
         inside the same lock, so a shared sink sees entries in chain order even under
         concurrent writers). A sink that raises makes this call raise - the caller must
-        fail closed - while the local entry remains on record; the in-memory head/mirror
-        is then stale until the next append re-derives it from the file, which is why
-        under concurrency you verify the FILE, not one process's mirror. (An in-memory
-        log has no file to re-derive from: its entry and head have already advanced
-        when a sink raises.) Each sink is handed a copy of its own, decoded from the
-        entry's stored line, so a sink that changes or keeps its argument cannot alter
-        what the next sink receives, what ``entries`` holds, or what this call returns.
+        fail closed - while the local entry remains on record, in the file and in
+        ``entries``. ``entries`` holds what THIS log appended or resumed, so under
+        concurrent writers you verify the FILE, not one process's mirror. Each sink is
+        handed a copy of its own, decoded from the entry's stored line, so a sink that
+        changes or keeps its argument cannot alter what the next sink receives, what
+        ``entries`` holds, or what this call returns.
 
         Within one process, concurrent threads (an agent runtime that runs the calls of
         one turn on a thread pool) are serialized by a process-level lock around the whole
@@ -538,64 +613,93 @@ class AuditLog:
         with self._append_lock:
             if self.path:
                 with _interprocess_lock(self.path + ".lock"):
-                    # The file is the shared truth under concurrency; our in-memory head
-                    # may be behind another process's appends, so it is re-derived here.
-                    next_seq, last_hash = _tail_state(self.path)
-                    # The new entry needs a line boundary to follow. A file ending in an
-                    # unterminated final line is either a complete record that lost its
-                    # newline (terminated here, so both records stay readable) or an
-                    # incomplete one, which refuses: appending onto it would fuse the two
-                    # into one unreadable line while reporting success.
-                    offset, fragment = _tail_fragment(self.path)
-                    terminate_first = False
-                    if fragment.strip():
-                        try:
-                            json.loads(fragment.decode("utf-8"))
-                        except (ValueError, UnicodeDecodeError, RecursionError):
-                            # RecursionError: bytes nested too deeply to parse cannot be
-                            # shown to be a complete record, so they refuse like the rest
-                            raise AuditFramingError(self.path, offset, len(fragment)) from None
-                        terminate_first = True
-                    elif fragment:
-                        terminate_first = True  # whitespace with no newline: same boundary
-                    entry = self._build(verdict, next_seq, last_hash, action, actor, ts)
-                    line = _line(entry)
-                    try:
-                        with open(self.path, "a", encoding="utf-8") as fh:
-                            if terminate_first:
-                                fh.write("\n")
-                            fh.write(line + "\n")
-                            fh.flush()
-                            if self._fsync:
-                                os.fsync(fh.fileno())
-                    except Exception:
-                        # a failed sync leaves the entry in the file, and so can a failed
-                        # flush, which closing the file tries again
-                        if _tail_state(self.path)[1] == entry["hash"]:
-                            self._committed(next_seq)
-                        raise
-                    self._committed(next_seq)
+                    entry, line = self._write(self.path, verdict, action, actor, ts)
                     self._deliver(line)
-                self._next_seq = next_seq + 1
-                self.last_hash = entry["hash"]
-                if not self._retain:
-                    return entry  # nothing else holds it, so it is the caller's already
-                self.entries.append(entry)
-                return _decoded(line)
+                return _decoded(line) if self._retain else entry  # its own copy either way
             entry = self._build(verdict, self._next_seq, self.last_hash, action, actor, ts)
             line = _line(entry)
-            self._next_seq += 1
-            self.entries.append(entry)
-            self.last_hash = entry["hash"]
-            self._committed(entry["seq"])
+            self._committed(entry)
             self._deliver(line)
             return _decoded(line)
 
-    def _committed(self, seq: int) -> None:
-        """Note for the caller's :class:`_Receipt`, if it set one, that an entry is on record."""
+    def _write(
+        self, path: str, verdict: Verdict, action: Any, actor: Optional[str], ts: str
+    ) -> Tuple[Dict[str, Any], str]:
+        """Extend the file at ``path`` by one entry; return it and its line.
+
+        The head is read and the entry written through ONE handle. A log renamed in between
+        (rotation) then keeps its own entry, and the next one starts clean.
+        """
+        fh: Optional[BinaryIO] = None
+        next_seq, last_hash, boundary = 0, GENESIS, b""
+        newline = os.linesep.encode("ascii")
+        entry: Dict[str, Any] = {}
+        try:
+            try:
+                fh = open(path, "ab+", opener=_existing)
+            except FileNotFoundError:
+                pass
+            else:
+                _lock_log(fh)
+                # The file is the shared truth under concurrency; our in-memory head
+                # may be behind another process's appends, so it is re-derived here.
+                next_seq, last_hash = _head(fh)
+                # The new entry needs a line boundary to follow. A file ending in an
+                # unterminated final line is either a complete record that lost its
+                # newline (terminated here, so both records stay readable) or an
+                # incomplete one, which refuses: appending onto it would fuse the two
+                # into one unreadable line while reporting success.
+                offset, fragment = _fragment(fh)
+                try:
+                    _parse_fragment(fragment)
+                except _UNREADABLE:
+                    raise AuditFramingError(path, offset, len(fragment)) from None
+                boundary = newline if fragment else b""
+            built = self._build(verdict, next_seq, last_hash, action, actor, ts)
+            line = _line(built)
+            created = fh is None
+            if fh is None:
+                fh = open(path, "ab+")
+                _lock_log(fh)
+                if fh.seek(0, os.SEEK_END):
+                    raise OSError(f"another writer created {path!r} first; refusing to fork it")
+            entry = built
+            fh.write(boundary + line.encode("utf-8") + newline)
+            fh.flush()
+            if self._fsync:
+                os.fsync(fh.fileno())
+                if created:
+                    _sync_directory(os.path.dirname(os.path.abspath(path)))
+            _lock_log(fh, release=True)
+            fh.close()
+        except Exception:
+            # a failed sync leaves the entry in the file, and so can a failed flush, which
+            # closing the file tries again
+            try:
+                if fh is not None:
+                    try:
+                        fh.flush()
+                    finally:
+                        _lock_log(fh, release=True)
+                        fh.close()
+            finally:
+                if entry and _tail_state(path)[1] == entry["hash"]:
+                    self._committed(entry)
+            raise
+        self._committed(entry)
+        return entry, line
+
+    def _committed(self, entry: Dict[str, Any]) -> None:
+        """An entry is on record: advance the head and the mirror, and note it for the
+        caller's :class:`_Receipt`, if it set one. Before any sink is asked, so that one
+        that fails leaves ``entries`` with what the file holds."""
+        self._next_seq = entry["seq"] + 1
+        self.last_hash = entry["hash"]
+        if self._retain:
+            self.entries.append(entry)
         receipt = _RECEIPT.get()
         if receipt is not None and receipt.log is None:
-            receipt.log, receipt.seq = self, seq
+            receipt.log, receipt.seq = self, entry["seq"]
 
     def _deliver(self, line: str) -> None:
         """Hand a committed entry to each sink; a correction, to those that took the first."""
@@ -630,23 +734,20 @@ def _scan(path: str) -> Iterator[Dict[str, Any]]:
     """
     try:
         with open(path, "rb") as fh:
-            for raw in fh:
-                try:
-                    text = raw.decode("utf-8")
-                except UnicodeDecodeError:
-                    continue  # skip a line that is not UTF-8 instead of bricking the log
-                # a lone carriage return ends a line too, as it did when this file was
-                # opened in text mode
-                for line in text.split("\r"):
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        yield json.loads(line)
-                    except (json.JSONDecodeError, RecursionError):
-                        continue  # skip a corrupt/partial line instead of bricking the log
+            yield from _entries(fh)
     except FileNotFoundError:
         return
+
+
+def _entries(fh: BinaryIO) -> Iterator[Dict[str, Any]]:
+    """What ``_scan`` yields, from an open file."""
+    for line in _lines(fh):
+        try:
+            entry = _parse(line)
+        except _UNREADABLE:
+            continue  # skip a corrupt/partial line instead of bricking the log
+        if entry is not _BLANK:
+            yield entry
 
 
 def load(path: str) -> List[Dict[str, Any]]:
@@ -729,6 +830,75 @@ def verify(
     return (not problems), problems
 
 
+class _RepeatedKey(ValueError):
+    """An object that names one key twice: readers differ on which value counts."""
+
+
+def _distinct(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise _RepeatedKey
+    return found
+
+
+#: Why the strict reader could not take a line, in the order it reports them.
+_REFUSED = (
+    (
+        json.JSONDecodeError,
+        "are not valid JSON",
+        "the log's most recent entries may be unreadable or tampered",
+    ),
+    (
+        RecursionError,
+        "are nested too deeply to parse",
+        "a line this verifier cannot read is not a verified entry",
+    ),
+    (_RepeatedKey, "name a key twice", "readers differ on which of the values counts"),
+    (
+        ValueError,
+        "hold a number too long to read",
+        "a line this verifier cannot read is not a verified entry",
+    ),
+)
+
+
+def _verify_read(
+    path: str, expected_head: Optional[Tuple[int, str]] = None, again: int = 2
+) -> Tuple[bool, List[str], int, str]:
+    """``verify_file``, with the count and the head of the entries it checked, from the one
+    read that gave the verdict. Raises where the file cannot be read.
+    """
+    entries: List[Dict[str, Any]] = []
+    refused: List[List[int]] = [[] for _ in _REFUSED]
+    with open(path, "rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        for lineno, line in enumerate(_lines(fh), 1):
+            try:
+                entry = _parse(line, _distinct)
+            except UnicodeDecodeError:
+                raise
+            except _UNREADABLE as exc:
+                kind = next(i for i, why in enumerate(_REFUSED) if isinstance(exc, why[0]))
+                refused[kind].append(lineno)
+                continue
+            if entry is not _BLANK:
+                entries.append(entry)
+    intact, problems = verify(entries, expected_head=expected_head)
+    for lines, (_, what, why_not) in zip(refused, _REFUSED):
+        if lines:
+            intact = False
+            shown = ", ".join(str(n) for n in lines[:5]) + (", ..." if len(lines) > 5 else "")
+            problems.append(f"{len(lines)} nonblank line(s) {what} (line {shown}) - {why_not}")
+    if not intact and again and os.path.getsize(path) != size:
+        # written to while it was read, so this may have been half an entry: read it again
+        return _verify_read(path, expected_head, again - 1)
+    head = GENESIS
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(entry.get("hash"), str):
+            head = entry["hash"]
+    return intact, problems, len(entries), head
+
+
 def verify_file(
     path: str, *, expected_head: Optional[Tuple[int, str]] = None
 ) -> Tuple[bool, List[str]]:
@@ -744,42 +914,12 @@ def verify_file(
     lines that are not JSON: the answer is ``(False, problems)``, never a
     ``RecursionError``.
     """
-    entries: List[Dict[str, Any]] = []
-    bad_lines: List[int] = []
-    deep_lines: List[int] = []
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            for lineno, raw in enumerate(fh, 1):
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    entries.append(json.loads(line))
-                except json.JSONDecodeError:
-                    bad_lines.append(lineno)
-                except RecursionError:
-                    deep_lines.append(lineno)
+        intact, problems, _, _ = _verify_read(path, expected_head)
     except FileNotFoundError:
         return False, [f"no audit log at {path!r} - a missing log is not an intact log"]
     except (OSError, UnicodeDecodeError) as exc:
         # permission denied, a directory, invalid UTF-8, an I/O failure mid-read: an
         # operational inability to inspect the log must not read as an intact log.
         return False, [f"cannot read audit log at {path!r}: {exc}"]
-    intact, problems = verify(entries, expected_head=expected_head)
-    if bad_lines:
-        intact = False
-        shown = ", ".join(str(n) for n in bad_lines[:5])
-        more = ", ..." if len(bad_lines) > 5 else ""
-        problems.append(
-            f"{len(bad_lines)} nonblank line(s) are not valid JSON (line {shown}{more}) - "
-            "the log's most recent entries may be unreadable or tampered"
-        )
-    if deep_lines:
-        intact = False
-        shown = ", ".join(str(n) for n in deep_lines[:5])
-        more = ", ..." if len(deep_lines) > 5 else ""
-        problems.append(
-            f"{len(deep_lines)} nonblank line(s) are nested too deeply to parse (line "
-            f"{shown}{more}) - a line this verifier cannot read is not a verified entry"
-        )
     return intact, problems
