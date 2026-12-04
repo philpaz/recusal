@@ -46,6 +46,12 @@ Install it from PyPI:
 pip install recusal-openai
 ```
 
+| | |
+|---|---|
+| **Judged** | Function calls your own loop runs, from Responses or Chat Completions. A default counts: `charge(amount: int = 100)` called with no amount is judged at 100. |
+| **Not judged** | Tools OpenAI runs itself, such as web search, file search and remote MCP. |
+| **Tested with** | `openai==3.49.0`, 2026-12-03 |
+
 Requires Python 3.10+ (the SDK's minimum), `recusal>=0.18.0` and `openai>=3.49.0`. It is
 tested on every pull request against exactly `openai==3.49.0`, and weekly against the
 newest release. The kernel floor is what checks a decorated tool: beside an older

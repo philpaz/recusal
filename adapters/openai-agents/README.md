@@ -46,6 +46,12 @@ Install it from PyPI:
 pip install recusal-openai-agents
 ```
 
+| | |
+|---|---|
+| **Judged** | Calls to function tools. A default counts: `charge(amount: int = 100)` called with no amount is judged at 100. |
+| **Not judged** | Tools OpenAI runs itself, such as web search, and the SDK's shell and computer tools. `gated_agent` refuses an agent that has one. |
+| **Tested with** | `openai-agents==0.24.0`, 2026-12-03 |
+
 Requires Python 3.10+ (the SDK's minimum), `recusal>=0.18.2` and `openai-agents>=0.24.0`.
 It is tested on every pull request against exactly `openai-agents==0.24.0` with
 `openai==3.49.0`, and weekly against the newest releases.

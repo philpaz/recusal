@@ -50,6 +50,12 @@ Install it from PyPI. `recusal-openai-agents`, which this package requires, come
 pip install recusal-openai-agents-mcp
 ```
 
+| | |
+|---|---|
+| **Judged** | Every call to a local MCP server you gate, with the defaults its schema lists filled in. |
+| **Not judged** | A hosted MCP call, which runs on OpenAI's servers, if OpenAI does not ask for approval first. The gate sets approval to always. |
+| **Tested with** | `openai-agents==0.24.0`, 2026-12-03 |
+
 Requires Python 3.10+, `recusal>=0.16.0`, `recusal-openai-agents>=0.2.2`,
 `openai-agents>=0.24.0`, `mcp>=2.3.0`, `jsonschema>=4.26.0` and `referencing>=0.37.0` (the
 MCP SDK requires `jsonschema` itself, and `referencing` comes with `jsonschema`). It is

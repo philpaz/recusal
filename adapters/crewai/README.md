@@ -45,6 +45,12 @@ Install it from PyPI:
 pip install recusal-crewai
 ```
 
+| | |
+|---|---|
+| **Judged** | Tool calls CrewAI sends through its tool hooks. A default counts: `charge(amount: int = 100)` called with no amount is judged at 100. |
+| **Not judged** | Tools CrewAI runs without its hooks: a provider's own tools such as web search, a tool action in a Flow, and functions passed to `LLM.call`. |
+| **Tested with** | `crewai==1.15.44`, 2026-12-03 |
+
 Requires Python 3.11+, `recusal>=0.17.2` and `crewai>=1.15.42`. It is
 tested on every pull request against exactly `crewai==1.15.44`, and weekly against the
 newest release. The CrewAI floor is the first CrewAI release in which `chromadb` is

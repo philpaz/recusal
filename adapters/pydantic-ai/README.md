@@ -45,6 +45,12 @@ Install it from PyPI:
 pip install recusal-pydantic-ai
 ```
 
+| | |
+|---|---|
+| **Judged** | Tool calls of an agent that has the gate. A default counts: `charge(amount: int = 100)` called with no amount is judged at 100. |
+| **Not judged** | Tools the model provider runs itself, such as web search. A gated agent that offers one is refused before the request is sent. |
+| **Tested with** | `pydantic-ai-slim==2.67.0`, 2026-12-03 |
+
 Requires Python 3.11+ (Pydantic AI's minimum), `recusal>=0.18.2` and
 `pydantic-ai-slim>=2.67.0`. It is tested on every pull request against exactly
 `pydantic-ai-slim==2.67.0`, and weekly against the newest release. From 0.2.3 the floor

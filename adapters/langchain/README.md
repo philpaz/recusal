@@ -50,6 +50,12 @@ Install it from PyPI. `recusal-langgraph`, which this package requires, comes wi
 pip install recusal-langchain
 ```
 
+| | |
+|---|---|
+| **Judged** | Tool calls of a `create_agent` agent. A default counts: `charge(amount: int = 100)` called with no amount is judged at 100. |
+| **Not judged** | A tool that another middleware runs itself. List the gate last. |
+| **Tested with** | `langchain==1.4.10`, 2026-12-03 |
+
 Requires Python 3.10+, `recusal>=0.15.0`, `recusal-langgraph>=0.3.0` and
 `langchain>=1.4.10`. It is tested on every pull request against exactly
 `langchain==1.4.10` with `langgraph==1.2.20` and `langchain-core==1.7.7`, and weekly

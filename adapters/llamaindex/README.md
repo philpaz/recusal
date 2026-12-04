@@ -41,6 +41,12 @@ Install it from PyPI:
 pip install recusal-llamaindex
 ```
 
+| | |
+|---|---|
+| **Judged** | Calls to the function tools you wrap. A default counts: `charge(amount: int = 100)` called with no amount is judged at 100. |
+| **Not judged** | A tool you did not wrap. Give the agent the wrapped ones. |
+| **Tested with** | `llama-index-core==0.14.25`, 2026-12-03 |
+
 ```python
 from llama_index.core.agent.workflow import FunctionAgent
 from llama_index.core.tools import FunctionTool
