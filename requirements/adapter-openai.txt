@@ -1,4 +1,4 @@
-# roots: pytest>=8 ruff==0.17.5 mypy>=1.8,<2 hypothesis>=6 openai==3.49.0 | python>=3.10
+# roots: pytest>=8 ruff==0.17.6 mypy>=1.8,<2 hypothesis>=6 openai==3.49.0 | python>=3.10
 # Hash-locked by tools/lock.py; do not edit. Releases newer than 2026-11-18T00:00:00Z were
 # not considered. Install: python -m pip install --require-hashes -r requirements/adapter-openai.txt
 annotated-types==0.8.0 \
@@ -781,7 +781,7 @@ pygments==2.21.0 \
 pytest==9.2.0 \
     --hash=sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588 \
     --hash=sha256:97c4f3b1f3c7414aa36465e09b8220f1d03627993bd51b1282e193753c80557b
-ruff==0.17.5 \
+ruff==0.17.6 \
     --hash=sha256:0e5c125c5b31dc8efc948d41357496a4c4a312977565ccba740030efdff83580 \
     --hash=sha256:40ca8afaac309b41a5b2e09e4e7beb1f824826b93c25697c4d74f573324fba4e \
     --hash=sha256:50dfc3c6b3ebd0a932f11dfd579bd42234b0b7137e68940eb6abdbfdb9d69697 \
