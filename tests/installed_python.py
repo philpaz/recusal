@@ -17,7 +17,7 @@ def _write(directory, suffix, text):
     directory.mkdir()
     for name in ("python3", "python", "py"):
         shim = directory / (name + suffix)
-        shim.write_text(text, encoding="utf-8", newline="")
+        shim.write_bytes(text.encode("utf-8"))
         shim.chmod(0o755)
 
 
