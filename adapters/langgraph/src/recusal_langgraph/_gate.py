@@ -1249,6 +1249,21 @@ def _settled(result, entered: list, name: str) -> str | None:
     return None
 
 
+#: The longest tool name a refusal carries when the application has no tool of that name.
+_NAME_SHOWN = 64
+
+
+def _shown(name: Any) -> str:
+    """The name a refusal, and its audit entry, carry for a tool the application does not
+    have. The model wrote it, so it is quoted only where it is short, prints and cannot close
+    the backticks around it; any other is described by its length."""
+    if not isinstance(name, str):
+        return "<a tool name that is not a string>"
+    if 0 < len(name) <= _NAME_SHOWN and name.isprintable() and "`" not in name:
+        return name
+    return f"<a tool name of {len(name)} characters, not shown>"
+
+
 def _judge(request, policy: Policy, *, is_async: bool = False, **record: Any):
     """Return ``(refusal, request_to_execute, settle)``: a refusal ToolMessage for a call
     that can never reach the seam, else the request with its tool replaced by the judging
@@ -1284,7 +1299,7 @@ def _judge(request, policy: Policy, *, is_async: bool = False, **record: Any):
     if not has_id and "tool_use_id" in record:
         record = {**record, "tool_use_id": None}
     # the name every refusal is made and recorded under: the tool's own when there is one
-    known = name if tool is None else tool.name
+    known = _shown(name) if tool is None else tool.name
 
     def refuse(detail):
         bound = raw if isinstance(raw, dict) else {"input": raw}

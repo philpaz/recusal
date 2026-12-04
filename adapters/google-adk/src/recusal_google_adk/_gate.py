@@ -384,6 +384,21 @@ def _record_for(recording: Optional[Recording], tool_context: Any) -> dict:
     return dict(recording(tool_context)) if recording is not None else {}
 
 
+#: The longest tool name a refusal carries when the application has no tool of that name.
+_NAME_SHOWN = 64
+
+
+def _shown(name: Any) -> str:
+    """The name a refusal, and its audit entry, carry for a tool the application does not
+    have. The model wrote it, so it is quoted only where it is short, prints and cannot close
+    the backticks around it; any other is described by its length."""
+    if not isinstance(name, str):
+        return "<a tool name that is not a string>"
+    if 0 < len(name) <= _NAME_SHOWN and name.isprintable() and "`" not in name:
+        return name
+    return f"<a tool name of {len(name)} characters, not shown>"
+
+
 def _refusal(
     tool: Any, args: Any, policy: Policy, _tool_context: Any = None, **record: Any
 ) -> Optional[str]:
@@ -401,6 +416,9 @@ def _refusal(
     (:func:`_prepared` changes ``args`` only when it succeeds).
     """
     tool_name = getattr(tool, "name", "?")
+    if type(tool) is BaseTool:
+        # the ADK's stand-in for a tool the agent does not have, under the name the model sent
+        tool_name = _shown(tool_name)
     if type(tool) is SetModelResponseTool:
         # the agent's structured answer, not an action: it runs nothing, and the model can
         # set the same answer as plain final text, which no callback sees. Judging the call

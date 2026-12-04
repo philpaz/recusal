@@ -744,6 +744,23 @@ def test_2b_a_refusal_never_repeats_free_text_written_as_an_arguments_name(modul
         assert "4111" not in reason and len(reason) < 500
 
 
+@pytest.mark.parametrize("name, route", ROWS, ids=[f"{n}-{r}" for n, r in ROWS])
+def test_2c_a_refusal_never_repeats_a_long_tool_name_the_model_made_up(modules, name, route):
+    """The same for the tool's name, where the gate is the one that refuses. A framework that
+    raises for a tool it does not have never asks the gate."""
+    module, run = _drive(modules, name, route)
+    made_up = "card 4111-1111 " + "z" * 5_000
+    try:
+        outcomes, executed = run(module, [(made_up, {"sql": SELECT}, "c1")], lambda n, a: [], True)
+    except Exception as exc:  # noqa: BLE001, the framework's own error for an unknown tool
+        assert "Recusal refused" not in str(exc)
+        return
+    assert executed == []
+    _, found, reason = outcomes.get("c1", (False, ""))[1].rpartition("Recusal refused")
+    if found:
+        assert "z" * 65 not in reason and len(reason) < 500
+
+
 def _normalizer(_name, args):
     """A composed leaf that rewrites its argument: formerly the next leaf judged the rewrite."""
     args["sql"] = SELECT
