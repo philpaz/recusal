@@ -1,4 +1,4 @@
-# roots: pytest>=8 ruff==0.17.5 mypy>=1.8,<2 hypothesis>=6 llama-index-core==0.14.25 | python>=3.11
+# roots: pytest>=8 ruff==0.17.6 mypy>=1.8,<2 hypothesis>=6 llama-index-core==0.14.25 | python>=3.11
 # Hash-locked by tools/lock.py; do not edit. Releases newer than 2026-11-20T00:00:00Z were
 # not considered. Install: python -m pip install --require-hashes -r requirements/adapter-llamaindex.txt
 aiohappyeyeballs==2.7.1 \
@@ -1932,7 +1932,7 @@ regex==2026.11.19 \
 requests==2.34.2 \
     --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0 \
     --hash=sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed
-ruff==0.17.5 \
+ruff==0.17.6 \
     --hash=sha256:0e5c125c5b31dc8efc948d41357496a4c4a312977565ccba740030efdff83580 \
     --hash=sha256:40ca8afaac309b41a5b2e09e4e7beb1f824826b93c25697c4d74f573324fba4e \
     --hash=sha256:50dfc3c6b3ebd0a932f11dfd579bd42234b0b7137e68940eb6abdbfdb9d69697 \
