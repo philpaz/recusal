@@ -974,7 +974,7 @@ Everything is indexed in [`docs/`](https://github.com/philpaz/recusal/blob/main/
 |  | [`docs/REFERENCES.md`](https://github.com/philpaz/recusal/blob/main/docs/REFERENCES.md) | Primary sources for every empirical claim, with what each does and does not support. |
 | **Depend on it** | [`STABILITY.md`](https://github.com/philpaz/recusal/blob/main/STABILITY.md) | What is frozen, what each version number promises, and what 1.0 has to earn. |
 |  | [`CHANGELOG.md`](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md) | Every release, and what is on `main` but not yet released. |
-| **Contribute** | [`CONTRIBUTING.md`](https://github.com/philpaz/recusal/blob/main/CONTRIBUTING.md) | The checks a change has to pass, and how to add a runtime. |
+| **Contribute** | [`CONTRIBUTING.md`](https://github.com/philpaz/recusal/blob/main/CONTRIBUTING.md) | The checks a change has to pass, and what each adapter has. |
 <!-- documentation:end -->
 
 ## Development
