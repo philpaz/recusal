@@ -71,7 +71,9 @@ runs:
         USE_INSTALLED: ${{ inputs['use-installed'] }}
       run: |
         # `python -m` imports from the current directory first, and that is the checkout being
-        # judged: run a module with that entry off the import path.
+        # judged: run a module with that entry off the import path, and with no PYTHONPATH, which
+        # can name the checkout too.
+        unset PYTHONPATH
         run_module() {
           python -c 'import sys; sys.path[:] = filter(None, sys.path); from runpy import run_module; run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)' "$@"
         }
@@ -95,7 +97,9 @@ runs:
         DOCTOR_DIR: ${{ inputs['doctor-dir'] }}
       run: |
         # `python -m` imports from the current directory first, and that is the checkout being
-        # judged: run a module with that entry off the import path.
+        # judged: run a module with that entry off the import path, and with no PYTHONPATH, which
+        # can name the checkout too.
+        unset PYTHONPATH
         run_module() {
           python -c 'import sys; sys.path[:] = filter(None, sys.path); from runpy import run_module; run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)' "$@"
         }

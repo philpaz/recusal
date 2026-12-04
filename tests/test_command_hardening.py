@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import installed_python
 import pytest
 
 import recusal.__main__ as cli
@@ -35,6 +36,26 @@ def test_the_launchers_probe_runs_no_file_of_the_project(tmp_path, module):
     (tmp_path / f"{module}.py").write_text("open('ran', 'w').close()\n")
     assert _python("-c", cli._PROBE_RECUSAL, cwd=tmp_path).returncode == 0
     assert not (tmp_path / "ran").exists()
+
+
+@pytest.mark.parametrize("entry", ["", ".", "PROJECT"])
+def test_the_launcher_runs_no_file_of_the_project_that_pythonpath_names(tmp_path, entry):
+    """An empty or relative entry is the project directory, and so may an absolute one be."""
+    assert cli.init(str(tmp_path), stdout=io.StringIO()) == 0
+    for module in ("sitecustomize", "json", "dataclasses"):
+        (tmp_path / f"{module}.py").write_text("open('ran', 'w').close()\n")
+    if os.name == "nt":
+        command = ["powershell", "-NoProfile", "-Command", cli.LAUNCHER_COMMAND_POWERSHELL]
+    else:
+        command = ["sh", "-c", cli.LAUNCHER_COMMAND_POSIX]
+    env = {**os.environ, "PATH": installed_python.PATH, "CLAUDE_PROJECT_DIR": str(tmp_path)}
+    env["PYTHONPATH"] = entry.replace("PROJECT", str(tmp_path)) + os.pathsep + str(tmp_path / "x")
+    event = {"tool_name": "Bash", "tool_input": {"command": "rm -rf /tmp/x"}}
+    ran = subprocess.run(
+        command, cwd=tmp_path, env=env, input=json.dumps(event).encode(), capture_output=True
+    )
+    assert not (tmp_path / "ran").exists()
+    assert b'"deny"' in ran.stdout, ran
 
 
 def test_the_action_runs_recusal_and_not_a_file_of_the_checkout(tmp_path):
@@ -190,6 +211,19 @@ def test_a_write_that_fails_leaves_the_settings_as_they_were(tmp_path, monkeypat
         cli.init(str(tmp_path), stdout=io.StringIO())
     assert path.read_text(encoding="utf-8") == '{"model": "opus"}'
     assert not list(tmp_path.rglob("*.tmp"))
+
+
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root can write anything")
+def test_read_only_settings_are_refused_and_nothing_is_left_behind(tmp_path):
+    path = tmp_path / ".claude" / "settings.json"
+    path.parent.mkdir()
+    path.write_text("{}", encoding="utf-8")
+    path.chmod(0o444)
+    with pytest.raises(PermissionError, match="read-only"):
+        cli.init(str(tmp_path), stdout=io.StringIO())
+    assert path.read_text(encoding="utf-8") == "{}" and not list(tmp_path.rglob("*.tmp"))
+    path.chmod(0o644)
+    assert cli.init(str(tmp_path), stdout=io.StringIO()) == 0
 
 
 # --- mcp -----------------------------------------------------------------------------------

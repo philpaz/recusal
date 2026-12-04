@@ -122,6 +122,8 @@ from .mcp_fetch import (
 #:
 #: ``python -c`` puts the current directory first on the import path, and a hook runs in the
 #: project: the probe takes that entry off before it imports anything, so no file there is run.
+#: The launcher clears ``PYTHONPATH`` first: an empty or relative entry in it is the project
+#: directory too, and the interpreter imports from there before any program starts.
 _PROBE_RECUSAL = (
     "import sys; sys.path[:] = filter(None, sys.path); "
     "sys.version_info >= (3, 9) or sys.exit(1); import recusal"
@@ -165,6 +167,7 @@ def posix_launcher(
     name = root.strip("${}")
     return (
         f"[ -n \"{root}\" ] || {{ echo '{_empty_root_message(name)}' >&2; exit 2; }}; "
+        + ("" if probe == _PROBE_OPEN else "unset PYTHONPATH; ")
         + _posix_loop(gate, probe)
     )
 
@@ -216,10 +219,11 @@ _POWERSHELL_LOOP = (
     " [Console]::Error.WriteLine("
     f"'recusal gate: {_NO_INTERPRETER_RECUSAL}; failing closed'); exit 2"
 )
-LAUNCHER_COMMAND_POWERSHELL = (
+_POWERSHELL_GUARD = (
     "if (-not $env:CLAUDE_PROJECT_DIR) { [Console]::Error.WriteLine("
-    f"'{_empty_root_message('CLAUDE_PROJECT_DIR')}'); exit 2 }}; " + _POWERSHELL_LOOP
+    f"'{_empty_root_message('CLAUDE_PROJECT_DIR')}'); exit 2 }}; "
 )
+LAUNCHER_COMMAND_POWERSHELL = _POWERSHELL_GUARD + "$env:PYTHONPATH = $null; " + _POWERSHELL_LOOP
 
 #: The launchers ``init`` registered before 0.10.1 (version-only probe). ``--repair-launcher``
 #: recognizes them as canonical and replaces them; ``doctor`` names them as outdated.
@@ -246,7 +250,7 @@ UNGUARDED_LAUNCHERS = frozenset(
 OPEN_PATH_LAUNCHERS = frozenset(
     {
         posix_launcher(_PROJECT_GATE, _PROBE_OPEN),
-        LAUNCHER_COMMAND_POWERSHELL.replace(_PROBE_RECUSAL, _PROBE_OPEN),
+        _POWERSHELL_GUARD + _POWERSHELL_LOOP.replace(_PROBE_RECUSAL, _PROBE_OPEN),
     }
 )
 
@@ -1484,6 +1488,8 @@ def _atomic_write(path: str, text: str) -> None:
     is atomic on one filesystem. A link is written through, and an existing file keeps its
     mode."""
     path = os.path.realpath(path)
+    if os.path.exists(path) and not os.access(path, os.W_OK):
+        raise PermissionError(f"{path} is read-only")
     tmp = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8", newline="\n") as fh:

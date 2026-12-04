@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 
+import installed_python
 import pytest
 
 from recusal.__main__ import (
@@ -53,7 +54,7 @@ def _settings_path(tmp_path):
 def _gate_env():
     """The scaffolded gate assumes `pip install recusal`; PYTHONPATH reproduces that
     importability deterministically whether or not the dev env has it installed."""
-    return {**os.environ, "PYTHONPATH": REPO_ROOT}
+    return {**os.environ, "PYTHONPATH": REPO_ROOT, "PATH": installed_python.PATH}
 
 
 def _run_gate(gate_path, event):
@@ -437,11 +438,15 @@ def _shim_dir(tmp_path, without, with_, posix):
     if posix:
         for name, flags in ((without, "-I -S "), (with_, "")):
             shim = shims / name
-            shim.write_text(f'#!/bin/sh\nexec "{exe}" {flags}"$@"\n', encoding="utf-8")
+            shim.write_text(
+                f'#!/bin/sh\nPYTHONPATH="{REPO_ROOT}" exec "{exe}" {flags}"$@"\n', encoding="utf-8"
+            )
             shim.chmod(0o755)
     else:
         for name, flags in ((without, "-I -S "), (with_, "")):
-            (shims / f"{name}.cmd").write_text(f'@"{exe}" {flags}%*\r\n', encoding="utf-8")
+            (shims / f"{name}.cmd").write_text(
+                f'@set "PYTHONPATH={REPO_ROOT}"\r\n@"{exe}" {flags}%*\r\n', encoding="utf-8"
+            )
     return str(shims)
 
 

@@ -672,7 +672,7 @@ class AuditLog:
                     _sync_directory(os.path.dirname(os.path.abspath(path)))
             _lock_log(fh, release=True)
             fh.close()
-        except Exception:
+        except BaseException:  # an exit or an interrupt too: the log must not stay locked
             # a failed sync leaves the entry in the file, and so can a failed flush, which
             # closing the file tries again
             try:

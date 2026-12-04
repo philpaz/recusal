@@ -55,6 +55,10 @@ try it again.
 | `--json` | Writes the result as JSON instead of text. |
 | `--print-head` | On successful verification, prints the head as `COUNT:HASH` followed by one newline, with no other output. Cannot be combined with `--json`. |
 
+On Python 3.11 and older, an entry nested nearly as deeply as the interpreter can parse can be read
+by one caller and not by another that runs deeper in its own stack. The next append may then miss
+it, and this command reports the chain as broken.
+
 ## `audit repair`
 
 Backs up an incomplete final JSON record, truncates at its framing offset, then

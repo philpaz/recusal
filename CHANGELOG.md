@@ -1916,9 +1916,13 @@ and the rules of every policy do not change. The plugin's vendored copy is regen
   interpreter that has recusal, it imported from that directory first, so a file an agent had
   written there under the name of a standard module ran on the next call, before the gate was
   asked. `SECURITY.md` said this was closed, and for the launcher it was not. `doctor` reports an
-  older launcher as an ERROR. The Claude Code plugin's launcher does not have the defect.
+  older launcher as an ERROR. The launcher also clears `PYTHONPATH`, where an empty or relative
+  entry names the project directory, and so does the Claude Code plugin's. **If `PYTHONPATH` is the
+  only way your interpreter finds recusal, install recusal in it**, or the repaired hook refuses
+  every call.
 - **The GitHub Action ran `python -m recusal` in the checkout it was judging**, so a `recusal.py` in
-  a pull request could answer in its place. It now imports nothing from there.
+  a pull request could answer in its place. It now imports nothing from there, and
+  does not use `PYTHONPATH`.
 - **On Windows the hook read its event in the system's code page, not as UTF-8.** A path with a
   letter outside ASCII was judged as another path, so a link with such a name could lead to a
   protected file.
@@ -1934,7 +1938,7 @@ and the rules of every policy do not change. The plugin's vendored copy is regen
   whose `settings.local.json` turns hooks off.
 - **An error a command cannot answer is exit 2**, where a traceback gave 1, which means RETRY.
   Text the console cannot show is escaped, and `-` is read as UTF-8.
-- **`init` and `--repair-launcher` write a whole file or none.**
+- **`init` and `--repair-launcher` write a whole file or none.** A read-only file is refused.
 - **`mcp --from`** no longer counts instructions a dump does not hold as observed, and refuses one
   page of a longer tool list. A strict pin refuses a relative command for a server that sets a `cwd`.
 - **The Action fails where `expect-head` is set and `audit-log` is not.**

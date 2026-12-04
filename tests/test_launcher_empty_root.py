@@ -16,6 +16,7 @@ import string
 import subprocess
 import sys
 
+import installed_python
 import pytest
 
 from recusal.__main__ import (
@@ -72,7 +73,7 @@ def _bash_path(path):
 
 
 def _env(project_dir="UNSET", plugin_root="UNSET", **extra):
-    env = {**os.environ, "PYTHONPATH": REPO_ROOT, **extra}
+    env = {**os.environ, "PYTHONPATH": REPO_ROOT, "PATH": installed_python.PATH, **extra}
     for name, value in (("CLAUDE_PROJECT_DIR", project_dir), ("CLAUDE_PLUGIN_ROOT", plugin_root)):
         env.pop(name, None)
         if value != "UNSET":
@@ -96,7 +97,8 @@ def _logging_shims(tmp_path):
     for name in ("python3", "python", "py"):
         shim = shims / name
         shim.write_text(
-            f'#!/bin/sh\necho "{name} $*" >> "{_bash_path(str(log))}"\nexec "{exe}" "$@"\n',
+            f'#!/bin/sh\necho "{name} $*" >> "{_bash_path(str(log))}"\n'
+            f'PYTHONPATH="{REPO_ROOT}" exec "{exe}" "$@"\n',
             encoding="utf-8",
         )
         shim.chmod(0o755)
@@ -313,7 +315,9 @@ def test_every_launcher_copy_refuses_an_empty_root_first():
             f"{name} is empty, so the gate script cannot be found; failing closed' >&2"
         ), rel
         # the path the launcher runs starts with the SAME token the guard read
-        assert tail.startswith("for p in ") or tail == f'sh "{root}/scripts/gate.sh"', (rel, tail)
+        assert (
+            tail.startswith("unset PYTHONPATH; for p in ") or tail == f'sh "{root}/scripts/gate.sh"'
+        ), (rel, tail)
         assert f'"{root}/' in tail, rel
 
 
@@ -346,6 +350,8 @@ def _hook(command, **extra):
 def test_unguarded_launchers_are_the_current_ones_without_the_guard():
     assert UNGUARDED_LAUNCHERS == {
         command.replace(_PROBE_RECUSAL, _PROBE_OPEN)
+        .replace("unset PYTHONPATH; ", "")
+        .replace("$env:PYTHONPATH = $null; ", "")
         for command in (
             LAUNCHER_COMMAND_POSIX.split(" exit 2; }; ", 1)[1],
             LAUNCHER_COMMAND_POWERSHELL.split(" }; ", 1)[1],

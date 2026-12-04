@@ -4,6 +4,8 @@ Each case is a state another process can leave: a log rotated or a lock file del
 entry is written, a file that cannot be looked at, a sink that is down.
 """
 
+import gc
+import io
 import json
 import os
 import signal
@@ -213,3 +215,44 @@ def test_a_new_synced_log_syncs_its_directory_once(tmp_path, monkeypatch):
     log.append(VERDICT)
     log.append(VERDICT)
     assert synced == [str(tmp_path)]
+
+
+@pytest.mark.parametrize("interruption", [KeyboardInterrupt, SystemExit])
+def test_an_append_that_is_interrupted_leaves_the_log_to_the_next_writer(
+    path, monkeypatch, interruption
+):
+    """A signal handler that exits can land anywhere, and the shutdown code may append again.
+
+    A handle left open keeps the log locked, or writes its entry after the next writer's."""
+
+    class Interrupted(io.BufferedRandom):
+        flushed = False
+
+        def flush(self):
+            if not self.flushed:
+                self.flushed = True
+                raise interruption
+            super().flush()
+
+    def opened(name, mode="r", opener=None, **kwargs):
+        if mode == "ab+":
+            return Interrupted(io.FileIO(name, mode, opener=opener))
+        return open(name, mode, opener=opener, **kwargs)
+
+    log = AuditLog(path)
+    monkeypatch.setattr(audit, "open", opened, raising=False)
+    try:
+        log.append(VERDICT)
+        kept = None
+    except interruption as exc:
+        kept = exc  # its traceback holds the append's frame, and the file in it
+    assert kept is not None
+    monkeypatch.undo()
+    again = threading.Thread(target=AuditLog(path).append, args=(VERDICT,), daemon=True)
+    again.start()
+    again.join(20)
+    assert not again.is_alive(), "the log is still locked"
+    del kept
+    gc.collect()
+    assert verify_file(path) == (True, [])
+    assert len(load(path)) == 5
