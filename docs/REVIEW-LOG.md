@@ -16,6 +16,27 @@ test. The reviews are the project's own work, and a review finds what it looks f
 Recusal is a Beta (`0.x`) open-source project in active development. It is not a finished
 or certified security product.
 
+**Where each package stands today.** The sections below are the history, each written when its
+round closed. This table is what is current. Each package's own page says what its gate refuses
+and what it does not see.
+
+<!-- status table: python tools/review_status.py -->
+
+| Package | Version on `main` | Tested with | Security review |
+|---|---|---|---|
+| `recusal` | 0.19.1 | no framework: it has no dependencies | The rounds are below. |
+| [`recusal-crewai`](../adapters/crewai/README.md) | 0.2.4 | `crewai==1.15.44` | In-depth review complete. Its fixes are released in 0.2.3. |
+| [`recusal-google-adk`](../adapters/google-adk/README.md) | 0.2.5 | `google-adk==2.14.0`, `google-genai==2.34.0` | In-depth review complete. Its fixes are released in 0.2.2. |
+| [`recusal-langchain`](../adapters/langchain/README.md) | 0.2.1 | `langgraph==1.2.20`, `langchain-core==1.7.7`, `langchain==1.4.10` | In-depth review complete. Its fixes are released in 0.2.0. |
+| [`recusal-langgraph`](../adapters/langgraph/README.md) | 0.3.1 | `langgraph==1.2.20`, `langchain-core==1.7.7`, `langgraph-prebuilt==1.1.1` | In-depth review complete. Its fixes are released in 0.3.0. |
+| [`recusal-llamaindex`](../adapters/llamaindex/README.md) | 0.1.1 | `llama-index-core==0.14.25` | In-depth review under way. Its first release is 0.1.0, and the review continues. |
+| [`recusal-openai`](../adapters/openai/README.md) | 0.2.5 | `openai==3.49.0` | In-depth review complete. Its fixes are released in 0.2.3. |
+| [`recusal-openai-agents`](../adapters/openai-agents/README.md) | 0.2.8 | `openai-agents==0.24.0`, `openai==3.49.0` | In-depth review under way. Its fixes so far are released in 0.2.5, and the review continues. |
+| [`recusal-openai-agents-mcp`](../adapters/openai-agents-mcp/README.md) | 0.2.2 | `openai-agents==0.24.0`, `openai==3.49.0` | In-depth review under way. Its fixes so far are released in 0.2.1, and the review continues. |
+| [`recusal-pydantic-ai`](../adapters/pydantic-ai/README.md) | 0.2.4 | `pydantic-ai-slim==2.67.0` | In-depth review under way. Its fixes so far are released in 0.2.2, and the review continues. |
+
+<!-- end of the status table -->
+
 How to check this page:
 
 - A released fix is in the [changelog](../CHANGELOG.md) under the package's name.
@@ -53,9 +74,9 @@ found by the design work for the next minor release, was merged from the pull re
 (tag `v0.17.2`, 2026-11-28). The first part of that minor release, which gives every
 adapter one reading of a tool in the kernel (`judge_tool`, `judged_parameters`,
 `refusal_reason`), was merged from the pull request
-[#345](https://github.com/philpaz/recusal/pull/345) and is released in `recusal` 0.18.0 (tag `v0.18.0`, 2026-11-28); no
-adapter uses it yet. It is the last entry under the rounds. `recusal` 0.18.1 is
-prepared on the branch `kernel-0.18.1`, not merged and not released: it changes
+[#345](https://github.com/philpaz/recusal/pull/345) and is released in `recusal` 0.18.0 (tag `v0.18.0`, 2026-11-28); the
+adapters that use it say so below. It is the last entry under the rounds. `recusal`
+0.18.1 is released (tag `v0.18.1`, 2026-11-30): it changes
 nothing in `recusal.invocation` (every reader of a JSON file an operator supplies
 now refuses input nested too deeply to parse, where it raised `RecursionError`; the
 [changelog](../CHANGELOG.md) has it). Two reviews of it, each by the project and not
@@ -682,8 +703,8 @@ decorated tool. `recusal-crewai` still carries its own copy.
 
 **Where it stands.** `recusal-crewai` 0.2.2 is released (tag `recusal-crewai-v0.2.2`,
 2026-11-23); the fixes of its review are in 0.2.1 (tag `recusal-crewai-v0.2.1`,
-2026-11-20), and 0.2.2 raised the CrewAI floor. 0.2.3 is prepared and requires `recusal`
-0.17.2; it is not released until its tag says so. It is not a review round: it asks the
+2026-11-20), and 0.2.2 raised the CrewAI floor. 0.2.3 is released (tag
+`recusal-crewai-v0.2.3`, 2026-11-28) and requires `recusal` 0.17.2. It is not a review round: it asks the
 kernel's walk of every tool and refuses the call on any exception that walk raises, gives
 every refusal of the walk a reason of its own, and its package page states what that walk
 refuses, what it refuses that runs correctly and what it still reads (the changelog entry
@@ -800,9 +821,10 @@ Unreleased). It is tested with the versions in
 [`adapters/google-adk/tested-with.txt`](../adapters/google-adk/tested-with.txt).
 [Package](../adapters/google-adk/README.md).
 
-**0.2.3, prepared.** `recusal-google-adk` 0.2.3 requires `recusal` 0.18.0 and is the first
+**0.2.3.** `recusal-google-adk` 0.2.3 requires `recusal` 0.18.0 and is the first
 adapter moved to the kernel's one reading of a tool (`judged_parameters`,
-`refusal_reason`); it is not released until its tag says so. It is not a review round.
+`refusal_reason`); it is released (tag
+`recusal-google-adk-v0.2.3`, 2026-11-29). It is not a review round.
 The change as first prepared (commit `4805c82`) had one review, which found a tool
 0.2.2 refused that the change allowed (a `None` default left for Python to fill under a
 wrapper that restates the parameter with no default), a tool newly refused that the
@@ -993,7 +1015,7 @@ it is built on is @Varma0604's
   now bounded. Tests were added where a weakened gate still passed.
 
 Not covered yet: real model providers, LlamaIndex packages other than `llama-index-core`, and a
-comparison with a released version, since there is none.
+comparison with an earlier release: the rounds above were before 0.1.0, the first one.
 
 ## `recusal-openai`
 
@@ -1005,9 +1027,10 @@ without the object by a rule of the gate's own, and its package page states what
 walk refuses, what it refuses that runs correctly and what it still reads (the changelog
 entry for 0.2.3, under Unreleased). [Package](../adapters/openai/README.md).
 
-**0.2.4, prepared.** `recusal-openai` 0.2.4 requires `recusal` 0.18.0 and is the second
+**0.2.4.** `recusal-openai` 0.2.4 requires `recusal` 0.18.0 and is the second
 adapter moved to the kernel's one reading of a tool (`judged_parameters`,
-`refusal_reason`); it is not released until its tag says so. It is not a review round.
+`refusal_reason`); it is released (tag
+`recusal-openai-v0.2.4`, 2026-11-30). It is not a review round.
 The change as first prepared (commit `f618089`) had one review, which found no tool
 that 0.2.3 refused read, no value run that the policy did not see outside the stated
 limits, and no leak, and found: three sentences of the page that said more than was
@@ -1180,8 +1203,8 @@ repository, so its rounds, its numbers and the commands that reproduce them are 
 reviews of 0.2.1 before its release, merged in
 [#334](https://github.com/philpaz/recusal/pull/334); it requires `recusal` 0.17.0. 0.2.0
 (tag `recusal-pydantic-ai-v0.2.0`, 2026-11-22) has the fixes of rounds one to eleven,
-merged in [#292](https://github.com/philpaz/recusal/pull/292). 0.2.2 is prepared beside
-`recusal` 0.17.1 and requires it; it is not released until its tag says so. The review
+merged in [#292](https://github.com/philpaz/recusal/pull/292). 0.2.2 is released (tag
+`recusal-pydantic-ai-v0.2.2`, 2026-11-28) and requires `recusal` 0.17.1. The review
 continues: its package page states the open items below.
 [Package](../adapters/pydantic-ai/README.md).
 
@@ -1586,9 +1609,10 @@ keeps under a decoder of its own, where 0.2.4 refused every function tool
 under Unreleased).
 [Package](../adapters/openai-agents/README.md).
 
-**0.2.6, prepared.** `recusal-openai-agents` 0.2.6 requires `recusal` 0.18.0 and is the
+**0.2.6.** `recusal-openai-agents` 0.2.6 requires `recusal` 0.18.0 and is the
 third adapter moved to the kernel's one reading of a tool (`judged_parameters`,
-`refusal_reason`); it is not released until its tag says so. It is not a review round.
+`refusal_reason`); it is released (tag
+`recusal-openai-agents-v0.2.6`, 2026-11-30). It is not a review round.
 The change as it stands has had no review. A second reading of it as first prepared found: a method with a positional-only parameter, under a decorator that takes the object by name or under `functools.lru_cache`, is newly refused although it runs correctly and was not stated; a function that takes the run context as `*ctx` is newly refused for a cause the page did not list; a restating wrapper that drops the run context is gated and runs every judged value one place off, in 0.2.5 too, and was not stated; a helper a method decorator only names, or names for another function, was stated for the run context and not for a method; the page said nothing of the SDK's `on_tool_start` hooks, which run after the guardrail; the differential told a cause by the words up to the first comma of its reason, which the kernel's four rules for a method's object share; and it called one row of the table with no arguments, which do not validate, so that neither gate read it. Each is answered in the changelog entry for 0.2.6, under Unreleased. It was prepared with what the reviews
 of `recusal-google-adk` 0.2.3 and of `recusal-openai` 0.2.4 found in mind
 (above): each found a newly refused shape the page did not list, or a sentence about a
@@ -1912,7 +1936,7 @@ a seventh found the open items.
     another name and drops it. The kernel's entry for 0.17.1 states each under "Still
     read, by design".
 
-- 0.2.6, beside `recusal` 0.18.0, prepared and not released (above). It is not a
+- 0.2.6, beside `recusal` 0.18.0 (above). It is not a
   review round.
   - Closed, each stated as open or as not found up to 0.2.5, which gated it: a method
     decorator that names the method's parameters and passes them on without the object,
