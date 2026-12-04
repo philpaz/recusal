@@ -448,6 +448,24 @@ class TestGoogleAdkAudit:
         assert [f["check"] for f in entry["failures"]] == ["recusal_unjudgeable_input"]
         assert entry["action"]["input_sha256"] == _sha({"text": "as proposed"})
 
+    def test_a_made_up_tool_name_is_not_on_the_log_where_the_plugin_is_not_last(
+        self, example, gate, log, log_path
+    ):
+        made_up = "card 4111-1111 " + "z" * 5_000
+        agent = gate.scripted_agent([(made_up, {}, "c1")]).clone(
+            update={"before_tool_callback": [lambda tool, args, tool_context: None]}
+        )
+        gate.EXECUTED.clear()
+        responses = asyncio.run(
+            gate.run_agent(agent, plugins=[example.audited_plugin(gate.sql_scope_policy, log)])
+        )
+        assert gate.EXECUTED == []
+        assert "after this plugin" in responses["c1"]["error"]
+        assert (
+            "a tool name of 5015 characters, not shown" in self.by_id(log)["c1"]["action"]["tool"]
+        )
+        assert "4111" not in log_path.read_text(encoding="utf-8")
+
     def test_non_mapping_arguments_are_one_recorded_deny(self, example, gate, log):
         tool = gate.FunctionTool(gate.run_sql)
         record = {"audit": log, "surface": SURFACE, "tool_use_id": "c1"}

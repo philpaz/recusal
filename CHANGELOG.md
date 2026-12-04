@@ -23,9 +23,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
 - **`recusal-langgraph` 0.3.1 and `recusal-google-adk` 0.2.5: a refusal no longer repeats a long
   tool name the model made up.** A call to a tool the application does not have was refused, and
   nothing ran, but the name was held whole, at any length, in the reason and on the audit log. A
-  name of at most 64 printable characters is still shown, and any other is described by its length,
-  the rule `recusal-openai` has. `recusal-langchain` uses the LangGraph gate, so it has the fix with
-  `recusal-langgraph` 0.3.1 and needs no release of its own. What is refused does not change.
+  name of at most 64 printable characters with no backtick is still shown, and any other is
+  described by its length, the rule `recusal-openai` has. `recusal-langchain` uses the LangGraph
+  gate, so it has the fix with `recusal-langgraph` 0.3.1 and needs no release of its own. What is
+  refused does not change.
 
 - **`recusal-google-adk` 0.2.4 and `recusal-crewai` 0.2.4: a refusal no longer repeats free text
   the model wrote as an argument's name.** A call with an argument the tool does not take was

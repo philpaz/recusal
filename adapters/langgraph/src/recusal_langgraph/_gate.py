@@ -1305,7 +1305,9 @@ def _judge(request, policy: Policy, *, is_async: bool = False, **record: Any):
         bound = raw if isinstance(raw, dict) else {"input": raw}
         reason = _unjudgeable(known, detail, bound, policy, record)
         answered = call_id if isinstance(call_id, str) else ""
-        return ToolMessage(content=reason, tool_call_id=answered, name=known, status="error")
+        # the answer goes back under the name of the call it answers
+        answering = name if tool is None else known
+        return ToolMessage(content=reason, tool_call_id=answered, name=answering, status="error")
 
     if tool is None:
         return refuse("no tool by that name is registered with this node"), None, None

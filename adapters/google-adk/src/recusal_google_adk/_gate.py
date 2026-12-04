@@ -399,6 +399,14 @@ def _shown(name: Any) -> str:
     return f"<a tool name of {len(name)} characters, not shown>"
 
 
+def _name_of(tool: Any) -> str:
+    """The name every refusal of a call to ``tool`` is made and recorded under. A plain
+    ``BaseTool`` is the ADK's stand-in for a tool the agent does not have, under the name
+    the model sent."""
+    name = getattr(tool, "name", "?")
+    return _shown(name) if type(tool) is BaseTool else name
+
+
 def _refusal(
     tool: Any, args: Any, policy: Policy, _tool_context: Any = None, **record: Any
 ) -> Optional[str]:
@@ -415,10 +423,7 @@ def _refusal(
     is called with; a call refused before judgment is bound to the arguments as proposed
     (:func:`_prepared` changes ``args`` only when it succeeds).
     """
-    tool_name = getattr(tool, "name", "?")
-    if type(tool) is BaseTool:
-        # the ADK's stand-in for a tool the agent does not have, under the name the model sent
-        tool_name = _shown(tool_name)
+    tool_name = _name_of(tool)
     if type(tool) is SetModelResponseTool:
         # the agent's structured answer, not an action: it runs nothing, and the model can
         # set the same answer as plain final text, which no callback sees. Judging the call
@@ -521,7 +526,7 @@ class RecusalPlugin(BasePlugin):
             }
         reason = _ordering_reason(self, tool_context)
         if reason is not None:
-            return {"error": _unjudgeable(tool.name, reason, tool_args, record)}
+            return {"error": _unjudgeable(_name_of(tool), reason, tool_args, record)}
         reason = _refusal(tool, tool_args, self._policy, tool_context, **record)
         return {"error": reason} if reason is not None else None
 
