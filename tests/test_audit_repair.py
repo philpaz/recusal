@@ -5,6 +5,7 @@ the append lock, the second look at the tail under it, the exclusive and durable
 and a report (never a traceback) when a step fails.
 """
 
+import errno
 import io
 import json
 import os
@@ -220,7 +221,7 @@ def test_a_directory_sync_that_fails_stops_the_repair_unless_unsupported(
     log, monkeypatch, supported
 ):
     real_fsync = os.fsync
-    code_raised = cli.errno.EIO if supported else cli.errno.EINVAL
+    code_raised = errno.EIO if supported else errno.EINVAL
 
     def fsync(fd):
         if stat.S_ISDIR(os.fstat(fd).st_mode):

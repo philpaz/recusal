@@ -203,14 +203,14 @@ def test_an_append_that_wrote_nothing_is_not_corrected(tmp_path, monkeypatch):
     audit = AuditLog(path=str(tmp_path / "audit.jsonl"))
     calls = []
 
-    def tail(path):
-        calls.append(path)
+    def build(*args):
+        calls.append(args)
         if len(calls) == 1:
             raise OSError("busy")
-        return real(path)
+        return real(*args)
 
-    real = recusal.audit._tail_state
-    monkeypatch.setattr("recusal.audit._tail_state", tail)
+    real = audit._build
+    monkeypatch.setattr(audit, "_build", build)
     assert _decide(audit)[0] == "deny"
     assert load(audit.path) == []
 
@@ -220,7 +220,7 @@ def test_a_write_that_fails_leaves_no_entry_to_name(tmp_path, monkeypatch):
     failed = []
 
     def opens(path, mode="r", **kwargs):
-        if mode == "a" and not failed:
+        if mode == "ab+" and not failed:
             failed.append(True)
             raise OSError("no space")
         return real(path, mode, **kwargs)
@@ -237,7 +237,7 @@ def test_a_flush_that_fails_and_succeeds_on_close_is_corrected(tmp_path, monkeyp
 
     def opens(path, mode="r", **kwargs):
         fh = real(path, mode, **kwargs)
-        if mode == "a" and not failed:
+        if mode == "ab+" and not failed:
             failed.append(True)
             flush = fh.flush
 
@@ -697,8 +697,8 @@ class ChangeThenFailSink:
 @pytest.mark.parametrize("resume", ("full", "tail"))
 def test_a_file_backed_sink_failure_keeps_its_order_and_state(tmp_path, resume):
     """The file is written before any sink is called; a sink that raises stops the sinks
-    after it and leaves this process's head and mirror where they were; the next append
-    takes the head from the file."""
+    after it, and the entry is on record: in the file, the head and the mirror alike, as
+    for an in-memory log."""
     reference = _reference(tmp_path, 2)
     before, failing, after = RecorderSink(), ChangeThenFailSink(1), RecorderSink()
     log, path = _open(resume, tmp_path, [before, failing, after])
@@ -706,14 +706,14 @@ def test_a_file_backed_sink_failure_keeps_its_order_and_state(tmp_path, resume):
         _append(log, 0)
     assert load(path) == reference[:1]  # on record, as written
     assert before.entries == reference[:1] and after.entries == []
-    assert log.entries == [] and log.last_hash == GENESIS  # not advanced in this process
+    assert log.entries == (reference[:1] if resume == "full" else [])
+    assert log.last_hash == reference[0]["hash"]
     returned = _append(log, 1)
     assert returned == reference[1] and log.last_hash == reference[1]["hash"]
     assert load(path) == reference and verify_file(path) == (True, [])
     assert before.entries == reference and after.entries == reference[1:]
     assert verify(before.entries) == (True, [])
-    # the mirror holds what this process completed, never the entry whose sink failed
-    assert log.entries == (reference[1:] if resume == "full" else [])
+    assert log.entries == (reference if resume == "full" else [])  # so it verifies
 
 
 def test_an_in_memory_sink_failure_keeps_its_order_and_state(tmp_path):

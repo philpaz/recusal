@@ -38,7 +38,14 @@ array; `-` reads standard input.
 ## `audit verify`
 
 Verifies a JSONL audit log's hash chain: exit 0 intact, 1 broken, 2 error. Its
-argument is the path to the log.
+argument is the path to the log. A line it cannot read, and one that names the same key
+twice, is a broken log. A log that is being written to while it is read is read again before
+it is called broken.
+
+Rotate a log by renaming it. Do not copy it and then truncate it: an entry being written at
+that moment would be left at the start of the new log with a number from the old one, and the
+new log would not verify. On Windows the rename is refused while an entry is being written;
+try it again.
 
 | Flag | What it does |
 |---|---|

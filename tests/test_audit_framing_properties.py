@@ -11,8 +11,8 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from recusal import AuditFramingError, AuditLog, compute_verdict
-from recusal.__main__ import audit_repair_command
-from recusal.audit import verify_file
+from recusal.__main__ import audit_repair_command, audit_verify_command
+from recusal.audit import load, verify_file
 
 DETERMINISTIC = settings(derandomize=True, max_examples=150)
 VERDICT = compute_verdict([])
@@ -36,12 +36,11 @@ def _parsed_lines(raw):
 def _tail_must_refuse(before):
     # Predict the outcome from the file's final bytes, independently of append().
     fragment = before.rsplit(b"\n", 1)[-1]
-    if not fragment.strip():
-        return False
     try:
         for piece in fragment.split(b"\r"):  # a carriage return ends a line too
-            if piece.strip():
-                json.loads(piece.decode("utf-8"))
+            text = piece.decode("utf-8").strip()
+            if text:
+                json.loads(text)
     except (ValueError, UnicodeDecodeError):
         return True
     return False
@@ -227,3 +226,65 @@ def test_a_record_cut_short_after_any_line_ending_still_refuses(endings, cut):
         with pytest.raises(AuditFramingError):
             AuditLog(str(path), resume="tail").append(VERDICT)
         assert path.read_bytes() == before
+
+
+#: What may sit between or inside lines: every kind of space one reader strips and another
+#: might not, other endings, and lines some readers can read and others cannot.
+NOISE = st.sampled_from(
+    [
+        b"",
+        b" ",
+        b"\t",
+        b"\x0b",
+        b"\x0c",
+        b"\x1c",
+        b"\x1f",
+        b"\xc2\x85",
+        b"\xc2\xa0",
+        b"\xe2\x80\xa8",
+        b"\x00",
+        b"\xff",
+        b"\xef\xbb\xbf",
+        b"null",
+        b"1",
+        b'{"seq": 1, "seq": 0}',
+        b'{"n": ' + b"9" * 5000 + b"}",
+        b"[" * 200_000 + b"]" * 200_000,
+        b'{"seq": 0, "timest',
+    ]
+)
+
+
+@DETERMINISTIC
+@example(
+    pieces=[(b"", b"\xc2\xa0", b"\n")], resume="tail"
+)  # verified, then the next entry forked it
+@given(
+    pieces=st.lists(st.tuples(NOISE, NOISE, ENDINGS), min_size=1, max_size=4),
+    resume=st.sampled_from(["full", "tail"]),
+)
+def test_every_reader_and_writer_gives_one_answer(pieces, resume):
+    """Whatever surrounds the records, a log that verifies is extended and still verifies, and
+    no reader raises on one that does not."""
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "audit.jsonl"
+        log = AuditLog(str(path))
+        for _ in pieces:
+            log.append(VERDICT)
+        records = [line for line in path.read_bytes().splitlines() if line]
+        before = b"".join(a + r + b + end for r, (a, b, end) in zip(records, pieces))
+        path.write_bytes(before)
+        intact, _ = verify_file(str(path))
+        assert intact is (audit_verify_command(str(path), stdout=io.StringIO()) == 0)
+        assert not intact or [e["seq"] for e in load(str(path))] == list(range(len(pieces)))
+        reopened = AuditLog(str(path), resume=resume)
+        try:
+            appended = reopened.append(VERDICT)
+        except AuditFramingError:
+            assert not intact and path.read_bytes() == before
+        else:
+            assert path.read_bytes().startswith(before)
+            assert verify_file(str(path))[0] is intact
+            assert not intact or appended["seq"] == len(pieces)
+        assert audit_repair_command(str(path), stdout=io.StringIO()) in (0, 1)
+        assert not intact or path.read_bytes().startswith(before)

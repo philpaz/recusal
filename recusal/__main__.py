@@ -46,7 +46,6 @@ standard library only, and nothing here participates in verdict computation.
 """
 
 import argparse
-import errno
 import json
 import os
 import re
@@ -60,6 +59,8 @@ from . import __version__
 from ._demo import SCENARIO_NAMES, list_scenarios, run_demo
 from .audit import (
     _interprocess_lock,
+    _parse_fragment,
+    _sync_directory,
     _tail_fragment,
     _verify_read,
 )
@@ -926,11 +927,10 @@ def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
     (other than a record cut short past its own opening).
     """
     offset, fragment = _tail_fragment(log_path)
-    if not fragment.strip():
-        return offset, fragment, "audit log has no incomplete final record to repair"
     too_large = "audit log ends in a record too large to read; nothing changed"
     try:
-        json.loads(fragment.decode("utf-8"))
+        if not _parse_fragment(fragment):
+            return offset, fragment, "audit log has no incomplete final record to repair"
         return offset, fragment, "audit log ends in a complete JSON record; nothing changed"
     except (json.JSONDecodeError, UnicodeDecodeError):
         pass
@@ -956,23 +956,6 @@ def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
                     "truncate it",
                 )
     return offset, fragment, ""
-
-
-def _sync_directory(path: str) -> None:
-    """Make a new file's directory entry durable, where the platform has a way to."""
-    if os.name == "nt":
-        return  # Windows gives no handle on a directory to sync
-    try:
-        fd = os.open(path, os.O_RDONLY)
-    except PermissionError:
-        return  # a directory that can be written and not read has no handle to sync
-    try:
-        os.fsync(fd)
-    except OSError as exc:
-        if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
-            raise  # those two say the filesystem has no directory sync
-    finally:
-        os.close(fd)
 
 
 def _write_damaged_backup(log_fh: BinaryIO, backup: str, size: int) -> None:
