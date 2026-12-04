@@ -568,7 +568,7 @@ FRAMEWORK: list = [
         "_prepared",
         ".default",
         "a pydantic FieldInfo of the tool's args_schema (FieldInfo.default)",
-        "57e7f0d6b99c743a89ee06b3df89e1a246bedcdf1f07fc7c30250ad902193c85",
+        "9f9bc5a6a76258297cdcebbe5ff9838b96fc50e18a5dddbe64c7198d5f3a6d70",
     ),
     (
         "adapters/crewai/src/recusal_crewai/_gate.py",

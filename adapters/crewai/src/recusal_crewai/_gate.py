@@ -960,7 +960,12 @@ def _prepared(
     fields = tool.args_schema.model_fields
     unknown = sorted(k for k in tool_input if k not in fields)
     if unknown:
-        return None, f"`{unknown[0]}` is not a parameter of the tool"
+        # the model wrote the name, and the reason is on the audit log: it is shown only
+        # where it could be a parameter's name
+        first = unknown[0]
+        if isinstance(first, str) and first.isidentifier() and len(first) <= 40:
+            return None, f"`{first}` is not a parameter of the tool"
+        return None, "the call names an argument that is not a parameter of the tool"
     raw: dict[str, Any] = {}
     for name, field in fields.items():
         if name in tool_input:

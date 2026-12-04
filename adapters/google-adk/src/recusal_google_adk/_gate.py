@@ -154,7 +154,7 @@ def _prepared(tool: Any, args: dict[str, Any]) -> tuple[Optional[dict[str, Any]]
         return None, f"the call sets {injected!r}, which the ADK fills itself"
     unknown = sorted(k for k in args if k not in names)
     if unknown:
-        return None, f"unknown parameter(s) {unknown!r}"
+        return None, _unknown(unknown)
     raw: dict[str, Any] = {}
     # A parameter whose default is ``None`` (``region: str = None``) and that the call
     # leaves out, or sets to ``null``, is judged as ``None`` and not validated by the gate
@@ -241,6 +241,14 @@ _CALL: dict[str, Any] = {"call_style": KEYWORD, "leading": 0, "by_name": True}
 
 #: How ``FunctionTool._validate_args`` names a failing parameter in its error text.
 _ERROR_PARAMETER = re.compile(r"^Parameter '([^']+)'")
+
+
+def _unknown(names: list[Any]) -> str:
+    """The reason for arguments the tool does not take. The model wrote their names, and the
+    reason is on the audit log, so only a few that could be a parameter's name are shown."""
+    shown = [n for n in names if isinstance(n, str) and n.isidentifier() and len(n) <= 40][:5]
+    more = f" and {len(names) - len(shown)} more" if len(names) > len(shown) else ""
+    return f"unknown parameter(s) {shown!r}{more}"
 
 
 def _always_validated(tool: Any, raw: dict[str, Any]) -> tuple[dict[str, Any], list]:
