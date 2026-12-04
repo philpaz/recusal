@@ -88,7 +88,10 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.19.0**
+> **New with 0.19.1**
+>
+> This page is current, and questions have an address: recusalio@gmail.com. The features below came
+> with 0.19.0:
 >
 > - **`recusal audit repair` recovers an audit log that ends in an incomplete record.** It
 >   keeps a copy of the original first.
@@ -97,10 +100,9 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 > - **The audit log says deny where the caller was told deny**, also where a sink failed
 >   after the first entry was written.
 >
-> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.19.0
-> differs from 0.18.2 in the audit log, the evaluator behind `decide`, the command line and
-> the version string. The full list is in the
-> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0190---2026-12-03).
+> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.19.1
+> differs from 0.19.0 in the version string alone. The full list is in the
+> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0191---2026-12-03).
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -875,7 +877,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.19.0   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.19.1   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl
@@ -1079,6 +1081,8 @@ Want to join them? Issues labeled `good first issue` are a friendly place to sta
 see the [open issues](https://github.com/philpaz/recusal/issues).
 
 ## Contact
+
+**Questions: recusalio@gmail.com**
 
 Built by [Philip Paz](https://www.linkedin.com/in/philippaz/). Messages are open,
 especially from teams running agents in regulated environments, and doubly so if you

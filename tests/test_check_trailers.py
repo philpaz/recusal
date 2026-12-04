@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.check_trailers import main, offending_lines  # noqa: E402
 
-PHILIP = "Philip Paz <philip.paz@gmail.com>"
+PHILIP = "Philip Paz <recusalio@gmail.com>"
 
 REFUSED = [
     "Co-Authored-By: Claude <noreply@anthropic.com>",
@@ -47,7 +47,7 @@ REFUSED = [
 
 ALLOWED = [
     "Co-authored-by: Claude Dupont <claude.dupont@example.fr>",
-    "Co-authored-by: Philip Paz <philip.paz@gmail.com>",
+    "Co-authored-by: Philip Paz <recusalio@gmail.com>",
     "Signed-off-by: Ana <ana@example.com>",
     "Written with help from Claude Code; reviewed and tested by hand.",
     "Mentions noreply@anthropic.com in prose, not as a trailer.",
@@ -111,7 +111,7 @@ def _git(repo, *args):
     subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
 
 
-def _commit(repo, name, message, author="Philip Paz <philip.paz@gmail.com>"):
+def _commit(repo, name, message, author="Philip Paz <recusalio@gmail.com>"):
     (repo / name).write_text(name, encoding="utf-8")
     _git(repo, "add", name)
     _git(repo, "commit", "-q", "--author", author, "-m", message)
@@ -123,7 +123,7 @@ def repo(tmp_path, monkeypatch):
         pytest.skip("git is not installed")
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "config", "user.name", "Philip Paz")
-    _git(tmp_path, "config", "user.email", "philip.paz@gmail.com")
+    _git(tmp_path, "config", "user.email", "recusalio@gmail.com")
     _git(tmp_path, "config", "commit.gpgsign", "false")
     _commit(tmp_path, "base", "base")
     _git(tmp_path, "tag", "base")

@@ -1,7 +1,7 @@
 # Support
 
 Recusal is maintained by one person, with help from its contributors. Support is through
-GitHub and is best effort: there are no paid plans and no guaranteed response times.
+GitHub and email, and is best effort: there are no paid plans and no guaranteed response times.
 
 ## Where to ask
 
@@ -9,6 +9,7 @@ GitHub and is best effort: there are no paid plans and no guaranteed response ti
   [issue](https://github.com/philpaz/recusal/issues). For a bug, include the Recusal
   version (`python -m recusal --version`), your Python version, and the smallest input
   that shows it.
+- **Anything you would rather not ask in public:** write to recusalio@gmail.com.
 - **A security problem:** report it privately, as described in [`SECURITY.md`](SECURITY.md).
   Please don't open a public issue for it.
 - **A framework that isn't listed:** we are deep testing the nine adapters now, and

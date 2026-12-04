@@ -1879,6 +1879,18 @@ adapter is a separate distribution on PyPI under its own version and tag.
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
 
+## [0.19.1] - 2026-12-03
+
+A PATCH release of the kernel: documentation and package metadata only. Under `recusal/` only the
+version string changes. The plugin's vendored copy is regenerated.
+
+### Changed
+
+- **The project page on PyPI is the current README.** It opens with what Recusal does, and lists
+  the nine adapters.
+- **The contact address is `recusalio@gmail.com`**, in the package metadata and the code of
+  conduct. Each adapter's page on PyPI shows it from that adapter's next release.
+
 ## [0.19.0] - 2026-12-03
 
 A MINOR release of the kernel under `STABILITY.md`: it adds a subcommand and an option.

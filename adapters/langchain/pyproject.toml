@@ -20,7 +20,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-authors = [{ name = "Philip Paz", email = "philip.paz@gmail.com" }]
+authors = [{ name = "Philip Paz", email = "recusalio@gmail.com" }]
 keywords = ["recusal", "langchain", "ai-agents", "agent-governance", "guardrails", "tool-use"]
 classifiers = [
     "Development Status :: 4 - Beta",

@@ -911,5 +911,6 @@ kernel.
   [issues](https://github.com/philpaz/recusal/issues),
   [security policy](https://github.com/philpaz/recusal/blob/main/SECURITY.md) and
   [support](https://github.com/philpaz/recusal/blob/main/SUPPORT.md).
+- Questions: recusalio@gmail.com
 
 Licensed under Apache-2.0.
