@@ -245,7 +245,7 @@ UNGUARDED_LAUNCHERS = frozenset(
     }
 )
 
-#: The launchers ``init`` registered from 0.13.0 through 0.19.1. These and the unguarded ones
+#: The launchers ``init`` registered from 0.12.1 through 0.19.1. These and the unguarded ones
 #: import from the project directory while they look for an interpreter.
 OPEN_PATH_LAUNCHERS = frozenset(
     {

@@ -1938,7 +1938,8 @@ and the rules of every policy do not change. The plugin's vendored copy is regen
   whose `settings.local.json` turns hooks off.
 - **An error a command cannot answer is exit 2**, where a traceback gave 1, which means RETRY.
   Text the console cannot show is escaped, and `-` is read as UTF-8.
-- **`init` and `--repair-launcher` write a whole file or none.** A read-only file is refused.
+- **`init` and `--repair-launcher` write a whole file or none.** A read-only file is refused,
+  and so is a read-only manifest by `mcp pin --update`.
 - **`mcp --from`** no longer counts instructions a dump does not hold as observed, and refuses one
   page of a longer tool list. A strict pin refuses a relative command for a server that sets a `cwd`.
 - **The Action fails where `expect-head` is set and `audit-log` is not.**

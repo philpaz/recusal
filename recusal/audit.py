@@ -676,7 +676,7 @@ class AuditLog:
             # a failed sync leaves the entry in the file, and so can a failed flush, which
             # closing the file tries again
             try:
-                if fh is not None:
+                if fh is not None and not fh.closed:
                     try:
                         fh.flush()
                     finally:

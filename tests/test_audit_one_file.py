@@ -256,3 +256,23 @@ def test_an_append_that_is_interrupted_leaves_the_log_to_the_next_writer(
     gc.collect()
     assert verify_file(path) == (True, [])
     assert len(load(path)) == 5
+
+
+def test_an_interrupt_as_the_file_closes_reaches_the_caller(path, monkeypatch):
+    class Interrupted(io.BufferedRandom):
+        def close(self):
+            was_open = not self.closed
+            super().close()
+            if was_open:
+                raise SystemExit
+
+    def opened(name, mode="r", opener=None, **kwargs):
+        if mode == "ab+":
+            return Interrupted(io.FileIO(name, mode, opener=opener))
+        return open(name, mode, opener=opener, **kwargs)
+
+    monkeypatch.setattr(audit, "open", opened, raising=False)
+    with pytest.raises(SystemExit):
+        AuditLog(path).append(VERDICT)
+    monkeypatch.undo()
+    assert verify_file(path) == (True, []) and len(load(path)) == 4
