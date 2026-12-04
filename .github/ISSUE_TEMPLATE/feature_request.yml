@@ -1,5 +1,5 @@
 name: Feature request
-description: Propose a new check, adapter, or capability.
+description: Propose a new check or capability.
 labels: ["enhancement"]
 body:
   - type: markdown
@@ -8,8 +8,7 @@ body:
         Recusal is deliberately small. Before proposing, please skim the
         [CONSTITUTION](../blob/main/CONSTITUTION.md) and
         [CONTRIBUTING](../blob/main/CONTRIBUTING.md): new capability is almost always a
-        **new check** (a function returning `Finding`s) or a **thin adapter**, not a
-        change to the kernel, and never a model in the decision path.
+        **new check** (a function returning `Finding`s), not a change to the kernel, and never a model in the decision path.
   - type: textarea
     id: problem
     attributes:

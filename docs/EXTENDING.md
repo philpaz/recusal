@@ -71,7 +71,7 @@ them as a baseline you extend: `recusal.deny_list.deny_list_policy()` (refuse kn
 hardened engine behind the dogfood hook) and `recusal.claude_code.allowlist_policy()`
 (default-deny). Both are `(tool_name, tool_input) -> findings` functions like the one above.
 
-## 3. Write an adapter for another agent framework
+## 3. Gate a framework of your own
 
 `recusal.claude` is ~120 lines and the template for any framework: it turns a `Verdict`
 into that framework's allow/deny shape. To support, say, a generic callback-based loop:
@@ -103,7 +103,7 @@ as `tool_use_id=`; the tested gates each do this in an `examples/<runtime>_audit
 companion, described in
 [`ARCHITECTURE.md`](ARCHITECTURE.md#how-a-gate-puts-its-decision-on-the-record). The full
 list of what each tested runtime has is in
-[`CONTRIBUTING.md`](../CONTRIBUTING.md#adding-a-runtime).
+[`CONTRIBUTING.md`](../CONTRIBUTING.md#what-each-adapter-has).
 
 ## 4. Custom severities / policy tiers
 

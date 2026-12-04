@@ -11,8 +11,9 @@ GitHub and is best effort: there are no paid plans and no guaranteed response ti
   that shows it.
 - **A security problem:** report it privately, as described in [`SECURITY.md`](SECURITY.md).
   Please don't open a public issue for it.
-- **A framework that isn't listed:** no more adapter packages are planned for now. The core
-  gates any Python agent loop that lets you check a tool call before it runs;
+- **A framework that isn't listed:** we are deep testing the nine adapters now, and
+  will look to add more in the future. The core gates any Python agent loop that lets you
+  check a tool call before it runs;
   [`docs/EXTENDING.md`](docs/EXTENDING.md) shows how, and questions are welcome.
 
 ## What is supported

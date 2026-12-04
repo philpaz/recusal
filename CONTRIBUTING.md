@@ -10,8 +10,8 @@ almost every change:
 
 - **No model in the decision path.** Evidence-gathering may use a model *upstream*;
   adjudication must stay deterministic.
-- **Don't grow the kernel.** New capability is a new check or a thin adapter, not a change
-  to `compute_verdict`. See [`docs/EXTENDING.md`](docs/EXTENDING.md).
+- **Don't grow the kernel.** New capability is a new check, not a change to
+  `compute_verdict`. See [`docs/EXTENDING.md`](docs/EXTENDING.md).
 - **The same evidence gives the same verdict on every supported Python.** A check that
   passes on 3.12 and fails on 3.9 for the same input breaks the determinism the whole
   project rests on. Standard-library parsers whose accepted input changed between
@@ -42,8 +42,7 @@ Python 3.9+. **Zero runtime dependencies**, please keep `recusal/` standard-libr
 
 ## What makes a good PR
 
-- A new **check** (a function returning `Finding`s) or a new **adapter** (turns a `Verdict`
-  into a framework's allow/deny shape).
+- A new **check** (a function returning `Finding`s), or an improvement to an existing adapter.
 - Tests for it. We test heavy, invariants in `tests/test_contract_invariants.py`, edge
   cases per surface. A check without edge-case tests won't merge.
 - If your change touches the kernel's behavior, extend the Hypothesis property tests in
@@ -139,12 +138,13 @@ in a comment, `persist-credentials: false`, and no permissions beyond what the j
 The zizmor audit above enforces this. `tests/test_contributing_checks.py` fails if this
 table and the jobs in `.github/workflows/ci.yml` ever disagree.
 
-## Adding a runtime
+## What each adapter has
 
 Recusal's adapters cover the frameworks in the README's
-[Works with](README.md#works-with) table, and no more are planned for now. Help with those is
-very welcome. This is what each one has, so that "Tested" means the same thing for all of
-them, and what a change to one keeps:
+[Works with](README.md#works-with) table. We are deep testing these nine now, and will
+look to add more in the future. Help with the nine is very welcome. This is what
+each one has, so that "Tested" means the same thing for all of them, and what a change to one
+keeps:
 
 1. **The example.** `examples/<runtime>_gate.py`, offline and deterministic (no model,
    no API key), following the rules for examples above. Take the signature check, the
@@ -184,21 +184,18 @@ them, and what a change to one keeps:
    unaudited negative control. Add its row to that document's table and to the README's
    Works with table; `tests/test_audited_routes.py` fails without the file or the row.
 
-A gate that has settled can become its own distribution under `adapters/<runtime>/`,
-following `adapters/pydantic-ai`: the gate and its audited route move into the package,
-the example files import it and keep only the offline demonstration, and a CI job
-builds the wheel and smoke-tests it from an install. Register the package in
-`tests/test_adapter_packages.py` and `PACKAGED` in `tests/test_audited_routes.py`, and
-add its row to the package tables in `README.md` and `docs/ARCHITECTURE.md` (a test
-fails without the rows).
+Each gate is its own distribution under `adapters/<runtime>/`: the gate and its audited route
+are in the package, the example files import it and keep only the offline demonstration, and a
+CI job builds the wheel and smoke-tests it from an install. The package is named in
+`tests/test_adapter_packages.py`, in `PACKAGED` in `tests/test_audited_routes.py`, and in the
+package tables of `README.md` and `docs/ARCHITECTURE.md`.
 Nothing under `recusal/` changes for an adapter, and the kernel never depends on one.
 
 `tests/test_compat_process.py` fails if a pinned runtime is missing its surface probe or
 its latest-lane entry, or if the two lanes install different packages, and
 `tests/test_adapter_conformance.py` fails if a runtime lane does not run the conformance
-suite. After merge the
-maintainer adds the new pinned jobs to the required checks. How tested runtimes are kept
-working as frameworks release is in [`STABILITY.md`](STABILITY.md#integrations).
+suite. How tested runtimes are kept working as frameworks release is in
+[`STABILITY.md`](STABILITY.md#integrations).
 
 ## What we'll likely decline
 

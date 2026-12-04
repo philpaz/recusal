@@ -4038,7 +4038,7 @@ the documentation under Added.
   named arguments, defaults included, before the function runs. Its README says what it
   does not cover. Its tests run on every pull request with `llama-index-core==0.14.25`
   installed from a hash lock, on Python 3.10 and 3.12. It is not on PyPI and no release
-  workflow offers it; [`adapters/drafts/README.md`](adapters/drafts/README.md) says what
+  workflow offers it; `adapters/drafts/README.md` says what
   a draft is and what takes one to a released adapter. Thanks to @Varma0604 for the
   work (#311).
 - **Every adapter's wheel is checked on its minimum Python.** For all eight adapter

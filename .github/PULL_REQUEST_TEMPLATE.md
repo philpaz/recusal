@@ -10,7 +10,7 @@ the whole point, please make sure your change fits the constitution before openi
 ## Type of change
 
 - [ ] New check (a function returning `Finding`s)
-- [ ] New adapter (turns a `Verdict` into a framework's allow/deny shape)
+- [ ] Improvement to an existing adapter
 - [ ] New failure-taxonomy class
 - [ ] Bug fix (wrong verdict / misfiring gate / crash)
 - [ ] Docs / examples

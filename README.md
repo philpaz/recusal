@@ -170,8 +170,8 @@ means a runnable example with its own tests in this repository's CI.
 | Pydantic AI audit trail | Tested | [`examples/pydantic_ai_audit.py`](https://github.com/philpaz/recusal/blob/main/examples/pydantic_ai_audit.py) |
 <!-- works-with:end -->
 
-The adapter packages cover the frameworks in this table. No more are planned for now, so
-that each one gets the care it needs.
+The nine adapter packages cover the frameworks in this table. We are deep testing
+these nine now, and will look to add more in the future.
 
 **What no local gate can see.** Some tools run on the model provider's servers, such as
 hosted web search, a hosted code interpreter or hosted MCP. Those calls never pass

@@ -1,6 +1,6 @@
 """Every tested runtime is kept in both lanes, with its surface probe.
 
-CONTRIBUTING.md ("Adding a runtime") and STABILITY.md ("Integrations") describe one
+CONTRIBUTING.md ("What each adapter has") and STABILITY.md ("Integrations") describe one
 process for every agent framework Recusal supports: exact versions on every pull request
 (ci.yml), the newest release every week (compat.yml), and a surface probe that pins what
 the gate can see. This test reads the two workflows and fails if a runtime has joined one
@@ -143,7 +143,7 @@ def test_the_process_is_written_down_where_contributors_look():
     contributing = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
     stability = (ROOT / "STABILITY.md").read_text(encoding="utf-8")
     support = (ROOT / "SUPPORT.md").read_text(encoding="utf-8")
-    assert "\n## Adding a runtime\n" in contributing
+    assert "\n## What each adapter has\n" in contributing
     assert "tests/test_compat_process.py" in contributing
     assert "\n## Integrations\n" in stability
     assert "compat.yml" in stability

@@ -46,12 +46,9 @@ def test_there_is_a_lock_for_the_dev_tools_each_tool_and_each_adapter():
     names = sorted(tool.definitions())
     adapters = sorted(p.parent.name for p in (ROOT / "adapters").glob("*/pyproject.toml"))
     assert len(adapters) == 9
-    drafts = sorted(p.parent.name for p in (ROOT / "adapters" / "drafts").glob("*/pyproject.toml"))
-    assert drafts == []
     assert names == sorted(
         ["dev", "cookbook-mcp", "recusal-0.3.0", "sigstore", "uv", "zizmor"]
         + [f"adapter-{directory}" for directory in adapters]
-        + [f"draft-{directory}" for directory in drafts]
     )
     assert sorted(path.stem for path in _locks()) == names
 
