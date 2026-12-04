@@ -70,12 +70,17 @@ runs:
         RECUSAL_VERSION: ${{ inputs.version }}
         USE_INSTALLED: ${{ inputs['use-installed'] }}
       run: |
+        # `python -m` imports from the current directory first, and that is the checkout being
+        # judged: run a module with that entry off the import path.
+        run_module() {
+          python -c 'import sys; sys.path[:] = filter(None, sys.path); from runpy import run_module; run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)' "$@"
+        }
         if [ -n "$RECUSAL_VERSION" ]; then
-          python -m pip install --quiet --force-reinstall "recusal==$RECUSAL_VERSION"
-        elif [ "$USE_INSTALLED" = "true" ] && python -c "import recusal" 2>/dev/null; then
-          echo "use-installed: keeping $(python -m recusal --version)"
+          run_module pip install --quiet --force-reinstall "recusal==$RECUSAL_VERSION"
+        elif [ "$USE_INSTALLED" = "true" ] && run_module recusal --version >/dev/null 2>&1; then
+          echo "use-installed: keeping $(run_module recusal --version)"
         else
-          python -m pip install --quiet --force-reinstall --no-deps "$GITHUB_ACTION_PATH"
+          run_module pip install --quiet --force-reinstall --no-deps "$GITHUB_ACTION_PATH"
         fi
 
     - name: Adjudicate
@@ -89,6 +94,11 @@ runs:
         EXPECT_HEAD: ${{ inputs['expect-head'] }}
         DOCTOR_DIR: ${{ inputs['doctor-dir'] }}
       run: |
+        # `python -m` imports from the current directory first, and that is the checkout being
+        # judged: run a module with that entry off the import path.
+        run_module() {
+          python -c 'import sys; sys.path[:] = filter(None, sys.path); from runpy import run_module; run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)' "$@"
+        }
         # GitHub runs `shell: bash` with -e (fail-fast); that would abort this script at
         # the FIRST failing gate, so later gates would never run and the highest exit
         # code would never be aggregated. Every selected gate must run; the max wins.
@@ -98,26 +108,31 @@ runs:
         rc=0
         bump() { ran=1; [ "$1" -gt "$rc" ] && rc=$1 || true; }
 
+        if [ -n "$EXPECT_HEAD" ] && [ -z "$AUDIT_LOG" ]; then
+          echo "::error::expect-head is set and audit-log is not, so there is no log to check it against"
+          bump 2
+        fi
+
         if [ -n "$DOCTOR_DIR" ]; then
           echo "::group::recusal doctor"
-          python -m recusal doctor --dir "$DOCTOR_DIR"; bump $?
+          run_module recusal doctor --dir "$DOCTOR_DIR"; bump $?
           echo "::endgroup::"
         fi
         if [ -n "$AUDIT_LOG" ]; then
           echo "::group::recusal audit verify"
           if [ -n "$EXPECT_HEAD" ]; then
-            python -m recusal audit verify "$AUDIT_LOG" --expect-head "$EXPECT_HEAD"; bump $?
+            run_module recusal audit verify "$AUDIT_LOG" --expect-head "$EXPECT_HEAD"; bump $?
           else
-            python -m recusal audit verify "$AUDIT_LOG"; bump $?
+            run_module recusal audit verify "$AUDIT_LOG"; bump $?
           fi
           echo "::endgroup::"
         fi
         if [ -n "$FINDINGS" ]; then
           echo "::group::recusal verdict"
           if [ "$LENIENT" = "true" ]; then
-            python -m recusal verdict "$FINDINGS" --lenient; bump $?
+            run_module recusal verdict "$FINDINGS" --lenient; bump $?
           else
-            python -m recusal verdict "$FINDINGS"; bump $?
+            run_module recusal verdict "$FINDINGS"; bump $?
           fi
           echo "::endgroup::"
         fi

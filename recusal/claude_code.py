@@ -36,7 +36,7 @@ Windows; the POSIX form below is for macOS/Linux and Windows-with-Git-Bash only:
       "hooks": {
         "PreToolUse": [
           { "matcher": ".*", "hooks": [
-            { "type": "command", "command": "[ -n \"$CLAUDE_PROJECT_DIR\" ] || { echo 'gate: CLAUDE_PROJECT_DIR is empty, so the gate script cannot be found; failing closed' >&2; exit 2; }; for p in python3 python py; do \"$p\" -c 'import sys; sys.version_info >= (3, 9) or sys.exit(1); import recusal' 2>/dev/null && { \"$p\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/my_gate.py\"; rc=$?; [ \"$rc\" = 0 ] || { echo 'gate: hook did not run cleanly; failing closed' >&2; exit 2; }; exit 0; }; done; echo 'gate: no python>=3.9 that can import recusal; failing closed' >&2; exit 2" }
+            { "type": "command", "command": "[ -n \"$CLAUDE_PROJECT_DIR\" ] || { echo 'gate: CLAUDE_PROJECT_DIR is empty, so the gate script cannot be found; failing closed' >&2; exit 2; }; for p in python3 python py; do \"$p\" -c 'import sys; sys.path[:] = filter(None, sys.path); sys.version_info >= (3, 9) or sys.exit(1); import recusal' 2>/dev/null && { \"$p\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/my_gate.py\"; rc=$?; [ \"$rc\" = 0 ] || { echo 'gate: hook did not run cleanly; failing closed' >&2; exit 2; }; exit 0; }; done; echo 'gate: no python>=3.9 that can import recusal; failing closed' >&2; exit 2" }
           ]}
         ]
       }
@@ -197,6 +197,7 @@ def run_pretooluse_hook(
     the exception's class name stand in for it (``RECUSAL_MALFORMED_EVENT`` for an
     envelope that cannot be read, and :func:`decide`'s codes for the rest).
     """
+    own_stdin = stdin is None
     stdin = stdin if stdin is not None else sys.stdin
     stdout = stdout if stdout is not None else sys.stdout
 
@@ -211,6 +212,10 @@ def run_pretooluse_hook(
     input_sha256: Optional[str] = None
     event_ids: Dict[str, Any] = {}
     try:
+        if own_stdin and hasattr(stdin, "reconfigure"):
+            # the event is UTF-8; Windows would read it in its own code page, and a path with a
+            # letter outside ASCII would be judged as another path
+            stdin.reconfigure(encoding="utf-8", errors="strict")
         event = json.load(stdin)
         if not isinstance(event, dict):
             raise ValueError("PreToolUse event is not a JSON object")

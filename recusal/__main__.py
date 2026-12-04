@@ -46,6 +46,7 @@ standard library only, and nothing here participates in verdict computation.
 """
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -118,7 +119,15 @@ from .mcp_fetch import (
 #: interpreter starts and says which variable is empty. It never guesses another folder
 #: (the current directory, ``git rev-parse``): that would pick the gate by where the
 #: agent happens to be.
-_PROBE_RECUSAL = "import sys; sys.version_info >= (3, 9) or sys.exit(1); import recusal"
+#:
+#: ``python -c`` puts the current directory first on the import path, and a hook runs in the
+#: project: the probe takes that entry off before it imports anything, so no file there is run.
+_PROBE_RECUSAL = (
+    "import sys; sys.path[:] = filter(None, sys.path); "
+    "sys.version_info >= (3, 9) or sys.exit(1); import recusal"
+)
+#: The probe before 0.19.2, which left the entry there.
+_PROBE_OPEN = "import sys; sys.version_info >= (3, 9) or sys.exit(1); import recusal"
 #: The plugin ships its own vendored runtime, so its launcher needs only a Python.
 _PROBE_PYTHON = "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"
 _NO_INTERPRETER_RECUSAL = "no python>=3.9 interpreter that can import recusal"
@@ -132,7 +141,7 @@ def _empty_root_message(name: str) -> str:
 
 def _posix_loop(gate: str, probe: str) -> str:
     """The interpreter loop alone: the whole launcher from 0.10.1 through 0.12.0."""
-    missing = _NO_INTERPRETER_RECUSAL if probe == _PROBE_RECUSAL else _NO_INTERPRETER_PYTHON
+    missing = _NO_INTERPRETER_PYTHON if probe == _PROBE_PYTHON else _NO_INTERPRETER_RECUSAL
     return (
         f'for p in python3 python py; do "$p" -c \'{probe}\' 2>/dev/null && {{ "$p"'
         f' {gate}; rc=$?; [ "$rc" = 0 ] ||'
@@ -225,7 +234,21 @@ LEGACY_LAUNCHERS = frozenset(
 
 #: The launchers ``init`` registered from 0.10.1 through 0.12.0: no empty-variable guard.
 #: ``--repair-launcher`` replaces them; ``doctor`` names them as outdated.
-UNGUARDED_LAUNCHERS = frozenset({_posix_loop(_PROJECT_GATE, _PROBE_RECUSAL), _POWERSHELL_LOOP})
+UNGUARDED_LAUNCHERS = frozenset(
+    {
+        _posix_loop(_PROJECT_GATE, _PROBE_OPEN),
+        _POWERSHELL_LOOP.replace(_PROBE_RECUSAL, _PROBE_OPEN),
+    }
+)
+
+#: The launchers ``init`` registered from 0.13.0 through 0.19.1. These and the unguarded ones
+#: import from the project directory while they look for an interpreter.
+OPEN_PATH_LAUNCHERS = frozenset(
+    {
+        posix_launcher(_PROJECT_GATE, _PROBE_OPEN),
+        LAUNCHER_COMMAND_POWERSHELL.replace(_PROBE_RECUSAL, _PROBE_OPEN),
+    }
+)
 
 _WINDOWS = os.name == "nt"
 
@@ -430,6 +453,16 @@ def _registration_findings(settings: dict, gate_pairs: List[Tuple[dict, dict]]) 
                 message="gate hook(s) run synchronously, before the tool call",
             )
         )
+    conditional = sorted({str(h["if"]) for _, h in gate_pairs if h.get("if")})
+    if conditional:
+        findings.append(
+            Finding.fail(
+                "hook_unconditional",
+                severity="ERROR",
+                message=f'gate registered with "if" condition(s) {conditional}; every call '
+                "outside them runs ungated",
+            )
+        )
     not_command = [h for _, h in gate_pairs if h.get("type", "command") != "command"]
     if not_command:
         findings.append(
@@ -618,6 +651,7 @@ def repair_launcher(project_dir: str, launcher: str = "auto", stdout=None) -> in
         {LAUNCHER_COMMAND_POSIX, LAUNCHER_COMMAND_POWERSHELL}
         | LEGACY_LAUNCHERS
         | UNGUARDED_LAUNCHERS
+        | OPEN_PATH_LAUNCHERS
     )
     hooks = settings.get("hooks")
     groups = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
@@ -658,8 +692,7 @@ def repair_launcher(project_dir: str, launcher: str = "auto", stdout=None) -> in
     if new_text == existing_text:
         out.write("launcher already matches this host; no change\n")
         return 0
-    with open(settings_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(new_text)
+    _atomic_write(settings_path, new_text)
     launchers = ", ".join(
         "powershell" if h["hooks"][0].get("shell") == "powershell" else "posix" for h in entries
     )
@@ -694,8 +727,7 @@ def init(
         out.write(f"gate exists, left untouched: {gate_path}\n")
     else:
         os.makedirs(hooks_dir, exist_ok=True)
-        with open(gate_path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(gate_source(posture, writable_root))
+        _atomic_write(gate_path, gate_source(posture, writable_root))
         out.write(f"wrote {gate_path}  (posture: {posture})\n")
 
     # 2) settings.json: create or merge, never clobber.
@@ -728,8 +760,7 @@ def init(
             )
     else:
         assert new_text is not None  # created/merged always carry a body
-        with open(settings_path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(new_text)
+        _atomic_write(settings_path, new_text)
         out.write(f"{status} {settings_path}\n")
 
     out.write(
@@ -802,6 +833,34 @@ def _fail_closed(reason: str, as_json: bool, out: TextIO) -> int:
     return EXIT_ERROR
 
 
+def _no_duplicate_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    """A JSON object, refused where it names a key twice: the parser keeps only the last."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        keys = [key for key, _ in pairs]
+        twice = next(key for key in keys if keys.count(key) > 1)
+        raise ValueError(f"an object names the key {twice!r} twice")
+    return found
+
+
+def _reject_ambiguous(data: List[Any]) -> None:
+    """Refuse evidence that failed and would not count, or that says it both ways."""
+    for position, item in enumerate(data):
+        if not isinstance(item, dict):
+            continue  # compute_verdict refuses it
+        outcomes = {
+            Finding.coerce({k: v for k, v in item.items() if k != other}, strict=True).passed
+            for key, other in (("status", "passed"), ("passed", "status"))
+            if key in item
+        }
+        if len(outcomes) == 2:
+            raise ValueError(f"finding {position} says both that it passed and that it failed")
+        if outcomes == {False} and "severity" not in item:
+            raise ValueError(
+                f"finding {position} failed and names no severity, so it would not count"
+            )
+
+
 def verdict_command(
     findings_path: str,
     *,
@@ -824,10 +883,10 @@ def verdict_command(
         else:
             with open(findings_path, encoding="utf-8") as fh:
                 text = fh.read()
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         return _fail_closed(f"cannot read findings: {exc}", as_json, out)
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_no_duplicate_keys)
     except ValueError as exc:
         return _fail_closed(f"findings are not valid JSON: {exc}", as_json, out)
     except RecursionError:
@@ -843,6 +902,8 @@ def verdict_command(
     if not data:
         return _fail_closed("no findings - an empty evidence set certifies nothing", as_json, out)
     try:
+        if not lenient:
+            _reject_ambiguous(data)
         verdict = compute_verdict(data, strict=not lenient)
     except (TypeError, ValueError) as exc:
         return _fail_closed(f"evidence rejected: {exc}", as_json, out)
@@ -1184,6 +1245,16 @@ def _launcher_platform_findings(gate_hooks: List[dict]) -> List[Finding]:
                 "the launcher that refuses an empty CLAUDE_PROJECT_DIR by name",
             )
         )
+    if any(_PROBE_OPEN in str(h.get("command", "")) for h in gate_hooks):
+        findings.append(
+            Finding.fail(
+                "launcher_import_path",
+                severity="ERROR",
+                message="a launcher registered before 0.19.2 is in use: it can run a Python file "
+                "written to the project directory before the gate is asked - run `recusal init "
+                "--repair-launcher` to replace it (a customized launcher is yours to edit)",
+            )
+        )
     if not findings and (posix or powershell):
         findings.append(
             Finding.ok(
@@ -1193,6 +1264,18 @@ def _launcher_platform_findings(gate_hooks: List[dict]) -> List[Finding]:
             )
         )
     return findings
+
+
+def _local_settings_disable_hooks(claude_dir: str) -> bool:
+    """Whether ``settings.local.json``, which outranks ``settings.json``, may turn hooks off."""
+    try:
+        with open(os.path.join(claude_dir, "settings.local.json"), encoding="utf-8") as fh:
+            local = json.load(fh)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):
+        return True
+    return isinstance(local, dict) and local.get("disableAllHooks") is True
 
 
 def doctor_findings(project_dir: str) -> List[Finding]:
@@ -1221,6 +1304,7 @@ def doctor_findings(project_dir: str) -> List[Finding]:
             with open(gate_path, encoding="utf-8") as fh:
                 gate_source_text = fh.read()
             compile(gate_source_text, gate_path, "exec")
+            calls = any(isinstance(n, ast.Call) for n in ast.walk(ast.parse(gate_source_text)))
         except (OSError, SyntaxError, ValueError) as exc:
             findings.append(
                 Finding.fail(
@@ -1232,6 +1316,17 @@ def doctor_findings(project_dir: str) -> List[Finding]:
                 )
             )
         else:
+            # read, never run: a project being checked is not trusted to execute
+            if not calls:
+                findings.append(
+                    Finding.fail(
+                        "gate_decides",
+                        severity="CRITICAL",
+                        message="the gate has no code that could refuse a call, so every call "
+                        "goes ahead - remove it and run `python -m recusal init`",
+                        path=gate_path,
+                    )
+                )
             findings.append(
                 Finding.ok(
                     "gate_script",
@@ -1310,6 +1405,15 @@ def doctor_findings(project_dir: str) -> List[Finding]:
                     )
                 findings.extend(_launcher_platform_findings(gate_hooks))
                 findings.extend(_registration_findings(settings_dict, gate_pairs))
+    if _local_settings_disable_hooks(claude_dir):
+        findings.append(
+            Finding.fail(
+                "hooks_enabled_locally",
+                severity="CRITICAL",
+                message='settings.local.json sets "disableAllHooks": true, or cannot be read, so '
+                "nothing shows that the gate runs",
+            )
+        )
 
     findings.append(
         Finding.ok(
@@ -1375,16 +1479,24 @@ class Observation(NamedTuple):
 
 
 def _atomic_write(path: str, text: str) -> None:
-    """Write ``text`` to ``path`` atomically: a crash mid-write never leaves a truncated
-    manifest (a half-written pin is approved truth corrupted). Same-directory temp so the
-    ``os.replace`` is atomic on one filesystem."""
-    directory = os.path.dirname(os.path.abspath(path))
-    tmp = os.path.join(directory, f".{os.path.basename(path)}.tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    """Write ``text`` to ``path`` atomically: a crash or a full disk mid-write never leaves a
+    truncated manifest, gate or ``settings.json``. Same-directory temp so the ``os.replace``
+    is atomic on one filesystem. A link is written through, and an existing file keeps its
+    mode."""
+    path = os.path.realpath(path)
+    tmp = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if os.path.exists(path):
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
 
 
 def _collect_catalog(
@@ -1397,6 +1509,7 @@ def _collect_catalog(
     minimal_env: bool = True,
     pinned: Optional[Dict[str, Any]] = None,
     resolve_executables: bool = False,
+    config_servers: Optional[Tuple[Dict[str, Any], Dict[str, Any]]] = None,
 ) -> Observation:
     """Assemble an :class:`Observation` from the CLI's sources.
 
@@ -1442,16 +1555,16 @@ def _collect_catalog(
         entry = pinned.get("servers", {}).get(name)
         return isinstance(entry, dict) and entry.get("resolved_executable") is not None
 
-    def _resolve_identity(name: str, argv: List[str]) -> None:
+    def _resolve_identity(name: str, argv: List[str], cwd: Optional[str] = None) -> None:
         """Record the resolved executable identity when this pass needs it."""
         if resolve_executables:
             # pin path: an identity that cannot be established refuses the pin
-            resolved[name] = resolve_executable_identity(argv)
+            resolved[name] = resolve_executable_identity(argv, cwd=cwd)
         elif _pinned_strict(name):
             # verify path: failure is the EXPLICIT None observation; the kernel turns
             # it into the CRITICAL refusal instead of an operational error
             try:
-                resolved[name] = resolve_executable_identity(argv)
+                resolved[name] = resolve_executable_identity(argv, cwd=cwd)
             except McpFetchError:
                 resolved[name] = None
 
@@ -1476,6 +1589,16 @@ def _collect_catalog(
         # file is a single server's raw tools/list result; without it, a {server: tools}
         # mapping. This removes the ambiguity where a mapping with a server literally named
         # "tools" was misread as a raw result and its siblings silently dropped.
+        for part in [data, *data.values()] if isinstance(data, dict) else []:
+            if (
+                isinstance(part, dict)
+                and isinstance(part.get("tools"), list)
+                and part.get("nextCursor")
+            ):
+                raise ValueError(
+                    f"{from_file} holds one page of a longer tools/list (it has a nextCursor); "
+                    "put the tools of every page in it"
+                )
         if server:
             if isinstance(data, dict) and isinstance(data.get("tools"), list):
                 tools = data["tools"]  # a raw tools/list result, or the rich shape
@@ -1521,7 +1644,8 @@ def _collect_catalog(
                             f"{from_file}: server {name!r} 'instructions' must be a string or null"
                         )
                     _add(str(name), value["tools"])
-                    instructions[str(name)] = {"observed": True, "text": text}
+                    # the key decides the claim, as with --server above
+                    instructions[str(name)] = {"observed": "instructions" in value, "text": text}
                 else:
                     raise ValueError(
                         f"{from_file}: server {name!r} must map to a tool list, or to "
@@ -1554,7 +1678,10 @@ def _collect_catalog(
         instructions[name] = {"observed": True, "text": observed["instructions"]}
 
     if claude_config:
-        stdio_servers, remote_servers = servers_from_claude_config(claude_config, notes=notes)
+        # what a caller already read and approved is what runs, not a second read of the file
+        stdio_servers, remote_servers = config_servers or servers_from_claude_config(
+            claude_config, notes=notes
+        )
         # gate EVERY configured server - stdio AND remote - before executing ANY: an
         # unpinned or drifted server of any transport must refuse first, and one bad
         # server must not let its siblings launch before the refusal surfaces
@@ -1564,7 +1691,7 @@ def _collect_catalog(
             for name, remote_source in remote_servers.items():
                 _gate_launch(name, remote_source)
         for name, spec in stdio_servers.items():
-            _resolve_identity(name, [str(a) for a in spec["command"]])
+            _resolve_identity(name, [str(a) for a in spec["command"]], spec["cwd"])
             observed = fetch_server_stdio(
                 spec["command"],
                 env=spec["env"],
@@ -1729,14 +1856,16 @@ def mcp_pin_command(
             out,
         )
     launches_planned = bool(stdio)
-    if claude_config and not launches_planned:
+    config_servers = None
+    config_notes: List[str] = []
+    if claude_config:
         # parsing is safe (no execution); approval is required only when a stdio
         # process would actually run, so a remote-only config plus --from needs none
         try:
-            config_stdio, _ = servers_from_claude_config(claude_config)
+            config_servers = servers_from_claude_config(claude_config, notes=config_notes)
         except (OSError, ValueError) as exc:
             return _fail_closed(f"could not read the configuration: {exc}", as_json, out)
-        launches_planned = bool(config_stdio)
+        launches_planned = launches_planned or bool(config_servers[0])
     if launches_planned and not approve_server_launch:
         return _fail_closed(
             "pinning from --stdio/--claude-config EXECUTES the configured server "
@@ -1764,6 +1893,7 @@ def mcp_pin_command(
             timeout=timeout,
             minimal_env=minimal_env,
             resolve_executables=resolve_executable,
+            config_servers=config_servers,
         )
     except (OSError, ValueError, McpFetchError) as exc:
         # notes accrued before the failure (e.g. URL-skipped servers) are lost on this
@@ -1771,7 +1901,7 @@ def mcp_pin_command(
         return _fail_closed(f"could not observe the catalog: {exc}", as_json, out)
     catalog = obs.catalog
     if not as_json:  # notes are prose; under --json they would corrupt the payload
-        for note in obs.notes:
+        for note in config_notes + obs.notes:
             out.write(f"note: {note}\n")
     if obs.unfetchable:
         # a partial pin reads as a full one: a configured remote server whose catalog
@@ -2069,6 +2199,21 @@ def _add_mcp_source_args(p: argparse.ArgumentParser) -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    """Run a command. An error no command answers itself is exit 2: 1 means something else."""
+    for stream, options in (
+        (sys.stdin, {"encoding": "utf-8", "errors": "strict"}),
+        (sys.stdout, {"errors": "backslashreplace"}),
+    ):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(**options)
+    try:
+        return _run(argv)
+    except Exception as exc:  # noqa: BLE001, a traceback would exit 1
+        as_json = "--json" in (sys.argv[1:] if argv is None else argv)
+        return _fail_closed(f"{type(exc).__name__}: {exc}", as_json, sys.stdout)
+
+
+def _run(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m recusal",
         description="Recusal: deterministic governance for AI agents.",

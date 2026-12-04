@@ -28,7 +28,9 @@ Scaffolds a Claude Code PreToolUse gate: `.claude/hooks` and `settings.json`.
 
 Adjudicates a findings JSON file to PASS, RETRY or FAIL (exit 0, 1 or 2): the CI
 primitive. Its argument is a JSON array of findings, or an object with a `findings`
-array; `-` reads standard input.
+array; `-` reads standard input, as UTF-8. Evidence that names a key twice is refused. So, unless
+`--lenient` is given, is a failure that names no severity, which would not count, and a
+finding whose `status` and `passed` disagree.
 
 | Flag | What it does |
 |---|---|
@@ -112,7 +114,9 @@ Both commands take these flags:
 
 ## `doctor`
 
-Health-checks a scaffolded gate: exit 0 healthy, 1 degraded, 2 not installed.
+Health-checks a scaffolded gate: exit 0 healthy, 1 degraded, 2 not installed. It reads the gate
+and the project's settings and runs nothing from the project, so it does not show which calls
+the gate refuses.
 
 | Flag | What it does |
 |---|---|

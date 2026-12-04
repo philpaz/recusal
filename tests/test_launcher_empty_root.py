@@ -19,7 +19,9 @@ import sys
 import pytest
 
 from recusal.__main__ import (
+    _PROBE_OPEN,
     _PROBE_PYTHON,
+    _PROBE_RECUSAL,
     _PROJECT_GATE,
     GATE_FILENAME,
     LAUNCHER_COMMAND_POSIX,
@@ -343,8 +345,11 @@ def _hook(command, **extra):
 
 def test_unguarded_launchers_are_the_current_ones_without_the_guard():
     assert UNGUARDED_LAUNCHERS == {
-        LAUNCHER_COMMAND_POSIX.split(" exit 2; }; ", 1)[1],
-        LAUNCHER_COMMAND_POWERSHELL.split(" }; ", 1)[1],
+        command.replace(_PROBE_RECUSAL, _PROBE_OPEN)
+        for command in (
+            LAUNCHER_COMMAND_POSIX.split(" exit 2; }; ", 1)[1],
+            LAUNCHER_COMMAND_POWERSHELL.split(" }; ", 1)[1],
+        )
     }
     assert not UNGUARDED_LAUNCHERS & LEGACY_LAUNCHERS
 

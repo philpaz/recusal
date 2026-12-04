@@ -58,8 +58,11 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   repo. This is the documented scope boundary, not a bug: for stronger isolation run the hook
   from a repo-local virtualenv (its `site-packages` then lives inside the protected tree) or
   under an interpreter started with `-I`/`-S` to disable `.pth`/user-site/`PYTHON*` env at
-  startup. In-repo import shadowing *is* closed: the hook appends the repo to `sys.path` (so a
-  repo-root file cannot shadow a stdlib module) and refuses writes into the `recusal/` package.
+  startup. In-repo import shadowing *is* closed, from 0.19.2: the launcher takes the project
+  directory off the import path before it looks for an interpreter that has recusal, the hook
+  appends the repo to `sys.path` (so a repo-root file cannot shadow a stdlib module) and refuses
+  writes into the `recusal/` package. Through 0.19.1 the launcher left that directory first.
+  `recusal doctor` names an older launcher and `recusal init --repair-launcher` replaces it.
 - The hook's command/path checks are primarily **string-based**: a protected path is matched
   on the literal path in the command/tool input. For **tool-based writes** (`Write`/`Edit` and
   arbitrary MCP filesystem tools) there is now a **best-effort `realpath` layer**: the target

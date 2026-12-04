@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / "docs" / "CLI.md"
 
 
-class _Built(Exception):
+class _Built(BaseException):  # past the handler in `main`, which answers every Exception
     pass
 
 
