@@ -1913,9 +1913,10 @@ repository set up with `recusal init`, also after 0.19.2. The plugin's vendored 
 - **On Windows the gate could run on another Python than the one that was asked for recusal.** `py`
   follows the `#!` line of the gate file, so an upgrade in a virtual environment could leave the hook
   on an older recusal. Every launcher now starts the gate with `-u`, with which `py` does not follow
-  that line. `doctor` names the launcher of 0.19.2.
-- **`init` and `init --repair-launcher` keep an edit that is saved to `settings.json` while they
-  run.** They stop and ask to be run again.
+  that line. `doctor` names a launcher without it. If your gate needs a Python of its own, name that
+  Python in the hook command: the `#!` line no longer chooses it.
+- **`init` keeps an edit that is saved to `settings.json` or to the gate while it runs**, and so does
+  `init --repair-launcher`. They stop and ask to be run again.
 - **`init` and `mcp pin` refuse a file planted under the name of their temporary file.**
 
 ## [0.19.2] - 2026-12-04

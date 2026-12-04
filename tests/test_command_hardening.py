@@ -1,5 +1,6 @@
 """The commands and the hook, held to what a hostile checkout or an odd input can do."""
 
+import hashlib
 import io
 import json
 import os
@@ -94,6 +95,35 @@ def test_doctor_names_a_launcher_that_imports_from_the_project_and_repair_replac
     assert named() == []
 
 
+#: The first 16 digits of the SHA-256 of every launcher that a release registered, and the first
+#: release that did. Add the current pair here when a release changes it.
+RELEASED = {
+    "8f526761998ee4b5": "0.2.0",
+    "623d484fcf698f67": "0.5.0",
+    "3b7809afd75022b0": "0.10.1",
+    "f9134caae5702df3": "0.10.1",
+    "52257a6d9daa7f07": "0.12.1",
+    "4d348e767b54bea7": "0.12.1",
+    "af5b619b7866d3c7": "0.19.2",
+    "5e618b05d9077365": "0.19.2",
+}
+
+
+def test_every_launcher_a_release_registered_is_recognised():
+    known = {hashlib.sha256(c.encode()).hexdigest()[:16] for c in cli.OLD_LAUNCHERS}
+    assert known == set(RELEASED)
+
+
+@pytest.mark.parametrize("command", sorted(cli.SHEBANG_LAUNCHERS))
+def test_doctor_names_a_customized_launcher_that_starts_the_gate_as_0_19_2_did(tmp_path, command):
+    _, path, _ = _registered(tmp_path, command)
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]
+    hook["command"] = command.replace("failing closed", "refusing")
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    assert "launcher_interpreter" in _doctor_refuses(tmp_path)
+
+
 def _doctor_refuses(tmp_path):
     """What ``doctor`` says of the registration. Which shell it is for is the test's choice."""
     failed = {f.check for f in cli.doctor_findings(str(tmp_path)) if not f.passed}
@@ -125,14 +155,16 @@ def test_repair_replaces_every_launcher_init_has_written_and_nothing_else(tmp_pa
     assert not _doctor_refuses(tmp_path)
 
 
-@pytest.mark.parametrize("run", ["repair", "init"])
+@pytest.mark.parametrize("run", ["repair", "init", "init, with no settings yet"])
 def test_an_edit_saved_while_the_settings_are_updated_is_kept(tmp_path, monkeypatch, capsys, run):
     if run == "repair":
         path = _registered(tmp_path, sorted(cli.OLD_LAUNCHERS)[0])[1]
     else:
         path = tmp_path / ".claude" / "settings.json"
         assert cli.init(str(tmp_path), stdout=io.StringIO()) == 0  # the gate is there already
-        path.write_text("{}", encoding="utf-8")
+        path.unlink()
+        if run == "init":
+            path.write_text("{}", encoding="utf-8")
     edited = '{"permissions": {"deny": ["Read(./secrets/**)"]}}'
     fsync = os.fsync
 
@@ -146,6 +178,16 @@ def test_an_edit_saved_while_the_settings_are_updated_is_kept(tmp_path, monkeypa
     assert "run this again" in capsys.readouterr().err
     assert path.read_text(encoding="utf-8") == edited
     assert not list(tmp_path.rglob("*.tmp"))
+
+
+def test_a_gate_saved_while_init_runs_is_the_users(tmp_path, monkeypatch, capsys):
+    gate = tmp_path / ".claude" / "hooks" / cli.GATE_FILENAME
+    monkeypatch.setattr(
+        cli.os, "fsync", lambda fd: gate.write_text("# my policy", encoding="utf-8")
+    )
+    assert cli.main(["init", "--dir", str(tmp_path)]) == 1
+    assert "run this again" in capsys.readouterr().err
+    assert gate.read_text(encoding="utf-8") == "# my policy"
 
 
 def test_a_file_planted_under_the_temporary_name_is_not_written_through(tmp_path):

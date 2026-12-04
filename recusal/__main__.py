@@ -271,6 +271,8 @@ SHEBANG_LAUNCHERS = frozenset(
         _POWERSHELL_GUARD + "$env:PYTHONPATH = $null; " + _POWERSHELL_LOOP_0_19_2,
     }
 )
+#: How those start the gate, also where the rest of the command was customized.
+_SHEBANG_STARTS = ('"$p" "$CLAUDE_PROJECT_DIR/', '& $p "$env:CLAUDE_PROJECT_DIR/')
 #: Every launcher ``init`` has registered and no longer does.
 OLD_LAUNCHERS = LEGACY_LAUNCHERS | UNGUARDED_LAUNCHERS | OPEN_PATH_LAUNCHERS | SHEBANG_LAUNCHERS
 
@@ -747,7 +749,7 @@ def init(
         out.write(f"gate exists, left untouched: {gate_path}\n")
     else:
         os.makedirs(hooks_dir, exist_ok=True)
-        _atomic_write(gate_path, gate_source(posture, writable_root))
+        _atomic_write(gate_path, gate_source(posture, writable_root), expected="")
         out.write(f"wrote {gate_path}  (posture: {posture})\n")
 
     # 2) settings.json: create or merge, never clobber.
@@ -780,7 +782,7 @@ def init(
             )
     else:
         assert new_text is not None  # created/merged always carry a body
-        _atomic_write(settings_path, new_text, expected=existing)
+        _atomic_write(settings_path, new_text, expected=existing or "")
         out.write(f"{status} {settings_path}\n")
 
     out.write(
@@ -1282,14 +1284,15 @@ def _launcher_platform_findings(gate_hooks: List[dict]) -> List[Finding]:
                 "--repair-launcher` to replace it (a customized launcher is yours to edit)",
             )
         )
-    if any(str(h.get("command", "")) in SHEBANG_LAUNCHERS for h in gate_hooks):
+    if any(start in str(h.get("command", "")) for h in gate_hooks for start in _SHEBANG_STARTS):
         findings.append(
             Finding.fail(
                 "launcher_interpreter",
                 severity="WARNING",
-                message="a launcher registered by 0.19.2 is in use: on Windows the gate may run on "
+                message="a launcher registered before 0.19.3 is in use: on Windows the gate may run on "
                 "another Python than the one that has this recusal - run `recusal init "
-                "--repair-launcher` to replace it",
+                "--repair-launcher` to replace it (in a customized launcher, add `-u` before the "
+                "gate's path)",
             )
         )
     if not findings and (posix or powershell):
@@ -1519,8 +1522,8 @@ def _atomic_write(path: str, text: str, expected: Optional[str] = None) -> None:
     """Write ``text`` to ``path`` atomically: a crash or a full disk mid-write never leaves a
     truncated manifest, gate or ``settings.json``. Same-directory temp so the ``os.replace``
     is atomic on one filesystem. A link is written through, and an existing file keeps its
-    mode. Where ``text`` was made from what the file held, ``expected`` is that: an edit saved
-    since is kept, and the write refused."""
+    mode. Where ``text`` was made from what the file held, ``expected`` is that (empty for no
+    file): an edit saved since is kept, and the write refused."""
     path = os.path.realpath(path)
     if os.path.exists(path) and not os.access(path, os.W_OK):
         raise PermissionError(f"{path} is read-only")
@@ -1534,9 +1537,12 @@ def _atomic_write(path: str, text: str, expected: Optional[str] = None) -> None:
         if os.path.exists(path):
             shutil.copymode(path, tmp)
         if expected is not None:
-            with open(path, encoding="utf-8") as fh:
-                if fh.read() != expected:
-                    raise OSError(f"{path} changed while it was being updated; run this again")
+            held = ""
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as fh:
+                    held = fh.read()
+            if held != expected:
+                raise OSError(f"{path} changed while it was being updated; run this again")
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
