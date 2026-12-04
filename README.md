@@ -967,6 +967,7 @@ Everything is indexed in [`docs/`](https://github.com/philpaz/recusal/blob/main/
 |  | [`docs/VERIFY.md`](https://github.com/philpaz/recusal/blob/main/docs/VERIFY.md) | Verify a release's provenance, signatures and PyPI bytes, with the negative controls. |
 |  | [`docs/REVIEW.md`](https://github.com/philpaz/recusal/blob/main/docs/REVIEW.md) | What an in-depth review of a package consisted of, and the command that reproduces each number it states. |
 |  | [`docs/REVIEW-LOG.md`](https://github.com/philpaz/recusal/blob/main/docs/REVIEW-LOG.md) | The review of each package, round by round: what was found, what is fixed, what is open, and where to help. |
+|  | [`docs/AUDIT-CORRECTION.md`](https://github.com/philpaz/recusal/blob/main/docs/AUDIT-CORRECTION.md) | A refused call the audit log showed as allowed: what happened, what changed, and what can still happen. |
 |  | [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md) | The threat model, what the gate does not defend against, and how to report a vulnerability. |
 |  | [`docs/REFERENCES.md`](https://github.com/philpaz/recusal/blob/main/docs/REFERENCES.md) | Primary sources for every empirical claim, with what each does and does not support. |
 | **Depend on it** | [`STABILITY.md`](https://github.com/philpaz/recusal/blob/main/STABILITY.md) | What is frozen, what each version number promises, and what 1.0 has to earn. |

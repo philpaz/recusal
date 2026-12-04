@@ -51,13 +51,15 @@ certify a tool call *before* it runs. Start with whichever door fits you:
   see.
 - **[Adapter packages](../adapters/README.md)**: the nine installable gates, one per
   framework (LangGraph, LangChain, the OpenAI API and Agents SDK, Google ADK, CrewAI,
-  Pydantic AI), which ones build on another, and how each is built, signed and
+  LlamaIndex, Pydantic AI), which ones build on another, and how each is built, signed and
   released. Each package's own README says what it gates and what its hook cannot see.
 - **[EXTENDING](EXTENDING.md)**: write your own checks, bundle policies, add an adapter for
   another framework, customize severities and the failure taxonomy.
 
 ## Evaluate it
 
+- **[AUDIT-CORRECTION](AUDIT-CORRECTION.md)**: an engineering note on a refused call the audit
+  log showed as allowed: what happened, what 0.19.0 changed, and what can still happen.
 - **[LANDSCAPE](LANDSCAPE.md)**: where Recusal sits among frameworks, guardrails, evals,
   observability, and the closest documented peers (Microsoft's toolkit, AEGIS, Anthropic's auto mode).
 - **[PROVEN](PROVEN.md)**: Recusal governs its own repository: a real Claude Code hook
