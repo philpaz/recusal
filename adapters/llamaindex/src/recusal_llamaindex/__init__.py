@@ -15,7 +15,7 @@ The decision is made by ``recusal.decide``, and whether a tool can be judged by
 from ._audit import SURFACE, audited_tool
 from ._gate import GatedFunctionTool, Policy, gated_tool, is_gated
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "SURFACE",

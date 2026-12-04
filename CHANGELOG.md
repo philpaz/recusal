@@ -18,6 +18,15 @@ adapter is a separate distribution on PyPI under its own version and tag.
   [@Varma0604](https://github.com/Varma0604) (Mouli Varma Sagi), in
   [#311](https://github.com/philpaz/recusal/pull/311). Thank you!
 
+### Changed
+
+- **The contact on every adapter's PyPI page is `recusalio@gmail.com`**: `recusal-langchain`
+  0.2.1, `recusal-llamaindex` 0.1.1, `recusal-openai` 0.2.5, `recusal-openai-agents` 0.2.8,
+  `recusal-openai-agents-mcp` 0.2.2 and `recusal-pydantic-ai` 0.2.4. Package metadata and the
+  page, with two changes beside them: `recusal-langchain` requires `recusal-langgraph` 0.3.1, and
+  `recusal-llamaindex` has a clearer reason where none of the arguments' names can be shown. What
+  is refused does not change.
+
 ### Fixed
 
 - **`recusal-langgraph` 0.3.1 and `recusal-google-adk` 0.2.5: a refusal no longer repeats a long

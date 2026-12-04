@@ -56,7 +56,7 @@ pip install recusal-langchain
 | **Not judged** | A tool that another middleware runs itself. List the gate last. |
 | **Tested with** | `langchain==1.4.10`, 2026-12-03 |
 
-Requires Python 3.10+, `recusal>=0.15.0`, `recusal-langgraph>=0.3.0` and
+Requires Python 3.10+, `recusal>=0.15.0`, `recusal-langgraph>=0.3.1` and
 `langchain>=1.4.10`. It is tested on every pull request against exactly
 `langchain==1.4.10` with `langgraph==1.2.20` and `langchain-core==1.7.7`, and weekly
 against the newest releases.

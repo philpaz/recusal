@@ -51,11 +51,11 @@ def test_langchain_pins_are_documented_and_in_existing_ci_jobs():
 def test_the_package_requires_the_langgraph_gate_it_wraps():
     """The middleware only wraps ``recusal-langgraph``'s hooks. What it promises (a call
     that names another tool than the one that runs is refused, an answer that never passed
-    the judging step is withheld) is that package's from 0.3.0, so that is the floor, stated
-    in the package and in its README; the gate in this tree is at or past it."""
+    the judging step is withheld) is that package's from 0.3.0, and from 0.3.1 its refusals
+    repeat no long made-up tool name, so that is the floor, stated in the package and in its README; the gate in this tree is at or past it."""
     import re
 
-    floor = "0.3.0"
+    floor = "0.3.1"
     pyproject = (ROOT / "adapters" / "langchain" / "pyproject.toml").read_text(encoding="utf-8")
     readme = (ROOT / "adapters" / "langchain" / "README.md").read_text(encoding="utf-8")
     assert f'"recusal-langgraph>={floor},<1"' in pyproject
@@ -66,7 +66,7 @@ def test_the_package_requires_the_langgraph_gate_it_wraps():
     ).read_text(encoding="utf-8")
     version = re.search(r'^__version__ = "(\d+)\.(\d+)\.(\d+)"$', source, re.MULTILINE)
     assert version is not None
-    assert tuple(int(part) for part in version.groups()) >= (0, 3, 0)
+    assert tuple(int(part) for part in version.groups()) >= (0, 3, 1)
 
 
 @pytest.mark.skipif(sys.version_info < (3, 10), reason="LangChain requires Python 3.10+")
