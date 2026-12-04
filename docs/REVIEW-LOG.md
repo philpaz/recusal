@@ -51,8 +51,10 @@ How to check this page:
 - This page states no count of generated cases, with one exception that says so
   where it stands: the confirmation pass on the kernel change after 0.16.0, whose
   counts are that pass's own report. Several rounds ran generated test spaces, and the
-  scripts that produce them are in the repository for `recusal-openai` only
-  ([`tools/review/`](../tools/review)). Adding the others is one of the ways to help.
+  scripts that produced them are in the repository for `recusal-openai` only
+  ([`tools/review/openai/`](../tools/review/openai)). One smaller set of generated turns
+  runs through all nine adapters:
+  [`tools/review/corpus.py`](../tools/review/corpus.py), written after these rounds.
 
 ## The kernel: `recusal`
 
@@ -2215,8 +2217,9 @@ changelog entry).
 - **Read the code.** Each section above names the functions that carry the rules. A gate
   is one file in each package: `adapters/<package>/src/<module>/_gate.py`.
 - **Run the review scripts against your own stack.**
-  [REVIEW.md](REVIEW.md#reproducing-a-number) has the commands. Today they exist for
-  `recusal-openai`. Scripts for another package are a welcome contribution.
+  [REVIEW.md](REVIEW.md#reproducing-a-number) has the commands: one set of generated
+  turns for all nine adapters, and three deeper scripts for `recusal-openai`. Scripts as
+  deep for another package are a welcome contribution.
 - **Report a security gap privately**, not in a public issue:
   <https://github.com/philpaz/recusal/security/advisories/new>.
 - **Contribute.** [CONTRIBUTING.md](../CONTRIBUTING.md) says how, and what a good pull

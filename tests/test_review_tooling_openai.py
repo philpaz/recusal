@@ -130,7 +130,8 @@ def test_the_page_states_numbers_only_in_a_packages_own_section():
 
 
 def test_a_package_has_a_section_exactly_when_its_scripts_are_in_the_repository():
-    directories = sorted(p.name for p in (ROOT / "tools" / "review").iterdir() if p.is_dir())
+    found = (p for p in (ROOT / "tools" / "review").iterdir() if p.is_dir())
+    directories = sorted(p.name for p in found if p.name != "__pycache__")
     sections = re.findall(r"^## `recusal-([a-z-]+)`$", _review(), re.M)
     assert sections == directories == ["openai"]
     status = (ROOT / "README.md").read_text(encoding="utf-8")

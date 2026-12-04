@@ -761,6 +761,69 @@ def test_2c_a_refusal_never_repeats_a_long_tool_name_the_model_made_up(modules, 
         assert "z" * 65 not in reason and len(reason) < 500
 
 
+@pytest.fixture(scope="module")
+def corpus():
+    """``tools/review/corpus.py``, which runs its generated turns through these routes."""
+    path = list(sys.path)
+    spec = importlib.util.spec_from_file_location(
+        "recusal_review_corpus", ROOT / "tools" / "review" / "corpus.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    yield module
+    sys.path[:] = path
+
+
+@pytest.mark.parametrize("name", ADAPTERS)
+def test_2d_a_slice_of_the_review_corpus_has_no_finding(modules, corpus, name):
+    if isinstance(modules[name], str):
+        pytest.skip(modules[name])
+    counts, findings = corpus.run(name, every=11)
+    assert findings == []
+    assert counts["tools_run"] > 0
+
+
+@pytest.mark.parametrize("name", ADAPTERS)
+def test_2d_control_the_corpus_reports_a_route_with_no_gate(modules, corpus, name):
+    if isinstance(modules[name], str):
+        pytest.skip(modules[name])
+    gate, _ = corpus.load(name)
+    route = sorted(ADAPTERS[name].ungated_routes)[0]
+
+    def ungated(module, calls, policy, _gated):
+        return ADAPTERS[name].routes[route](module, calls, policy, False)
+
+    _, found = corpus.check(gate, None, ungated, [("run_sql", {"sql": DELETE}, "c1")])
+    assert [kind for kind, _ in found] == ["unjudged"]
+
+
+@pytest.mark.parametrize(
+    ("sql", "judged", "reason", "audit", "expected"),
+    [
+        (SELECT, True, "ok", None, []),
+        (DELETE, False, "ok", None, ["unjudged"]),
+        (DELETE, True, "ok", None, ["refused_ran"]),
+        (SELECT, True, "Recusal refused " + "z" * 65, None, ["name_text"]),
+        (SELECT, True, "ok", object(), ["log"]),
+    ],
+)
+def test_2d_control_the_corpus_reports_each_kind_of_finding(
+    corpus, sql, judged, reason, audit, expected
+):
+    """A made-up adapter that breaks one rule at a time. It needs no framework."""
+    tool = "z" * 65
+
+    def broken(_module, calls, policy, _gated):
+        name, arguments, call_id = calls[0]
+        if judged:
+            policy(name, arguments)
+        return {call_id: (True, reason)}, [(name, arguments)]
+
+    _, found = corpus.check(None, audit, broken, [(tool, {"sql": sql}, "c1")])
+    assert [kind for kind, _ in found] == expected
+
+
 def _normalizer(_name, args):
     """A composed leaf that rewrites its argument: formerly the next leaf judged the rewrite."""
     args["sql"] = SELECT

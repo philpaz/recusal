@@ -275,6 +275,8 @@ describes the in-depth review method by method (the threat model, the generated 
 the keyword matrix, mutation testing) and gives the command that reproduces each number
 it states. A package has a section there once the scripts that produce its numbers are
 in this repository. Today that is `recusal-openai`.
+One smaller search runs against all nine adapters with one command:
+[`tools/review/corpus.py`](https://github.com/philpaz/recusal/blob/main/tools/review/corpus.py).
 
 **Help make it better.** Read the code, test an adapter against your own stack and tell
 us what you find. Reviews, bug reports and pull requests are all welcome:

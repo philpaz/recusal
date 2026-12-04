@@ -98,6 +98,22 @@ count of findings is not zero. Run without `--summary`, it also prints each find
 `--help` lists the rest, and the comment at the top of each script says exactly what it
 does and what a finding would be.
 
+### One set of turns for all nine adapters
+
+[`tools/review/corpus.py`](../tools/review/corpus.py) runs the same generated turns
+through every adapter whose framework is installed. Install the adapter's own
+`requirements/adapter-*.txt` and run:
+
+```bash
+python tools/review/corpus.py
+```
+
+It reports a tool that ran without being allowed with those arguments, a refusal or an
+audit entry that repeats long or unprintable text the model wrote as a name, and a log
+that disagrees with what ran. The comment at the top of the script says what it leaves
+out. It is a much smaller search than the one for `recusal-openai` below, and it is not an
+in-depth review of the other packages.
+
 ## What none of this shows
 
 - **A count of cases is not a proof.** A corpus is the inputs someone thought to
