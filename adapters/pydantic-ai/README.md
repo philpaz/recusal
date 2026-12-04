@@ -53,8 +53,9 @@ pip install recusal-pydantic-ai
 
 Requires Python 3.11+ (Pydantic AI's minimum), `recusal>=0.19.0` and
 `pydantic-ai-slim>=2.67.0`. It is tested on every pull request against exactly
-`pydantic-ai-slim==2.67.0`, and weekly against the newest release. From 0.2.3 the floor
-is `recusal` 0.18.2. 0.18.0 is the first kernel that owns the reading of a decorated tool
+`pydantic-ai-slim==2.67.0`, and weekly against the newest release. The kernel
+floor is 0.19.0, the first whose audit log says deny where a sink failed and the call was
+denied. 0.18.0 is the first kernel that owns the reading of a decorated tool
 (`judged_parameters`, `refusal_reason`), and 0.18.2 adds rule L, which refuses a wrapper
 that restates the parameters of a function that takes the run context first where it
 could run the judged values one place off: this gate asks with one leading argument

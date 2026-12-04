@@ -230,7 +230,7 @@ for both routes.
 ## OpenAI Agents SDK, function tools
 
 - Package: [`recusal-openai-agents`](../adapters/openai-agents/README.md). It requires
-  `recusal>=0.18.2`.
+  `recusal>=0.19.0`.
 - Attaches at: a tool input guardrail on each function tool.
 - Requires: Python 3.10+ with `openai-agents==0.24.0` and `openai==3.49.0` (example-only
   pins).
@@ -309,9 +309,8 @@ Keep parameters data-only and validate inside the tool body.
 ### Decorated tools are the kernel's call
 
 Since 0.2.6, whether the wrappers on the way to a tool's function can be judged is the
-kernel's answer. That is why the package requires `recusal>=0.18.2` (0.2.6 required
-0.18.0; 0.18.2 also refuses a wrapper that restates the parameters of a function taking
-the run context first).
+kernel's answer. That took `recusal` 0.18.0, and 0.18.2 also refuses a wrapper that restates
+the parameters of a function taking the run context first.
 
 - The gate asks `recusal.invocation.judged_parameters` the way the SDK calls a tool: by
   position, with one leading argument where the SDK passes its run context.
@@ -522,7 +521,7 @@ connection and carries one recording, as it carries one policy.
 ## OpenAI API, your own loop
 
 - Package: [`recusal-openai`](../adapters/openai/README.md). It requires
-  `recusal>=0.18.0`.
+  `recusal>=0.19.0`.
 - Attaches at: the loop your application already owns, one call per model response.
 - Requires: Python 3.10+, tested with exactly `openai==3.49.0`.
 - Runs: offline (`model_validate` builds real SDK objects, no key).
@@ -598,8 +597,8 @@ length, in the answer and on the audit log.
 
 ### Decorated tools are the kernel's call
 
-Whether a call to a tool can be judged is the kernel's answer, all of it since 0.2.4,
-which is why the package requires `recusal>=0.18.0`.
+Whether a call to a tool can be judged is the kernel's answer, all of it since 0.2.4
+and `recusal` 0.18.0.
 
 - The gate asks `recusal.invocation.judged_parameters` the way it calls a tool itself
   (every judged value by keyword, nothing by position).
@@ -879,7 +878,7 @@ on an audit log.
 ## Pydantic AI
 
 - Package: [`recusal-pydantic-ai`](../adapters/pydantic-ai/README.md). It requires
-  `recusal>=0.18.2`. Its [README](../adapters/pydantic-ai/README.md) is the full account,
+  `recusal>=0.19.0`. Its [README](../adapters/pydantic-ai/README.md) is the full account,
   with what the gate does not see.
 - Attaches at: Pydantic AI's own `before_tool_execute` hook, as a capability.
 - Requires: Python 3.11+, tested with exactly `pydantic-ai-slim==2.67.0`.
@@ -938,8 +937,8 @@ It refuses what it cannot hold to the policy:
 ### Decorated tools are the kernel's call
 
 Since 0.2.3, whether the wrappers on the way to a tool's function can be judged is the
-kernel's answer. That is why the package requires `recusal>=0.18.2` (0.18.2 for rule L,
-which refuses a wrapper restating a run context's place).
+kernel's answer. That took `recusal` 0.18.2, whose rule L refuses a wrapper restating a run
+context's place.
 
 - The gate asks `recusal.invocation.judged_parameters` the way Pydantic AI calls a tool:
   by keyword, with one leading argument where the tool takes the run context.

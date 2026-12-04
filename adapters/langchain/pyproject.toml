@@ -33,8 +33,8 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # The floor of `recusal-langgraph`, whose gate needs the kernel's walk of every
-    # callable a call reaches (0.15.0).
+    # The floor, 0.19.0, is the first release whose audit log says deny where a sink failed
+    # and the call was denied.
     "recusal>=0.19.0,<1",
     # The gate itself. This package wraps its public hooks and nothing private. 0.3.0 is
     # the first release whose gate refuses a call that names another tool than the one

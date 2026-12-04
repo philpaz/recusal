@@ -130,7 +130,9 @@ def load(name):
     try:
         if importlib.util.find_spec(adapter.requires) is None:
             return None
-    except ModuleNotFoundError:  # the package it is part of is not installed either
+    except ModuleNotFoundError as exc:  # raised for the package it is part of, or by that package
+        if exc.name is None or not adapter.requires.startswith(exc.name):
+            raise
         return None
     importlib.import_module(adapter.requires)
     stem = adapter.example[: -len("_gate.py")]
@@ -219,7 +221,7 @@ def main(argv=None):
     for name in [options.adapter] if options.adapter else ADAPTERS:
         try:
             result = run(name)
-        except Exception as exc:  # noqa: BLE001, an installed framework that does not import
+        except (Exception, SystemExit) as exc:  # noqa: BLE001, an installed framework that does not import
             summary[name] = f"import failed: {exc!r}"
             continue
         if result is None:

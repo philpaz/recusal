@@ -33,7 +33,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # 0.18.2 is the floor: 0.18.0 is the first release whose `recusal.invocation` owns the
+    # 0.18.0 is the first release whose `recusal.invocation` owns the
     # reading of a decorated tool, and 0.18.2 adds rule L, which refuses a wrapper that
     # restates the parameters of a function that takes the run context first where it
     # could run the judged values one place off (this gate asks with one leading argument
@@ -42,7 +42,9 @@ dependencies = [
     # the parameters a judged call fills, and `refusal_reason` gives the reason for each
     # refusal. The gate asks both, keeps none of the kernel's rules for a wrapper, and asks
     # itself only what the kernel of 0.18.0 does not answer; the package refuses to import
-    # beside an older kernel, with an error that names this floor.
+    # beside an older kernel, with an error that names the floor.
+    # The floor, 0.19.0, is the first release whose audit log says deny where a sink failed
+    # and the call was denied.
     "recusal>=0.19.0,<1",
     # The lower bound is the version the pinned CI lane tests; the weekly latest lane
     # (.github/workflows/compat.yml) tests the newest release.

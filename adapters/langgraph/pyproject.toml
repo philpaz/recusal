@@ -35,6 +35,8 @@ classifiers = [
 dependencies = [
     # 0.15.0 is the first release whose `recusal.invocation` walks every callable a call
     # reaches (`reached_parameters`); with an older kernel the wrapper check is absent.
+    # The floor, 0.19.0, is the first release whose audit log says deny where a sink failed
+    # and the call was denied.
     "recusal>=0.19.0,<1",
     # The lower bound is the version the pinned CI lane tests; the weekly latest lane
     # (.github/workflows/compat.yml) tests the newest release.

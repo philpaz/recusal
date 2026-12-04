@@ -55,10 +55,9 @@ Requires Python 3.11+, `recusal>=0.19.0` and `crewai>=1.15.42`. It is
 tested on every pull request against exactly `crewai==1.15.44`, and weekly against the
 newest release. The CrewAI floor is the first CrewAI release in which `chromadb` is
 optional: earlier releases install `chromadb` 1.5.9, which has published advisories and no
-fixed release. The kernel floor is the first `recusal` whose walk judges a wrapper a
-decorator holds whatever it names as `__wrapped__`: the gate asks that walk of every tool
-(see "What the kernel's walk refuses" below), and beside an older kernel the package does
-not import.
+fixed release. The kernel floor is the first `recusal` whose audit log says deny where a
+sink failed and the call was denied. Beside an older kernel the package does not import. The
+gate asks the kernel's walk of every tool (see "What the kernel's walk refuses" below).
 
 The package ships inline types (`py.typed`) for your editor and type checker.
 

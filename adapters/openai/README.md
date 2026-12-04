@@ -54,8 +54,8 @@ pip install recusal-openai
 
 Requires Python 3.10+ (the SDK's minimum), `recusal>=0.19.0` and `openai>=3.49.0`. It is
 tested on every pull request against exactly `openai==3.49.0`, and weekly against the
-newest release. The kernel floor is what checks a decorated tool: beside an older
-kernel the package raises `ImportError` instead of gating without that check.
+newest release. The kernel floor is the first `recusal` whose audit log says deny where
+a sink failed and the call was denied. Beside an older kernel the package raises `ImportError`.
 
 The package ships inline types (`py.typed`) for your editor and type checker.
 

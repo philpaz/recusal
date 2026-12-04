@@ -39,6 +39,8 @@ dependencies = [
     # reason for each refusal. The gate imports both and holds no rule and no reason of
     # its own for a decorated tool, so beside an older kernel it fails at import rather
     # than run.
+    # The floor, 0.19.0, is the first release whose audit log says deny where a sink failed
+    # and the call was denied.
     "recusal>=0.19.0,<1",
     # The lower bound is the version the pinned CI lane tests; the weekly latest lane
     # (.github/workflows/compat.yml) tests the newest release.

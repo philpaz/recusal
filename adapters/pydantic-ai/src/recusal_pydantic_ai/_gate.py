@@ -84,7 +84,7 @@ def _release(version: str) -> tuple[int, ...]:
     return tuple(numbers)
 
 
-# 0.18.2 is the floor. 0.18.0 is the first kernel that owns the reading of a decorated
+# 0.18.0 is the first kernel that owns the reading of a decorated
 # tool, and 0.18.2 adds rule L (a wrapper that restates the parameters of a function that
 # takes the run context first, which could run the judged values one place off); 0.18.1
 # has every name imported below, so the version is what tells them apart.
