@@ -76,6 +76,20 @@ async def run(tool: FunctionTool) -> dict[str, str]:
     return answers
 
 
+class Down:
+    """A copy of the log elsewhere that cannot be written."""
+
+    def write(self, entry: Any) -> None:
+        raise OSError("unavailable")
+
+
+def denied_on_the_log(log: AuditLog) -> bool:
+    """Whether every entry says deny, or is followed by one that corrects it to deny."""
+    actions = [(entry["seq"], entry["action"]) for entry in log.entries]
+    corrected = {a.get("supersedes_seq") for _, a in actions if a["decision"] == "deny"}
+    return bool(actions) and all(a["decision"] == "deny" or n in corrected for n, a in actions)
+
+
 def main() -> None:
     for module in (recusal, recusal_llamaindex):
         origin = Path(str(module.__file__)).resolve()
@@ -103,6 +117,12 @@ def main() -> None:
         assert {entry["action"]["surface"] for entry in log.entries} == {SURFACE}
         intact, problems = verify(log.entries)
         assert intact, problems
+
+    # Where a sink fails the call does not run, and the log says it was denied.
+    EXECUTED.clear()
+    log = AuditLog(sinks=[Down()])
+    asyncio.run(run(audited_tool(tool, policy, log)))
+    assert EXECUTED == [] and denied_on_the_log(log), (EXECUTED, log.entries)
 
     print(
         f"recusal-llamaindex {recusal_llamaindex.__version__} with recusal "

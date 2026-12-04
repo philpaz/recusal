@@ -801,7 +801,9 @@ FRAMEWORK: list = [
 #: ``recusal-openai-agents``; for ``recusal-pydantic-ai``, which names a callable on the
 #: way fills otherwise than from the arguments, whether one takes ``*args`` or
 #: ``**kwargs`` where a tool is given its schema by hand, and which of the function's
-#: parameters are positional-only or its ``*args``).
+#: parameters are positional-only or its ``*args``). ``recusal-langgraph`` and
+#: ``recusal-crewai`` still hold copies of the rules 0.18.0 moved. They are dated 0.20.0 since
+#: those packages came to require 0.19.0 for its audit log and not for its reading of a tool.
 TRANSITIONS: list = [
     (
         "adapters/llamaindex/src/recusal_llamaindex/_gate.py",
@@ -810,18 +812,18 @@ TRANSITIONS: list = [
         "0.20.0",
     ),
     ("adapters/llamaindex/src/recusal_llamaindex/_gate.py", "_converted", "unwrap()", "0.20.0"),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "<module>._DECLARED", "'__code__'", "0.18.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "<module>._DECLARED", "'__code__'", "0.20.0"),
     (
         "adapters/crewai/src/recusal_crewai/_gate.py",
         "<module>._DECLARED",
         "'__signature__'",
-        "0.18.0",
+        "0.20.0",
     ),
     (
         "adapters/crewai/src/recusal_crewai/_gate.py",
         "<module>._DECLARED",
         "'__text_signature__'",
-        "0.18.0",
+        "0.20.0",
     ),
     ("adapters/crewai/src/recusal_crewai/_gate.py", "_next_callables", "'__wrapped__'", "0.20.0"),
     ("adapters/crewai/src/recusal_crewai/_gate.py", "_next_callables", ".__func__", "0.20.0"),
@@ -842,42 +844,42 @@ TRANSITIONS: list = [
         "getattr(a name that is not a literal)",
         "0.20.0",
     ),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "_undeclared", ".kind", "0.18.0"),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "_undeclared", "POSITIONAL_ONLY", "0.18.0"),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "_undeclared", "VAR_KEYWORD", "0.18.0"),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "_undeclared", "VAR_POSITIONAL", "0.18.0"),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "_variadic", ".kind", "0.18.0"),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "_variadic", "VAR_KEYWORD", "0.18.0"),
-    ("adapters/crewai/src/recusal_crewai/_gate.py", "_variadic", "VAR_POSITIONAL", "0.18.0"),
-    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_completed", ".default", "0.18.0"),
-    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_completed", ".kind", "0.18.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "_undeclared", ".kind", "0.20.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "_undeclared", "POSITIONAL_ONLY", "0.20.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "_undeclared", "VAR_KEYWORD", "0.20.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "_undeclared", "VAR_POSITIONAL", "0.20.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "_variadic", ".kind", "0.20.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "_variadic", "VAR_KEYWORD", "0.20.0"),
+    ("adapters/crewai/src/recusal_crewai/_gate.py", "_variadic", "VAR_POSITIONAL", "0.20.0"),
+    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_completed", ".default", "0.20.0"),
+    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_completed", ".kind", "0.20.0"),
     (
         "adapters/langgraph/src/recusal_langgraph/_gate.py",
         "_completed",
         "POSITIONAL_ONLY",
-        "0.18.0",
+        "0.20.0",
     ),
-    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_fills_itself", "signature()", "0.18.0"),
-    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_hints", "get_type_hints()", "0.18.0"),
+    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_fills_itself", "signature()", "0.20.0"),
+    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_hints", "get_type_hints()", "0.20.0"),
     ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_innermost", "'__wrapped__'", "0.20.0"),
     ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_innermost", ".__wrapped__", "0.20.0"),
-    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_namespace", "'__globals__'", "0.18.0"),
-    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_single_input", ".kind", "0.18.0"),
+    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_namespace", "'__globals__'", "0.20.0"),
+    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_single_input", ".kind", "0.20.0"),
     (
         "adapters/langgraph/src/recusal_langgraph/_gate.py",
         "_single_input",
         "POSITIONAL_OR_KEYWORD",
-        "0.18.0",
+        "0.20.0",
     ),
     ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_stacked", "'__wrapped__'", "0.20.0"),
-    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_variadic", ".kind", "0.18.0"),
-    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_variadic", "VAR_KEYWORD", "0.18.0"),
-    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_variadic", "VAR_POSITIONAL", "0.18.0"),
+    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_variadic", ".kind", "0.20.0"),
+    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_variadic", "VAR_KEYWORD", "0.20.0"),
+    ("adapters/langgraph/src/recusal_langgraph/_gate.py", "_variadic", "VAR_POSITIONAL", "0.20.0"),
     (
         "adapters/langgraph/src/recusal_langgraph/_gate.py",
         "_walk_refusal",
         "getattr(a name that is not a literal)",
-        "0.18.0",
+        "0.20.0",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
@@ -1331,7 +1333,7 @@ def test_a_transition_entry_is_the_function_as_it_was_inventoried():
 
 def test_every_transition_names_a_release_that_moves_it():
     for entry in TRANSITIONS:
-        assert entry[3] in ("0.18.0", "0.20.0"), entry
+        assert entry[3] == "0.20.0", entry
 
 
 def test_the_adapter_that_moved_first_reads_no_tool():

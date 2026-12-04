@@ -43,7 +43,7 @@ dependencies = [
     # walk refuses the call. Beside 0.17.2 this package's 0.2.2 asked no walk of the
     # kernel's and gated decorated tools that ran a value no policy judged. Beside an
     # older kernel the package fails at import.
-    "recusal>=0.17.2,<1",
+    "recusal>=0.19.0,<1",
     # The lower bound is the version the pinned CI lane tests; the weekly latest lane
     # (.github/workflows/compat.yml) tests the newest release.
     "crewai>=1.15.42,<2",

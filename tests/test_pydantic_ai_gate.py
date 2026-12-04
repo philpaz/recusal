@@ -64,7 +64,7 @@ def test_the_package_requires_the_kernel_that_owns_the_reading_of_a_tool():
     import recusal
     from recusal import invocation
 
-    floor = "0.18.2"
+    floor = "0.19.0"  # 0.19.0 since: the first whose audit log says deny where a sink failed and the call was denied.
     pyproject = (ROOT / "adapters" / "pydantic-ai" / "pyproject.toml").read_text(encoding="utf-8")
     readme = (ROOT / "adapters" / "pydantic-ai" / "README.md").read_text(encoding="utf-8")
     assert f'"recusal>={floor},<1"' in pyproject

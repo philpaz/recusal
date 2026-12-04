@@ -35,7 +35,7 @@ classifiers = [
 dependencies = [
     # The floor of `recusal-langgraph`, whose gate needs the kernel's walk of every
     # callable a call reaches (0.15.0).
-    "recusal>=0.15.0,<1",
+    "recusal>=0.19.0,<1",
     # The gate itself. This package wraps its public hooks and nothing private. 0.3.0 is
     # the first release whose gate refuses a call that names another tool than the one
     # that runs, and withholds an answer that never passed its judging step.

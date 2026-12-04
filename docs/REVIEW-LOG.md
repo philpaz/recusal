@@ -25,15 +25,15 @@ and what it does not see.
 | Package | Version on `main` | Tested with | Security review |
 |---|---|---|---|
 | `recusal` | 0.19.1 | no framework: it has no dependencies | The rounds are below. |
-| [`recusal-crewai`](../adapters/crewai/README.md) | 0.2.4 | `crewai==1.15.44` | In-depth review complete. Its fixes are released in 0.2.3. |
-| [`recusal-google-adk`](../adapters/google-adk/README.md) | 0.2.5 | `google-adk==2.14.0`, `google-genai==2.34.0` | In-depth review complete. Its fixes are released in 0.2.2. |
-| [`recusal-langchain`](../adapters/langchain/README.md) | 0.2.1 | `langgraph==1.2.20`, `langchain-core==1.7.7`, `langchain==1.4.10` | In-depth review complete. Its fixes are released in 0.2.0. |
-| [`recusal-langgraph`](../adapters/langgraph/README.md) | 0.3.1 | `langgraph==1.2.20`, `langchain-core==1.7.7`, `langgraph-prebuilt==1.1.1` | In-depth review complete. Its fixes are released in 0.3.0. |
+| [`recusal-crewai`](../adapters/crewai/README.md) | 0.2.5 | `crewai==1.15.44` | In-depth review complete. Its fixes are released in 0.2.3. |
+| [`recusal-google-adk`](../adapters/google-adk/README.md) | 0.2.6 | `google-adk==2.14.0`, `google-genai==2.34.0` | In-depth review complete. Its fixes are released in 0.2.2. |
+| [`recusal-langchain`](../adapters/langchain/README.md) | 0.2.2 | `langgraph==1.2.20`, `langchain-core==1.7.7`, `langchain==1.4.10` | In-depth review complete. Its fixes are released in 0.2.0. |
+| [`recusal-langgraph`](../adapters/langgraph/README.md) | 0.3.2 | `langgraph==1.2.20`, `langchain-core==1.7.7`, `langgraph-prebuilt==1.1.1` | In-depth review complete. Its fixes are released in 0.3.0. |
 | [`recusal-llamaindex`](../adapters/llamaindex/README.md) | 0.1.1 | `llama-index-core==0.14.25` | In-depth review under way. Its first release is 0.1.0, and the review continues. |
-| [`recusal-openai`](../adapters/openai/README.md) | 0.2.5 | `openai==3.49.0` | In-depth review complete. Its fixes are released in 0.2.3. |
-| [`recusal-openai-agents`](../adapters/openai-agents/README.md) | 0.2.8 | `openai-agents==0.24.0`, `openai==3.49.0` | In-depth review under way. Its fixes so far are released in 0.2.5, and the review continues. |
-| [`recusal-openai-agents-mcp`](../adapters/openai-agents-mcp/README.md) | 0.2.2 | `openai-agents==0.24.0`, `openai==3.49.0` | In-depth review under way. Its fixes so far are released in 0.2.1, and the review continues. |
-| [`recusal-pydantic-ai`](../adapters/pydantic-ai/README.md) | 0.2.4 | `pydantic-ai-slim==2.67.0` | In-depth review under way. Its fixes so far are released in 0.2.2, and the review continues. |
+| [`recusal-openai`](../adapters/openai/README.md) | 0.2.6 | `openai==3.49.0` | In-depth review complete. Its fixes are released in 0.2.3. |
+| [`recusal-openai-agents`](../adapters/openai-agents/README.md) | 0.2.9 | `openai-agents==0.24.0`, `openai==3.49.0` | In-depth review under way. Its fixes so far are released in 0.2.5, and the review continues. |
+| [`recusal-openai-agents-mcp`](../adapters/openai-agents-mcp/README.md) | 0.2.3 | `openai-agents==0.24.0`, `openai==3.49.0` | In-depth review under way. Its fixes so far are released in 0.2.1, and the review continues. |
+| [`recusal-pydantic-ai`](../adapters/pydantic-ai/README.md) | 0.2.5 | `pydantic-ai-slim==2.67.0` | In-depth review under way. Its fixes so far are released in 0.2.2, and the review continues. |
 
 <!-- end of the status table -->
 

@@ -93,7 +93,7 @@ def test_the_package_requires_the_kernel_that_walks_every_callable():
     import recusal
     from recusal import invocation
 
-    floor = "0.18.0"
+    floor = "0.19.0"  # 0.19.0 since: the first whose audit log says deny where a sink failed and the call was denied.
     pyproject = (ROOT / "adapters" / "google-adk" / "pyproject.toml").read_text(encoding="utf-8")
     readme = (ROOT / "adapters" / "google-adk" / "README.md").read_text(encoding="utf-8")
     assert f'"recusal>={floor},<1"' in pyproject

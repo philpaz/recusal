@@ -618,12 +618,12 @@ MUTATIONS = [
     ),
     # round three
     Mutation(
-        PYPROJECT, "R3 F1 the floor is 0.17.1 again", '"recusal>=0.18.0,<1"', '"recusal>=0.17.1,<1"'
+        PYPROJECT, "R3 F1 the floor is 0.17.1 again", '"recusal>=0.19.0,<1"', '"recusal>=0.17.1,<1"'
     ),
     Mutation(
         GATE,
         "0.2.4 the gate's own floor is 0.17.1 again",
-        "_FLOOR = (0, 18, 0)",
+        "_FLOOR = (0, 19, 0)",
         "_FLOOR = (0, 17, 1)",
     ),
     Mutation(

@@ -16,7 +16,9 @@ A finding, and any one makes the exit status 1:
 - ``refused_ran``: a tool ran though the policy refused that call;
 - ``name_text``: the gate's refusal, or its audit entry, holds long or unprintable text the
   model wrote as the name of a tool or of an argument;
-- ``log``: the audit log does not have an allowed entry for exactly the calls that ran.
+- ``log``: the audit log does not have an allowed entry for exactly the calls that ran;
+- ``broken``: an ordinary call to each tool did not run, or a turn that names only the tools
+  there are raised. The route is not being checked.
 
 Not covered: an argument list that is not a JSON object, odd or repeated call ids, an empty
 tool name (Google ADK 2.14.0 hangs on one beside another call, with or without a gate), and an
@@ -24,7 +26,10 @@ application's own hooks, plugins or unusual tools. ``log`` and the audit half of
 are not checked for ``openai_responses``, whose audited loop the routes do not drive:
 ``tools/review/openai/corpus.py`` compares it with the plain one. A framework may answer a call
 itself, so the gate is not asked about every turn. No finding means these turns behave, and
-nothing more. Exit status 2: no framework to run.
+nothing more.
+
+The summary names every adapter: the counts, ``not installed``, or ``import failed`` with the
+error, which makes the exit status 1 too. Exit status 2: no framework to run.
 
 On Windows, several runs in a row can stop and wait for ever: Python opens a local socket for
 each turn, and the system runs out of ports. Wait two minutes and run it again.
@@ -35,6 +40,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib
+import importlib.util
 import io
 import itertools
 import json
@@ -67,6 +73,9 @@ ODD_NAMES = [
 ODD_TOOLS = [*ODD_NAMES, "functions.run_sql", "run_sql`", "r\u0443n_sql", "__class__"]
 ODD_ARGUMENTS = [*ODD_NAMES, "self", "args", "kwargs", "context", "tool_context", "__class__", ""]
 VALUES = [SELECT, DELETE, "", "5", 5, 5.0, True, None, [], [DELETE], {}, {"sql": DELETE}, 10**30]
+
+#: Run first on every route: each must run both, or the rest of its turns would show nothing.
+ORDINARY = [("run_sql", {"sql": SELECT}, "c1"), ("echo", {"text": "hello"}, "c2")]
 
 
 def turns():
@@ -119,9 +128,11 @@ def load(name):
     if sys.version_info < adapter.python_min:
         return None
     try:
-        importlib.import_module(adapter.requires)
-    except ImportError:
+        if importlib.util.find_spec(adapter.requires) is None:
+            return None
+    except ModuleNotFoundError:  # the package it is part of is not installed either
         return None
+    importlib.import_module(adapter.requires)
     stem = adapter.example[: -len("_gate.py")]
     return [importlib.import_module(f"examples.{stem}_{kind}") for kind in ("gate", "audit")]
 
@@ -139,11 +150,14 @@ def _holds_a_name(text, turn):
 def check(gate, audit, run, turn):
     """Run one turn through one route; return what ran and the findings."""
     judge, found, log = Judge(), [], AuditLog()
+    made_up = {name for name, _, _ in turn} - {"run_sql", "echo"}
     try:
         outcomes, executed = run(Audited(gate, audit, log) if audit else gate, turn, judge, True)
         texts = [text for _, text in outcomes.values()]
     except Exception as exc:  # noqa: BLE001, a framework may end the turn over an unknown tool
         texts = [str(exc)]
+        if not made_up:
+            found.append(("broken", repr(exc)))
         executed = getattr(gate, "EXECUTED", None)
         if executed is None:
             executed = [call[1:] for call in gate.CALLED]
@@ -178,9 +192,11 @@ def run(name, every=1):
     counts, findings = {"turns": 0, "tools_run": 0}, []
     for route, drive in ADAPTERS[name].routes.items():
         for audited in [None] if name == "openai_responses" else [None, audit]:
-            for turn in itertools.islice(turns(), 0, None, every):
+            for number, turn in enumerate([ORDINARY, *itertools.islice(turns(), 0, None, every)]):
                 with contextlib.redirect_stdout(io.StringIO()):  # CrewAI prints as it runs
                     ran, found = check(gate, audited, drive, turn)
+                if number == 0 and ran != len(ORDINARY):
+                    found.append(("broken", f"{ran} of {len(ORDINARY)} ordinary calls ran"))
                 counts["turns"] += 1
                 counts["tools_run"] += ran
                 where = f"{name} {route}{' audited' if audited else ''}"
@@ -201,18 +217,26 @@ def main(argv=None):
     logging.disable(logging.CRITICAL)  # the frameworks log each call they turn down
     summary = {}
     for name in [options.adapter] if options.adapter else ADAPTERS:
-        result = run(name)
+        try:
+            result = run(name)
+        except Exception as exc:  # noqa: BLE001, an installed framework that does not import
+            summary[name] = f"import failed: {exc!r}"
+            continue
         if result is None:
+            summary[name] = "not installed"
             continue
         summary[name], findings = result
         if not options.summary:
             for kind, where, turn, detail in findings:
                 print(f"FINDING {kind}: {where}\n    {turn!a}\n    {detail!a}")
     print(json.dumps(summary))
-    if not summary:
+    if all(result == "not installed" for result in summary.values()):
         print("no adapter's framework is installed here", file=sys.stderr)
         return 2
-    return 1 if any(counts["findings"] for counts in summary.values()) else 0
+    bad = [
+        r for r in summary.values() if r != "not installed" and (type(r) is str or r["findings"])
+    ]
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

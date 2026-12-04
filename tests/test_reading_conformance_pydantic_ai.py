@@ -659,7 +659,7 @@ def test_beside_an_older_kernel_the_package_does_not_import(example):
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == _gate()._TOO_OLD
-    assert "recusal>=0.18.2" in result.stdout
+    assert "recusal>=0.19.0" in result.stdout
 
 
 # --- the questions the gate asks after the kernel has read a tool ---------------------------

@@ -119,7 +119,7 @@ import recusal
 from recusal import Finding, decide
 
 #: The oldest kernel this package runs beside, as the declared dependency says.
-_FLOOR = (0, 17, 2)
+_FLOOR = (0, 19, 0)
 
 
 def _release(version: str) -> tuple[int, ...]:
@@ -140,9 +140,11 @@ def _release(version: str) -> tuple[int, ...]:
 # own are imported below. With an older kernel the package does not import: the version
 # is asked first, so that the error names the floor. The declared dependency says the
 # same; this holds where an installer was told to ignore it.
+# 0.19.0 is the floor: the first kernel whose audit log says deny where a sink failed and the
+# call was denied.
 _TOO_OLD = (
-    "recusal-crewai requires recusal>=0.17.2: an older kernel's walk reads decorated tools "
-    "that run a value no policy judged"
+    "recusal-crewai requires recusal>=0.19.0: beside an older kernel the audit log can show "
+    "a refused call as allowed"
 )
 if _release(getattr(recusal, "__version__", "")) < _FLOOR:
     raise ImportError(_TOO_OLD)

@@ -124,10 +124,12 @@ from __future__ import annotations
 import asyncio
 import copy
 import importlib.util
+import json
 import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
 import pytest
@@ -822,6 +824,40 @@ def test_2d_control_the_corpus_reports_each_kind_of_finding(
 
     _, found = corpus.check(None, audit, broken, [(tool, {"sql": sql}, "c1")])
     assert [kind for kind, _ in found] == expected
+
+
+def test_2d_control_the_corpus_reports_a_route_that_raises(corpus):
+    def raises(_module, _calls, _policy, _gated):
+        raise StopIteration
+
+    stopped = SimpleNamespace(EXECUTED=[])
+    _, found = corpus.check(stopped, None, raises, [("echo", {"text": "hello"}, "c1")])
+    assert [kind for kind, _ in found] == ["broken"]
+    _, found = corpus.check(stopped, None, raises, [("made_up", {}, "c1")])
+    assert found == []  # a framework may end a turn that names a tool it does not have
+
+
+def test_2d_control_the_corpus_reports_a_route_where_nothing_runs(corpus, monkeypatch):
+    idle = SimpleNamespace(routes={"idle": lambda *_: ({}, [])})
+    monkeypatch.setitem(corpus.ADAPTERS, "idle", idle)
+    monkeypatch.setattr(corpus, "load", lambda _name: [None, None])
+    _, findings = corpus.run("idle", every=1000)
+    assert "broken" in [kind for kind, *_ in findings]
+
+
+def test_2d_the_corpus_summary_names_every_adapter(corpus, monkeypatch, capsys):
+    def run(name):
+        if name == "crewai":
+            raise ImportError("a broken install")
+        return ({"turns": 1, "tools_run": 1, "findings": 0}, []) if name == "langgraph" else None
+
+    monkeypatch.setattr(corpus, "run", run)
+    monkeypatch.setattr(corpus.logging, "disable", lambda _level: None)
+    assert corpus.main(["--summary"]) == 1
+    summary = json.loads(capsys.readouterr().out)
+    assert set(summary) == set(ADAPTERS)
+    assert summary["crewai"].startswith("import failed")
+    assert summary["google_adk"] == "not installed"
 
 
 def _normalizer(_name, args):

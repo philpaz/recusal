@@ -18,6 +18,7 @@ import sys
 import tempfile
 from importlib import metadata
 from pathlib import Path
+from typing import Any
 
 # Python puts this script's directory first on the import path. Drop it, so nothing in
 # the source tree can stand in for the installed package.
@@ -84,6 +85,20 @@ def answers(result) -> dict[str, tuple[str, str]]:
     }
 
 
+class Down:
+    """A copy of the log elsewhere that cannot be written."""
+
+    def write(self, entry: Any) -> None:
+        raise OSError("unavailable")
+
+
+def denied_on_the_log(log: AuditLog) -> bool:
+    """Whether every entry says deny, or is followed by one that corrects it to deny."""
+    actions = [(entry["seq"], entry["action"]) for entry in log.entries]
+    corrected = {a.get("supersedes_seq") for _, a in actions if a["decision"] == "deny"}
+    return bool(actions) and all(a["decision"] == "deny" or n in corrected for n, a in actions)
+
+
 def main() -> None:
     for module in (recusal, recusal_langgraph, recusal_langchain):
         origin = Path(module.__file__).resolve()
@@ -119,6 +134,12 @@ def main() -> None:
         assert by_id["c1"]["decision"] != "deny", by_id
         intact, problems = verify(log.entries)
         assert intact, problems
+
+    # Where a sink fails the call does not run, and the log says it was denied.
+    EXECUTED.clear()
+    log = AuditLog(sinks=[Down()])
+    agent([audited_gate_middleware(policy, log)]).invoke(INPUT)
+    assert EXECUTED == [] and denied_on_the_log(log), (EXECUTED, log.entries)
 
     print(
         f"recusal-langchain {recusal_langchain.__version__} with recusal-langgraph "

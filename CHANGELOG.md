@@ -20,6 +20,13 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Changed
 
+- **Eight adapters require `recusal` 0.19.0**, the first kernel whose audit log says deny where
+  a sink failed and the call was denied: `recusal-crewai` 0.2.5, `recusal-google-adk` 0.2.6,
+  `recusal-langchain` 0.2.2, `recusal-langgraph` 0.3.2, `recusal-openai` 0.2.6,
+  `recusal-openai-agents` 0.2.9, `recusal-openai-agents-mcp` 0.2.3 and `recusal-pydantic-ai`
+  0.2.5. `recusal-llamaindex` already did. A new install had such a kernel; an upgrade could
+  keep an older one, beside which the call was denied too and the log did not say so
+  ([what happened](docs/AUDIT-CORRECTION.md)). What is refused does not change.
 - **The contact on every adapter's PyPI page is `recusalio@gmail.com`**: `recusal-langchain`
   0.2.1, `recusal-llamaindex` 0.1.1, `recusal-openai` 0.2.5, `recusal-openai-agents` 0.2.8,
   `recusal-openai-agents-mcp` 0.2.2 and `recusal-pydantic-ai` 0.2.4. Package metadata and the

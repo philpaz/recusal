@@ -40,7 +40,7 @@ dependencies = [
     # the first that refuses a wrapper restating the parameters of a function that takes
     # the run context first (rule L), which an older kernel reads and the SDK's call can
     # run one place off. With an older kernel the package does not import.
-    "recusal>=0.18.2,<1",
+    "recusal>=0.19.0,<1",
     # The lower bound is the version the pinned CI lane tests; the weekly latest lane
     # (.github/workflows/compat.yml) tests the newest release.
     "openai-agents>=0.24.0,<1",

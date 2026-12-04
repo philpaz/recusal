@@ -60,7 +60,7 @@ def test_the_package_requires_the_langgraph_gate_it_wraps():
     readme = (ROOT / "adapters" / "langchain" / "README.md").read_text(encoding="utf-8")
     assert f'"recusal-langgraph>={floor},<1"' in pyproject
     assert f"`recusal-langgraph>={floor}`" in readme
-    assert '"recusal>=0.15.0,<1"' in pyproject and "`recusal>=0.15.0`" in readme
+    assert '"recusal>=0.19.0,<1"' in pyproject and "`recusal>=0.19.0`" in readme
     source = (
         ROOT / "adapters" / "langgraph" / "src" / "recusal_langgraph" / "__init__.py"
     ).read_text(encoding="utf-8")

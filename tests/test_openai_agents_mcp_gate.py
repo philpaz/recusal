@@ -7382,7 +7382,7 @@ class TestEighthReview:
         package = ROOT / "adapters" / "openai-agents-mcp"
         pyproject = (package / "pyproject.toml").read_text(encoding="utf-8")
         readme = (package / "README.md").read_text(encoding="utf-8")
-        assert '"recusal>=0.16.0,<1"' in pyproject and "`recusal>=0.16.0`" in readme
+        assert '"recusal>=0.19.0,<1"' in pyproject and "`recusal>=0.19.0`" in readme
         assert "recusal>=0.15" not in pyproject and "recusal>=0.15" not in readme
 
         class Color(Enum):

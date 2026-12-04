@@ -95,6 +95,20 @@ async def arun(node: ToolNode) -> dict[str, tuple[str, str]]:
     return answers((await graph(node).ainvoke({"messages": []}))["messages"])
 
 
+class Down:
+    """A copy of the log elsewhere that cannot be written."""
+
+    def write(self, entry: Any) -> None:
+        raise OSError("unavailable")
+
+
+def denied_on_the_log(log: AuditLog) -> bool:
+    """Whether every entry says deny, or is followed by one that corrects it to deny."""
+    actions = [(entry["seq"], entry["action"]) for entry in log.entries]
+    corrected = {a.get("supersedes_seq") for _, a in actions if a["decision"] == "deny"}
+    return bool(actions) and all(a["decision"] == "deny" or n in corrected for n, a in actions)
+
+
 def main() -> None:
     for module in (recusal, recusal_langgraph):
         origin = Path(module.__file__).resolve()
@@ -138,6 +152,12 @@ def main() -> None:
         assert by_id["c1"]["decision"] != "deny", by_id
         intact, problems = verify(log.entries)
         assert intact, problems
+
+    # Where a sink fails the call does not run, and the log says it was denied.
+    EXECUTED.clear()
+    log = AuditLog(sinks=[Down()])
+    run(ToolNode([run_sql], wrap_tool_call=recusal_audited_gate(policy, log)))
+    assert EXECUTED == [] and denied_on_the_log(log), (EXECUTED, log.entries)
 
     print(
         f"recusal-langgraph {recusal_langgraph.__version__} with recusal "

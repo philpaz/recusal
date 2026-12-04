@@ -961,6 +961,44 @@ jobs:
         run: |
           cd /tmp && /tmp/adapter-py310/bin/python -m mypy --python-version 3.10 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_openai_agents_mcp
 
+  # An adapter's package allows every kernel from its declared minimum on, and the jobs above
+  # install the one in this tree. This one installs the minimum, built from its release tag,
+  # and runs the same smoke tests.
+  adapter-oldest-kernel:
+    name: Every adapter with the oldest kernel it allows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the locked toolchain (--require-hashes)
+        run: python -m pip install --require-hashes -r release-requirements.txt
+      - name: Smoke test each adapter beside its oldest kernel
+        run: |
+          for project in adapters/*/pyproject.toml; do
+            name="$(basename "$(dirname "$project")")"
+            python tools/adapter_meta.py "$name" > /tmp/meta.txt
+            kernel="$(sed -n 's/^oldest_kernel=//p' /tmp/meta.txt)"
+            siblings="$(sed -n 's/^siblings=//p' /tmp/meta.txt)"
+            if [ ! -d "/tmp/kernel-$kernel" ]; then
+              git fetch --quiet --depth 1 origin "refs/tags/v$kernel:refs/tags/v$kernel"
+              git worktree add --quiet --detach "/tmp/kernel-$kernel" "v$kernel"
+            fi
+            echo "== $name beside recusal $kernel"
+            python -m build --no-isolation --wheel --outdir "/tmp/wheels-$name" "/tmp/kernel-$kernel"
+            for package in "$name" $siblings; do
+              python -m build --no-isolation --wheel --outdir "/tmp/wheels-$name" "adapters/$package"
+            done
+            python -m venv "/tmp/oldest-$name"
+            "/tmp/oldest-$name/bin/pip" install --quiet --require-hashes -r "requirements/adapter-$name.txt"
+            "/tmp/oldest-$name/bin/pip" install --quiet --no-deps "/tmp/wheels-$name"/*.whl
+            "/tmp/oldest-$name/bin/pip" check
+            (cd /tmp && "/tmp/oldest-$name/bin/python" "$GITHUB_WORKSPACE/adapters/$name/smoke_test.py")
+          done
+
   # Cookbook recipe 14 collects a remote server's tools/list with the MCP SDK, which is not
   # a Recusal dependency, so the test job above always skips it. This job installs the SDK
   # and makes the skip a failure, so the printed recipe runs on every pull request.

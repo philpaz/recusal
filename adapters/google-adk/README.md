@@ -51,7 +51,7 @@ pip install recusal-google-adk
 | **Not judged** | MCP and OpenAPI toolsets, code executors, and tools Google runs itself such as `google_search`. `gated_agent` refuses an agent that has one. |
 | **Tested with** | `google-adk==2.14.0`, 2026-12-03 |
 
-Requires Python 3.11+ (the ADK's minimum), `recusal>=0.18.0` and `google-adk>=2.14.0`. It
+Requires Python 3.11+ (the ADK's minimum), `recusal>=0.19.0` and `google-adk>=2.14.0`. It
 is tested on every pull request against exactly `google-adk==2.14.0` with
 `google-genai==2.34.0`, and weekly against the newest releases.
 

@@ -1361,7 +1361,7 @@ def test_the_package_requires_the_kernel_that_walks_every_callable():
     import recusal
     from recusal import invocation
 
-    floor = "0.18.0"
+    floor = "0.19.0"  # 0.19.0 since: the first whose audit log says deny where a sink failed and the call was denied.
     pyproject = (ROOT / "adapters" / "openai" / "pyproject.toml").read_text(encoding="utf-8")
     readme = (ROOT / "adapters" / "openai" / "README.md").read_text(encoding="utf-8")
     assert f'"recusal>={floor},<1"' in pyproject
@@ -1382,13 +1382,13 @@ def test_the_package_requires_the_kernel_that_walks_every_callable():
 @pytest.mark.parametrize(
     "prepare",
     [
-        "import recusal; recusal.__version__ = '0.17.2'; ",
-        "import recusal; recusal.__version__ = '0.18.0rc1'; ",
+        "import recusal; recusal.__version__ = '0.18.2'; ",
+        "import recusal; recusal.__version__ = '0.19.0rc1'; ",
         "import recusal.invocation as kernel; del kernel.judged_parameters; ",
         "import recusal.invocation as kernel; del kernel.refusal_reason; ",
         "import recusal.invocation as kernel; del kernel.KEYWORD; ",
     ],
-    ids=["0.17.2", "a pre-release", "no judged_parameters", "no refusal_reason", "no KEYWORD"],
+    ids=["0.18.2", "a pre-release", "no judged_parameters", "no refusal_reason", "no KEYWORD"],
 )
 def test_the_package_does_not_import_beside_a_kernel_without_the_walk(prepare):
     """An installer told to ignore the declared dependency can still pair the package with
@@ -1407,8 +1407,8 @@ def test_the_package_does_not_import_beside_a_kernel_without_the_walk(prepare):
         if imports:
             continue
         if "__version__" in prepare:
-            assert "ImportError: recusal-openai requires recusal>=0.18.0" in result.stderr
-        else:  # a kernel that says it is 0.18.0 and lacks a name the gate imports
+            assert "ImportError: recusal-openai requires recusal>=0.19.0" in result.stderr
+        else:  # a kernel that says it is new enough and lacks a name the gate imports
             name = prepare.split("del kernel.")[1].split(";")[0]
             assert f"ImportError: cannot import name '{name}'" in result.stderr
 
@@ -1420,11 +1420,11 @@ def test_the_release_numbers_of_a_kernel_version(monkeypatch):
 
     monkeypatch.syspath_prepend(str(ROOT / "adapters" / "openai" / "src"))
     module = importlib.import_module("recusal_openai._gate")
-    assert module._FLOOR == (0, 18, 0)
-    assert "recusal>=0.18.0" in module._TOO_OLD
-    assert module._release("0.18.0") == (0, 18, 0) >= module._FLOOR
+    assert module._FLOOR == (0, 19, 0)
+    assert "recusal>=0.19.0" in module._TOO_OLD
+    assert module._release("0.19.0") == (0, 19, 0) >= module._FLOOR
     assert module._release("1.0.0") > module._FLOOR
-    for older in ("0.17.2", "0.17.1", "0.18.0rc1", "0.18", "", "x.18.0", "0.9.9"):
+    for older in ("0.18.2", "0.17.1", "0.19.0rc1", "0.19", "", "x.19.0", "0.9.9"):
         assert module._release(older) < module._FLOOR, older
 
 

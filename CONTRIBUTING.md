@@ -96,6 +96,7 @@ They are the same for every contribution, large or small:
 | `recusal-openai-agents-mcp wheel (build, install, smoke)` | the `recusal-openai-agents-mcp` package builds with the hash-locked toolchain on Python 3.12; its installed wheel (with the `recusal-openai-agents` wheel it depends on) gates and records a local MCP server and a hosted MCP approval from outside the checkout, with smoke tests and installed-package type checks on Python 3.12 and its declared minimum, Python 3.10 |
 | `recusal-openai wheel (build, install, smoke)` | the `recusal-openai` package builds with the hash-locked toolchain on Python 3.12; its installed wheel gates and records SDK-validated Responses and Chat Completions objects from outside the checkout, with smoke tests and installed-package type checks on Python 3.12 and its declared minimum, Python 3.10 |
 | `recusal-pydantic-ai wheel (build, install, smoke)` | the `recusal-pydantic-ai` package builds with the hash-locked toolchain on Python 3.12; its installed wheel gates and records a Pydantic AI agent from outside the checkout, with smoke tests and installed-package type checks on Python 3.12 and its declared minimum, Python 3.11 |
+| `Every adapter with the oldest kernel it allows` | each adapter's smoke test passes beside the oldest `recusal` its package accepts |
 | `Cookbook with the MCP SDK (Python 3.12)` | cookbook recipe 14 runs with the real MCP SDK, not skipped |
 
 "The full gate" is the same four commands in every `test` job, and all four must pass:

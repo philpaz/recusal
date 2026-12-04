@@ -52,7 +52,7 @@ pip install recusal-openai
 | **Not judged** | Tools OpenAI runs itself, such as web search, file search and remote MCP. |
 | **Tested with** | `openai==3.49.0`, 2026-12-03 |
 
-Requires Python 3.10+ (the SDK's minimum), `recusal>=0.18.0` and `openai>=3.49.0`. It is
+Requires Python 3.10+ (the SDK's minimum), `recusal>=0.19.0` and `openai>=3.49.0`. It is
 tested on every pull request against exactly `openai==3.49.0`, and weekly against the
 newest release. The kernel floor is what checks a decorated tool: beside an older
 kernel the package raises `ImportError` instead of gating without that check.

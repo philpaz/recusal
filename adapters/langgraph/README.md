@@ -51,7 +51,7 @@ pip install recusal-langgraph
 | **Not judged** | A `ToolNode` you did not gate, and a tool that calls another tool directly. |
 | **Tested with** | `langgraph==1.2.20`, 2026-12-03 |
 
-Requires Python 3.10+, `recusal>=0.15.0`, `langgraph>=1.2.20` and `langchain-core>=1.7.7`.
+Requires Python 3.10+, `recusal>=0.19.0`, `langgraph>=1.2.20` and `langchain-core>=1.7.7`.
 It also declares the two packages it imports that come with those: `langgraph-prebuilt>=1.1.1`
 (where `ToolNode` lives) and `pydantic>=2.14.3`.
 It is tested on every pull request against exactly `langgraph==1.2.20` with

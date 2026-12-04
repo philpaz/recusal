@@ -19,6 +19,7 @@ import sys
 import tempfile
 from importlib import metadata
 from pathlib import Path
+from typing import Any
 
 # Python puts this script's directory first on the import path. Drop it, so nothing in
 # the source tree can stand in for the installed package.
@@ -115,6 +116,20 @@ def completion() -> ChatCompletion:
             ],
         }
     )
+
+
+class Down:
+    """A copy of the log elsewhere that cannot be written."""
+
+    def write(self, entry: Any) -> None:
+        raise OSError("unavailable")
+
+
+def denied_on_the_log(log: AuditLog) -> bool:
+    """Whether every entry says deny, or is followed by one that corrects it to deny."""
+    actions = [(entry["seq"], entry["action"]) for entry in log.entries]
+    corrected = {a.get("supersedes_seq") for _, a in actions if a["decision"] == "deny"}
+    return bool(actions) and all(a["decision"] == "deny" or n in corrected for n, a in actions)
 
 
 def main() -> None:
@@ -222,6 +237,12 @@ def main() -> None:
     passed = gate_function_calls(hosted, TOOLS, policy, allow_hosted_records=True)
     assert EXECUTED == [] and [a["call_id"] for a in passed] == ["c2"], passed
     assert "DELETE is not allowed" in passed[0]["output"], passed
+
+    # Where a sink fails the call does not run, and the log says it was denied.
+    EXECUTED.clear()
+    log = AuditLog(sinks=[Down()])
+    audited_function_calls(response(), TOOLS, policy, log)
+    assert EXECUTED == [] and denied_on_the_log(log), (EXECUTED, log.entries)
 
     print(
         f"recusal-openai {recusal_openai.__version__} with recusal "

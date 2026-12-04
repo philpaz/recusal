@@ -51,7 +51,7 @@ pip install recusal-pydantic-ai
 | **Not judged** | Tools the model provider runs itself, such as web search. A gated agent that offers one is refused before the request is sent. |
 | **Tested with** | `pydantic-ai-slim==2.67.0`, 2026-12-03 |
 
-Requires Python 3.11+ (Pydantic AI's minimum), `recusal>=0.18.2` and
+Requires Python 3.11+ (Pydantic AI's minimum), `recusal>=0.19.0` and
 `pydantic-ai-slim>=2.67.0`. It is tested on every pull request against exactly
 `pydantic-ai-slim==2.67.0`, and weekly against the newest release. From 0.2.3 the floor
 is `recusal` 0.18.2. 0.18.0 is the first kernel that owns the reading of a decorated tool

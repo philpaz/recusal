@@ -33,7 +33,7 @@ from ._gate import (
 )
 from ._schema import SIZE_CEILING, STEP_CEILING
 
-__version__ = "0.2.2"
+__version__ = "0.2.3"
 
 __all__ = [
     "SIZE_CEILING",

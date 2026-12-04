@@ -4059,7 +4059,7 @@ class TestKernel0172:
         from recusal import invocation
 
         gate = _adapter()
-        floor = "0.17.2"
+        floor = "0.19.0"  # 0.19.0 since: the first whose audit log says deny where a sink failed and the call was denied.
         pyproject = (ROOT / "adapters" / "crewai" / "pyproject.toml").read_text(encoding="utf-8")
         readme = (ROOT / "adapters" / "crewai" / "README.md").read_text(encoding="utf-8")
         assert f'"recusal>={floor},<1"' in pyproject
@@ -4067,7 +4067,7 @@ class TestKernel0172:
         for older in ("recusal>=0.14", "recusal>=0.15", "recusal>=0.16", "recusal>=0.17.0"):
             assert older not in pyproject and older not in readme, older
         assert "recusal>=0.17.1" not in pyproject and "recusal>=0.17.1" not in readme
-        assert gate._FLOOR == (0, 17, 2) <= gate._release(recusal.__version__)
+        assert gate._FLOOR == (0, 19, 0) <= gate._release(recusal.__version__)
         for name in ("reached_parameters", "BoundArgumentKept", "OpenDispatch", "WeakProxy"):
             assert hasattr(invocation, name), name
         for gone in ("_NotInThisKernel", "_walk_refusal", "_invocation"):
@@ -4076,12 +4076,12 @@ class TestKernel0172:
     @pytest.mark.parametrize(
         "prepare",
         [
-            "import recusal; recusal.__version__ = '0.17.1'; ",
-            "import recusal; recusal.__version__ = '0.17.2rc1'; ",
+            "import recusal; recusal.__version__ = '0.18.2'; ",
+            "import recusal; recusal.__version__ = '0.19.0rc1'; ",
             "import recusal.invocation as kernel; del kernel.WeakProxy; ",
             "import recusal.invocation as kernel; del kernel.reached_parameters; ",
         ],
-        ids=["0.17.1", "a pre-release", "no WeakProxy", "no reached_parameters"],
+        ids=["0.18.2", "a pre-release", "no WeakProxy", "no reached_parameters"],
     )
     def test_the_package_does_not_import_beside_an_older_kernel(self, example, prepare):
         """An installer told to ignore the declared dependency can still pair the package
@@ -4098,16 +4098,16 @@ class TestKernel0172:
             if imports:
                 continue
             if "__version__" in prepare:
-                assert "ImportError: recusal-crewai requires recusal>=0.17.2" in result.stderr
+                assert "ImportError: recusal-crewai requires recusal>=0.19.0" in result.stderr
             else:
                 name = prepare.split("del kernel.")[1].split(";")[0]
                 assert f"ImportError: cannot import name '{name}'" in result.stderr
 
     def test_the_release_numbers_of_a_kernel_version(self, example):
         gate = _adapter()
-        assert gate._release("0.17.2") == (0, 17, 2) >= gate._FLOOR
+        assert gate._release("0.19.0") == (0, 19, 0) >= gate._FLOOR
         assert gate._release("1.0.0") > gate._FLOOR
-        for older in ("0.17.1", "0.17.2rc1", "0.17", "", "x.17.2", "0.9.9"):
+        for older in ("0.18.2", "0.19.0rc1", "0.19", "", "x.19.0", "0.9.9"):
             assert gate._release(older) < gate._FLOOR, older
 
     # --- how CrewAI calls a tool ----------------------------------------------------------

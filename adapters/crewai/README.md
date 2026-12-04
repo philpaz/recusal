@@ -51,7 +51,7 @@ pip install recusal-crewai
 | **Not judged** | Tools CrewAI runs without its hooks: a provider's own tools such as web search, a tool action in a Flow, and functions passed to `LLM.call`. |
 | **Tested with** | `crewai==1.15.44`, 2026-12-03 |
 
-Requires Python 3.11+, `recusal>=0.17.2` and `crewai>=1.15.42`. It is
+Requires Python 3.11+, `recusal>=0.19.0` and `crewai>=1.15.42`. It is
 tested on every pull request against exactly `crewai==1.15.44`, and weekly against the
 newest release. The CrewAI floor is the first CrewAI release in which `chromadb` is
 optional: earlier releases install `chromadb` 1.5.9, which has published advisories and no

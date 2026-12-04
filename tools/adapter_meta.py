@@ -138,7 +138,10 @@ def resolve(directory: str, tag: str | None = None) -> dict[str, str]:
             f"{distribution} {version}, whose tag is {distribution}-v{version}"
         )
     siblings = []
+    kernel = ""
     for requirement in project["project"]["dependencies"]:
+        floor = re.match(r"recusal>=(\d+\.\d+\.\d+),", requirement)
+        kernel = floor.group(1) if floor else kernel
         name = re.match(r"[A-Za-z0-9_.-]+", requirement).group(0)  # type: ignore[union-attr]
         if name.startswith("recusal-"):
             sibling = name[len("recusal-") :]
@@ -154,6 +157,7 @@ def resolve(directory: str, tag: str | None = None) -> dict[str, str]:
         "distribution": distribution,
         "module": module,
         "version": version,
+        "oldest_kernel": kernel,
         "tag": f"{distribution}-v{version}",
         "wheel": f"{module}-{version}-py3-none-any.whl",
         "sdist": f"{module}-{version}.tar.gz",
