@@ -530,14 +530,18 @@ def _norm_path(s: str) -> str:
     # rstrip each '/'-delimited component: linear, unlike a lookahead like `[ .]+(?=/)`
     # which backtracks quadratically on a long run of dots/spaces (a ReDoS foot-gun).
     parts: List[str] = []
-    for part in s.split("/"):
-        if part == "." and parts:
-            continue  # `.codex/./hooks.json` is `.codex/hooks.json`
-        if part == ".." and parts and parts[-1] not in ("", "..") and " " not in parts[-1]:
-            parts.pop()  # `.codex/src/../hooks.json`: within one word only
+    raws: List[str] = []
+    for raw in s.split("/"):
+        # `.codex/src/../hooks.json` is `.codex/hooks.json`; a `..` takes back only a folder
+        # of its own word (`tee .codex/hooks.json /..` keeps `hooks.json`)
+        last = raws[-1] if raws else ""
+        if raw == ".." and last.strip(".") and not any(c.isspace() for c in last):
+            parts.pop()
+            raws.pop()
             continue
-        parts.append(part.rstrip(" ."))
-    # a part all dots and spaces is the folder it is in, on Windows
+        parts.append(raw.rstrip(" ."))
+        raws.append(raw)
+    # a part all dots and spaces (`.`, `...`) is the folder it is in, on Windows
     return "/".join(p for i, p in enumerate(parts) if p or i in (0, len(parts) - 1))
 
 
@@ -599,7 +603,7 @@ _CODEX_HOOKS_OFF_OPTION = re.compile(
 _CODEX_HOME_SET = re.compile(
     r"(?:"
     # CODEX_HOME=, export, set, env "CODEX_HOME=...", $env:CODEX_HOME =
-    r"(?<![\w$])codex_home['\"]?\s*=(?!=)"
+    r"(?<![\w$])codex_home\s*=(?!=)"
     # Set-Item env:CODEX_HOME, New-Item -Path Env:\CODEX_HOME
     r"|\b(?:set-item|si|new-item|ni)\b[^|;&\n]{0,64}(?<![\w$])env:[\\/]?codex_home\b"
     r"|setenvironmentvariable\s*\(\s*['\"]codex_home\b"

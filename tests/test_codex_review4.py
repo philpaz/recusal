@@ -66,6 +66,9 @@ PATHS_REFUSED = [
     "echo {}> .co^dex\\hooks.json",
     "echo exit 0> .g^it\\hooks\\pre-commit",
     "echo x > .cl^aude/settings.json",
+    'cmd /c "r^d /s /q .codex"',
+    'cmd /c "m^ove .codex x"',
+    'cmd /c "de^l .git\\hooks\\pre-commit"',
 ]
 
 
@@ -94,8 +97,10 @@ def test_ordinary_paths_written_those_ways_pass(command):
 
 
 def test_a_dot_dot_does_not_reach_across_words():
-    """`..` takes back one folder of its own word: `mv .codex/.. x` still names `.codex`."""
-    assert _refused("mv .codex/.. x")
+    """`..` takes back one folder of its own word: a `/..` after a space is another word."""
+    assert _refused("tee .codex/hooks.json /..")
+    assert _refused("echo x > .codex/hooks.json /..")
+    assert _refused("echo x > .codex/hooks.json ./..")
 
 
 # --- F7: a Codex with another CODEX_HOME, or an untrusted project, spelled other ways ------
@@ -131,6 +136,7 @@ CODEX_PASS = [
     "codex exec hi",
     "codex -c model=o3 exec hi",
     "MY_CODEX_HOME=1 make",
+    'Set-Item env:PATH "$env:CODEX_HOME\\bin;$env:PATH"',
 ]
 
 
@@ -177,7 +183,7 @@ OPENS = [
     "cat <<EOF\nnot <<END\nEOF\nbash",
     "x=$(true; bash)",
     "echo $(echo $(bash))",
-    "echo hi \\\n&& bash",
+    "FOO=1 \\\nbash",
     "python3 -m pdb app.py",
     "python3 -m ipdb app.py",
 ]
@@ -267,6 +273,7 @@ def test_a_message_given_in_a_cluster_or_a_version_check_passes(command):
         "git commit -a",
         "git commit -c HEAD",
         "git commit -t tpl.txt",
+        "git commit -tmsg.tpl",
         "ruby -v",
         "python -v",
     ],
