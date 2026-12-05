@@ -413,10 +413,12 @@ registration that sets `"onFailure": "block"`, as `init` and the plugin do, bloc
 instead; an older registration or an older Claude Code keeps the fail-open outcome. Recusal's
 shipped policies adjudicate most calls in milliseconds; a line whose wildcards the deny-list
 reads from disk is bounded, across all its readings together, by 65,536 entries read,
-1,048,576 names compared, 65,536 names resolved, 15 seconds reading from disk, 256 copies made
-from its loops and 30 seconds reading and judging, and a line past any of them is refused
-rather than read. Keep custom policies fast and bounded, and keep a native deny rule
-for anything that must hold even if the gate stalls.
+1,048,576 names compared and 65,536 names resolved, a line past any of them is refused
+rather than read, and a call is refused once its reading from disk passes 15 seconds or its
+reading and judging pass 30, all the commands it carries together. The Codex gate process
+itself refuses a call it has not judged in 45 seconds and ends, inside Codex's 60-second
+hook limit, whatever the policy is still doing. Keep custom policies fast and bounded, and
+keep a native deny rule for anything that must hold even if the gate stalls.
 
 Verifying what you installed is a first-class step, not an afterthought:
 [`docs/VERIFY.md`](https://github.com/philpaz/recusal/blob/main/docs/VERIFY.md) shows how to check the build provenance, the
@@ -541,14 +543,19 @@ rest of that word holds a wildcard), and again once for each item of each loop's
 loop replaced by its body with that item in it and the rest of the line kept (cmd's `for`
 with `%d` and `%~d`, its set split on blanks, `,`, `;` and `=`, and `/r` read as `**` below
 the folder it names; bash's `for` and `select` with `do ... done` or `{ ...; }`, on one line
-or several, a body ended by `;`, `&` or a newline and never inside quotes; loops inside
-loops and one after another, a loop over nothing with its body read once; each copy also
-with what a shell computes in it read as a wildcard), and a line whose loops would make
-more than 256 such copies is refused; each reading is judged on its own, so the
-4,096-character limit is the line's own; what a shell computes in other ways, such as a
-PowerShell pipeline's `$_`, PowerShell's `foreach`, zsh's `for x (...)` and its loops
-without `do`, a `{ ...; }` body holding a `}` of its own, `while read`, a loop over `"$@"`
-or a variable copied from the loop's, is not read),
+or several, a body ended by `;`, `&` or a newline and not by one inside quotes, read as
+that shell reads quotes; `${f%x}`, `${f#x}`, `${f/x/y}`, case and slices worked out on the
+item; loops inside loops and one after another, a loop over nothing with its body read
+once; each copy also with what a shell computes in it read as a wildcard), and a line is
+refused where its loops would make more than 256 such copies of the line as written, of it
+with its quotes joined, or of its loose reading, or a copy longer than 4,096 characters;
+each reading is judged on its own, so the 4,096-character limit is the line's own; what a
+shell computes in other ways, such as a PowerShell pipeline's `$_`, PowerShell's
+`foreach`, zsh's `for x (...)` and its loops without `do`, a `{ ...; }` body holding a `}`
+of its own, `while read`, a loop over `"$@"` or a variable copied from the loop's, is not
+read; on Windows `*` is read as PowerShell reads it, reaching dot folders, so a bash line
+such as `(cd */ && npm install)` is refused there where the line as written alone would
+pass),
 and refuses starting a Codex with
 its hooks off (`--disable hooks`, `codex_hooks=false`, `--ignore-user-config`, the hook-trust
 bypass, another `CODEX_HOME`, or `HOME` on Linux and macOS, set for the Codex the same line

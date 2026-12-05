@@ -71,11 +71,13 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   escape, bash's `$'...'` and brace expansion, and wildcards that match a protected folder
   (after `~` or `$HOME` too; a line whose wildcards would read more than 65,536 files and
   folders, or compare more than 1,048,576 names, is refused, as is one that would resolve
-  more than 65,536 names or take more than 15 seconds reading from disk, all its readings
-  together, or more than 30 seconds reading and judging them, or whose loops would make
-  more than 256 copies of it, so a protected name
-  cannot hide behind a costly read (on a slow disk an ordinary line over a large tree can
-  reach the 15 seconds and be refused), and so is one
+  more than 65,536 names, or whose loops would make more than 256 copies of one of its
+  readings or a copy longer than 4,096 characters, and so is a call once its reading from
+  disk passes 15 seconds or its reading and judging pass 30, all its commands together,
+  and the Codex gate process refuses a call it has not judged in 45 seconds and ends,
+  inside Codex's 60-second hook limit, so a protected name cannot hide behind a costly
+  read (on a slow disk an ordinary line over a large tree can reach the 15 seconds and be
+  refused), and so is one
   under a device path the gate does not read as a drive, such as `\\?\GLOBALROOT\`; a
   wildcard under a network path is not read), each
   beside the line as written, never in its place, and protects the files a shell runs first (`.zshenv`,
@@ -214,10 +216,11 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   an older registration, or an older Claude Code, keeps the fail-open outcome, and `doctor`
   names a registration that lacks the field. Recusal therefore describes hook timeout as
   fail-closed only under those two conditions. Its shipped policies adjudicate most calls in
-  milliseconds, and the deny-list's reading of a line is bounded (65,536 entries read,
-  1,048,576 names compared, 65,536 names resolved and 15 seconds from disk, 256 copies made
-  from its loops, and 30 seconds reading and judging, all of a line's readings together; a
-  line past any of them is refused); a custom
+  milliseconds, and the deny-list's reading of a call is bounded (65,536 entries read,
+  1,048,576 names compared and 65,536 names resolved for each line, 256 copies of a reading
+  made from its loops, and 15 seconds from disk and 30 seconds reading and judging for the
+  call; past any of them the call is refused); the Codex gate process refuses a call it has
+  not judged in 45 seconds and ends, inside Codex's 60-second hook limit; a custom
   policy that can stall is a policy that can be bypassed, and a
   native deny rule is the layer for anything that must hold even then. (An Agent SDK
   callback hook that exceeds its timeout blocks the call; that is a different hook family.)
