@@ -70,7 +70,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   Windows short names (`CODEX~1`), `.` and `..` folders, NTFS stream names, cmd.exe's `^`
   escape, bash's `$'...'` and brace expansion, and wildcards that match a protected folder
   (after `~` or `$HOME` too; a line whose wildcards would read more than 65,536 files and
-  folders is refused, so a protected name cannot hide behind a costly read, and so is one
+  folders, or compare more than 1,048,576 names, is refused, so a protected name cannot
+  hide behind a costly read and no line reads past the hook's time limit, and so is one
   under a device path the gate does not read as a drive, such as `\\?\GLOBALROOT\`; a
   wildcard under a network path is not read), each
   beside the line as written, never in its place, and protects the files a shell runs first (`.zshenv`,
@@ -208,8 +209,10 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   carries since 0.12.4, turns that outcome into a block on Claude Code 2.1.295 and later;
   an older registration, or an older Claude Code, keeps the fail-open outcome, and `doctor`
   names a registration that lacks the field. Recusal therefore describes hook timeout as
-  fail-closed only under those two conditions. Its shipped policies adjudicate in
-  milliseconds; a custom policy that can stall is a policy that can be bypassed, and a
+  fail-closed only under those two conditions. Its shipped policies adjudicate most calls in
+  milliseconds, and the deny-list's reading of wildcards from disk is bounded by two caps
+  (65,536 entries read, 1,048,576 names compared; a line past either is refused); a custom
+  policy that can stall is a policy that can be bypassed, and a
   native deny rule is the layer for anything that must hold even then. (An Agent SDK
   callback hook that exceeds its timeout blocks the call; that is a different hook family.)
 - **One validation that remains open.** It needs an environment this project's maintainer

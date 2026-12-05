@@ -52,16 +52,25 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `cpi`, `rni`, `sl`, `Set-Location`, `Push-Location`), **Windows short names** (`CODEX~1`,
   `SITE-P~1`) and **wildcards that match a protected folder** (after `~`, `$HOME` or
   `$env:USERPROFILE` too; a line whose wildcards would read more than 65,536 files and
-  folders is refused, and so is one under a device path the gate does not read as a drive;
+  folders, or compare more than 1,048,576 names, is refused, and so is one under a device
+  path the gate does not read as a drive;
   a volume's own name, `\\?\Volume{...}\`, is read as the drive Windows mounts it at, or
   refused where it has none; a wildcard under a network path is not read; on Linux and
   macOS a wildcard reaches dot names where the line names `dotglob`, `GLOBIGNORE` or zsh's
   `globdots` (case, `_`, `-`, quotes, escapes and braces aside), `set -4`, `zsh -4`,
-  `setopt -m`, or a `(D)` qualifier after a wildcard; a line is read again with its quotes
+  `setopt -m`, or a `(D)` qualifier after a wildcard, and ignores case where it names
+  `nocaseglob` or zsh's `NO_CASE_GLOB`; `**` is read as zero to three folders, bash's
+  `[[=o=]]` and `[[.o.]]` as the letter they name, and each piece of PowerShell's
+  `-Path:value` and `a,b` on its own; a line is read again with its quotes
   joined, again with PowerShell's backtick and `` `u{...} ``, cmd's `^`, fish's `\xHH` and
-  `\uXXXX`, bash's `$'...'` and a backslash-newline gone too, and again with braces
+  `\uXXXX`, bash's `$'...'` and a backslash-newline gone too, again with braces
   expanded and a variable, a command's output, bash's extglob or zsh's pattern inside a
-  word read as a wildcard), each read beside the line as written, never in its place, and
+  word read as a wildcard (by balanced brackets, up to 256 characters each; at the start of
+  a word or path part only when the rest of that part holds a wildcard), and again with
+  each cmd or bash `for` loop's body read for each item of its set; what a shell computes
+  in other ways, such as a PowerShell pipeline's `$_`, is not read), each read beside the
+  line as written, never in its place and judged on its own, so the 4,096-character limit
+  is the line's own, and
   refuses `perl -i`, `sponge`,
   and `git stash`, `clean`, `restore` and `checkout` on a control folder, also when the
   folder is written with trailing dots (`ren .git. x`), which Windows drops. An
