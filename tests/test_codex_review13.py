@@ -215,8 +215,8 @@ def test_each_folder_is_read_once_in_a_line(tmp_path, monkeypatch):
     for i in range(40):
         (tmp_path / f"f{i}.txt").write_text("x")
     monkeypatch.setattr(deny_list, "_MAX_ENTRIES", 100)
-    # 30 words over a folder of 40 would read 1,200 entries; read once, 40
-    assert _passes("echo " + " ".join(["f*.txt"] * 30))
+    # 30 different words over a folder of 40 would read 1,200 entries; read once, 40
+    assert _passes("echo " + " ".join(f"f{i}*.txt" for i in range(30)))
 
 
 # --- 8: `apply_patch` named, not run ----------------------------------------------------

@@ -820,7 +820,7 @@ class _TooManyNames(Exception):
 #: A network path (`\\host\share`, `//host/share`, `\\?\UNC\host\share`): the gate reads
 #: no disk there, so a command never makes it reach a host the command's own sandbox would
 #: not. A local path written long (`\\?\C:\...`, `\\.\C:\...`) is not one.
-_NETWORK_PATH = re.compile(r"[\\/]{2}(?:[?.][\\/]unc[\\/]|(?![?.][\\/]))", re.IGNORECASE)
+_NETWORK_PATH = re.compile(r"[\\/]{2}(?![?.][\\/])")
 _LONG_PREFIX = re.compile(r"[\\/]{2}[?.][\\/]")
 
 

@@ -83,6 +83,8 @@ def test_the_folder_of_each_reading_is_found():
     assert ".codex" in deny_list._cd_targets("Set-Location -Path:.codex")
     assert ".codex" in deny_list._cd_targets("Push-Location -StackName s .codex")
     assert ".codex" in [m.group(2) for m in deny_list._CD.finditer("sl -LiteralPath:'.codex'")]
+    # a quoted value with a blank: only the shell's reading of the words has it whole
+    assert "a b/.codex" in deny_list._cd_targets('cd -LiteralPath:"a b/.codex"')
 
 
 def test_a_change_into_an_ordinary_folder_passes():
@@ -176,8 +178,15 @@ def test_many_repeated_wildcards_are_judged_quickly(tmp_path, monkeypatch):
     monkeypatch.setattr(
         deny_list.os.path, "realpath", lambda p, *a, **k: calls.append(p) or real(p, *a, **k)
     )
+    globs = []
+    real_glob = deny_list._bounded_glob
+    monkeypatch.setattr(
+        deny_list, "_bounded_glob", lambda *a, **k: globs.append(a[0]) or real_glob(*a, **k)
+    )
     started = time.perf_counter()
-    assert _passes("ls " + " ".join(["*"] * 200))
-    # each of the 500 names resolved once, not once for every one of 200 words
+    assert _passes("ls " + " ".join(["*"] * 200) + " " + " ".join(["f*"] * 200))
+    # the same word read once, not once for every one of its 200 times
+    assert len(globs) <= 4, len(globs)
+    # each of the 500 names resolved once, not once for every word that reaches it
     assert len(calls) <= 1000, len(calls)
     assert time.perf_counter() - started < 20
