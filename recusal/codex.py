@@ -131,18 +131,22 @@ def _read_event(stdin: Any, own_stdin: bool) -> dict:
     event = json.load(stdin)
     if not isinstance(event, dict):
         raise ValueError("PreToolUse event is not a JSON object")
-    name = event.get("hook_event_name", "PreToolUse")
+    # Codex always sends these three (PreToolUseCommandInput); an event without one is
+    # not from Codex, and guessing a value would rule on a call nobody described
+    for key in ("hook_event_name", "tool_input", "cwd"):
+        if key not in event:
+            raise ValueError(f"PreToolUse event has no {key!r}")
+    name = event["hook_event_name"]
     if name != "PreToolUse":
         raise ValueError(f"event is {name!r}, not PreToolUse")
     tool_name = event.get("tool_name")
     if not isinstance(tool_name, str) or not tool_name:
         raise ValueError("PreToolUse 'tool_name' must be a nonempty string")
-    if not isinstance(event.get("tool_input", {}), dict):
+    if not isinstance(event["tool_input"], dict):
         raise ValueError("PreToolUse 'tool_input' is not an object")
-    cwd = event.get("cwd")
-    if cwd is not None:
-        if not isinstance(cwd, str) or not os.path.isabs(cwd) or not os.path.isdir(cwd):
-            raise ValueError(f"PreToolUse 'cwd' is not an existing absolute directory: {cwd!r}")
+    cwd = event["cwd"]
+    if not isinstance(cwd, str) or not os.path.isabs(cwd) or not os.path.isdir(cwd):
+        raise ValueError(f"PreToolUse 'cwd' is not an existing absolute directory: {cwd!r}")
     return event
 
 
@@ -192,7 +196,7 @@ def run_codex_hook(
     try:
         event = _read_event(stdin, own_stdin)
         tool_name = event["tool_name"]
-        tool_input = event.get("tool_input", {})
+        tool_input = event["tool_input"]
         for key in ("tool_use_id", "turn_id"):
             if isinstance(event.get(key), str) and event[key]:
                 event_ids[key] = event[key]
@@ -201,9 +205,8 @@ def run_codex_hook(
             event_ids["runtime"] = runtime
         if actor is None and isinstance(event.get("session_id"), str) and event["session_id"]:
             actor = event["session_id"]
-        if event.get("cwd") is not None:
-            # where the call runs: a relative path in it means a path under this directory
-            os.chdir(event["cwd"])
+        # where the call runs: a relative path in it means a path under this directory
+        os.chdir(event["cwd"])
         refused = None
         if audit is not None:
             input_sha256, refused = _bind_input(
@@ -220,15 +223,18 @@ def run_codex_hook(
                 fail_closed=fail_closed,
                 safe_errors=safe_errors,
             )
-    except Exception as exc:  # noqa: BLE001 - an unreadable event must not disable the gate
+    except BaseException as exc:  # noqa: BLE001 - nothing may end the gate with a pass
+        # BaseException: a policy that calls sys.exit(0) would otherwise end this process
+        # with exit 0 and no output, which Codex reads as a pass
         detail = _error_detail(exc, code=_MALFORMED_EVENT, safe_errors=safe_errors)
         severity = "CRITICAL" if fail_closed else "WARNING"
+        what = "malformed PreToolUse event" if tool_name is None else "the policy did not finish"
         verdict = compute_verdict(
             [Finding.fail("recusal_malformed_event", severity=severity, message=detail)]
         )
         if fail_closed:
             decision = "deny"
-            reason = f"Recusal failed closed: malformed PreToolUse event ({detail})"
+            reason = f"Recusal failed closed: {what} ({detail})"
         else:
             decision, reason = "defer", f"malformed PreToolUse event ignored: {detail}"
             input_sha256, event_ids = None, {}
@@ -343,7 +349,12 @@ except BaseException as exc:  # noqa: BLE001 - a gate that cannot start refuses 
 if __name__ == "__main__":
     # safe_errors: an unexpected exception reaches Codex and the audit record as a stable
     # code and its class, never its text (which can carry a secret)
-    sys.exit(run_codex_hook(policy, safe_errors=True))
+    try:
+        code = run_codex_hook(policy, safe_errors=True)
+    except BaseException as exc:  # noqa: BLE001 - a gate that breaks refuses the call
+        sys.stderr.write(f"Recusal gate failed ({{type(exc).__name__}}); refusing\\n")
+        code = 2
+    sys.exit(code)
 '''
 
 
