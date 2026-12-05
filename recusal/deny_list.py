@@ -1207,10 +1207,11 @@ def _bounded_glob(
         found: List[str] = []
         if part == "**":
             # bash's `globstar` and zsh: zero or more folders, read `_GLOBSTAR_DEPTH` deep (a
-            # virtual environment's `site-packages` lies four below a project's folder); into
-            # dot folders where a `*` reaches them, as it always did for one folder. A final
-            # `**` names every file and folder below, as `tee **` does
-            dots_deep = _DOT_NAMES_MATCH or dot_names
+            # virtual environment's `site-packages` lies four below a project's folder), into
+            # dot folders only where the line makes those shells' wildcards reach them. One
+            # folder down, a dot name matches where a `*` reaches it (PowerShell's `**` is a
+            # `*`), as it always did, without being walked further. A final `**` names every
+            # file and folder below, as `tee **` does
             frontier = list(current)
             for depth in range(_GLOBSTAR_DEPTH + 1):
                 if not last:
@@ -1222,12 +1223,15 @@ def _bounded_glob(
                     entries_here = names_in(folder)
                     compared(len(entries_here))
                     for name, is_dir in entries_here:
-                        if not dots_deep and name.startswith("."):
+                        path = joined(folder, name)
+                        if name.startswith(".") and not dot_names:
+                            if depth == 0 and _DOT_NAMES_MATCH and (last or is_dir):
+                                found.append(path)  # one folder down, as a `*`
                             continue
                         if is_dir:
-                            deeper.append(joined(folder, name))
+                            deeper.append(path)
                         if last:
-                            found.append(joined(folder, name))
+                            found.append(path)
                 frontier = deeper
             current = list(dict.fromkeys(found))
             if not current:

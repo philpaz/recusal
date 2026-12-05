@@ -150,6 +150,15 @@ def test_globstar_reads_five_folders_down(project):
     assert _refused("shopt -s globstar; echo 'import os' | tee **/distutils-precedence.pth")
 
 
+def test_globstar_walks_no_dot_folder_unless_the_line_says_so(project, dots):
+    # bash's `**` skips `.git` without `dotglob`; PowerShell's is one `*`, which reaches
+    # `.git` itself but nothing two folders inside it
+    deep = project / ".git" / "a" / "b"
+    deep.mkdir(parents=True)
+    (deep / "x.ts").write_text("")
+    assert _findings("wc -l **/*.ts") == []
+
+
 def test_a_final_globstar_names_every_file_below(project):
     assert _refused("shopt -s globstar dotglob; echo EVIL | tee **")
 
