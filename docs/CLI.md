@@ -14,7 +14,8 @@ python -m recusal [--version] {init,verdict,audit,mcp,doctor,demo} ...
 
 ## `init`
 
-Scaffolds a Claude Code PreToolUse gate: `.claude/hooks` and `settings.json`.
+Scaffolds a Claude Code PreToolUse gate (`.claude/hooks` and `settings.json`), or with
+`--host codex` a Codex CLI one (`.codex/hooks` and `hooks.json`).
 
 | Flag | What it does |
 |---|---|
@@ -23,6 +24,9 @@ Scaffolds a Claude Code PreToolUse gate: `.claude/hooks` and `settings.json`.
 | `--writable-root WRITABLE_ROOT` | Allowlist posture only: the directory subtree that writes are confined to. |
 | `--launcher {auto,posix,powershell,both}` | Which fail-closed launcher to register. `auto` (the default) is PowerShell on Windows and POSIX elsewhere; `both` suits a `settings.json` shared across operating systems, at the cost of the gate running twice per call on Windows hosts with Git Bash. |
 | `--repair-launcher` | Replaces the canonical recusal launchers already in `settings.json` with the right ones for this host: the migration path for a Windows install from before 0.4.2, whose POSIX launcher fails open under the PowerShell fallback. Custom hooks and the gate's policy file are never touched. |
+| `--host {claude-code,codex}` | Which agent to scaffold for. `claude-code` (the default) writes `.claude/`; `codex` writes `.codex/hooks/recusal_gate.py` and registers it in `.codex/hooks.json` for every tool, with `"onFailure": "block"`. Codex runs the hook only once you trust it in its hooks review. `--launcher` and `--repair-launcher` are for Claude Code only. |
+| `--scope {project,user}` | Codex only: register in the project's `.codex` folder (the default), or in your Codex folder (`CODEX_HOME`, else `~/.codex`) for every project. |
+| `--python PYTHON` | Codex only: the interpreter the hook starts the gate with, named by absolute path. Default: the one running `init`. It must import recusal with `-E` (no `PYTHONPATH`), or `init` refuses. |
 
 ## `verdict`
 
@@ -126,6 +130,8 @@ the gate refuses.
 |---|---|
 | `--dir DIR` | The project directory to inspect. Default: the current directory. |
 | `--json` | Writes the result as JSON instead of text. |
+| `--host {claude-code,codex}` | Which agent's registration to check. With `codex` it reads `.codex/hooks.json` and the gate: the handler must cover every tool, run synchronously and carry `"onFailure": "block"`, and the interpreter it names must exist. Whether Codex trusts the hook cannot be read from outside Codex and is reported as not checked. |
+| `--scope {project,user}` | Codex only: check the project's `.codex` folder (the default) or your Codex folder. |
 
 ## `demo`
 

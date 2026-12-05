@@ -2319,7 +2319,7 @@ def _run(argv: Optional[List[str]] = None) -> int:
         "--host",
         choices=["claude-code", "codex"],
         default="claude-code",
-        help="scaffold for Claude Code (.claude/) or OpenAI Codex CLI (.codex/)",
+        help="scaffold for Claude Code (.claude/) or Codex CLI (.codex/)",
     )
     p_init.add_argument(
         "--scope",
@@ -2501,7 +2501,7 @@ def _run(argv: Optional[List[str]] = None) -> int:
         "--host",
         choices=["claude-code", "codex"],
         default="claude-code",
-        help="check Claude Code (.claude/) or OpenAI Codex CLI (.codex/)",
+        help="check Claude Code (.claude/) or Codex CLI (.codex/)",
     )
     p_doctor.add_argument(
         "--scope",

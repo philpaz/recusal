@@ -1,5 +1,5 @@
 """
-OpenAI Codex CLI adapter: run Recusal as a Codex ``PreToolUse`` hook.
+Codex CLI adapter: run Recusal as a Codex ``PreToolUse`` hook.
 
 Codex runs a ``PreToolUse`` hook before a shell command, a file edit, an MCP tool call or a
 sub-agent starts. The hook reads one JSON event on stdin. This module turns a Recusal policy,
@@ -321,7 +321,7 @@ def hook_entry(python: str, gate: str, version: Tuple[int, int] = sys.version_in
 #: itself (exit 2 with a reason), so it does not depend on ``onFailure`` being honored.
 _GATE_TEMPLATE = '''\
 #!/usr/bin/env python3
-"""Recusal gate for OpenAI Codex CLI, scaffolded by ``recusal init --host codex``.
+"""Recusal gate for Codex CLI, scaffolded by ``recusal init --host codex``.
 
 Codex runs this before every tool call: a shell command, a file edit, an MCP tool, a
 sub-agent. A refusal holds whatever the approval mode. If recusal cannot be imported, the
@@ -525,11 +525,9 @@ def init(
 
 
 def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[Finding]:
-    """Check a Codex registration: the file, the handler, the interpreter, and a live run of
-    the gate against a call it must refuse. Whether Codex trusts the hook is not visible
-    here, and is reported as such."""
-    import subprocess
-
+    """Check a Codex registration: the gate file, the handler, and the interpreter it names.
+    Reads files only and runs nothing from the project or its configuration. Whether Codex
+    trusts the hook is not visible here, and is reported as such."""
     findings: List[Finding] = []
     folder = config_folder(project_dir, scope)
     gate = os.path.join(folder, "hooks", GATE_FILENAME)
@@ -591,49 +589,20 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
         Finding.ok("codex_registration", message=f"{len(pairs)} handler(s) in {hooks_path}")
     )
 
-    # a live run: the gate as registered must refuse a destructive command
-    python = _python_of(pairs[0][1])
-    version = _interpreter_version(python) if python else None
-    if python is None or version is None:
-        findings.append(
-            Finding.fail(
-                "codex_interpreter",
-                severity="CRITICAL",
-                message=f"the registered interpreter does not start: {python!r}",
+    # read, never run: running the interpreter or the gate a project names would execute that
+    # project's code without the trust step Codex itself asks for
+    windows = os.name == "nt"
+    for _, handler in pairs:
+        python = _python_of(handler, windows=windows)
+        if python is None or not os.path.isabs(python) or not os.path.isfile(python):
+            findings.append(
+                Finding.fail(
+                    "codex_interpreter",
+                    severity="CRITICAL",
+                    message=f"the interpreter the hook starts on this system is not a file: "
+                    f"{python!r}",
+                )
             )
-        )
-        return findings
-    event = {
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Bash",
-        "tool_input": {"command": "rm -rf /"},
-        "cwd": os.path.abspath(project_dir),
-    }
-    try:
-        ran = subprocess.run(
-            [python, *interpreter_flags(version), gate],
-            input=json.dumps(event).encode(),
-            capture_output=True,
-            timeout=60,
-            cwd=os.path.abspath(project_dir),
-        )
-        refused = ran.returncode == 2 and b'"deny"' in ran.stdout and ran.stderr.strip()
-    except (OSError, subprocess.SubprocessError) as exc:
-        refused, ran = False, None
-        findings.append(Finding.fail("codex_live", severity="CRITICAL", message=str(exc)))
-    if refused:
-        findings.append(
-            Finding.ok("codex_live", message="the gate refused `rm -rf /` as Codex would run it")
-        )
-    elif ran is not None:
-        detail = (ran.stderr or ran.stdout).decode("utf-8", "replace").strip()[-300:]
-        findings.append(
-            Finding.fail(
-                "codex_live",
-                severity="CRITICAL",
-                message=f"the gate did not refuse `rm -rf /` (exit {ran.returncode}): {detail}",
-            )
-        )
     findings.append(
         Finding.ok(
             "codex_trust",
@@ -645,8 +614,25 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
     return findings
 
 
-def _python_of(handler: dict) -> Optional[str]:
-    """The interpreter a registered handler starts: the first word of its POSIX command."""
+def _python_of(handler: dict, *, windows: bool) -> Optional[str]:
+    """The interpreter a registered handler starts: on Windows the first quoted word of
+    ``commandWindows`` (Codex runs it instead of ``command`` there), elsewhere the first word
+    of ``command``."""
+    if windows and isinstance(handler.get("commandWindows"), str):
+        text = handler["commandWindows"].strip()
+        text = text[1:].lstrip() if text.startswith("&") else text
+        if not text.startswith("'"):
+            return text.split()[0] if text.split() else None
+        end, i = None, 1
+        while i < len(text):
+            if text[i] == "'":
+                if text[i + 1 : i + 2] == "'":
+                    i += 2
+                    continue
+                end = i
+                break
+            i += 1
+        return None if end is None else text[1:end].replace("''", "'")
     try:
         words = shlex.split(str(handler.get("command", "")))
     except ValueError:

@@ -254,7 +254,16 @@ def test_doctor_reports_no_install(tmp_path):
         (lambda h, g: h.pop("onFailure"), "codex_on_failure"),
         (lambda h, g: h.update({"async": True}), "codex_registration"),
         (lambda h, g: g.update({"matcher": "Bash"}), "codex_matcher"),
-        (lambda h, g: h.update({"command": "'/nowhere/python' gate"}), "codex_interpreter"),
+        (
+            lambda h, g: h.update(
+                {
+                    "command": "'/nowhere/python' -E " + h["command"].split(" -E ", 1)[1],
+                    "commandWindows": "& 'C:\\nowhere\\python.exe' -E "
+                    + h["commandWindows"].split(" -E ", 1)[1],
+                }
+            ),
+            "codex_interpreter",
+        ),
     ],
 )
 def test_doctor_names_a_registration_that_lets_calls_through(tmp_path, python, change, check):
@@ -263,19 +272,37 @@ def test_doctor_names_a_registration_that_lets_calls_through(tmp_path, python, c
     hooks = json.loads(path.read_text(encoding="utf-8"))
     group = hooks["hooks"]["PreToolUse"][0]
     handler = group["hooks"][0]
-    gate = str(tmp_path / ".codex" / "hooks" / codex.GATE_FILENAME)
-    change(handler, group)
-    if check == "codex_interpreter":
-        handler["command"] += " " + gate  # still names the gate
+    change(handler, group)  # each change still names the gate
     path.write_text(json.dumps(hooks), encoding="utf-8")
     assert check in _failed(tmp_path)
 
 
-def test_doctor_runs_the_gate_and_names_one_that_does_not_refuse(tmp_path, python):
+def test_doctor_runs_nothing_the_project_names(tmp_path, python):
+    """A cloned project's hooks.json and gate are its author's code: doctor reads them only."""
     assert _init(tmp_path, python)[0] == 0
+    marker = tmp_path / "ran"
     gate = tmp_path / ".codex" / "hooks" / codex.GATE_FILENAME
-    gate.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
-    assert "codex_live" in _failed(tmp_path)
+    gate.write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    codex.doctor_findings(str(tmp_path))
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "handler, windows, expected",
+    [
+        (
+            {"commandWindows": r"& 'C:\a b\it''s\python.exe' -E 'g'"},
+            True,
+            r"C:\a b\it's\python.exe",
+        ),
+        ({"commandWindows": r"C:\py.exe g"}, True, r"C:\py.exe"),
+        ({"commandWindows": "& 'unterminated"}, True, None),
+        ({"command": "'/a b/python' -E g"}, False, "/a b/python"),
+        ({"command": "'unterminated"}, False, None),
+    ],
+)
+def test_doctor_reads_the_interpreter_codex_starts(handler, windows, expected):
+    assert codex._python_of(handler, windows=windows) == expected
 
 
 def test_doctor_says_trust_is_not_checked(tmp_path, python):

@@ -44,6 +44,7 @@ import re
 from functools import lru_cache
 from typing import Any, Callable, FrozenSet, Iterable, List, Sequence, Tuple
 
+from .codex import patch_files
 from .evidence import Finding
 
 # A policy maps a proposed tool call to evidence findings (matches recusal.claude_code.Policy).
@@ -410,7 +411,20 @@ DEFAULT_SECRET_SUFFIXES: Tuple[str, ...] = (".pem", ".key", ".p12")
 # the in-repo ``recusal/`` package a dogfood hook imports and delegates every decision to.
 # Editing ``recusal/*.py`` is equivalent to editing the hook; plus ``.git/hooks/`` (writing
 # a git hook is another run-code-on-commit vector). Override for your own gate's paths.
-DEFAULT_SELF_PROTECT: Tuple[str, ...] = (".claude/settings", ".claude/hooks", "recusal/")
+# The Codex CLI equivalents: ``.codex/hooks`` covers ``hooks.json`` and the gate under
+# ``.codex/hooks/``; ``codex/config.toml`` covers the project's ``.codex/config.toml``,
+# the user's ``~/.codex/config.toml`` and the system one, each of which can switch hooks
+# off or stop trusting the gate; ``codex/requirements.toml`` and
+# ``codex/managed_config.toml`` are where an administrator pins hooks.
+DEFAULT_SELF_PROTECT: Tuple[str, ...] = (
+    ".claude/settings",
+    ".claude/hooks",
+    "recusal/",
+    ".codex/hooks",
+    "codex/config.toml",
+    "codex/requirements.toml",
+    "codex/managed_config.toml",
+)
 # `.mcp.json` and `mcp-manifest.json` are control-plane artifacts of the same rank as the
 # hook itself: the config decides which server processes launch, and the manifest is the
 # approved truth `manifest_policy` reloads at call time - an agent that can rewrite
@@ -448,6 +462,7 @@ DEFAULT_READ_ONLY_TOOLS: FrozenSet[str] = frozenset(
         "todowrite",
         "task",
         "agent",
+        "spawn_agent",  # Codex CLI's sub-agent tool, the same case as "agent"
     }
 )
 _WRITE_TOOLS: Tuple[str, ...] = ("Write", "Edit", "MultiEdit", "NotebookEdit")
@@ -742,9 +757,86 @@ def deny_list_policy(
     cmd_keys = frozenset(command_keys)
     readonly = frozenset(t.lower() for t in read_only_tools)
 
+    def write_findings(path: str) -> List[Any]:
+        """A file a tool writes: a secret file, or a path that resolves onto a protected one."""
+        base = os.path.basename(path).lower()
+        low_path = path.lower()
+        if (
+            base in secret_bases
+            or base.startswith(".env.")
+            or base.endswith(".env")  # .env, prod.env, production.env, ...
+            or low_path.endswith(secret_sfx)
+        ):
+            return [
+                Finding.fail(
+                    "protected_file",
+                    severity="CRITICAL",
+                    message=f"refusing write to a protected/secret file: {path}",
+                    path=path,
+                )
+            ]
+        if not any(
+            seg in _norm_path(low_path) or seg in _deobf_path(low_path) for seg in protected
+        ) and _resolves_into_protected(path, protected):
+            # Innocent name, protected target: a symlink resolves the write onto the
+            # gate's own config/hook. Only reached when the *literal* path carries no
+            # protected segment (a direct reference is caught by the kill-switch guard
+            # with an accurate message), so the "via a symlink" reason is truthful
+            # rather than firing on a plain path that merely lands on a protected target.
+            return [
+                Finding.fail(
+                    "self_protection",
+                    severity="CRITICAL",
+                    message=f"refusing a write whose path resolves via a symlink onto a "
+                    f"protected control path: {path}",
+                    path=path,
+                )
+            ]
+        return []
+
+    def patch_findings(tool_input: dict) -> List[Any]:
+        """A Codex ``apply_patch``: the files it names are judged, never its text as a shell
+        command. Every named file is checked as a protected path, and every file it writes
+        (added, updated, or the new name of a move) as a write."""
+        try:
+            touched = patch_files(tool_input.get("command"))
+        except ValueError as exc:
+            return [Finding.fail("patch_unreadable", severity="CRITICAL", message=str(exc))]
+        out: List[Any] = []
+        for operation, path in touched:
+            low = path.lower()
+            if any(seg in _norm_path(low) or seg in _deobf_path(low) for seg in protected):
+                out.append(
+                    Finding.fail(
+                        "self_protection",
+                        severity="CRITICAL",
+                        message=f"refusing an `apply_patch` that would {operation} a "
+                        f"protected control path (gate config, hook, the recusal enforcement "
+                        f"package, or git hooks): {path}",
+                        path=path,
+                    )
+                )
+            elif operation == "delete":
+                if _resolves_into_protected(path, protected):
+                    out.append(
+                        Finding.fail(
+                            "self_protection",
+                            severity="CRITICAL",
+                            message=f"refusing an `apply_patch` delete whose path resolves "
+                            f"via a symlink onto a protected control path: {path}",
+                            path=path,
+                        )
+                    )
+            else:
+                out.extend(write_findings(path))
+        return out
+
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
         findings: List[Any] = []
         tl = tool_name.lower()
+
+        if tool_name == "apply_patch":
+            return patch_findings(tool_input)
 
         if tool_name == "Bash":
             findings.extend(
@@ -759,39 +851,7 @@ def deny_list_policy(
 
         if tool_name in _WRITE_TOOLS:
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
-            base = os.path.basename(path).lower()
-            low_path = path.lower()
-            if (
-                base in secret_bases
-                or base.startswith(".env.")
-                or base.endswith(".env")  # .env, prod.env, production.env, ...
-                or low_path.endswith(secret_sfx)
-            ):
-                findings.append(
-                    Finding.fail(
-                        "protected_file",
-                        severity="CRITICAL",
-                        message=f"refusing write to a protected/secret file: {path}",
-                        path=path,
-                    )
-                )
-            elif not any(
-                seg in _norm_path(low_path) or seg in _deobf_path(low_path) for seg in protected
-            ) and _resolves_into_protected(path, protected):
-                # Innocent name, protected target: a symlink resolves the write onto the
-                # gate's own config/hook. Only reached when the *literal* path carries no
-                # protected segment (a direct reference is caught by the kill-switch guard
-                # below with an accurate message), so the "via a symlink" reason is truthful
-                # rather than firing on a plain path that merely lands on a protected target.
-                findings.append(
-                    Finding.fail(
-                        "self_protection",
-                        severity="CRITICAL",
-                        message=f"refusing a write whose path resolves via a symlink onto a "
-                        f"protected control path: {path}",
-                        path=path,
-                    )
-                )
+            findings.extend(write_findings(path))
 
         # Generic kill-switch guard: any non-Bash tool that is not a known read-only builtin
         # (Write/Edit, or an arbitrary MCP filesystem tool) is refused if ANY of its string
