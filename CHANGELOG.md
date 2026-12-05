@@ -23,8 +23,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
   for every project. A refusal is the deny JSON on stdout, the reason on stderr and exit code
   2; a clean call writes nothing. `recusal doctor --host codex` checks the registration and
   reads files only. Codex runs the hook only after you trust it.
-- **The deny-list and the allowlist read Codex file edits.** An `apply_patch` is judged by the
-  files it names, never as a shell command. `.codex/hooks`, `codex/config.toml`,
+- **The deny-list and the allowlist read Codex file edits.** An `apply_patch`, or a patch sent
+  through the shell as `apply_patch <<'EOF'` (which Codex applies as a patch), is judged by the
+  files it names, in each form Codex or Windows can land it on (`..` joined, trailing dots
+  dropped), never as a shell command; deleting a secret file through a patch is refused too. `.codex/hooks`, `codex/config.toml`,
   `codex/requirements.toml` and `codex/managed_config.toml` are protected paths by default, and
   `spawn_agent` is treated like `agent`.
 - **The audit surface `codex.pretooluse`** is reserved for the Codex hook: `decide()` refuses it.

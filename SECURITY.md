@@ -46,6 +46,19 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `pytest` (auto-imports `conftest.py`), `mypy` (loads plugins), `rg` (`--pre` spawns a
   command), and `git` (`-c core.pager=` / `alias.x='!sh'`) are deliberately **not** default-safe;
   gate a tool like that with an `allow=` predicate that vets the arguments.
+- **The Codex CLI hook sees only the tools Codex routes through `PreToolUse`.** Read from
+  Codex's source at `rust-v0.174.0`: shell commands, `apply_patch` file edits (including a patch
+  sent through the shell as `apply_patch <<'EOF'`), MCP tools and `spawn_agent` reach it.
+  Input written to a shell that is already running (`write_stdin`), code-mode cells, tool
+  search and hosted web search do not. Codex runs a hook only after it is trusted in its hooks
+  review, so an untrusted gate never runs, and `codex exec` does not ask; `features.hooks =
+  false` in a Codex `config.toml` turns every hook off, which is why the deny-list protects
+  `codex/config.toml`, `codex/requirements.toml`, `codex/managed_config.toml` and
+  `.codex/hooks`. A team that must not depend on each person's trust step can pin the hook in
+  Codex's managed `requirements.toml`. When several hooks run, Codex keeps any one hook's
+  refusal, but takes a changed input from whichever hook finishes last; Recusal never changes
+  the input. `recusal doctor --host codex` reads files only and cannot see whether Codex trusts
+  the hook.
 - **PreToolUse governs tool calls, not every way content enters context.** A direct
   prompt-time `@file` reference can load a file without a `Read` tool event, so it never
   reaches this hook; govern those paths with Claude Code permission rules or separate
