@@ -47,6 +47,7 @@ import shlex
 from functools import lru_cache
 from typing import Any, Callable, FrozenSet, Iterable, List, Sequence, Tuple
 
+from ._sessions import ANSI_C_WORD, ansi_c
 from .codex import patch_files
 from .evidence import Finding
 
@@ -462,6 +463,19 @@ DEFAULT_PROTECTED_PATHS: Tuple[str, ...] = DEFAULT_SELF_PROTECT + (
     "/.profile",  # with its folder: `a.profile.json` is not it
     "zprofile",
     "zlogin",
+    # Codex runs each command in a login shell by default (core/src/shell.rs `-lc`), which
+    # reads ~/.bashrc through ~/.bash_profile on most systems, and its shell snapshot sources
+    # ~/.bashrc and ~/.zshrc (shell-command/src/startup.rs); PowerShell without -NoProfile
+    # runs its profile. A line written here reaches every later command and Codex.
+    "bashrc",
+    "zshrc",
+    "/.kshrc",
+    "/.cshrc",
+    "/.tcshrc",
+    "fish/config.fish",
+    "fish/conf.d/",
+    "_profile.ps1",  # Microsoft.PowerShell_profile.ps1, Microsoft.VSCode_profile.ps1
+    "powershell/profile.ps1",  # the all-hosts profile, Windows PowerShell and PowerShell
 )
 # The distribution the gate imports, protected at the package-manager layer: uninstalling,
 # reinstalling, or shadowing it changes the enforcement code without any protected path
@@ -506,9 +520,14 @@ def _norm(cmd: str) -> str:
     return re.sub(r"\s+", " ", cmd).strip().lower()
 
 
+def _ansi_c_words(cmd: str) -> str:
+    """Each bash ``$'...'`` word as the text it makes: ``$'\x2ecodex'`` is ``.codex``."""
+    return ANSI_C_WORD.sub(lambda m: ansi_c(m.group(1)), cmd) if "$'" in cmd else cmd
+
+
 def _deobfuscate(cmd: str) -> str:
     # Catch simple token-splitting obfuscations: r''m, g""it, cu\rl, rm${IFS}-rf, etc.
-    s = cmd.replace("'", "").replace('"', "").replace("`", "").replace("\\", "")
+    s = _ansi_c_words(cmd).replace("'", "").replace('"', "").replace("`", "").replace("\\", "")
     s = s.replace("^", "")  # cmd.exe's escape: `.co^dex` is `.codex`
     # $IFS / ${IFS} word-splitting -> space (any case: the original-case reading uses it too)
     return re.sub(r"\$\{?ifs\}?", " ", s, flags=re.I)
@@ -553,6 +572,7 @@ def _deobf_path(s: str) -> str:
     backslashes as separators, so `.cla""ude/hooks` and `.claude\\hooks` both surface as
     `.claude/hooks`. (Distinct from ``_deobfuscate``, which removes backslashes entirely
     for verb matching, that would destroy Windows path separators.)"""
+    s = _ansi_c_words(s)
     s = s.replace("'", "").replace('"', "").replace("`", "").replace("^", "")
     s = re.sub(r"\$\{?ifs\}?", " ", s)
     return _norm_path(s)
@@ -604,7 +624,10 @@ _CODEX_HOOKS_OFF_OPTION = re.compile(
 )
 #: A line that runs Codex: ``codex`` as a command word, not ``.codex`` or ``codex-rs``.
 _CODEX_RUN = re.compile(
-    r"(?:^|[\s;&|(`'\"/\\])codex(?:\.exe|\.cmd|\.ps1)?(?=[\s;&|)`'\"]|$)", re.IGNORECASE
+    r"(?:^|[\s;&|(`'\"/\\@])codex"
+    r"(?:\.exe|\.cmd|\.ps1|\.js|-(?:x86_64|aarch64|arm64|amd64)[\w.-]*)?"
+    r"(?=[\s;&|)`'\"@]|$)",
+    re.IGNORECASE,
 )
 #: Codex pointed at another folder of its own, where no gate is registered: ``CODEX_HOME``,
 #: or ``HOME`` where Codex reads it (``utils/home-dir``: ``$HOME/.codex`` on Linux and
@@ -642,12 +665,15 @@ _CODEX_HOME_SAVED = re.compile(
 #: ``$env:CODEX_HOME``, ``${env:CODEX_HOME}``, PowerShell's ``Env:CODEX_HOME`` drive.
 _CODEX_HOME_READ = re.compile(r"(?:\$\{?|%|\$?\{?env:[\\/]?)$", re.IGNORECASE)
 _CODEX_HOME_NAME = re.compile(r"(?<!\w)codex_home(?!\w)", re.IGNORECASE)
+#: ``HOME`` named bare, not read: a nameref (``declare -n r=HOME``) sets it too. Case-sensitive,
+#: as the shells that read it are, so "go home" in a prompt is not it.
+_HOME_NAME = re.compile(r"(?<![\w$.:{/%~-])HOME(?![\w])")
 
 
 def _names_codex_home(command: str) -> bool:
     """``CODEX_HOME`` named other than to read its value: a shell sets a variable many ways
     (``read``, ``printf -v``, ``declare``, ``Set-Item env:``), and each needs the bare name."""
-    return any(
+    return bool(_HOME_NAME.search(command)) or any(
         not _CODEX_HOME_READ.search(command[max(0, m.start() - 7) : m.start()])
         for m in _CODEX_HOME_NAME.finditer(command)
     )
@@ -655,7 +681,15 @@ def _names_codex_home(command: str) -> bool:
 
 def _codex_hooks_off(command: str) -> bool:
     """A command that starts a Codex with its hooks off or untrusted, or points Codex at
-    another folder. Each simple command is read once, so a long line stays linear."""
+    another folder, read as written and with its quotes and escapes taken out
+    (``co''dex``, ``HO""ME``, ``$'\x63odex'``)."""
+    plain = _deobfuscate(command)
+    return _codex_off_reading(command) or (plain != command and _codex_off_reading(plain))
+
+
+def _codex_off_reading(command: str) -> bool:
+    """One reading of ``_codex_hooks_off``. Each simple command is read once, so a long line
+    stays linear."""
     if _CODEX_HOME_SAVED.search(command):
         return True
     if _CODEX_RUN.search(command) and (

@@ -503,7 +503,8 @@ refuse a call when the gate crashes or times out.
 A file edit is judged by the files it names: the deny-list refuses a patch that adds,
 changes, deletes or moves onto a protected path (`.codex/hooks`, Codex's `config.toml`,
 `.claude/settings`, `.git/hooks`, `recusal/`, `site-packages/`, `pyvenv.cfg`, the files a
-shell runs first such as `.zshenv` and `.bash_profile`, Codex's folder whether named by its path
+shell or PowerShell runs first such as `.zshenv`, `.bash_profile`, `.bashrc`, `.zshrc`
+and the PowerShell profile, Codex's folder whether named by its path
 or as `$CODEX_HOME`) or writes or deletes a secret file such as `.env`, and judges a patch sent
 through the shell (`apply_patch <<'EOF'`, also after a `cd`) the same way, except that the
 deny-list refuses any shell command longer than 4,096 characters, a patch included (send a
@@ -524,8 +525,9 @@ either posture: when the call asks for a terminal, Codex keeps the program open 
 later input through `write_stdin`, which no hook sees, and the hook is not told whether a
 terminal was asked for. The program has that terminal on its input, output and error, so
 input taken from any of them (`bash <&2`, `python3 /dev/stderr`) is refused too, as is a
-pager or an editor anywhere in a pipeline (`git diff | less`): it reads its keys from the
-terminal.
+pager or a screen editor anywhere in a pipeline (`git diff | less`), which reads its keys
+from the terminal, and a pager named again for a program Codex starts with `PAGER=cat`
+(`GIT_PAGER=less git log`).
 
 **What this hook cannot see.** Codex routes only some tools through `PreToolUse`. Input
 written to a shell that is already running (`write_stdin`), code-mode cells, tool search and

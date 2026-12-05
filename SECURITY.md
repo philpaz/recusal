@@ -68,7 +68,10 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   (`setx`, the user's environment, `launchctl setenv`). It reads PowerShell's aliases,
   Windows short names (`CODEX~1`), `.` and `..` folders, NTFS stream names, cmd.exe's `^`
   escape and wildcards that match a protected folder, and protects the files a shell runs
-  first (`.zshenv`, `.bash_profile`, `~/.profile`, `.zprofile`), but it reads
+  first (`.zshenv`, `.bash_profile`, `~/.profile`, `.zprofile`, `.bashrc`, `.zshrc`,
+  fish's `config.fish`, the PowerShell profiles): Codex runs each command in a login shell
+  by default and its shell snapshot reads `.bashrc` and `.zshrc`, so a line written there
+  reaches every later command and every later Codex. It reads
   text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
   can still reach a protected path. Codex lets the model choose a command's working folder,
   so the hook refuses, in either posture, a call that can write when it runs inside `.codex`,

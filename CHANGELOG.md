@@ -47,17 +47,24 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `SITE-P~1`) and **wildcards that match a protected folder**, and refuses `perl -i`, `sponge`,
   and `git stash`, `clean`, `restore` and `checkout` on a control folder. Codex's profile
   files (`<name>.config.toml`), `.zshenv` and the files a login shell runs first
-  (`.bash_profile`, `.bash_login`, `~/.profile`, `.zprofile`, `.zlogin`) are protected paths,
+  (`.bash_profile`, `.bash_login`, `~/.profile`, `.zprofile`, `.zlogin`), `.bashrc`, `.zshrc`,
+  `.kshrc`, `.cshrc`, `.tcshrc`, fish's `config.fish` and `conf.d/`, and the PowerShell
+  profiles (`*_profile.ps1`, `profile.ps1`) are protected paths, under the Claude Code hook
+  too: Codex runs each command in a login shell and its shell snapshot reads `.bashrc` and
+  `.zshrc`, so a line written there reaches every later command,
   and a path is read with its `.` and `..` folders resolved, an NTFS stream name
   (`.codex::$INDEX_ALLOCATION`, `::$DATA`) dropped and cmd.exe's `^` escape removed.
 - **The interactive-session check reads the command line with its quoting**: a shell started
   inside a command substitution (`$(bash)`, backticks, `<(bash)`) or after a separator in
   quotes (`bash -c "true; bash"`) is found, while quoted text, comments, here-strings and the
   body of a quoted heredoc are not read as commands. The line is read as bash reads it
-  (assignments, arithmetic, `$'...'`, heredoc end words in parts quoted, `case` arms,
-  functions) and as PowerShell reads it (a backtick escapes, `<# #>` is a comment), and
-  either finding counts. Standard input under its other names (`/dev/./stdin`,
-  `/proc/self/fd/0`, `<(cat)`) is the session's. A command nested more than six levels deep,
+  (assignments, arithmetic, `$'...'` with its escapes, heredoc end words in parts quoted,
+  `case` arms, functions) and as PowerShell reads it (a backtick escapes, `<# #>` is a
+  comment, blocks, groups, assignments, `Invoke-Expression`, `Start-Process -NoNewWindow`),
+  and either finding counts. The terminal under its other names (`/dev/./stdin`,
+  `/proc/self/fd/0`, `/dev/stderr`, `<&2`, `<(cat)`, cmd.exe's `CON` and `CONIN$`) is the
+  session's input, and a pager or a screen editor in a pipeline, or a pager named again
+  (`GIT_PAGER=less`), is a session. A command nested more than six levels deep,
   or longer than 32,768 characters, is refused rather than passed. `git commit -am`, short
   version options (`node -v`, `python -VV`) pass; `python -m pdb` is a prompt.
 - **`recusal init --host codex` refuses a project hook in a linked git worktree**, where Codex

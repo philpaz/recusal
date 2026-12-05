@@ -112,6 +112,15 @@ _EDITORS = frozenset(
         "ranger",
     }
 )
+#: Pagers and screen editors: they read their keys from the terminal whatever their input
+#: is. (`ed` and `ex` read their commands from it, as a script.)
+_SCREEN_PROGRAMS = _EDITORS - {"ed", "ex"}
+#: A pager named for a program that pages its output (Codex sets ``PAGER=cat`` and
+#: ``GIT_PAGER=cat``): ``GIT_PAGER=less git log``, ``git -c core.pager=less log``.
+_PAGER_SET = re.compile(
+    r"(?<![\w$])(?:[A-Z]+_)?PAGER\s*=\s*['\"]?([\w.-]+)|core\.pager\s*=\s*['\"]?([\w.-]+)",
+    re.IGNORECASE,
+)
 #: Programs that hold a terminal open and run a shell in it.
 _MULTIPLEXERS = frozenset({"tmux", "screen", "zellij", "byobu"})
 #: Container and cluster tools.
@@ -455,7 +464,7 @@ def _lex(command: str, dialect: str = "sh") -> Tuple[str, List[str]]:
             while j < n and command[j] != "'":
                 j += 2 if command[j] == "\\" else 1
             # the word it makes: `$'bash'` is bash (escapes read as the letter they escape)
-            out.append(_masked(re.sub(r"\\(.)", r"\1", command[i + 2 : j])))
+            out.append(_masked(ansi_c(command[i + 2 : j])))
             i = j + 1
             word_start = False
             continue
@@ -566,6 +575,44 @@ def _words(text: str) -> List[str]:
         return text.split()
 
 
+#: Bash's ``$'...'`` word, its body read up to the closing quote (``\'`` escaped).
+ANSI_C_WORD = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
+_ANSI_C_ESCAPE = re.compile(
+    r"\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|c(.)|(.))",
+    re.DOTALL,
+)
+_ANSI_C_LETTERS = {
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "E": "\x1b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+}
+
+
+def ansi_c(body: str) -> str:
+    """The text bash makes of a ``$'...'`` body: ``\x62``, ``\142``, ``\u0062`` are ``b``."""
+
+    def one(m: "re.Match[str]") -> str:
+        hexa, short, long, octal, control, letter = m.groups()
+        if hexa:
+            return chr(int(hexa, 16))
+        if short or long:
+            value = int(short or long, 16)
+            return chr(value) if value < 0x110000 else ""
+        if octal:
+            return chr(int(octal, 8) & 0xFF)
+        if control is not None:
+            return chr(ord(control) & 0x1F)
+        return _ANSI_C_LETTERS.get(letter, letter)
+
+    return _ANSI_C_ESCAPE.sub(one, body)
+
+
 def _name(word: str) -> str:
     name = word.rsplit("/", 1)[-1].lower().replace("^", "")  # cmd's escape: p^y is py
     if name.endswith(".exe"):
@@ -601,6 +648,10 @@ def starts_interactive(
         return TOO_DEEP  # not read, so not passed
     if len(command) > _MAX_LENGTH:
         return TOO_LONG
+    for m in _PAGER_SET.finditer(command):
+        pager = (m.group(1) or m.group(2)).lower()
+        if pager in _SCREEN_PROGRAMS:
+            return pager
     for dialect in (_dialect,) if _dialect else ("sh", "pwsh"):
         found = _read_line(command, _depth, dialect)
         if found is not None:
@@ -617,13 +668,17 @@ def _read_line(command: str, depth: int, dialect: str) -> Optional[str]:
     if dialect == "pwsh":
         # PowerShell runs what is in `( )`, `{ }` and after `=` as statements of their own:
         # `Write-Output (py)`, `if ($a) { py }`, `1 | ForEach-Object { py }`, `$x = py`
-        text = _PWSH_ASSIGNMENT.sub(";", _PWSH_STATEMENT.sub(";", text))
+        for _ in range(8):  # `$a = $b = py`: each assignment in turn
+            text, assigned = _PWSH_ASSIGNMENT.subn(";", text)
+            if not assigned:
+                break
+        text = _PWSH_STATEMENT.sub(lambda m: m.group(0) if m.group(0) == "{}" else ";", text)
     for part in _PARTS.split(text):
         reading = True  # this stage reads the session's input
         for stage in _STAGES.split(part):
             masked, own_input = _redirections(_ungroup(_words(stage)))
             words = [_unmask(w) for w in masked]
-            if words and _name(words[0]) in _EDITORS:
+            if words and _name(words[0]) in _SCREEN_PROGRAMS:
                 # a pager or an editor reads its keys from the terminal, whatever its input
                 program = _interactive_words(words, depth)
                 if program is not None:
@@ -637,12 +692,22 @@ def _read_line(command: str, depth: int, dialect: str) -> Optional[str]:
 
 
 #: What PowerShell reads as the end of one statement and the start of another, outside
-#: quotes: a block's or a group's bracket.
-_PWSH_STATEMENT = re.compile(r"[{}()]")
-#: A statement that assigns to a variable (`$x = py`, `$env:A += py`): what follows the `=`
-#: is a statement of its own. Only a `$variable` at a statement's start, so `EDITOR=vim` is
+#: quotes: a block's or a group's bracket. An empty `{}` is a word (`xargs -I{} python {}`).
+_PWSH_STATEMENT = re.compile(r"\{\}|[{}()]")
+#: The start of a statement whose rest is a statement of its own: an assignment to a
+#: variable, an element or a property, cast or not (`$x = py`, `${x} = py`, `$a[0] = py`,
+#: `$h.k = py`, `[string]$x = py`, `$env:A += py`), PowerShell's dot-source and call
+#: operators, and `return`, `throw`, `exit`. Only at a statement's start, so `EDITOR=vim` is
 #: not one.
-_PWSH_ASSIGNMENT = re.compile(r"(?:^|(?<=[;\n|]))[ \t]*\$[\w:]+[ \t]*[+\-*/]?=(?!=)")
+_PWSH_ASSIGNMENT = re.compile(
+    r"(?:^|(?<=[;\n|{(]))[ \t]*"
+    r"(?:"
+    r"(?:\[[\w.\[\]]{1,64}\][ \t]*)*\$(?:\{[^}\n]{1,64}\}|[\w:?]{1,64})"
+    r"(?:\[[^\]\n]{0,64}\]|\.[\w]{1,64})*[ \t]*[+\-*/%]?=(?!=)"
+    r"|\.(?=[ \t])|(?:return|throw|exit)\b"
+    r")",
+    re.IGNORECASE,
+)
 
 
 def _ungroup(words: List[str]) -> List[str]:
@@ -690,12 +755,19 @@ def _is_session_input(word: str) -> bool:
     if low.startswith("<(") and len(low) > 2:
         body = word[2:-1] if word.endswith(")") else word[2:]
         return _passes_input(_words(body))
+    if _CONSOLE.fullmatch(low):
+        return True  # CON, CONIN$, \\.\CON, \\.\CONIN$: Windows's console input
     if low.startswith("/"):
         low = posixpath.normpath(low)
         low = "/" + low.lstrip("/")
+        # a device is a terminal unless it is one of the few that are not; /dev/shm holds files
         if low.startswith("/dev/") and low not in _NOT_A_TERMINAL:
-            return True
+            return not low.startswith(("/dev/shm/", "/dev/mqueue/"))
     return low in _SESSION_INPUT or bool(_PROC_FD.fullmatch(low))
+
+
+#: Windows's console input by its device names, bare or under ``\\.\``.
+_CONSOLE = re.compile(r"(?:[\\/]{1,2}\.[\\/])?(?:con:?|conin\$)")
 
 
 def _redirections(words: List[str]) -> Tuple[List[str], bool]:
@@ -795,6 +867,9 @@ def _interactive_words(words: List[str], depth: int) -> Optional[str]:
             return None if any(w.startswith(("-a", "--arg-file")) for w in rest) else name
         if name in ("iex", "invoke-expression"):
             return starts_interactive(" ".join(rest), depth + 1, "pwsh")
+        if name in ("start-process", "saps") and any(w.lower().startswith("-nonew") for w in rest):
+            # runs in this console, on its input; without -NoNewWindow it opens a window
+            return _started_process(rest, depth)
         if name in ("source", ".", "eval"):
             if name == "eval":
                 return starts_interactive(" ".join(rest), depth + 1, "sh")
@@ -964,6 +1039,40 @@ def _program(name: str, rest: List[str], depth: int) -> Optional[str]:
         # `ssh host` with no remote command is a shell; `psql db` is a prompt
         return name if len(plain) <= 1 else None
     return None if plain else name
+
+
+def _started_process(rest: List[str], depth: int) -> Optional[str]:
+    """``Start-Process FILE [ARGS] -NoNewWindow``: the program it runs in this console, read
+    with its arguments (``-FilePath``, ``-ArgumentList``, or the two positions)."""
+    named: Dict[str, str] = {}
+    positional: List[str] = []
+    i = 0
+    while i < len(rest):
+        word = rest[i]
+        if word.startswith("-") and len(word) > 1:
+            option = word.lower()
+            if option.startswith("-nonew") or option in ("-wait", "-passthru", "-loaduserprofile"):
+                i += 1
+                continue
+            value = rest[i + 1] if i + 1 < len(rest) else ""
+            i += 2
+            while value.endswith(",") and i < len(rest):  # `-ArgumentList '-3.12', 'x.py'`
+                value += " " + rest[i]
+                i += 1
+            named[option] = value
+            continue
+        positional.append(word)
+        i += 1
+    if "-redirectstandardinput" in named:
+        return None  # its input is that file
+    program = named.get("-filepath") or (positional[0] if positional else "")
+    if not program:
+        return None
+    arguments = named.get("-argumentlist") or named.get("-args")
+    if arguments is None and len(positional) > 1:
+        arguments = positional[1]
+    given = [program] + (_words(arguments.replace(",", " ")) if arguments else [])
+    return _interactive_words([_unmask(w) for w in given], depth + 1)
 
 
 def _given(
