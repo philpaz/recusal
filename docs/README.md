@@ -42,6 +42,7 @@ certify a tool call *before* it runs. Start with whichever door fits you:
 - **[EXAMPLE](EXAMPLE.md)**: one complete, copy-paste configuration for a real use case
   (a database-admin agent left in auto mode), shown end to end: install, hook, settings,
   and what the agent experiences when it tries something it shouldn't.
+- **[EXAMPLE-SUPPORT](EXAMPLE-SUPPORT.md)**: an offline customer-support agent walkthrough combining the wrong-subject and email-domain policies.
 - **[COOKBOOK](COOKBOOK.md)**: copy-paste policies for the actions people actually gate:
   destructive shell, unscoped SQL, secret-file writes, wrong-subject writes, egress
   allowlists, injection quarantine, action budgets, quality gates. Lift one and adapt it.
