@@ -40,10 +40,9 @@ and the first interactive ``codex`` session in the project asks to review the ne
 
 import json
 import os
-import re
 import shlex
 import sys
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Tuple
 
 from ._adjudicate import (
     _MALFORMED_EVENT,
@@ -54,6 +53,7 @@ from ._adjudicate import (
     _record,
     _reset_control_identity,
 )
+from ._sessions import starts_interactive
 from .evidence import Finding, compute_verdict
 
 if TYPE_CHECKING:
@@ -112,132 +112,6 @@ def patch_files(patch: Any) -> List[Tuple[str, str]]:
                 # named anyway, which can only add a refusal
                 found.append((operation, trimmed[len(header.rstrip()) :].lstrip()))
     return found
-
-
-#: Programs that, started with no script or command, read what to run from their input: a
-#: shell, a language interpreter, a database or remote shell. Compared on the base name,
-#: lowercased, without ``.exe``.
-_INTERACTIVE = re.compile(
-    r"(?:(?:ba|z|da|k|c|tc|fi|a|mk|yash|)sh|nu|xonsh|elvish|cmd|pwsh|powershell"
-    r"|(?:i?python|pypy)[0-9.]*w?|py|node(?:js)?|deno|bun|irb|ruby|perl|php|lua(?:jit)?|r"
-    r"|julia|ghci|iex|erl|scala|clojure|tclsh|wish|gdb|lldb|jshell|groovysh"
-    r"|sqlite3|psql|mysql|mariadb|mongo(?:sh)?|redis-cli|sqlcmd|ssh|telnet|ftp|sftp)"
-)
-#: Wrappers that run the program after them: skipped to find the program.
-_WRAPPERS = frozenset({"exec", "env", "nohup", "command", "builtin", "time", "nice", "stdbuf"})
-#: Wrappers that start a shell of their own with one of these flags.
-_SU = frozenset({"sudo", "doas", "su", "runas"})
-#: Options that hand the program what to run, so it does not read it from input.
-_CODE_OPTIONS = frozenset(
-    {
-        "-c",
-        "-e",
-        "-p",
-        "-m",
-        "-r",
-        "-x",
-        "--eval",
-        "--print",
-        "-command",
-        "-file",
-        "-f",
-        "-encodedcommand",
-        "-ec",
-        "/c",
-    }
-)
-#: Options that print something and exit.
-_INFO_OPTIONS = frozenset(
-    {"--version", "-V", "-version", "-Version", "--help", "-h", "-help", "-Help", "/?", "-?"}
-)
-#: Options that keep the program reading input after it starts.
-_STAY_OPTIONS = frozenset({"-i", "-s", "--interactive", "/k", "-noexit"})
-#: Programs whose one plain argument is where to connect, not what to run.
-_CONNECT = frozenset(
-    {
-        "ssh",
-        "telnet",
-        "ftp",
-        "sftp",
-        "psql",
-        "mysql",
-        "mariadb",
-        "mongo",
-        "mongosh",
-        "redis-cli",
-        "sqlite3",
-        "sqlcmd",
-    }
-)
-
-
-def starts_interactive(command: Any) -> Optional[str]:
-    """The program a shell command leaves running for input, or None.
-
-    Codex runs a shell command in a session that stays open, and sends it more input with
-    ``write_stdin``, a tool no hook sees (``core/src/tools/handlers/unified_exec/``). A bare
-    ``bash`` or ``python3`` would run every later line unchecked. Each part of the command
-    (split on ``;``, ``&&``, ``||``, ``|`` and new lines) is read: a known shell or
-    interpreter that is given no script or command, or is told to stay interactive, counts.
-    Read generously toward refusing: an option's value can look like a script and let a
-    session through, and that is the documented limit."""
-    if not isinstance(command, str):
-        return None
-    for part in re.split(r"&&|\|\||[;\n&]", command):
-        # in a pipeline only the first program reads the session's input; the rest read a pipe
-        first = re.split(r"\|", part, maxsplit=1)[0]
-        try:
-            words = shlex.split(first.replace("\\", "/"), posix=True)
-        except ValueError:
-            words = first.replace("\\", "/").split()
-        program = _interactive_words(words)
-        if program is not None:
-            return program
-    return None
-
-
-def _interactive_words(words: List[str]) -> Optional[str]:
-    while words:
-        head = words[0]
-        name = head.rsplit("/", 1)[-1].lower()
-        name = name[:-4] if name.endswith(".exe") else name
-        rest = words[1:]
-        if "=" in head and not head.startswith("-"):
-            words = rest  # VAR=value before the program
-        elif name in _WRAPPERS:
-            while rest and (rest[0].startswith("-") or "=" in rest[0]):
-                rest = rest[1:]
-            words = rest
-        elif name in _SU:
-            lowered = [w.lower() for w in rest]
-            if not rest or any(w in ("-i", "-s", "-", "-l", "--login", "--shell") for w in lowered):
-                return name  # a root shell
-            words = [w for w in rest if not w.startswith("-")]
-        else:
-            return _reads_input(name, rest) if _INTERACTIVE.fullmatch(name) else None
-    return None
-
-
-def _reads_input(name: str, rest: List[str]) -> Optional[str]:
-    prefixes = ("-", "/") if name == "cmd" else ("-",)
-    options = [w.lower() for w in rest if w.startswith(prefixes) and len(w) > 1]
-    plain = [w for w in rest if not (w.startswith(prefixes) and len(w) > 1)]
-    if any(o in _STAY_OPTIONS for o in options):
-        return name
-    if any(w in _INFO_OPTIONS for w in rest):
-        return None  # prints and exits (case kept: python -v is verbose, -V the version)
-    shell = name.endswith("sh") and name not in ("ssh", "pwsh", "powershell")
-    for o in options:
-        cluster = not o.startswith("--") and len(o) <= 4
-        if shell:
-            if cluster and "c" in o[1:]:
-                return None  # bash -c, -lc, -ec: given its command
-        elif o in _CODE_OPTIONS or (cluster and any(ch in o[1:] for ch in "cemr")):
-            return None  # python -c / -m, node -e, php -r: given its code
-    if name in _CONNECT:
-        # `ssh host` with no remote command is a shell; `psql db` is a prompt
-        return name if len(plain) <= 1 else None
-    return None if plain else name
 
 
 def _runtime_context(event: dict) -> Dict[str, str]:
@@ -509,10 +383,17 @@ def gate_source(posture: str = "deny-list", writable_root: Optional[str] = None)
     absolute path: Codex runs each call in its own directory, and the gate moves there."""
     if posture == "deny-list":
         imports = (
-            "    from recusal.codex import run_codex_hook\n"
-            "    from recusal.deny_list import deny_list_policy\n"
+            "    from recusal.codex import gate_protected_paths, run_codex_hook\n"
+            "    from recusal.deny_list import DEFAULT_PROTECTED_PATHS, deny_list_policy\n"
         )
-        return _GATE_TEMPLATE.format(imports=imports.rstrip("\n"), policy="deny_list_policy()")
+        # the interpreter running the gate, and its environment, are protected paths too:
+        # a changed pyvenv.cfg or a replaced python.exe changes what the gate is
+        policy = (
+            "deny_list_policy(\n"
+            "        protected_paths=DEFAULT_PROTECTED_PATHS + gate_protected_paths(__file__)\n"
+            "    )"
+        )
+        return _GATE_TEMPLATE.format(imports=imports.rstrip("\n"), policy=policy)
     if posture == "allowlist":
         if not writable_root or not os.path.isabs(writable_root):
             raise ValueError("the Codex allowlist needs an absolute writable root")
@@ -525,6 +406,31 @@ def gate_source(posture: str = "deny-list", writable_root: Optional[str] = None)
             policy=f"allowlist_policy(writable_root={writable_root!r})",
         )
     raise ValueError(f"unknown posture: {posture!r}")
+
+
+def gate_protected_paths(gate_file: str) -> Tuple[str, ...]:
+    """The folders of the interpreter running the gate, as deny-list protected paths: its
+    environment (``sys.prefix``), the installation it was made from, and the folder of the
+    executable, each absolute, and also relative to the project when it lies inside it
+    (``.venv/``), since a command names it that way. The project is the folder above
+    ``.codex``, where ``init`` puts the gate. A filesystem root is never added."""
+    from .deny_list import _norm_path
+
+    gate_dir = os.path.dirname(os.path.abspath(gate_file))
+    project = os.path.dirname(os.path.dirname(gate_dir))
+    found: List[str] = []
+    for folder in (sys.prefix, sys.base_prefix, os.path.dirname(sys.executable)):
+        full = os.path.abspath(folder)
+        if not folder or os.path.dirname(full) == full:
+            continue
+        found.append(_norm_path(full.lower()).rstrip("/") + "/")
+        try:
+            rel = os.path.relpath(full, project)
+        except ValueError:  # another drive
+            continue
+        if rel != os.curdir and not rel.startswith(os.pardir):
+            found.append(_norm_path(rel.lower()).rstrip("/") + "/")
+    return tuple(dict.fromkeys(found))
 
 
 def codex_home() -> str:
@@ -608,7 +514,7 @@ def hooks_file_errors(hooks_file: Any) -> List[str]:
     fields ignored."""
     if not isinstance(hooks_file, dict):
         return ["the file is not a JSON object"]
-    errors: List[str] = []
+    errors: List[str] = _repeated(hooks_file, {"description", "hooks"}, "the file")
     unknown = sorted(set(hooks_file) - {"description", "hooks"})
     if unknown:
         errors.append(f"unknown top-level field(s) {unknown}: Codex refuses unknown fields here")
@@ -617,6 +523,7 @@ def hooks_file_errors(hooks_file: Any) -> List[str]:
     events = hooks_file.get("hooks", {})
     if not isinstance(events, dict):
         return errors + ["'hooks' is not an object"]
+    errors += _repeated(events, _KNOWN_EVENTS, "'hooks'")
     for event, groups in events.items():
         if event not in _KNOWN_EVENTS:
             continue
@@ -628,6 +535,7 @@ def hooks_file_errors(hooks_file: Any) -> List[str]:
             if not isinstance(group, dict):
                 errors.append(f"{where}: not an object")
                 continue
+            errors += _repeated(group, {"matcher", "hooks"}, where)
             if not _opt(group.get("matcher"), str):
                 errors.append(f"{where}.matcher: not text")
             handlers = group.get("hooks", [])
@@ -637,6 +545,41 @@ def hooks_file_errors(hooks_file: Any) -> List[str]:
             for j, handler in enumerate(handlers):
                 errors.extend(f"{where}.hooks[{j}]: {e}" for e in _handler_errors(handler))
     return errors
+
+
+_HANDLER_FIELDS = frozenset(
+    {
+        "type",
+        "command",
+        "commandWindows",
+        "command_windows",
+        "timeout",
+        "async",
+        "statusMessage",
+        "onFailure",
+        "additionalContextLimit",
+        "server",
+        "tool",
+        "input",
+    }
+)
+
+
+def _repeated(obj: Any, fields: Any, where: str) -> List[str]:
+    """A field of Codex's own types that the text gives twice: serde refuses it."""
+    twice = sorted(set(getattr(obj, "repeats", ())) & set(fields))
+    return [f"{where}: {key!r} appears twice" for key in twice]
+
+
+def _holds_big_int(value: Any) -> bool:
+    """A whole number TOML cannot hold (Codex hashes an mcp_tool input as TOML)."""
+    if type(value) is int:
+        return not -(2**63) <= value < 2**63
+    if isinstance(value, dict):
+        return any(_holds_big_int(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_holds_big_int(v) for v in value)
+    return False
 
 
 _KNOWN_EVENTS = frozenset(
@@ -665,8 +608,10 @@ def _handler_errors(handler: Any) -> List[str]:
     kind = handler.get("type")
     if kind in ("prompt", "agent"):
         return []
-    errors: List[str] = []
+    errors: List[str] = _repeated(handler, _HANDLER_FIELDS, "the handler")
     if kind == "command":
+        if "commandWindows" in handler and "command_windows" in handler:
+            errors.append("both 'commandWindows' and its alias 'command_windows'")
         if type(handler.get("command")) is not str:
             errors.append("'command' is missing or not text")
         for key in ("commandWindows", "command_windows", "statusMessage"):
@@ -682,6 +627,8 @@ def _handler_errors(handler: Any) -> List[str]:
             errors.append("'input' is not an object")
         elif _holds_null(handler.get("input")):
             errors.append("'input' holds a null, which Codex refuses")
+        elif _holds_big_int(handler.get("input")):
+            errors.append("'input' holds a whole number past 64 bits, which Codex refuses")
         if not _opt(handler.get("statusMessage"), str):
             errors.append("'statusMessage' is not text")
     else:
@@ -717,19 +664,53 @@ def _inside(path: str, folder: str) -> bool:
     return rel != os.pardir and not rel.startswith(os.pardir + os.sep)
 
 
+class _Object(dict):
+    """A JSON object that remembers which keys it held more than once. Codex refuses a
+    repeated field of its own types, but not a repeated key of a free-form map (an unknown
+    event name, an ``mcp_tool`` input), so the repeat is judged where it occurs."""
+
+    repeats: FrozenSet[str] = frozenset()
+
+
+#: serde_json's nesting limit: deeper text is refused as a whole.
+_MAX_DEPTH = 127
+
+
 def load_hooks_file(text: str) -> Any:
-    """Parse ``hooks.json`` text, refusing a repeated key, which Codex refuses in its fields
-    and Python's ``json`` would silently resolve to the last value."""
+    """Parse ``hooks.json`` text as Codex's JSON reader (serde_json) would, or raise
+    ``ValueError`` for text it refuses whatever the fields: ``NaN`` and ``Infinity``, a lone
+    UTF-16 surrogate, and nesting past serde_json's limit. Python's ``json`` accepts all three.
+    Repeated keys are kept as :class:`_Object` ``repeats`` for :func:`hooks_file_errors`."""
 
-    def no_repeats(pairs: List[Tuple[str, Any]]) -> dict:
-        seen: Dict[str, Any] = {}
+    def remember(pairs: List[Tuple[str, Any]]) -> "_Object":
+        obj = _Object()
+        repeats = set()
         for key, value in pairs:
-            if key in seen:
-                raise ValueError(f"the key {key!r} appears twice")
-            seen[key] = value
-        return seen
+            if key in obj:
+                repeats.add(key)
+            obj[key] = value
+        obj.repeats = frozenset(repeats)
+        return obj
 
-    return json.loads(text, object_pairs_hook=no_repeats)
+    def refuse(name: str) -> Any:
+        raise ValueError(f"{name} is not JSON that Codex reads")
+
+    value = json.loads(text, object_pairs_hook=remember, parse_constant=refuse)
+    _check_values(value, 0)
+    return value
+
+
+def _check_values(value: Any, depth: int) -> None:
+    if isinstance(value, (dict, list)):
+        if depth >= _MAX_DEPTH:
+            raise ValueError(f"nesting deeper than {_MAX_DEPTH} levels, which Codex refuses")
+        items = list(value.items()) if isinstance(value, dict) else [(None, v) for v in value]
+        for key, item in items:
+            if key is not None:
+                _check_values(key, depth)
+            _check_values(item, depth + 1)
+    elif isinstance(value, str) and any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
+        raise ValueError("a lone UTF-16 surrogate, which Codex refuses")
 
 
 def _gate_handlers(hooks_file: dict, gate: str) -> List[Tuple[Any, dict]]:
@@ -743,10 +724,72 @@ def _gate_handlers(hooks_file: dict, gate: str) -> List[Tuple[Any, dict]]:
         for handler in group.get("hooks") or []:
             if not isinstance(handler, dict):
                 continue
-            text = f"{handler.get('command', '')} {handler.get('commandWindows', '')}"
-            if gate in text or gate.replace("'", "''") in text or shlex.quote(gate) in text:
+            words = _command_words(handler, windows=os.name == "nt")
+            if words and len(words) >= 2 and _same_file(words[-1], gate):
                 found.append((group.get("matcher"), handler))
     return found
+
+
+#: Matchers that match every tool name. Codex reads a matcher as a regular expression, with
+#: ``*`` or empty meaning every tool (``hooks/src/engine/matcher.rs``).
+_EVERY_TOOL = (None, "", "*", ".*", "^.*$", "(.*)", ".*?", "^.*")
+
+
+def _same_file(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _command_words(handler: dict, *, windows: bool) -> Optional[List[str]]:
+    """The words of the command Codex runs for ``handler`` on this system: on Windows
+    ``commandWindows`` when there is one (PowerShell, ``& 'a' -I 'b'``), else ``command``
+    (a POSIX shell). None when the text cannot be read as plain words."""
+    text = handler.get("commandWindows") if windows else None
+    if isinstance(text, str):
+        return _powershell_words(text)
+    command = handler.get("command")
+    if not isinstance(command, str):
+        return None
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return None
+
+
+def _powershell_words(text: str) -> Optional[List[str]]:
+    """``& 'C:\\a b\\python.exe' -I -u 'C:\\gate.py'`` as words: single-quoted words with
+    ``''`` for a quote, or bare words. Anything else (a pipe, a variable, a double quote)
+    is not a plain command line, and gives None."""
+    text = text.strip()
+    if text.startswith("&"):
+        text = text[1:]
+    words: List[str] = []
+    i = 0
+    while i < len(text):
+        if text[i].isspace():
+            i += 1
+            continue
+        if text[i] == "'":
+            word, i = "", i + 1
+            while True:
+                if i >= len(text):
+                    return None
+                if text[i] == "'":
+                    if text[i + 1 : i + 2] == "'":
+                        word, i = word + "'", i + 2
+                        continue
+                    i += 1
+                    break
+                word, i = word + text[i], i + 1
+            words.append(word)
+            continue
+        j = i
+        while j < len(text) and not text[j].isspace():
+            if text[j] in '"$`|;&<>(){}':
+                return None
+            j += 1
+        words.append(text[i:j])
+        i = j
+    return words
 
 
 def init(
@@ -883,7 +926,7 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
                     "can never refuse a call",
                 )
             )
-        if matcher not in (None, "", "*"):
+        if matcher not in _EVERY_TOOL:
             findings.append(
                 Finding.fail(
                     "codex_matcher",
@@ -922,6 +965,7 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
             findings.append(
                 Finding.fail("codex_interpreter", severity="WARNING", message=_INSIDE_PROJECT)
             )
+    findings.extend(_config_findings(project_dir, scope, hooks_path))
     findings.append(
         Finding.ok(
             "codex_trust",
@@ -933,27 +977,70 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
     return findings
 
 
-def _python_of(handler: dict, *, windows: bool) -> Optional[str]:
-    """The interpreter a registered handler starts: on Windows the first quoted word of
-    ``commandWindows`` (Codex runs it instead of ``command`` there), elsewhere the first word
-    of ``command``."""
-    if windows and isinstance(handler.get("commandWindows"), str):
-        text = handler["commandWindows"].strip()
-        text = text[1:].lstrip() if text.startswith("&") else text
-        if not text.startswith("'"):
-            return text.split()[0] if text.split() else None
-        end, i = None, 1
-        while i < len(text):
-            if text[i] == "'":
-                if text[i + 1 : i + 2] == "'":
-                    i += 2
-                    continue
-                end = i
-                break
-            i += 1
-        return None if end is None else text[1:end].replace("''", "'")
+def _config_findings(project_dir: str, scope: str, hooks_path: str) -> List[Finding]:
+    """What Codex's ``config.toml`` files say about hooks: ``[features] hooks = false`` turns
+    every hook off, and ``enabled = false`` under ``[hooks.state."<hooks.json>:pre_tool_use:
+    ..."]`` turns one off (``hooks/src/engine/discovery.rs``). Read with ``tomllib``, so only
+    on Python 3.11 and later; a managed ``requirements.toml`` is not read."""
     try:
-        words = shlex.split(str(handler.get("command", "")))
-    except ValueError:
-        return None
+        import tomllib  # type: ignore[import-not-found,unused-ignore]
+    except ImportError:
+        return [
+            Finding.ok(
+                "codex_config",
+                severity="WARNING",
+                message="Codex's config.toml not checked: reading it needs Python 3.11 or later",
+            )
+        ]
+    files = [os.path.join(codex_home(), "config.toml")]
+    if scope == "project":
+        files.append(os.path.join(os.path.abspath(project_dir), ".codex", "config.toml"))
+    findings: List[Finding] = []
+    for path in files:
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "rb") as fh:
+                data = tomllib.load(fh)
+        except (OSError, ValueError) as exc:
+            findings.append(
+                Finding.fail("codex_config", severity="WARNING", message=f"{path}: {exc}")
+            )
+            continue
+        features = data.get("features")
+        if isinstance(features, dict) and features.get("hooks") is False:
+            findings.append(
+                Finding.fail(
+                    "codex_config",
+                    severity="CRITICAL",
+                    message=f"{path} sets [features] hooks = false: Codex runs no hook",
+                )
+            )
+        hooks = data.get("hooks")
+        state = hooks.get("state") if isinstance(hooks, dict) else None
+        for key, value in (state or {}).items():
+            source, _, rest = str(key).partition(":pre_tool_use:")
+            if (
+                rest
+                and isinstance(value, dict)
+                and value.get("enabled") is False
+                and _same_file(source, hooks_path)
+            ):
+                findings.append(
+                    Finding.fail(
+                        "codex_config",
+                        severity="CRITICAL",
+                        message=f"{path} switches off a PreToolUse hook of {hooks_path} "
+                        f"(enabled = false for {key!r})",
+                    )
+                )
+    if not findings:
+        findings.append(Finding.ok("codex_config", message="no setting turns the hook off"))
+    return findings
+
+
+def _python_of(handler: dict, *, windows: bool) -> Optional[str]:
+    """The interpreter a registered handler starts: the first word of the command Codex runs
+    on this system (``commandWindows`` on Windows when there is one)."""
+    words = _command_words(handler, windows=windows)
     return words[0] if words else None

@@ -342,10 +342,57 @@ def test_a_file_codex_refuses_is_named_with_its_reason(hooks_file, why):
     assert errors and why in " ".join(errors), errors
 
 
-def test_a_repeated_key_is_refused():
-    with pytest.raises(ValueError, match="twice"):
-        codex.load_hooks_file('{"hooks": {}, "hooks": {}}')
-    assert codex.load_hooks_file('{"hooks": {"Stop": []}}') == {"hooks": {"Stop": []}}
+REPEATED_REFUSED = [
+    '{"hooks": {}, "hooks": {}}',
+    '{"description": "a", "description": "b"}',
+    '{"hooks": {"Stop": [], "Stop": []}}',
+    '{"hooks": {"Stop": [{"matcher": "a", "matcher": "b"}]}}',
+    '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "a", "command": "b"}]}]}}',
+    '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "a", "timeout": 1, '
+    '"timeout": 2}]}]}}',
+]
+REPEATED_LOADED = [
+    '{"hooks": {"NotAnEvent": 1, "NotAnEvent": 2}}',  # a field Codex ignores
+    '{"hooks": {"Stop": [{"hooks": [{"type": "mcp_tool", "server": "s", "tool": "t", '
+    '"input": {"a": 1, "a": 2}}]}]}}',  # a free-form map: the last value wins
+    '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x", "other": 1, '
+    '"other": 2}]}]}}',
+]
+
+
+@pytest.mark.parametrize("text", REPEATED_REFUSED)
+def test_a_field_codex_reads_given_twice_is_named(text):
+    errors = codex.hooks_file_errors(codex.load_hooks_file(text))
+    assert errors and "appears twice" in " ".join(errors)
+
+
+@pytest.mark.parametrize("text", REPEATED_LOADED)
+def test_a_repeated_key_codex_ignores_is_not_an_error(text):
+    assert codex.hooks_file_errors(codex.load_hooks_file(text)) == []
+
+
+@pytest.mark.parametrize(
+    "text, why",
+    [
+        ('{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": NaN}]}]}}', "NaN"),
+        ('{"description": Infinity}', "Infinity"),
+        ('{"description": -Infinity}', "Infinity"),
+        ('{"description": "\\ud800"}', "surrogate"),
+        ('{"description": "\\udc00 tail"}', "surrogate"),
+        ("[" * 130 + "]" * 130, "nesting"),
+        ('{"hooks": {"NotAnEvent": ' + "[" * 127 + "]" * 127 + "}}", "nesting"),
+    ],
+)
+def test_text_codex_cannot_read_is_refused_whatever_its_fields(text, why):
+    with pytest.raises(ValueError, match=why):
+        codex.load_hooks_file(text)
+
+
+def test_a_surrogate_pair_and_shallow_nesting_are_read():
+    assert codex.load_hooks_file('{"description": "\\ud83d\\ude00"}') == {
+        "description": "\U0001f600"
+    }
+    assert codex.load_hooks_file("[" * 100 + "]" * 100)
 
 
 @pytest.mark.parametrize("hooks_file, why", BAD[1:])

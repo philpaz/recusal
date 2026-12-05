@@ -42,6 +42,7 @@ Pure logic, standard library only.
 import os
 import posixpath
 import re
+import shlex
 from functools import lru_cache
 from typing import Any, Callable, FrozenSet, Iterable, List, Sequence, Tuple
 
@@ -238,7 +239,7 @@ _CONTROL_DIR_OP = re.compile(
     # `/` is excluded from neither look-around, so a leading `./`/`../` or a trailing `/`
     # (`mv ./recusal x`, `mv .claude/ x`) no longer exempts the control-dir token; `.` stays
     # excluded so `foo.recusal`/`recusal.egg-info` don't match, `-` so `recusal-docs` doesn't.
-    r"[^|&;]{0,256}(?<![\w.])(?:\.(?:claude|git)|recusal)(?![\w.-])"
+    r"[^|&;]{0,256}(?<![\w.])(?:\.(?:claude|git|codex)|recusal)(?![\w.-])"
 )
 
 # `cd .claude && rm settings.json` splits the protected path across the `&&`: the
@@ -250,8 +251,10 @@ _CONTROL_DIR_OP = re.compile(
 # edit. A read after `cd` (`cd .claude && cat settings.json`) carries no write verb and
 # still defers. Fully computed paths (command substitution) remain the deny-list ceiling.
 _CD_INTO_CONTROL = re.compile(
-    r"\b(?:cd|pushd)\s+[\"']?\.?/?(?:\.(?:claude|git)|recusal)(?![\w.-])"
-    r"|(?:^|[\s;&|(])\w+=[\"']?\.?/?(?:\.(?:claude|git)|recusal)(?![\w.-])"
+    r"\b(?:cd|pushd)\s+[\"']?(?:~|\$home|\$\{home\}|\$env:userprofile)?\.?/?"
+    r"(?:\.(?:claude|git|codex)|recusal)(?![\w.-])"
+    r"|(?:^|[\s;&|(])\w+=[\"']?(?:~|\$home|\$\{home\})?\.?/?(?:\.(?:claude|git|codex)|recusal)"
+    r"(?![\w.-])"
 )
 
 # Package-manager mutation of the enforcement package itself. `pip uninstall recusal`
@@ -440,6 +443,7 @@ DEFAULT_PROTECTED_PATHS: Tuple[str, ...] = DEFAULT_SELF_PROTECT + (
     "mcp-manifest.json",
     "site-packages/",
     "dist-packages/",
+    "pyvenv.cfg",  # names the interpreter a virtual environment starts
 )
 # The distribution the gate imports, protected at the package-manager layer: uninstalling,
 # reinstalling, or shadowing it changes the enforcement code without any protected path
@@ -470,6 +474,11 @@ DEFAULT_READ_ONLY_TOOLS: FrozenSet[str] = frozenset(
         "task",
         "agent",
         "spawn_agent",  # Codex CLI's sub-agent tool, the same case as "agent"
+        # Codex CLI tools that write nothing: a plan's text, an image shown to the model,
+        # a question to the person
+        "update_plan",
+        "view_image",
+        "request_user_input",
     }
 )
 _WRITE_TOOLS: Tuple[str, ...] = ("Write", "Edit", "MultiEdit", "NotebookEdit")
@@ -529,7 +538,34 @@ def _codex_path_forms(path: str) -> List[str]:
 #: or ``cd DIR && apply_patch``: codex-rs/apply-patch/src/invocation.rs)
 _SHELL_PATCH = re.compile(r"\bapply_?patch\b|\*\*\*\s*begin patch", re.IGNORECASE)
 #: Every ``cd DIR`` in a command: a patch after it names paths under DIR
-_CD = re.compile(r"(?:^|[;&|(\s])cd\s+(['\"]?)([^\s;&|'\")]+)\1")
+_CD = re.compile(r"(?:^|[;&|(\s])(?:cd|pushd)\s+(['\"]?)([^\s;&|'\")]+)\1")
+#: A shell command that turns off Codex's hooks for a Codex it starts: ``--disable hooks``,
+#: ``features disable hooks``, ``-c features.hooks=false``, or the trust bypass
+#: (codex-rs/cli/src/main.rs)
+_CODEX_HOOKS_OFF = re.compile(
+    r"\bcodex(?:\.exe|\.cmd|\.ps1)?\b[^|;&\n]*(?:"
+    r"--disable[\s=]+['\"]?hooks\b"
+    r"|\bfeatures\s+disable\s+['\"]?hooks\b"
+    r"|\bhooks['\"]?\s*=\s*['\"]?false\b"
+    r"|--dangerously-bypass-hook-trust\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _cd_targets(command: str) -> List[str]:
+    """Every directory a command ``cd``s or ``pushd``s into, read as the shell reads its
+    words, so a quoted name with a space in it is one directory (Codex runs a patch after
+    ``cd "a b" &&`` in that directory: apply-patch/src/invocation.rs)."""
+    found = [m.group(2) for m in _CD.finditer(command)]
+    for part in re.split(r"&&|\|\||[;\n]", command):
+        try:
+            words = shlex.split(part, posix=True)
+        except ValueError:
+            continue
+        if len(words) >= 2 and words[0] in ("cd", "pushd"):
+            found.append(words[1])
+    return found
 
 
 def _codex_home_prefix() -> str:
@@ -796,6 +832,8 @@ def deny_list_policy(
     *defers* to the host's normal permission flow; this policy only ever adds refusals.
     """
     protected = tuple(protected_paths)
+    # Codex's folder named by its variable, whatever it holds: `rm "$CODEX_HOME/hooks.json"`
+    protected += ("$codex_home", "${codex_home}", "%codex_home%", "$env:codex_home")
     home = _codex_home_prefix()
     if home:
         protected += (home,)
@@ -880,8 +918,21 @@ def deny_list_policy(
         with each path also read under every directory the command ``cd``s into."""
         if not _SHELL_PATCH.search(command):
             return []
-        dirs = [""] + [m.group(2) for m in _CD.finditer(command)]
+        dirs = [""] + _cd_targets(command)
         return touched_findings(patch_files(command), dirs)
+
+    def codex_off_findings(command: str) -> List[Any]:
+        """A Codex started with its hooks off runs every call it makes unchecked."""
+        if not _CODEX_HOOKS_OFF.search(command):
+            return []
+        return [
+            Finding.fail(
+                "self_protection",
+                severity="CRITICAL",
+                message="refusing to start a Codex with its hooks turned off or their trust "
+                "bypassed: every call it makes would skip the gate",
+            )
+        ]
 
     def touched_findings(touched: List[Any], dirs: List[str]) -> List[Any]:
         out: List[Any] = []
@@ -928,6 +979,7 @@ def deny_list_policy(
             command = str(tool_input.get("command", ""))
             findings.extend(analyze_command(command, protected, protected_pkgs))
             findings.extend(shell_patch_findings(command))
+            findings.extend(codex_off_findings(command))
         else:
             # A non-Bash tool that carries a shell command (MCP shell, task runner) is analyzed
             # exactly like Bash, so it cannot become a second, ungated shell. Command-like keys
@@ -935,6 +987,7 @@ def deny_list_policy(
             for val in _iter_command_values(tool_input, cmd_keys):
                 findings.extend(analyze_command(val, protected, protected_pkgs))
                 findings.extend(shell_patch_findings(val))
+                findings.extend(codex_off_findings(val))
 
         if tool_name in _WRITE_TOOLS:
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
