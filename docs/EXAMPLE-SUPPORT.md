@@ -44,15 +44,15 @@ The `run_tool()` function calls Recusal before dispatching a tool. A refusal sto
 
 The sample looks up the active customer and successfully updates that customer's synthetic record. It then tries an update for a different customer and an email to an unapproved domain. Both are refused before their tools execute.
 
-Example output (the refusal reasons are printed by the installed Recusal version):
+Example output from the current subject guard and egress allowlist:
 
 ~~~text
 LOOKUP C1001: Taylor Example
 ALLOW update_record for C1001: status=resolved
 REFUSE update_record: Recusal refused this call
-  Reason: <subject-guard refusal reason>
+  Reason: Recusal refused `update_record` [FAIL]: write targets 'C2002', not the active subject 'C1001'
 REFUSE send_email: Recusal refused this call
-  Reason: <egress-allowlist refusal reason>
+  Reason: Recusal refused `send_email` [FAIL]: destination is missing, malformed, or outside the egress allowlist
 ~~~
 
 No real record is changed. No email is sent. The successful update changes only the in-memory example dictionary.
