@@ -84,8 +84,9 @@ def test_a_loop_body_is_read_for_each_item(project, dots, command):
 
 def test_the_loop_reading_reads_each_shape():
     loop = deny_list._loop_words
-    assert loop(r"for /d %d in (a b) do copy x %d\h") == r"copy x a\h & copy x b\h"
-    assert loop("for d in a b; do cp x $d/h; done") == "cp x a/h; cp x b/h"
+    # one item to a line (round nineteen), so a long loop is judged a line at a time
+    assert loop(r"for /d %d in (a b) do copy x %d\h") == "copy x a\\h\ncopy x b\\h"
+    assert loop("for d in a b; do cp x $d/h; done") == "cp x a/h\ncp x b/h"
     assert loop("git status; ls -la") == "git status; ls -la"
 
 

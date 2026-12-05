@@ -1214,6 +1214,20 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
     return findings
 
 
+def _same_launcher(found: Any, expected: str, windows: bool) -> bool:
+    """Whether a registered command is the launcher ``init`` writes. On Windows the
+    interpreter and the gate are the same files in any case of their path (`c:\\` for
+    `C:\\`); the options between them must be exactly the ones written."""
+    if not isinstance(found, str):
+        return False
+    if found == expected or not windows:
+        return found == expected
+    a, b = _powershell_words(found), _powershell_words(expected)
+    if not a or not b or len(a) != len(b) or a[1:-1] != b[1:-1]:
+        return False
+    return _same_file(a[0], b[0]) and _same_file(a[-1], b[-1])
+
+
 def _registration_problems(pairs: List[Tuple[Any, dict]], gate: str) -> List[Finding]:
     findings: List[Finding] = []
     for matcher, handler in pairs:
@@ -1230,7 +1244,7 @@ def _registration_problems(pairs: List[Tuple[Any, dict]], gate: str) -> List[Fin
             )
         else:
             expected = hook_commands(python, gate)["commandWindows" if windows else "command"]
-            if _host_command(handler, windows=windows) != expected:
+            if not _same_launcher(_host_command(handler, windows=windows), expected, windows):
                 findings.append(
                     Finding.fail(
                         "codex_launcher",

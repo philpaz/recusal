@@ -278,6 +278,17 @@ def _failed(project, **kwargs):
     return {f.check for f in codex.doctor_findings(str(project), **kwargs) if not f.passed}
 
 
+@pytest.mark.skipif(not WINDOWS, reason="a path's case matters only on Windows")
+def test_a_repeat_install_accepts_the_same_launcher_in_another_case(tmp_path, python):
+    # the drive letter as another terminal reports it: the same interpreter and gate
+    assert _init(tmp_path, python)[0] == 0
+    other = str(tmp_path)
+    other = (other[0].lower() if other[0].isupper() else other[0].upper()) + other[1:]
+    code, out = _init(other, python)
+    assert code == 0 and "already registers the gate" in out, out
+    assert _failed(other) == set()
+
+
 def test_doctor_passes_a_fresh_install(tmp_path, python):
     assert _init(tmp_path, python)[0] == 0
     assert _failed(tmp_path) == set()

@@ -412,9 +412,10 @@ the normal permission flow ([hooks reference](https://code.claude.com/docs/en/ho
 registration that sets `"onFailure": "block"`, as `init` and the plugin do, blocks the call
 instead; an older registration or an older Claude Code keeps the fail-open outcome. Recusal's
 shipped policies adjudicate most calls in milliseconds; a line whose wildcards the deny-list
-reads from disk is bounded by two caps (65,536 entries read, 1,048,576 names compared), and a
-line past either is refused rather than read. Keep custom policies fast and bounded, and keep
-a native deny rule for anything that must hold even if the gate stalls.
+reads from disk is bounded, across all its readings together, by 65,536 entries read,
+1,048,576 names compared, 65,536 names resolved and 15 seconds, and a line past any of them is
+refused rather than read. Keep custom policies fast and bounded, and keep a native deny rule
+for anything that must hold even if the gate stalls.
 
 Verifying what you installed is a first-class step, not an afterthought:
 [`docs/VERIFY.md`](https://github.com/philpaz/recusal/blob/main/docs/VERIFY.md) shows how to check the build provenance, the
@@ -520,22 +521,28 @@ names (`CODEX~1`), a path written with `.` or `..` folders, NTFS stream names
 (`.codex::$INDEX_ALLOCATION`), cmd.exe's `^` escape, bash's `$'...'` and brace expansion,
 and wildcards that match a protected folder (after `~` or `$HOME` too; a line whose
 wildcards would read more than 65,536 files and folders, or compare more than 1,048,576
-names, is refused, and so is one under a device path the gate does not read as a drive; a
-wildcard under a network path is not read;
+names, is refused, as is one that would resolve more than 65,536 names or take more than 15
+seconds, all its readings together, and so is one under a device path the gate does not read
+as a drive; a wildcard under a network path is not read;
 bash's and zsh's wildcards reach dot names where the line names `dotglob`, `GLOBIGNORE` or
-zsh's `globdots` (case, `_`, `-`, quotes, escapes and braces aside), `set -4`, `zsh -4`,
-`setopt -m`, or a `(D)` qualifier after a wildcard, PowerShell's always, and ignore case
-where it names `nocaseglob` or zsh's `NO_CASE_GLOB`; `**` is read as zero to three folders,
+zsh's `globdots` (case, `_`, `-`, quotes, escapes, braces and short substitutions aside),
+`set -4`, `zsh -4`, `setopt -m`, or a `(D)` qualifier after a wildcard, PowerShell's always,
+and ignore case where it names `nocaseglob`, zsh's `NO_CASE_GLOB` or its `(#i)` flag; `**`
+is read as zero to five folders, and at a word's end as every file and folder five deep,
 bash's `[[=o=]]` and `[[.o.]]` as the letter they name, and each piece of PowerShell's
 `-Path:value` and `a,b` on its own; a line is read again
 with PowerShell's backtick and `` `u{...} ``, cmd's `^`, fish's `\xHH` and `\uXXXX`, bash's
 `$'...'`, a backslash-newline and quotes gone, again with braces expanded and a
-variable, a command's output, bash's extglob or zsh's pattern inside a word read as a
-wildcard (read by balanced brackets, up to 256 characters each; at the start of a word or
-path part only when the rest of that part holds a wildcard), and again with each cmd or
-bash `for` loop's body read for each item of its set; each reading is judged on its own, so
-the 4,096-character limit is the line's own; what a shell computes in other ways, such as a
-PowerShell pipeline's `$_`, is not read),
+variable (bash's `$@` and `$*` too), a command's output, a backtick span, bash's extglob or
+zsh's pattern inside a word read as a wildcard (read by balanced brackets, up to 256
+characters each; at the start of a word, a path part or a redirect's target only when the
+rest of that word holds a wildcard), and again with each loop's body read for each item of
+its set, up to 256 items, one to a line (cmd's `for` with `%d` and `%~d`, its set split on
+blanks, `,`, `;` and `=`, and `/r` read as `**`; bash's `for x in ...; do ... done` and
+`{ ...; }` bodies, on one line or several); each reading is judged on its own, so the
+4,096-character limit is the line's own; what a shell computes in other ways, such as a
+PowerShell pipeline's `$_`, `while read`, a loop over `"$@"` or a variable copied from the
+loop's, is not read),
 and refuses starting a Codex with
 its hooks off (`--disable hooks`, `codex_hooks=false`, `--ignore-user-config`, the hook-trust
 bypass, another `CODEX_HOME`, or `HOME` on Linux and macOS, set for the Codex the same line

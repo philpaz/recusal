@@ -52,23 +52,29 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `cpi`, `rni`, `sl`, `Set-Location`, `Push-Location`), **Windows short names** (`CODEX~1`,
   `SITE-P~1`) and **wildcards that match a protected folder** (after `~`, `$HOME` or
   `$env:USERPROFILE` too; a line whose wildcards would read more than 65,536 files and
-  folders, or compare more than 1,048,576 names, is refused, and so is one under a device
-  path the gate does not read as a drive;
+  folders, or compare more than 1,048,576 names, is refused, as is one that would resolve
+  more than 65,536 names or take more than 15 seconds, all its readings together, and so is
+  one under a device path the gate does not read as a drive;
   a volume's own name, `\\?\Volume{...}\`, is read as the drive Windows mounts it at, or
   refused where it has none; a wildcard under a network path is not read; on Linux and
   macOS a wildcard reaches dot names where the line names `dotglob`, `GLOBIGNORE` or zsh's
-  `globdots` (case, `_`, `-`, quotes, escapes and braces aside), `set -4`, `zsh -4`,
-  `setopt -m`, or a `(D)` qualifier after a wildcard, and ignores case where it names
-  `nocaseglob` or zsh's `NO_CASE_GLOB`; `**` is read as zero to three folders, bash's
+  `globdots` (case, `_`, `-`, quotes, escapes, braces and short substitutions aside),
+  `set -4`, `zsh -4`, `setopt -m`, or a `(D)` qualifier after a wildcard, and ignores case
+  where it names `nocaseglob`, zsh's `NO_CASE_GLOB` or its `(#i)` flag; `**` is read as
+  zero to five folders, and at a word's end as every file and folder five deep, bash's
   `[[=o=]]` and `[[.o.]]` as the letter they name, and each piece of PowerShell's
   `-Path:value` and `a,b` on its own; a line is read again with its quotes
   joined, again with PowerShell's backtick and `` `u{...} ``, cmd's `^`, fish's `\xHH` and
   `\uXXXX`, bash's `$'...'` and a backslash-newline gone too, again with braces
-  expanded and a variable, a command's output, bash's extglob or zsh's pattern inside a
-  word read as a wildcard (by balanced brackets, up to 256 characters each; at the start of
-  a word or path part only when the rest of that part holds a wildcard), and again with
-  each cmd or bash `for` loop's body read for each item of its set; what a shell computes
-  in other ways, such as a PowerShell pipeline's `$_`, is not read), each read beside the
+  expanded and a variable (`$@` and `$*` too), a command's output, a backtick span, bash's
+  extglob or zsh's pattern inside a word read as a wildcard (by balanced brackets, up to 256
+  characters each; at the start of a word, a path part or a redirect's target only when the
+  rest of that word holds a wildcard), and again with each loop's body read for each item of
+  its set, up to 256 items, one to a line (cmd's `for` with `%d` and `%~d`, its set split on
+  blanks, `,`, `;` and `=`, and `/r` read as `**`; bash's `for` with `do ... done` or
+  `{ ...; }`, on one line or several); what a shell computes in other ways, such as a
+  PowerShell pipeline's `$_`, `while read`, a loop over `"$@"` or a variable copied from the
+  loop's, is not read), each read beside the
   line as written, never in its place and judged on its own, so the 4,096-character limit
   is the line's own, and
   refuses `perl -i`, `sponge`,
