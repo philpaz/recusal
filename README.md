@@ -516,8 +516,12 @@ and wildcards that match a protected folder (after `~` or `$HOME` too; a line wh
 wildcards would read more than 65,536 files and folders is refused, and so is one under a
 device path the gate does not read as a drive; a wildcard under a network path is not read;
 bash's and zsh's wildcards reach dot names where the line names `dotglob`, `GLOBIGNORE` or
-zsh's `globdots` in any spelling, `set -4`, `setopt -m`, or a `(D)` qualifier after a
-wildcard, PowerShell's always; a word is read again with the escapes a shell drops gone),
+zsh's `globdots` (case, `_`, `-`, quotes, escapes and braces aside), `set -4`, `zsh -4`,
+`setopt -m`, or a `(D)` qualifier after a wildcard, PowerShell's always; a line is read again
+with PowerShell's backtick and `` `u{...} ``, cmd's `^`, fish's `\xHH` and `\uXXXX`, bash's
+`$'...'`, a backslash-newline and quotes gone, and again with braces expanded and a
+variable, a command's output, bash's extglob or zsh's pattern inside a word read as a
+wildcard),
 and refuses starting a Codex with
 its hooks off (`--disable hooks`, `codex_hooks=false`, `--ignore-user-config`, the hook-trust
 bypass, another `CODEX_HOME`, or `HOME` on Linux and macOS, set for the Codex the same line

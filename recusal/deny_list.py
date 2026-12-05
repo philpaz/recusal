@@ -566,14 +566,51 @@ def _ansi_c_words(cmd: str) -> str:
     return ANSI_C_WORD.sub(lambda m: ansi_c(m.group(1)), cmd) if "$'" in cmd else cmd
 
 
+def _char(hex_digits: str) -> str:
+    """The character a hex escape names, or nothing for one past Unicode."""
+    code = int(hex_digits, 16)
+    return chr(code) if code <= 0x10FFFF else ""
+
+
 def _loose_words(cmd: str) -> str:
-    """``cmd`` with what any shell drops from a word before it reads a wildcard: a
-    backslash-newline, PowerShell's backtick escape, bash's ``$'...'`` decoded, and quotes.
-    It can only add readings: the line as written is read on its own."""
+    r"""``cmd`` with what any shell drops from a word before it reads a wildcard: a
+    backslash-newline, PowerShell's backtick escape and its ```u{...}``, fish's ``\xHH``
+    and ``\uXXXX``, cmd's ``^`` escape, bash's ``$'...'`` decoded, and quotes. It can only
+    add readings: the line as written is read on its own, and so is the line with its
+    quotes joined (a ``$'`` inside quotes is literal to bash)."""
     s = re.sub(r"\\\r?\n", "", cmd)
+    s = re.sub(r"`u\{([0-9a-fA-F]{1,6})\}", lambda m: _char(m.group(1)), s)
+    s = re.sub(
+        r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4}))", lambda m: _char(m.group(1) or m.group(2)), s
+    )
     s = re.sub(r"`(.)", r"\1", s)
+    s = re.sub(r"\^(.)", r"\1", s)
     s = _ansi_c_words(s)
     return s.replace('"', "").replace("'", "")
+
+
+#: What a shell computes inside a word, after a name character: a variable, a command's
+#: output, bash's extglob, zsh's alternation and extended glob, bash's `{a..c}`
+#: (`.c${x}?dex`, `.c$()?dex`, `.c@(o)dex`, `.c(o|q)dex`, `.co#dex`, `.c^(q)dex`,
+#: `.c[o]dex~x`, `.{a..c}?dex`). A word that starts with one is a name made at run time,
+#: left as written.
+_COMPUTED_IN_WORD = re.compile(
+    r"(?<=[\w.~-])(?:\$\{[^{}\s]{0,256}\}|\$\([^()]{0,256}\)|`[^`]{0,256}`|\$[\w@*#?$!-]+"
+    r"|[@+!?*^]\([^()\s]{0,256}\)#{0,2}|\([^()\s|]{0,256}(?:\|[^()\s]{0,256})?\)#{0,2}"
+    r"|.#{1,2}|\{[^{}\s,]{0,64}\.\.[^{}\s,]{0,64}\}|~(?!\d)[^\s/\\]{0,256})"
+)
+
+
+def _wide_words(cmd: str) -> str:
+    """``cmd`` with its braces expanded (`.c{o,q}d?x`) and each thing a shell computes inside
+    a word read as ``*``: a wider pattern, so it can only add the names it matches."""
+    s = cmd
+    for _ in range(4):
+        expanded = _BRACES.sub(_brace_words, s)
+        if expanded == s:
+            break
+        s = expanded
+    return _COMPUTED_IN_WORD.sub("*", s)
 
 
 def _deobfuscate(cmd: str) -> str:
@@ -887,10 +924,22 @@ _DOT_SWITCH = re.compile(
 _DOT_QUALIFIER = re.compile(r"[*?\]][^\s()]*\([^()\s]*D[^()\s]*\)")
 
 
+#: zsh started with GLOB_DOTS (`zsh -4 -c`, `zsh -f4c`)
+_ZSH_DOTS = re.compile(r"\bzsh(?:\.exe)?(?:\s+-\w+)*\s+[-+]\w*4")
+
+
 def _dot_switch(command: str) -> bool:
-    """Whether ``command`` makes its wildcards reach dot names under bash or zsh."""
-    loose = re.sub(r"[\\_'\"`]", "", command).lower()
-    return bool(_DOT_SWITCH.search(loose) or _DOT_QUALIFIER.search(command))
+    """Whether ``command`` makes its wildcards reach dot names under bash or zsh: its
+    option's name read with case, `_`, `-`, escapes, quotes, braces and empty substitutions
+    gone (`dot{,}glob`, `dot$()glob`, `--glob-dots`), or zsh started with `-4`."""
+    low = command.lower()
+    loose = re.sub(r"\$\(\)|\$\{\}|[\\_'\"`{},-]", "", low)
+    return bool(
+        _DOT_SWITCH.search(loose)
+        or _DOT_SWITCH.search(low)
+        or _ZSH_DOTS.search(low)
+        or _DOT_QUALIFIER.search(command)
+    )
 
 
 def _reaches_network(path: str) -> bool:
@@ -1524,20 +1573,25 @@ def deny_list_policy(
         )
 
     def long_names(command: str) -> Optional[str]:
-        """The line with its other spellings read, then once more as each shell would join
-        its words: quotes joined (`.c*x"/hooks.json"`), and loosely, with every escape a
-        shell drops gone (`?c`odex`, `.c$'o'?ex`, a backslash-newline); None past a budget."""
+        """The line with its other spellings read, then once more in each way a shell may
+        join its words, each beside the others and never in their place: quotes joined
+        (`.c*x"/hooks.json"`); loosely, with the escapes :func:`_loose_words` names gone
+        (`?c`odex`, `.c$'o'?ex`); and widely, braces expanded and what a shell computes inside
+        a word read as a wildcard (:func:`_wide_words`). None past a budget."""
         longer = _long_names(command, matters)
         if longer is None:
             return None
         readings = [longer]
+        joined = command.replace('"', "").replace("'", "")
         loose = _loose_words(command)
-        if loose != command:
-            loose_longer = _long_names(loose, matters)
-            if loose_longer is None:
+        for other in dict.fromkeys((joined, loose, _wide_words(joined), _wide_words(loose))):
+            if other == command:
+                continue
+            other_longer = _long_names(other, matters)
+            if other_longer is None:
                 return None
-            if loose_longer != loose:
-                readings.append(loose_longer)
+            if other_longer != other:
+                readings.append(other_longer)
         return "\n".join(readings)
 
     def too_many_names(command: str) -> Any:

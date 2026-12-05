@@ -56,10 +56,12 @@ adapter is a separate distribution on PyPI under its own version and tag.
   a volume's own name, `\\?\Volume{...}\`, is read as the drive Windows mounts it at, or
   refused where it has none; a wildcard under a network path is not read; on Linux and
   macOS a wildcard reaches dot names where the line names `dotglob`, `GLOBIGNORE` or zsh's
-  `globdots` in any spelling, `set -4`, `setopt -m`, or a `(D)` qualifier after a
-  wildcard; a word is read again with PowerShell's backtick, bash's `$'...'`, a
-  backslash-newline and quotes gone), each read beside the line as written, never in its
-  place, and
+  `globdots` (case, `_`, `-`, quotes, escapes and braces aside), `set -4`, `zsh -4`,
+  `setopt -m`, or a `(D)` qualifier after a wildcard; a line is read again with its quotes
+  joined, again with PowerShell's backtick and `` `u{...} ``, cmd's `^`, fish's `\xHH` and
+  `\uXXXX`, bash's `$'...'` and a backslash-newline gone too, and again with braces
+  expanded and a variable, a command's output, bash's extglob or zsh's pattern inside a
+  word read as a wildcard), each read beside the line as written, never in its place, and
   refuses `perl -i`, `sponge`,
   and `git stash`, `clean`, `restore` and `checkout` on a control folder, also when the
   folder is written with trailing dots (`ren .git. x`), which Windows drops. An
