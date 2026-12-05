@@ -641,9 +641,8 @@ _CODEX_HOME_SET = re.compile(
     # Set-Item env:CODEX_HOME, New-Item -Path Env:\CODEX_HOME, Set-Content env:HOME
     r"|\b(?:set-item|si|new-item|ni|set-content|sc|add-content|ac)\b[^|;&\n]{0,64}"
     r"(?<![\w$])env:[\\/]?(?:codex_)?home\b"
-    # the shells' setters, each with the bare name
-    r"|\b(?:export|declare|typeset|readonly|local|setenv|set(?:\s+-[a-z-]+)+|read(?:\s+-\w+)*"
-    r"|printf\s+-v)\s+(?:codex_)?home\b"
+    # `export`, `declare`, `read`, `printf -v`, fish's `set`: the bare name, refused by
+    # `_names_codex_home` in a line that runs Codex
     r")",
     re.IGNORECASE,
 )
