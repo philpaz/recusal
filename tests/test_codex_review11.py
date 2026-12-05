@@ -128,7 +128,10 @@ def test_the_docs_name_the_wildcard_budget_the_code_uses(doc):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(root, doc), encoding="utf-8") as f:
         text = " ".join(f.read().split())
-    assert f"more than {deny_list._MAX_ENTRIES:,} files and folders is refused" in text
+    assert (
+        f"more than {deny_list._MAX_ENTRIES:,} files and folders, or compare more than "
+        f"{deny_list._MAX_MATCHES:,} names, is refused"
+    ) in text
 
 
 def test_a_plain_wildcard_matches_dot_names_as_powershell_does(tmp_path, monkeypatch):
