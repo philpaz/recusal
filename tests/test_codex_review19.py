@@ -120,6 +120,12 @@ def test_globstar_reads_zero_or_more_folders(project, dots, command):
     assert _refused(command), command
 
 
+def test_globstar_reaches_dot_folders_where_a_star_does(project, monkeypatch):
+    # PowerShell's `*` reaches `.codex`, so `**` read one folder deep always did too
+    monkeypatch.setattr(deny_list, "_DOT_NAMES_MATCH", True)
+    assert _refused("cp evil.json **/hooks.json")
+
+
 def test_globstar_reads_folders_three_deep(project):
     deep = project / "a" / "b" / "c"
     deep.mkdir(parents=True)
