@@ -5,7 +5,7 @@ This example shows how to add deterministic checks before a support agent's tool
 - A record update may only target the customer bound to the current support conversation.
 - An email may only use a recipient domain on an explicit allowlist.
 
-The example is intentionally offline. It uses synthetic in-memory customer records and a simulated email function. It does not connect to a customer database or send email.
+The example is intentionally offline. It uses scripted tool-call proposals, synthetic in-memory customer records, and a simulated email function. It does not call a live model, connect to a customer database, or send email.
 
 ## The use case
 
