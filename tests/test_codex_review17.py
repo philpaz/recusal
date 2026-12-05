@@ -142,6 +142,8 @@ def test_more_dot_switches_are_read(project, switch, monkeypatch):
         'git commit -m "bump (fix|feat) parsing"',
         "grep -n 'a#b' src/*.py",
         "cp ~/notes.bak ~/notes/",
+        "cp build/hooks.json ${OUT}/hooks.json",
+        "Copy-Item build\\hooks.json $env:OUT/hooks.json",
     ],
 )
 def test_ordinary_work_passes(project, dots, command):
