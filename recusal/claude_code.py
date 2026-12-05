@@ -87,6 +87,7 @@ from ._adjudicate import (  # noqa: F401, re-exported: the public path is this m
     identity_getter,
 )
 from ._adjudicate import decide as _decide_impl
+from .codex import patch_files
 from .evidence import Finding, compute_verdict
 
 if TYPE_CHECKING:  # runtime never needs the import; the hook only calls audit.append
@@ -468,7 +469,8 @@ def allowlist_policy(
       Bare interpreters (``python script.py``) are refused: the script is a program the
       gate cannot vet, the exact bypass that defeats a deny-list.
     - Write tools (Write/Edit/MultiEdit/NotebookEdit) are allowed only under
-      ``writable_root``; with no root named, all writes are refused. ``writable_root`` is
+      ``writable_root``; with no root named, all writes are refused. A Codex CLI
+      ``apply_patch`` is allowed only when every file it names is under the root. ``writable_root`` is
       resolved against the process working directory, so prefer an **absolute** path -- a
       relative root like ``./workspace`` shifts if the hook is ever launched from a different
       CWD (it fails toward refusal, never toward a wider root, but absolute is unambiguous).
@@ -526,6 +528,20 @@ def allowlist_policy(
             if path and _under_root(os.path.abspath(writable_root), path):
                 return []
             return refuse(f"path {path!r} is outside the writable root")
+        if tool_name == "apply_patch":
+            # Codex CLI's file edit: every file the patch names, deleted ones included, must
+            # be under the writable root
+            if writable_root is None:
+                return refuse("no writable_root is configured, so all writes are refused")
+            try:
+                touched = patch_files(tool_input.get("command"))
+            except ValueError as exc:
+                return refuse(str(exc))
+            root = os.path.abspath(writable_root)
+            for _, path in touched:
+                if not path or not _under_root(root, os.path.abspath(path)):
+                    return refuse(f"patch path {path!r} is outside the writable root")
+            return []
         return refuse("tool is not named in the allowlist")
 
     return policy
