@@ -200,7 +200,8 @@ _SECRET_PATH_IN_CMD = re.compile(
 _SELF_PROTECT_VERB = re.compile(
     r"\b(rm|unlink|shred|truncate|mv|move|cp|copy|xcopy|robocopy|ren|rename|tee|dd"
     r"|install|uninstall|rsync|ln|mklink|set-content|add-content|clear-content|out-file|new-item"
-    r"|set-itemproperty|remove-item|del|rd|rmdir|chmod|chown|chattr|attrib|takeown|icacls"
+    r"|set-itemproperty|new-itemproperty|remove-item|del|rd|rmdir|chmod|chown|chattr|attrib"
+    r"|takeown|icacls"
     # PowerShell's long names and built-in aliases for the same verbs: Remove-Item is `ri`,
     # `erase`; New-Item `ni`; Set-Content `sc`; Add-Content `ac`; Clear-Content `clc`;
     # Move-Item `mi`, `move`; Copy-Item `cpi`, `copy`; Rename-Item `rni`, `ren`
@@ -224,8 +225,27 @@ _SELF_PROTECT_VERB = re.compile(
     r"|\brscript\s+-\w*e\b"
     r"|\b(?:groovy|elixir)\s+-\w*e\b"
     r"|\[?io\.file\]?::\w{0,64}(write|append)"
+    r"|\breg(?:\.exe)?\s+(?:add|import|copy|restore|load)\b"
     r"|>>?"
 )
+#: A redirection that writes no file: to the null device or to another descriptor.
+_NO_FILE_REDIRECT = re.compile(r"\d*&?>>?\s*(?:/dev/null|nul|\$null|&\d|&-)(?=[\s;&|)]|$)")
+#: A redirection to a file, and the file: a quoted part may hold blanks.
+_FILE_REDIRECT = re.compile(r"\d*&?>[>|]?\s*((?:\"[^\"]*\"|'[^']*'|[^\s;&|)<>\"'])+)")
+
+
+#: One level of bash's brace expansion in a word: `pre{a,b}post`.
+_BRACES = re.compile(r"([^\s{},;&|<>]*)\{([^\s{}]{0,256},[^\s{}]{0,256})\}([^\s{},;&|<>]*)")
+
+
+def _brace_words(m: "re.Match[str]") -> str:
+    """The words a brace expansion makes: `x{a,b}y` is `xay xby`."""
+    return " ".join(m.group(1) + part + m.group(3) for part in m.group(2).split(",")[:64])
+
+
+def _unquoted(word: str) -> str:
+    return word.replace('"', "").replace("'", "")
+
 
 # `git config core.hooksPath <dir>` redirects git's hooks to an attacker-controlled
 # directory -> arbitrary code exec on the next commit/checkout. A gate-disabling vector.
@@ -467,15 +487,29 @@ DEFAULT_PROTECTED_PATHS: Tuple[str, ...] = DEFAULT_SELF_PROTECT + (
     # reads ~/.bashrc through ~/.bash_profile on most systems, and its shell snapshot sources
     # ~/.bashrc and ~/.zshrc (shell-command/src/startup.rs); PowerShell without -NoProfile
     # runs its profile. A line written here reaches every later command and Codex.
-    "bashrc",
-    "zshrc",
+    ".bashrc",
+    "bash.bashrc",  # /etc/bash.bashrc
+    ".zshrc",
+    "/etc/zsh/zshrc",
+    "/etc/zshrc",
+    "/etc/profile",  # and /etc/profile.d/, which every login shell reads
     "/.kshrc",
+    "/.mkshrc",
+    ".bash_logout",  # run when a login shell exits
     "/.cshrc",
     "/.tcshrc",
     "fish/config.fish",
     "fish/conf.d/",
-    "powershell/microsoft.",  # Microsoft.PowerShell_profile.ps1, Microsoft.VSCode_profile.ps1
-    "powershell/profile.ps1",  # the all-hosts profile, Windows PowerShell and PowerShell
+    # PowerShell's profiles: each host's, the all-hosts one, and $PSHOME's
+    "powershell_profile.ps1",
+    "vscode_profile.ps1",
+    "powershellise_profile.ps1",
+    "powershell/profile.ps1",
+    "v1.0/profile.ps1",
+    "powershell/7/profile.ps1",
+    "$profile",  # PowerShell's own name for them: `Add-Content $PROFILE ...`
+    # cmd.exe's AutoRun runs before every `cmd /c`
+    "command processor",
 )
 # The distribution the gate imports, protected at the package-manager layer: uninstalling,
 # reinstalling, or shadowing it changes the enforcement code without any protected path
@@ -664,15 +698,21 @@ _CODEX_HOME_SAVED = re.compile(
 #: ``$env:CODEX_HOME``, ``${env:CODEX_HOME}``, PowerShell's ``Env:CODEX_HOME`` drive.
 _CODEX_HOME_READ = re.compile(r"(?:\$\{?|%|\$?\{?env:[\\/]?)$", re.IGNORECASE)
 _CODEX_HOME_NAME = re.compile(r"(?<!\w)codex_home(?!\w)", re.IGNORECASE)
-#: ``HOME`` named bare, not read: a nameref (``declare -n r=HOME``) sets it too. Case-sensitive,
-#: as the shells that read it are, so "go home" in a prompt is not it.
-_HOME_NAME = re.compile(r"(?<![\w$.:{/%~-])HOME(?![\w])")
+#: ``HOME`` set by a shell's setters or a nameref (``HOME=`` itself is in
+#: ``_CODEX_HOME_SET``). Case-sensitive, as the shells that read it are, and only a setter:
+#: `printenv HOME` and a prompt that mentions HOME are not it.
+_HOME_SETTER = re.compile(
+    r"\b(?:export|declare|typeset|readonly|local|set|setenv|printf\s+-v)"
+    r"(?:\s+-{1,2}[a-zA-Z]+)*\s+HOME\b"
+    r"|\bread\b[^;&|\n]{0,256}?\sHOME\b"
+    r"|\s-n\s+\w+=HOME\b"
+)
 
 
 def _names_codex_home(command: str) -> bool:
     """``CODEX_HOME`` named other than to read its value: a shell sets a variable many ways
     (``read``, ``printf -v``, ``declare``, ``Set-Item env:``), and each needs the bare name."""
-    return bool(_HOME_NAME.search(command)) or any(
+    return bool(_HOME_SETTER.search(command)) or any(
         not _CODEX_HOME_READ.search(command[max(0, m.start() - 7) : m.start()])
         for m in _CODEX_HOME_NAME.finditer(command)
     )
@@ -707,6 +747,17 @@ _CODEX_CONFIG_FILE = re.compile(r"\.?codex/+(?:[^\s'\"/|;&<>]*\.)?config\.toml\b
 #: A word that names files by another spelling: a Windows 8.3 short name (``CODEX~1`` for
 #: ``.codex``) or a wildcard (``.c*x``, ``.cod?x``, ``.[c]odex``).
 _OTHER_SPELLING = re.compile(r"[^\s'\"|;&<>()]+")
+#: The home folder as a shell or PowerShell writes it at the start of a path.
+_HOME_WORD = re.compile(
+    r"^(?:~|\$home|\$\{home\}|\$env:home|\$env:userprofile|%userprofile%)(?=[\\/])",
+    re.IGNORECASE,
+)
+
+
+def _home_folder() -> str:
+    return os.path.expanduser("~").replace("\\", "/")
+
+
 _SPELLED_OTHERWISE = re.compile(r"~\d|[*?\[]")
 #: Longer words are left as written: no path Windows or a shell resolves is this long.
 _MAX_WORD = 4096
@@ -752,6 +803,7 @@ def _long_names(command: str) -> str:
         budget[0] -= 1
         words: List[str] = []
         if re.search(r"[*?\[]", token):
+            token = _HOME_WORD.sub(lambda _: _home_folder(), token, count=1)
             try:
                 found = glob.glob(token, recursive=False)[:_MAX_MATCHES]
                 found += glob.glob(token.replace("\\", "/"), recursive=False)[:_MAX_MATCHES]
@@ -902,7 +954,7 @@ def analyze_command(
             )
         )
         return findings
-    cmd = _norm(raw)
+    cmd = _norm(_ansi_c_words(raw))  # before lowercasing: `\U` and `\u` differ
     cmd_deobf = _deobfuscate(cmd)
     # Command variants for verb/marker matching, and path variants for path matching.
     # Three path readings so neither a Windows separator (\ -> /), a quote split, nor a
@@ -912,6 +964,8 @@ def analyze_command(
     #   _norm_path(cmd_deobf) -> `.cl\aude/hooks` (escape) => `.claude/hooks`
     variants = (cmd, cmd_deobf)
     path_variants = (_norm_path(cmd), _deobf_path(cmd), _norm_path(cmd_deobf))
+    if "{" in cmd:  # bash's brace expansion: `~/.bash{rc,_x}` names `~/.bashrc`
+        path_variants += (_norm_path(_BRACES.sub(_brace_words, cmd_deobf)),)
 
     markers = [m for m in _DESTRUCTIVE if any(m in v for v in variants)]
     if any(_rm_recursive(v) for v in variants):
@@ -1007,7 +1061,25 @@ def analyze_command(
         or _search_any(_CD_INTO_CONTROL, variants)
         or _search_any(_CODEX_CONFIG_FILE, path_variants)
     )
-    if _search_any(_SELF_PROTECT_VERB, variants) and targets_protected:
+    writes = tuple(_NO_FILE_REDIRECT.sub(" ", v) for v in variants)
+    if targets_protected and not _search_any(
+        _SELF_PROTECT_VERB, tuple(_FILE_REDIRECT.sub(" ", w) for w in writes)
+    ):
+        # the line's only writes are redirections: one counts when its own target is
+        # protected (`cat ~/.bashrc && pytest > out.log` reads one and writes the other), or
+        # when the line runs inside a control folder, where any name is a control file
+        targets = [
+            _long_names(_unquoted(m.group(1)))  # `> CODEX~1\hooks.json` is `.codex`'s
+            for w in writes
+            for m in _FILE_REDIRECT.finditer(w)
+        ]
+        target_paths = tuple(r for t in targets for r in (_norm_path(t), _deobf_path(t)))
+        targets_protected = (
+            any(seg in tp for tp in target_paths for seg in protected_paths)
+            or _search_any(_CD_INTO_CONTROL, variants)
+            or _search_any(_CODEX_CONFIG_FILE, target_paths)
+        )
+    if _search_any(_SELF_PROTECT_VERB, writes) and targets_protected:
         findings.append(
             Finding.fail(
                 "self_protection",

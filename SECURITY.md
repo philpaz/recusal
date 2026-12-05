@@ -67,9 +67,11 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   macOS, set for the Codex the same line starts), and `CODEX_HOME` saved for later sessions
   (`setx`, the user's environment, `launchctl setenv`). It reads PowerShell's aliases,
   Windows short names (`CODEX~1`), `.` and `..` folders, NTFS stream names, cmd.exe's `^`
-  escape and wildcards that match a protected folder, and protects the files a shell runs
-  first (`.zshenv`, `.bash_profile`, `~/.profile`, `.zprofile`, `.bashrc`, `.zshrc`,
-  fish's `config.fish`, the PowerShell profiles): Codex runs each command in a login shell
+  escape, bash's `$'...'` and brace expansion, and wildcards that match a protected folder
+  (after `~` or `$HOME` too), and protects the files a shell runs first (`.zshenv`,
+  `.bash_profile`, `~/.profile`, `.zprofile`, `.bashrc`, `.zshrc`, `/etc/profile.d/`,
+  fish's `config.fish`, the PowerShell profiles by path or as `$PROFILE`, cmd.exe's
+  `AutoRun`): Codex runs each command in a login shell
   by default and its shell snapshot reads `.bashrc` and `.zshrc`, so a line written there
   reaches every later command and every later Codex. It reads
   text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),

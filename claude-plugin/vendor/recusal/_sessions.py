@@ -115,12 +115,40 @@ _EDITORS = frozenset(
 #: Pagers and screen editors: they read their keys from the terminal whatever their input
 #: is. (`ed` and `ex` read their commands from it, as a script.)
 _SCREEN_PROGRAMS = _EDITORS - {"ed", "ex"}
-#: A pager named for a program that pages its output (Codex sets ``PAGER=cat`` and
+#: A pager named again for a program that pages its output (Codex sets ``PAGER=cat`` and
 #: ``GIT_PAGER=cat``): ``GIT_PAGER=less git log``, ``git -c core.pager=less log``.
-_PAGER_SET = re.compile(
-    r"(?<![\w$])(?:[A-Z]+_)?PAGER\s*=\s*['\"]?([\w.-]+)|core\.pager\s*=\s*['\"]?([\w.-]+)",
-    re.IGNORECASE,
-)
+_PAGER_VARIABLE = re.compile(r"(?:[A-Za-z]+_)?PAGER", re.IGNORECASE)
+_PWSH_PAGER = re.compile(r"\$env:(?:[a-z]+_)?pager\s*=\s*['\"]?([^'\"\s;|&]+)", re.IGNORECASE)
+
+
+def _pager(value: str) -> Optional[str]:
+    """The pager a ``PAGER`` value names, when it is one that reads the terminal."""
+    first = value.strip().split()[:1]
+    name = _name(first[0]) if first else ""
+    return name if name in _SCREEN_PROGRAMS else None
+
+
+def _pager_set(name: str, rest: List[str]) -> Optional[str]:
+    """A pager named by a setter (``export PAGER=less``, fish's ``set -x PAGER less``) or by
+    git (``git -c core.pager=less``, ``git config core.pager less``)."""
+    if name in ("export", "declare", "typeset", "set", "setenv", "readonly", "local", "env"):
+        for k, word in enumerate(rest):
+            key, eq, value = word.partition("=")
+            if eq and _PAGER_VARIABLE.fullmatch(key) and _pager(value):
+                return _pager(value)
+            if not eq and _PAGER_VARIABLE.fullmatch(word) and k + 1 < len(rest):
+                if _pager(rest[k + 1]):
+                    return _pager(rest[k + 1])
+    if name == "git":
+        for k, word in enumerate(rest):
+            low = word.lower()
+            if low.startswith(("core.pager=", "-ccore.pager=")) and _pager(word.split("=", 1)[1]):
+                return _pager(word.split("=", 1)[1])
+            if low == "core.pager" and k + 1 < len(rest) and _pager(rest[k + 1]):
+                return _pager(rest[k + 1])  # git config [--global] core.pager less
+    return None
+
+
 #: Programs that hold a terminal open and run a shell in it.
 _MULTIPLEXERS = frozenset({"tmux", "screen", "zellij", "byobu"})
 #: Container and cluster tools.
@@ -648,10 +676,9 @@ def starts_interactive(
         return TOO_DEEP  # not read, so not passed
     if len(command) > _MAX_LENGTH:
         return TOO_LONG
-    for m in _PAGER_SET.finditer(command):
-        pager = (m.group(1) or m.group(2)).lower()
-        if pager in _SCREEN_PROGRAMS:
-            return pager
+    for m in _PWSH_PAGER.finditer(command):
+        if _pager(m.group(1)):
+            return _pager(m.group(1))
     for dialect in (_dialect,) if _dialect else ("sh", "pwsh"):
         found = _read_line(command, _depth, dialect)
         if found is not None:
@@ -668,10 +695,7 @@ def _read_line(command: str, depth: int, dialect: str) -> Optional[str]:
     if dialect == "pwsh":
         # PowerShell runs what is in `( )`, `{ }` and after `=` as statements of their own:
         # `Write-Output (py)`, `if ($a) { py }`, `1 | ForEach-Object { py }`, `$x = py`
-        for _ in range(8):  # `$a = $b = py`: each assignment in turn
-            text, assigned = _PWSH_ASSIGNMENT.subn(";", text)
-            if not assigned:
-                break
+        text = _PWSH_ASSIGNMENT.sub(";", text)  # `$a = $b = py`: the chain in one match
         text = _PWSH_STATEMENT.sub(lambda m: m.group(0) if m.group(0) == "{}" else ";", text)
     for part in _PARTS.split(text):
         reading = True  # this stage reads the session's input
@@ -699,11 +723,16 @@ _PWSH_STATEMENT = re.compile(r"\{\}|[{}()]")
 #: `$h.k = py`, `[string]$x = py`, `$env:A += py`), PowerShell's dot-source and call
 #: operators, and `return`, `throw`, `exit`. Only at a statement's start, so `EDITOR=vim` is
 #: not one.
+_PWSH_TARGET = (
+    r"(?:\[[\w.]{1,64}(?:\[[\w., ]{0,64}\])?\][ \t]*)*"  # casts: [string], [List[string]]
+    r"\$(?:\{[^}\n]{1,64}\}|[\w:?]{1,64})"  # $x, ${x}, $env:A
+    r"(?:\[[^\]\n]{0,64}\]|\.[\w]{1,64})*"  # $a[0], $h.k
+)
 _PWSH_ASSIGNMENT = re.compile(
     r"(?:^|(?<=[;\n|{(]))[ \t]*"
     r"(?:"
-    r"(?:\[[\w.]{1,64}(?:\[\])?\][ \t]*)*\$(?:\{[^}\n]{1,64}\}|[\w:?]{1,64})"
-    r"(?:\[[^\]\n]{0,64}\]|\.[\w]{1,64})*[ \t]*[+\-*/%]?=(?!=)"
+    # one or more: `$a = $b = py`, and `$x, $y = py`
+    rf"(?:{_PWSH_TARGET}(?:[ \t]*,[ \t]*{_PWSH_TARGET})*[ \t]*(?:[+\-*/%]|\?\?)?=(?!=)[ \t]*)+"
     r"|\.(?=[ \t])|(?:return|throw|exit)\b"
     r")",
     re.IGNORECASE,
@@ -826,7 +855,10 @@ def _interactive_words(words: List[str], depth: int) -> Optional[str]:
         head, rest = words[0], words[1:]
         name = _name(head)
         if _ASSIGNMENT.match(head):
-            assigned.add(head.split("=", 1)[0].upper())
+            key, _, value = head.partition("=")
+            if _PAGER_VARIABLE.fullmatch(key) and _pager(value):
+                return _pager(value)  # GIT_PAGER=less git log
+            assigned.add(key.upper())
             words = rest  # VAR=value before the program
             continue
         if name == "command":
@@ -839,6 +871,9 @@ def _interactive_words(words: List[str], depth: int) -> Optional[str]:
                 if w in ("-S", "--split-string"):
                     # env -S "bash -i": the value is the command line, split in words
                     return _interactive_words(_words(rest[k + 1]) + rest[k + 2 :], depth + 1)
+        paged = _pager_set(name, rest)
+        if paged:
+            return paged
         if name in _WRAPPERS:
             values, skip = _WRAPPERS[name]
             if name in ("sudo", "doas", "su", "runas") and (
@@ -867,8 +902,8 @@ def _interactive_words(words: List[str], depth: int) -> Optional[str]:
             return None if any(w.startswith(("-a", "--arg-file")) for w in rest) else name
         if name in ("iex", "invoke-expression"):
             return starts_interactive(" ".join(rest), depth + 1, "pwsh")
-        if name in ("start-process", "saps") and any(w.lower().startswith("-nonew") for w in rest):
-            # runs in this console, on its input; without -NoNewWindow it opens a window
+        if name in ("start-process", "saps"):
+            # with -NoNewWindow it runs in this console, on its input; else in a window
             return _started_process(rest, depth)
         if name in ("source", ".", "eval"):
             if name == "eval":
@@ -1041,36 +1076,114 @@ def _program(name: str, rest: List[str], depth: int) -> Optional[str]:
     return None if plain else name
 
 
+#: Start-Process's parameters: those that take a value, and the switches. PowerShell binds
+#: a parameter by its name, an alias, or any prefix that names one parameter only.
+_SAPS_VALUES = {
+    "filepath": "filepath",
+    "pspath": "filepath",
+    "path": "filepath",
+    "argumentlist": "argumentlist",
+    "args": "argumentlist",
+    "credential": "credential",
+    "runas": "credential",
+    "workingdirectory": "workingdirectory",
+    "redirectstandardinput": "redirectstandardinput",
+    "rsi": "redirectstandardinput",
+    "redirectstandardoutput": "redirectstandardoutput",
+    "rso": "redirectstandardoutput",
+    "redirectstandarderror": "redirectstandarderror",
+    "rse": "redirectstandarderror",
+    "verb": "verb",
+    "windowstyle": "windowstyle",
+    "environment": "environment",
+    "erroraction": "erroraction",
+    "ea": "erroraction",
+    "warningaction": "warningaction",
+    "wa": "warningaction",
+    "informationaction": "informationaction",
+    "infa": "informationaction",
+    "errorvariable": "errorvariable",
+    "ev": "errorvariable",
+    "warningvariable": "warningvariable",
+    "wv": "warningvariable",
+    "informationvariable": "informationvariable",
+    "iv": "informationvariable",
+    "outvariable": "outvariable",
+    "ov": "outvariable",
+    "outbuffer": "outbuffer",
+    "ob": "outbuffer",
+    "pipelinevariable": "pipelinevariable",
+    "pv": "pipelinevariable",
+}
+_SAPS_SWITCHES = {
+    "nonewwindow": "nonewwindow",
+    "nnw": "nonewwindow",
+    "wait": "wait",
+    "passthru": "passthru",
+    "loaduserprofile": "loaduserprofile",
+    "lup": "loaduserprofile",
+    "usenewenvironment": "usenewenvironment",
+    "verbose": "verbose",
+    "vb": "verbose",
+    "debug": "debug",
+    "db": "debug",
+    "whatif": "whatif",
+    "wi": "whatif",
+    "confirm": "confirm",
+    "cf": "confirm",
+}
+
+
+def _saps_parameter(word: str) -> Optional[str]:
+    """The parameter a ``-Name`` word binds, by name, alias or unique prefix, or None."""
+    name = word[1:].lower()
+    for table in (_SAPS_VALUES, _SAPS_SWITCHES):
+        if name in table:
+            return table[name]
+    found = {
+        table[k] for table in (_SAPS_VALUES, _SAPS_SWITCHES) for k in table if k.startswith(name)
+    }
+    return found.pop() if name and len(found) == 1 else None
+
+
 def _started_process(rest: List[str], depth: int) -> Optional[str]:
     """``Start-Process FILE [ARGS] -NoNewWindow``: the program it runs in this console, read
-    with its arguments (``-FilePath``, ``-ArgumentList``, or the two positions)."""
+    with its arguments, its parameters bound as PowerShell binds them."""
     named: Dict[str, str] = {}
     positional: List[str] = []
     i = 0
     while i < len(rest):
         word = rest[i]
-        if word.startswith("-") and len(word) > 1:
-            option = word.lower()
-            if option.startswith("-nonew") or option in ("-wait", "-passthru", "-loaduserprofile"):
-                i += 1
-                continue
+        head, colon, attached = word.partition(":")
+        parameter = _saps_parameter(head) if word.startswith("-") and len(head) > 1 else None
+        if parameter is None:
+            positional.append(word)  # a value, or a number such as `-3.12`
+            i += 1
+            continue
+        if parameter in _SAPS_SWITCHES.values():
+            named[parameter] = "" if not colon else attached
+            i += 1
+            continue
+        if colon:
+            value = attached
+            i += 1
+        else:
             value = rest[i + 1] if i + 1 < len(rest) else ""
             i += 2
-            while value.endswith(",") and i < len(rest):  # `-ArgumentList '-3.12', 'x.py'`
-                value += " " + rest[i]
-                i += 1
-            named[option] = value
-            continue
-        positional.append(word)
-        i += 1
-    if "-redirectstandardinput" in named:
+        while value.endswith(",") and i < len(rest):  # `-ArgumentList '-3.12', 'x.py'`
+            value += " " + rest[i]
+            i += 1
+        named[parameter] = value
+    if "nonewwindow" not in named or named["nonewwindow"].lower() == "$false":
+        return None  # it opens a window of its own
+    if "redirectstandardinput" in named:
         return None  # its input is that file
-    program = named.get("-filepath") or (positional[0] if positional else "")
+    program = named.get("filepath") or (positional.pop(0) if positional else "")
     if not program:
         return None
-    arguments = named.get("-argumentlist") or named.get("-args")
-    if arguments is None and len(positional) > 1:
-        arguments = positional[1]
+    arguments = named.get("argumentlist")
+    if arguments is None and positional:
+        arguments = positional[0]
     given = [program] + (_words(arguments.replace(",", " ")) if arguments else [])
     return _interactive_words([_unmask(w) for w in given], depth + 1)
 

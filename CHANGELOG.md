@@ -44,20 +44,27 @@ adapter is a separate distribution on PyPI under its own version and tag.
   worktree under Codex's folder is a project like any other.
 - **The deny-list reads PowerShell's aliases** (`ri`, `erase`, `ni`, `sc`, `ac`, `clc`, `mi`,
   `cpi`, `rni`, `sl`, `Set-Location`, `Push-Location`), **Windows short names** (`CODEX~1`,
-  `SITE-P~1`) and **wildcards that match a protected folder**, and refuses `perl -i`, `sponge`,
+  `SITE-P~1`) and **wildcards that match a protected folder** (after `~`, `$HOME` or
+  `$env:USERPROFILE` too), and refuses `perl -i`, `sponge`,
   and `git stash`, `clean`, `restore` and `checkout` on a control folder. Codex's profile
   files (`<name>.config.toml`), `.zshenv` and the files a login shell runs first
-  (`.bash_profile`, `.bash_login`, `~/.profile`, `.zprofile`, `.zlogin`), `.bashrc`, `.zshrc`,
-  `.kshrc`, `.cshrc`, `.tcshrc`, fish's `config.fish` and `conf.d/`, and the PowerShell
-  profiles (`Microsoft.*_profile.ps1` and `profile.ps1` in a `PowerShell` or
-  `WindowsPowerShell` folder) are protected paths, under the Claude Code hook
+  (`.bash_profile`, `.bash_login`, `~/.profile`, `.zprofile`, `.zlogin`, `/etc/profile` and
+  `/etc/profile.d/`), `.bashrc`, `/etc/bash.bashrc`, `.zshrc`, `/etc/zsh/zshrc`, `.kshrc`,
+  `.mkshrc`, `.cshrc`, `.tcshrc`, `.bash_logout`, fish's `config.fish` and `conf.d/`, the
+  PowerShell profiles (each host's `Microsoft.*_profile.ps1`, the all-hosts `profile.ps1`,
+  `$PSHOME`'s, and `$PROFILE`) and cmd.exe's `AutoRun` key are protected paths, under the
+  Claude Code hook
   too: Codex runs each command in a login shell and its shell snapshot reads `.bashrc` and
   `.zshrc`, so a line written there reaches every later command,
   and a path is read with its `.` and `..` folders resolved, an NTFS stream name
   (`.codex::$INDEX_ALLOCATION`, `::$DATA`) dropped and cmd.exe's `^` escape removed. A bash
   `$'...'` word is read as the text it makes (`$'\x2ecodex'` is `.codex`, `$'\x72\x6d'` is
   `rm`), under the Claude Code hook too; a name built by a command at run time
-  (`$(printf ...)`) is still not read.
+  (`$(printf ...)`) is still not read. Bash's brace expansion is read (`~/.bash{rc,_x}`).
+  A redirection to the null device or another descriptor (`2>/dev/null`, `2>&1`) is not a
+  write, and a line whose only writes are redirections is refused when a redirection's own
+  target is protected, so `cat ~/.bashrc 2>/dev/null` and
+  `source ~/.bashrc && pytest > out.log` pass and `echo x >> ~/.bashrc` does not.
 - **The interactive-session check reads the command line with its quoting**: a shell started
   inside a command substitution (`$(bash)`, backticks, `<(bash)`) or after a separator in
   quotes (`bash -c "true; bash"`) is found, while quoted text, comments, here-strings and the

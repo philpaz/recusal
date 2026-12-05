@@ -503,16 +503,16 @@ refuse a call when the gate crashes or times out.
 A file edit is judged by the files it names: the deny-list refuses a patch that adds,
 changes, deletes or moves onto a protected path (`.codex/hooks`, Codex's `config.toml`,
 `.claude/settings`, `.git/hooks`, `recusal/`, `site-packages/`, `pyvenv.cfg`, the files a
-shell or PowerShell runs first such as `.zshenv`, `.bash_profile`, `.bashrc`, `.zshrc`
-and the PowerShell profile, Codex's folder whether named by its path
+shell or PowerShell runs first such as `.zshenv`, `.bash_profile`, `.bashrc`, `.zshrc`,
+`/etc/profile.d/` and the PowerShell profile (`$PROFILE`), cmd.exe's `AutoRun`, Codex's folder whether named by its path
 or as `$CODEX_HOME`) or writes or deletes a secret file such as `.env`, and judges a patch sent
 through the shell (`apply_patch <<'EOF'`, also after a `cd`) the same way, except that the
 deny-list refuses any shell command longer than 4,096 characters, a patch included (send a
 longer patch as an `apply_patch` call); the allowlist allows a patch only when every file it names is under the
 writable root. The deny-list reads PowerShell's aliases (`ri`, `ni`, `sc`, `sl`), Windows short
 names (`CODEX~1`), a path written with `.` or `..` folders, NTFS stream names
-(`.codex::$INDEX_ALLOCATION`), cmd.exe's `^` escape, and wildcards that match a protected
-folder, and refuses starting a Codex with
+(`.codex::$INDEX_ALLOCATION`), cmd.exe's `^` escape, bash's `$'...'` and brace expansion,
+and wildcards that match a protected folder (after `~` or `$HOME` too), and refuses starting a Codex with
 its hooks off (`--disable hooks`, `codex_hooks=false`, `--ignore-user-config`, the hook-trust
 bypass, another `CODEX_HOME`, or `HOME` on Linux and macOS, set for the Codex the same line
 starts), or saving `CODEX_HOME` for later sessions (`setx`, the user's environment,
