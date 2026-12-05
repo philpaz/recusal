@@ -181,6 +181,7 @@ def test_the_parameter_operators_on_their_own():
     word = deny_list._bash_parameter
     assert word("a.cXdex", "/X/o") == "a.codex"
     assert word("aXbXc", "//X") == "abc"
+    assert word("aXbXc", "/X/-") == "a-bXc"  # one `/`: the first match only
     assert word("file.tar.gz", "%.*") == "file.tar"
     assert word("file.tar.gz", "%%.*") == "file"
     assert word("a/b/c", "#*/") == "b/c"
