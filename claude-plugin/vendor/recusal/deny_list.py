@@ -688,9 +688,8 @@ def _bash_parameter(value: str, op: str) -> str:
             kind, pat = m.groups()
             if kind[0] == "#":
                 # `#` the shortest prefix (the pattern's `*` lazy), `##` the longest
-                rest = r"(.*)" if kind == "#" else r"(.*?)"
                 cut = re.fullmatch(
-                    r"(?s)(?:" + _glob_regex(pat, lazy=kind == "#") + r")" + rest, value
+                    r"(?s)(?:" + _glob_regex(pat, lazy=kind == "#") + r")(.*)", value
                 )
                 return cut.group(1) if cut else value
             # `%` the shortest suffix (the longest head before it), `%%` the longest
