@@ -31,6 +31,12 @@ def _passes(command):
         "Write-Output '$'; Copy-Item evil.ps1 .claude\\hooks\\gate.py; Write-Output 'x'",
         "echo '$' & copy /y NUL .git\\hooks\\pre-commit & echo 'x'",
         'echo "$\'"; echo x > ".claude\\hooks\\gate.py"; echo "\'"',
+        # a backslash before a letter bash does decode: `\n`, `\a`, `\t`, `\x41`, `\1`
+        "echo '$'; Set-Content recusal\\new.py x; echo 'x'",
+        "echo '$'; Copy-Item evil.py recusal\\audit.py; echo 'x'",
+        "echo '$'; Copy-Item evil.py recusal\\time.py; echo 'x'",
+        "echo '$'; Copy-Item evil.py recusal\\x41.py; echo 'x'",
+        "echo '$'; Copy-Item evil.py recusal\\1.py; echo 'x'",
     ],
 )
 def test_a_dollar_quote_leaves_the_line_as_written_read(command):
@@ -43,6 +49,7 @@ def test_a_dollar_quote_leaves_the_line_as_written_read(command):
         "tee $'.\\x63laude/settings.json'",
         "rm -rf $'\\x2egit'",
         "echo x > $'.\\x63odex/hooks.json'",
+        "$'\\x72m' -rf /tmp/x",  # the verb itself, which only the decoded reading names
     ],
 )
 def test_a_dollar_quote_is_still_decoded_beside_the_line(command):
