@@ -64,6 +64,21 @@ def test_a_replacing_form_past_its_deadline_is_refused():
         deny_list._bash_parameter("abc", "//b/x", deadline=time.monotonic() - 1)
 
 
+def test_many_long_replacing_copies_stop_at_the_lines_deadline(project, monkeypatch):
+    # 240 copies, each a replacing form on a 1,000-letter item: read in turn they would take
+    # far past the deadline; each one checks it
+    monkeypatch.setattr(deny_list, "_READ_SECONDS", 1.0)
+    long = "a" * 1000
+    line = (
+        "for g in "
+        + " ".join(str(i) for i in range(80))
+        + f"; do for f in {long} {long} {long}; do echo $g ${{f//*a*a*a*a*a*a*a*a*b/X}}; done; done"
+    )
+    started = time.monotonic()
+    assert "too_many_names" in _checks(line)
+    assert time.monotonic() - started < 8
+
+
 def test_the_line_that_stalled_the_regex_is_refused_at_once(project, dots):
     line = "rm -rf ~; for f in " + "a" * 60 + "; do echo ${f%" + "*a" * 7 + "b}; done"
     started = time.monotonic()
