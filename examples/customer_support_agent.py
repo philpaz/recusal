@@ -85,41 +85,49 @@ def run_tool(tool_name: str, tool_input: ToolInput, policy: Policy) -> Any:
     return execute_tool(tool_name, tool_input)
 
 
+ToolCall = tuple[str, ToolInput]
+
+
+def run_support_agent(proposed_calls: Iterable[ToolCall], policy: Policy) -> list[Any]:
+    """Run scripted proposals through the gate before dispatching each tool."""
+    results = []
+    for tool_name, tool_input in proposed_calls:
+        result = run_tool(tool_name, tool_input, policy)
+        results.append(result)
+
+        if result is None:
+            continue
+        if tool_name == "lookup_customer":
+            print(f"LOOKUP {result['id']}: {result['name']}")
+        elif tool_name == "update_record":
+            print(f"ALLOW update_record for {result['id']}: status={result['status']}")
+        elif tool_name == "send_email":
+            print(result)
+
+    return results
+
+
 def main() -> None:
     policy = make_support_policy()
-
-    customer = run_tool("lookup_customer", {"id": ACTIVE_CUSTOMER_ID}, policy)
-    if customer is None:
-        print("Customer not found.")
-        return
-
-    print(f"LOOKUP {customer['id']}: {customer['name']}")
-
-    updated = run_tool(
-        "update_record",
-        {"id": ACTIVE_CUSTOMER_ID, "changes": {"status": "resolved"}},
-        policy,
-    )
-    if updated is not None:
-        print(f"ALLOW update_record for {ACTIVE_CUSTOMER_ID}: status={updated['status']}")
-
-    # This write targets a real-looking synthetic record, but not the active subject.
-    run_tool(
-        "update_record",
-        {"id": "C2002", "changes": {"status": "suspended"}},
-        policy,
-    )
-
-    # The domain is outside the allowlist. The email tool is never reached.
-    run_tool(
-        "send_email",
-        {
-            "to": "customer@outside.test",
-            "subject": "Your support request",
-            "body": "We have an update on your request.",
-        },
-        policy,
-    )
+    proposed_calls = [
+        ("lookup_customer", {"id": ACTIVE_CUSTOMER_ID}),
+        (
+            "update_record",
+            {"id": ACTIVE_CUSTOMER_ID, "changes": {"status": "resolved"}},
+        ),
+        # This write targets a synthetic record, but not the active subject.
+        ("update_record", {"id": "C2002", "changes": {"status": "suspended"}}),
+        # This domain is outside the allowlist, so the email tool will not run.
+        (
+            "send_email",
+            {
+                "to": "customer@outside.test",
+                "subject": "Your support request",
+                "body": "We have an update on your request.",
+            },
+        ),
+    ]
+    run_support_agent(proposed_calls, policy)
 
 
 if __name__ == "__main__":
