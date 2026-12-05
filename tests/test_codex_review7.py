@@ -160,6 +160,8 @@ def test_a_program_spelled_with_ansi_c_escapes_is_found(command):
         "rm $'\\x2ecodex/hooks.json'",
         "rm $'\\056codex/hooks.json'",
         "tee $'.cl\\x61ude/settings.json' < x",
+        # the deny-list's own example of a hidden name, read since `$'...'` is decoded
+        "c=$'\\x72\\x6d'; $c -rf /tmp/x",
         # a backslash made by an escape is a Windows separator to the path reading
         "tee $'.claude\\x5csettings.json' < x",
     ],

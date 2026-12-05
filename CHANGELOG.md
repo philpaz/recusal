@@ -54,7 +54,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
   too: Codex runs each command in a login shell and its shell snapshot reads `.bashrc` and
   `.zshrc`, so a line written there reaches every later command,
   and a path is read with its `.` and `..` folders resolved, an NTFS stream name
-  (`.codex::$INDEX_ALLOCATION`, `::$DATA`) dropped and cmd.exe's `^` escape removed.
+  (`.codex::$INDEX_ALLOCATION`, `::$DATA`) dropped and cmd.exe's `^` escape removed. A bash
+  `$'...'` word is read as the text it makes (`$'\x2ecodex'` is `.codex`, `$'\x72\x6d'` is
+  `rm`), under the Claude Code hook too; a name built by a command at run time
+  (`$(printf ...)`) is still not read.
 - **The interactive-session check reads the command line with its quoting**: a shell started
   inside a command substitution (`$(bash)`, backticks, `<(bash)`) or after a separator in
   quotes (`bash -c "true; bash"`) is found, while quoted text, comments, here-strings and the

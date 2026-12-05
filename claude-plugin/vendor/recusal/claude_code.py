@@ -333,7 +333,7 @@ def run_pretooluse_hook(
 # --- Allowlist mode (default-deny), the posture for high-stakes channels ----------------
 #
 # Every deny-list shares one ceiling: it cannot catch a command whose name is built at
-# runtime (`c=$'\x72\x6d'; $c -rf /`), and it cannot see code executed *inside* an
+# runtime (`c=$(printf '\x72\x6d'); $c -rf /`), and it cannot see code executed *inside* an
 # interpreter, `python script.py` is one innocent-looking token followed by a program the
 # gate never reads. Allowlist mode inverts the default: **nothing runs unless affirmatively
 # named.** Unlisted tools, shell metacharacters (chaining/substitution/redirection), and bare
