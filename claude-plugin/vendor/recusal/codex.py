@@ -40,6 +40,7 @@ and the first interactive ``codex`` session in the project asks to review the ne
 
 import json
 import os
+import re
 import shlex
 import sys
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
@@ -111,6 +112,132 @@ def patch_files(patch: Any) -> List[Tuple[str, str]]:
                 # named anyway, which can only add a refusal
                 found.append((operation, trimmed[len(header.rstrip()) :].lstrip()))
     return found
+
+
+#: Programs that, started with no script or command, read what to run from their input: a
+#: shell, a language interpreter, a database or remote shell. Compared on the base name,
+#: lowercased, without ``.exe``.
+_INTERACTIVE = re.compile(
+    r"(?:(?:ba|z|da|k|c|tc|fi|a|mk|yash|)sh|nu|xonsh|elvish|cmd|pwsh|powershell"
+    r"|(?:i?python|pypy)[0-9.]*w?|py|node(?:js)?|deno|bun|irb|ruby|perl|php|lua(?:jit)?|r"
+    r"|julia|ghci|iex|erl|scala|clojure|tclsh|wish|gdb|lldb|jshell|groovysh"
+    r"|sqlite3|psql|mysql|mariadb|mongo(?:sh)?|redis-cli|sqlcmd|ssh|telnet|ftp|sftp)"
+)
+#: Wrappers that run the program after them: skipped to find the program.
+_WRAPPERS = frozenset({"exec", "env", "nohup", "command", "builtin", "time", "nice", "stdbuf"})
+#: Wrappers that start a shell of their own with one of these flags.
+_SU = frozenset({"sudo", "doas", "su", "runas"})
+#: Options that hand the program what to run, so it does not read it from input.
+_CODE_OPTIONS = frozenset(
+    {
+        "-c",
+        "-e",
+        "-p",
+        "-m",
+        "-r",
+        "-x",
+        "--eval",
+        "--print",
+        "-command",
+        "-file",
+        "-f",
+        "-encodedcommand",
+        "-ec",
+        "/c",
+    }
+)
+#: Options that print something and exit.
+_INFO_OPTIONS = frozenset(
+    {"--version", "-V", "-version", "-Version", "--help", "-h", "-help", "-Help", "/?", "-?"}
+)
+#: Options that keep the program reading input after it starts.
+_STAY_OPTIONS = frozenset({"-i", "-s", "--interactive", "/k", "-noexit"})
+#: Programs whose one plain argument is where to connect, not what to run.
+_CONNECT = frozenset(
+    {
+        "ssh",
+        "telnet",
+        "ftp",
+        "sftp",
+        "psql",
+        "mysql",
+        "mariadb",
+        "mongo",
+        "mongosh",
+        "redis-cli",
+        "sqlite3",
+        "sqlcmd",
+    }
+)
+
+
+def starts_interactive(command: Any) -> Optional[str]:
+    """The program a shell command leaves running for input, or None.
+
+    Codex runs a shell command in a session that stays open, and sends it more input with
+    ``write_stdin``, a tool no hook sees (``core/src/tools/handlers/unified_exec/``). A bare
+    ``bash`` or ``python3`` would run every later line unchecked. Each part of the command
+    (split on ``;``, ``&&``, ``||``, ``|`` and new lines) is read: a known shell or
+    interpreter that is given no script or command, or is told to stay interactive, counts.
+    Read generously toward refusing: an option's value can look like a script and let a
+    session through, and that is the documented limit."""
+    if not isinstance(command, str):
+        return None
+    for part in re.split(r"&&|\|\||[;\n&]", command):
+        # in a pipeline only the first program reads the session's input; the rest read a pipe
+        first = re.split(r"\|", part, maxsplit=1)[0]
+        try:
+            words = shlex.split(first.replace("\\", "/"), posix=True)
+        except ValueError:
+            words = first.replace("\\", "/").split()
+        program = _interactive_words(words)
+        if program is not None:
+            return program
+    return None
+
+
+def _interactive_words(words: List[str]) -> Optional[str]:
+    while words:
+        head = words[0]
+        name = head.rsplit("/", 1)[-1].lower()
+        name = name[:-4] if name.endswith(".exe") else name
+        rest = words[1:]
+        if "=" in head and not head.startswith("-"):
+            words = rest  # VAR=value before the program
+        elif name in _WRAPPERS:
+            while rest and (rest[0].startswith("-") or "=" in rest[0]):
+                rest = rest[1:]
+            words = rest
+        elif name in _SU:
+            lowered = [w.lower() for w in rest]
+            if not rest or any(w in ("-i", "-s", "-", "-l", "--login", "--shell") for w in lowered):
+                return name  # a root shell
+            words = [w for w in rest if not w.startswith("-")]
+        else:
+            return _reads_input(name, rest) if _INTERACTIVE.fullmatch(name) else None
+    return None
+
+
+def _reads_input(name: str, rest: List[str]) -> Optional[str]:
+    prefixes = ("-", "/") if name == "cmd" else ("-",)
+    options = [w.lower() for w in rest if w.startswith(prefixes) and len(w) > 1]
+    plain = [w for w in rest if not (w.startswith(prefixes) and len(w) > 1)]
+    if any(o in _STAY_OPTIONS for o in options):
+        return name
+    if any(w in _INFO_OPTIONS for w in rest):
+        return None  # prints and exits (case kept: python -v is verbose, -V the version)
+    shell = name.endswith("sh") and name not in ("ssh", "pwsh", "powershell")
+    for o in options:
+        cluster = not o.startswith("--") and len(o) <= 4
+        if shell:
+            if cluster and "c" in o[1:]:
+                return None  # bash -c, -lc, -ec: given its command
+        elif o in _CODE_OPTIONS or (cluster and any(ch in o[1:] for ch in "cemr")):
+            return None  # python -c / -m, node -e, php -r: given its code
+    if name in _CONNECT:
+        # `ssh host` with no remote command is a shell; `psql db` is a prompt
+        return name if len(plain) <= 1 else None
+    return None if plain else name
 
 
 def _runtime_context(event: dict) -> Dict[str, str]:
@@ -212,8 +339,27 @@ def run_codex_hook(
             input_sha256, refused = _bind_input(
                 tool_input, fail_closed=fail_closed, safe_errors=safe_errors
             )
+        program = starts_interactive(tool_input.get("command")) if tool_name == "Bash" else None
         if refused is not None:
             decision, reason, verdict = refused
+        elif program is not None:
+            # Codex keeps the session open for write_stdin, which no hook sees: every later
+            # line typed into it would run unchecked
+            verdict = compute_verdict(
+                [
+                    Finding.fail(
+                        "codex_interactive_session",
+                        severity="CRITICAL",
+                        message=f"refusing to start an interactive `{program}`: Codex sends "
+                        "later input to it through write_stdin, which no hook sees; pass the "
+                        "program its script or command instead",
+                    )
+                ]
+            )
+            decision = "deny"
+            reason = (
+                f"Recusal refused `{tool_name}` [{verdict.decision.value}]: {verdict.reasons()}"
+            )
         else:
             decision, reason, verdict = _adjudicate(
                 tool_name,
@@ -285,15 +431,15 @@ HOOK_TIMEOUT = 60
 HOOK_STATUS_MESSAGE = "Recusal is checking this call"
 
 
-def interpreter_flags(version: Tuple[int, int]) -> List[str]:
-    """The options the gate runs with. ``-E``: no ``PYTHON*`` variable, so no ``PYTHONPATH``
-    and no ``PYTHONSTARTUP``, reaches it. ``-u``: unbuffered, so a refusal is written before
-    the process ends. ``-P`` on Python 3.11 and later: the gate's own folder is not put first
-    on the import path."""
-    flags = ["-E", "-u"]
-    if version >= (3, 11):
-        flags.append("-P")
-    return flags
+def interpreter_flags(version: Tuple[int, int] = sys.version_info[:2]) -> List[str]:
+    """The options the gate runs with, the same on every supported version. ``-I``, isolated
+    mode: no ``PYTHON*`` variable reaches it (no ``PYTHONPATH``, no ``PYTHONSTARTUP``), the
+    user's own site folder and its ``.pth`` files are not loaded, and the gate's folder is not
+    put on the import path. ``-u``: unbuffered, so a refusal is written before the process
+    ends. ``.pth`` files in the interpreter's own ``site-packages`` still run at startup, which
+    is why the deny-list refuses writes into ``site-packages``."""
+    del version  # kept for callers; -I has meant this since Python 3.4
+    return ["-I", "-u"]
 
 
 def hook_commands(
@@ -395,7 +541,7 @@ def config_folder(project_dir: str, scope: str) -> str:
     raise ValueError(f"unknown scope: {scope!r}")
 
 
-#: Imports recusal the way the gate will: ``-E`` and the same flags, from no particular folder.
+#: Imports recusal the way the gate will: the same flags, from no particular folder.
 _PROBE = "import sys; sys.version_info >= (3, 9) or sys.exit(1); import recusal.codex"
 
 
@@ -425,7 +571,7 @@ def _interpreter_version(python: str) -> Optional[Tuple[int, int]]:
 
     try:
         ran = subprocess.run(
-            [python, "-E", "-c", "import sys; print('%d %d' % sys.version_info[:2])"],
+            [python, "-I", "-c", "import sys; print('%d %d' % sys.version_info[:2])"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -435,6 +581,155 @@ def _interpreter_version(python: str) -> Optional[Tuple[int, int]]:
         return int(major), int(minor)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
+
+
+_U64_MAX = 2**64 - 1
+
+
+def _u64(value: Any) -> bool:
+    return type(value) is int and 0 <= value <= _U64_MAX
+
+
+def _opt(value: Any, kind: type) -> bool:
+    """``Option<kind>``: absent or null, or exactly that JSON type (a bool is not a number)."""
+    return value is None or (type(value) is kind)
+
+
+def hooks_file_errors(hooks_file: Any) -> List[str]:
+    """Why Codex would refuse to load ``hooks_file``, as serde reads it at ``rust-v0.174.0``
+    (``config/src/hook_config.rs`` ``HooksFile``, ``protocol/src/hooks.rs``). Codex drops a
+    whole file it cannot read, with only a logged warning, so one bad sibling handler
+    disables the gate as surely as removing it. Empty when Codex would load it.
+
+    Read: the top level takes only ``description`` (text) and ``hooks`` (an object); an event
+    Codex knows takes a list of groups (an unknown event name is ignored); a group's
+    ``matcher`` is text or null and its ``hooks`` a list; a handler is tagged by ``type``
+    (``command``, ``mcp_tool``, ``prompt``, ``agent``), with fields of exact types and other
+    fields ignored."""
+    if not isinstance(hooks_file, dict):
+        return ["the file is not a JSON object"]
+    errors: List[str] = []
+    unknown = sorted(set(hooks_file) - {"description", "hooks"})
+    if unknown:
+        errors.append(f"unknown top-level field(s) {unknown}: Codex refuses unknown fields here")
+    if not _opt(hooks_file.get("description"), str):
+        errors.append("'description' is not text")
+    events = hooks_file.get("hooks", {})
+    if not isinstance(events, dict):
+        return errors + ["'hooks' is not an object"]
+    for event, groups in events.items():
+        if event not in _KNOWN_EVENTS:
+            continue
+        if not isinstance(groups, list):
+            errors.append(f"{event}: not a list")
+            continue
+        for i, group in enumerate(groups):
+            where = f"{event}[{i}]"
+            if not isinstance(group, dict):
+                errors.append(f"{where}: not an object")
+                continue
+            if not _opt(group.get("matcher"), str):
+                errors.append(f"{where}.matcher: not text")
+            handlers = group.get("hooks", [])
+            if not isinstance(handlers, list):
+                errors.append(f"{where}.hooks: not a list")
+                continue
+            for j, handler in enumerate(handlers):
+                errors.extend(f"{where}.hooks[{j}]: {e}" for e in _handler_errors(handler))
+    return errors
+
+
+_KNOWN_EVENTS = frozenset(
+    {
+        "PreModelRequest",
+        "PostModelRequest",
+        "PreToolUse",
+        "PermissionRequest",
+        "PostToolUse",
+        "PreCompact",
+        "PostCompact",
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+        "Interrupt",
+    }
+)
+
+
+def _handler_errors(handler: Any) -> List[str]:
+    if not isinstance(handler, dict):
+        return ["not an object"]
+    kind = handler.get("type")
+    if kind in ("prompt", "agent"):
+        return []
+    errors: List[str] = []
+    if kind == "command":
+        if type(handler.get("command")) is not str:
+            errors.append("'command' is missing or not text")
+        for key in ("commandWindows", "command_windows", "statusMessage"):
+            if not _opt(handler.get(key), str):
+                errors.append(f"'{key}' is not text")
+        if "async" in handler and type(handler["async"]) is not bool:
+            errors.append("'async' is not true or false")
+    elif kind == "mcp_tool":
+        for key in ("server", "tool"):
+            if type(handler.get(key)) is not str:
+                errors.append(f"'{key}' is missing or not text")
+        if "input" in handler and not isinstance(handler["input"], dict):
+            errors.append("'input' is not an object")
+        elif _holds_null(handler.get("input")):
+            errors.append("'input' holds a null, which Codex refuses")
+        if not _opt(handler.get("statusMessage"), str):
+            errors.append("'statusMessage' is not text")
+    else:
+        return [f"'type' is {kind!r}, not one Codex knows"]
+    for key in ("timeout", "additionalContextLimit"):
+        if handler.get(key) is not None and not _u64(handler[key]):
+            errors.append(f"'{key}' is not a whole number of zero or more")
+    if handler.get("onFailure") not in (None, "continue", "block"):
+        errors.append(f"'onFailure' is {handler['onFailure']!r}, not continue or block")
+    return errors
+
+
+def _holds_null(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(v is None or _holds_null(v) for v in value.values())
+    if isinstance(value, list):
+        return any(v is None or _holds_null(v) for v in value)
+    return False
+
+
+_INSIDE_PROJECT = (
+    "the gate's interpreter is inside the project, where the agent can write. The deny-list "
+    "refuses writes into site-packages, but an interpreter outside the project (pass --python) "
+    "keeps the gate's own code out of the agent's reach."
+)
+
+
+def _inside(path: str, folder: str) -> bool:
+    try:
+        rel = os.path.relpath(os.path.realpath(path), os.path.realpath(folder))
+    except ValueError:  # another drive
+        return False
+    return rel != os.pardir and not rel.startswith(os.pardir + os.sep)
+
+
+def load_hooks_file(text: str) -> Any:
+    """Parse ``hooks.json`` text, refusing a repeated key, which Codex refuses in its fields
+    and Python's ``json`` would silently resolve to the last value."""
+
+    def no_repeats(pairs: List[Tuple[str, Any]]) -> dict:
+        seen: Dict[str, Any] = {}
+        for key, value in pairs:
+            if key in seen:
+                raise ValueError(f"the key {key!r} appears twice")
+            seen[key] = value
+        return seen
+
+    return json.loads(text, object_pairs_hook=no_repeats)
 
 
 def _gate_handlers(hooks_file: dict, gate: str) -> List[Tuple[Any, dict]]:
@@ -483,8 +778,9 @@ def init(
     version = _interpreter_version(python)
     if version is None or not _interpreter_ok(python):
         out.write(
-            f"REFUSING: {python} cannot import recusal as the gate would run it (-E: no "
-            "PYTHONPATH). Install recusal into that interpreter, or pass --python.\n"
+            f"REFUSING: {python} cannot import recusal as the gate would run it (-I: no "
+            "PYTHONPATH, no user site folder). Install recusal into that interpreter, or pass "
+            "--python.\n"
         )
         return 1
 
@@ -493,19 +789,19 @@ def init(
         with open(hooks_path, encoding="utf-8") as fh:
             existing = fh.read()
     try:
-        hooks_file = json.loads(existing) if existing.strip() else {}
-    except (ValueError, RecursionError):
-        hooks_file = None
-    groups = None
-    if isinstance(hooks_file, dict) and set(hooks_file) <= {"description", "hooks"}:
-        events = hooks_file.setdefault("hooks", {})
-        if isinstance(events, dict):
-            groups = events.setdefault("PreToolUse", [])
-    if not isinstance(groups, list):
+        hooks_file = load_hooks_file(existing) if existing.strip() else {}
+        problems = hooks_file_errors(hooks_file)
+    except (ValueError, RecursionError) as exc:
+        hooks_file, problems = None, [str(exc)]
+    if problems:
+        # Codex would not load this file, the gate with it: adding to it would look installed
         out.write(
-            f"REFUSING to edit {hooks_path}: it is not a hooks file Codex reads; fix it by hand\n"
+            f"REFUSING to edit {hooks_path}: Codex would not load it ({'; '.join(problems[:3])}). "
+            "Fix it by hand, then run this again.\n"
         )
         return 1
+    assert isinstance(hooks_file, dict)
+    groups = hooks_file.setdefault("hooks", {}).setdefault("PreToolUse", [])
 
     if os.path.exists(gate):
         out.write(f"gate exists, left untouched: {gate}\n")
@@ -522,6 +818,8 @@ def init(
         _atomic_write(hooks_path, json.dumps(hooks_file, indent=2) + "\n", expected=existing)
         out.write(f"registered the gate in {hooks_path}\n")
 
+    if _inside(python, project_dir):
+        out.write(f"\nWARNING: {_INSIDE_PROJECT}\n")
     where = "this project" if scope == "project" else "every project"
     out.write(
         f"\nDone. Codex runs the gate for {where} only once you trust the hook: start "
@@ -551,12 +849,18 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
         findings.append(Finding.ok("codex_gate", message=gate))
     try:
         with open(hooks_path, encoding="utf-8") as fh:
-            hooks_file = json.loads(fh.read())
-        if not isinstance(hooks_file, dict):
-            raise ValueError("not an object")
+            hooks_file = load_hooks_file(fh.read())
+        problems = hooks_file_errors(hooks_file)
     except (OSError, ValueError, RecursionError) as exc:
+        problems = [str(exc)]
+    if problems:
         findings.append(
-            Finding.fail("codex_hooks_file", severity="CRITICAL", message=f"{hooks_path}: {exc}")
+            Finding.fail(
+                "codex_hooks_file",
+                severity="CRITICAL",
+                message=f"Codex would not load {hooks_path}, the gate with it: "
+                + "; ".join(problems[:5]),
+            )
         )
         return findings
     pairs = _gate_handlers(hooks_file, gate)
@@ -613,6 +917,10 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
                     message=f"the interpreter the hook starts on this system is not a file: "
                     f"{python!r}",
                 )
+            )
+        elif _inside(python, project_dir):
+            findings.append(
+                Finding.fail("codex_interpreter", severity="WARNING", message=_INSIDE_PROJECT)
             )
     findings.append(
         Finding.ok(

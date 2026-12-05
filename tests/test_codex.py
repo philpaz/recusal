@@ -31,7 +31,7 @@ PS_WRAP = "\nif ($?) { exit 0 }\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit
 @pytest.fixture(scope="module")
 def python(tmp_path_factory):
     """An interpreter with this checkout's recusal installed, as ``pip install`` would make it:
-    importable with no PYTHONPATH, which the gate's ``-E`` ignores."""
+    importable with no PYTHONPATH, which the gate's ``-I`` ignores."""
     top = tmp_path_factory.mktemp("codex python é")
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(top / "v")], check=True)
     site = next((top / "v").rglob("site-packages"))
@@ -144,7 +144,7 @@ def test_init_refuses_an_interpreter_that_cannot_import_recusal(tmp_path):
 
 
 def test_init_refuses_where_only_pythonpath_has_recusal(tmp_path, monkeypatch):
-    """The gate runs with ``-E``, so a PYTHONPATH that init could see is not one it will have."""
+    """The gate runs with ``-I``, so a PYTHONPATH that init could see is not one it will have."""
     bare = tmp_path / "bare"
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(bare)], check=True)
     exe = bare / ("Scripts/python.exe" if WINDOWS else "bin/python")
@@ -213,10 +213,12 @@ def test_a_policy_that_cannot_be_built_refuses(tmp_path, posture, python):
 # --- the commands Codex runs --------------------------------------------------------------
 
 
-@pytest.mark.parametrize("version, has_p", [((3, 9), False), ((3, 10), False), ((3, 11), True)])
-def test_the_gate_ignores_python_variables_and_its_own_folder(version, has_p):
-    flags = codex.interpreter_flags(version)
-    assert flags[:2] == ["-E", "-u"] and ("-P" in flags) is has_p
+@pytest.mark.parametrize("version", [(3, 9), (3, 10), (3, 11), (3, 14)])
+def test_the_gate_starts_isolated_on_every_version(version):
+    """-I: no PYTHON* variable, no user site folder or its .pth files, not the gate's folder."""
+    assert codex.interpreter_flags(version) == ["-I", "-u"]
+    commands = codex.hook_commands("/py", "/gate.py", version)
+    assert " -I -u " in commands["command"] and " -I -u " in commands["commandWindows"]
 
 
 @pytest.mark.parametrize("name", ["plain", "with space", "it's", "é ü", "a$b`c"])
@@ -268,9 +270,9 @@ def test_doctor_reports_no_install(tmp_path):
         (
             lambda h, g: h.update(
                 {
-                    "command": "'/nowhere/python' -E " + h["command"].split(" -E ", 1)[1],
+                    "command": "'/nowhere/python' -E " + h["command"].split(" -I ", 1)[1],
                     "commandWindows": "& 'C:\\nowhere\\python.exe' -E "
-                    + h["commandWindows"].split(" -E ", 1)[1],
+                    + h["commandWindows"].split(" -I ", 1)[1],
                 }
             ),
             "codex_interpreter",

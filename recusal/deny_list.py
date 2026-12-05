@@ -430,10 +430,16 @@ DEFAULT_SELF_PROTECT: Tuple[str, ...] = (
 # hook itself: the config decides which server processes launch, and the manifest is the
 # approved truth `manifest_policy` reloads at call time - an agent that can rewrite
 # either can change what "approved" means before its next tool call.
+# ``site-packages/`` and ``dist-packages/``: a ``.pth`` file there runs at the start of
+# every Python that has that folder, the gate's own included, before any of its code;
+# one that exits 0 turns every later refusal into a pass. Installing packages with pip
+# names no such path and is not refused by this entry.
 DEFAULT_PROTECTED_PATHS: Tuple[str, ...] = DEFAULT_SELF_PROTECT + (
     ".git/hooks",
     ".mcp.json",
     "mcp-manifest.json",
+    "site-packages/",
+    "dist-packages/",
 )
 # The distribution the gate imports, protected at the package-manager layer: uninstalling,
 # reinstalling, or shadowing it changes the enforcement code without any protected path
@@ -524,6 +530,22 @@ def _codex_path_forms(path: str) -> List[str]:
 _SHELL_PATCH = re.compile(r"\bapply_?patch\b|\*\*\*\s*begin patch", re.IGNORECASE)
 #: Every ``cd DIR`` in a command: a patch after it names paths under DIR
 _CD = re.compile(r"(?:^|[;&|(\s])cd\s+(['\"]?)([^\s;&|'\")]+)\1")
+
+
+def _codex_home_prefix() -> str:
+    """Codex's own folder when ``CODEX_HOME`` names one, normalized for matching, else "".
+
+    The default ``~/.codex`` is covered by the ``.codex/hooks`` and ``codex/config.toml``
+    entries; a ``CODEX_HOME`` of another name holds the same ``hooks.json``, gate and
+    ``config.toml`` under a name no fixed entry can know. A filesystem root is ignored: it
+    would refuse every write."""
+    home = os.environ.get("CODEX_HOME", "").strip()
+    if not home:
+        return ""
+    full = os.path.abspath(os.path.expanduser(home))
+    if os.path.dirname(full) == full:
+        return ""
+    return _norm_path(full.lower()).rstrip("/") + "/"
 
 
 def _resolves_into_protected(path: str, protected_paths: Sequence[str]) -> bool:
@@ -774,6 +796,20 @@ def deny_list_policy(
     *defers* to the host's normal permission flow; this policy only ever adds refusals.
     """
     protected = tuple(protected_paths)
+    home = _codex_home_prefix()
+    if home:
+        protected += (home,)
+
+    def under_home(path: str) -> bool:
+        """A path that lands in a custom ``CODEX_HOME``, relative ones read from here."""
+        if not home or not path:
+            return False
+        try:
+            full = os.path.abspath(path)
+        except ValueError:
+            return False
+        return (_norm_path(full.lower()).rstrip("/") + "/").startswith(home)
+
     protected_pkgs = tuple(protected_packages)
     if protected_pkgs:
         _canonical_protected(protected_pkgs)  # fail at construction, not first command
@@ -797,6 +833,16 @@ def deny_list_policy(
                     "protected_file",
                     severity="CRITICAL",
                     message=f"refusing {verb} a protected/secret file: {path}",
+                    path=path,
+                )
+            ]
+        if under_home(path):
+            return [
+                Finding.fail(
+                    "self_protection",
+                    severity="CRITICAL",
+                    message=f"refusing to {verb.split()[0]} a file in Codex's own folder "
+                    f"(CODEX_HOME): {path}",
                     path=path,
                 )
             ]
@@ -855,7 +901,9 @@ def deny_list_policy(
     def path_findings(operation: str, path: str, written: str) -> List[Any]:
         """One form of one patch path. ``written`` is the path as the patch names it."""
         low = path.lower()
-        if any(seg in _norm_path(low) or seg in _deobf_path(low) for seg in protected):
+        if under_home(path) or any(
+            seg in _norm_path(low) or seg in _deobf_path(low) for seg in protected
+        ):
             return [
                 Finding.fail(
                     "self_protection",

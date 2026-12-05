@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from recusal.claude_code import allowlist_policy, run_pretooluse_hook
-from recusal.codex import run_codex_hook
+from recusal.codex import run_codex_hook, starts_interactive
 from recusal.deny_list import deny_list_policy
 
 TESTS = Path(__file__).resolve().parent
@@ -119,9 +119,13 @@ def test_a_shell_command_gets_the_same_ruling_from_both_hooks(
     monkeypatch.chdir(tmp_path)
     policy = POLICIES[posture](str(tmp_path))
     tool_input = {"command": command}
-    assert _codex(policy, "Bash", tool_input, str(tmp_path)) == _claude(
-        policy, "Bash", tool_input, str(tmp_path)
-    )
+    codex_ruling = _codex(policy, "Bash", tool_input, str(tmp_path))
+    if starts_interactive(command):
+        # the one place the hooks differ by design: Codex keeps a started shell open for
+        # write_stdin, which no hook sees, so the Codex hook refuses it before the policy
+        assert codex_ruling[0] == "deny" and "interactive" in codex_ruling[1]
+        return
+    assert codex_ruling == _claude(policy, "Bash", tool_input, str(tmp_path))
 
 
 @pytest.mark.parametrize("command", CORPUS)
