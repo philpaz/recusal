@@ -60,7 +60,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   policy and audit record have not finished in 45 seconds and ends, inside Codex's 60-second
   hook limit; it acts between the interpreter's steps, so one long call into C code (a regex
   match, a read from a hung disk) delays it until that call returns, and the deny-list keeps
-  each such call short (a value over 4,096 characters is refused before any reading of it));
+  each such call short (a command value over 4,096 characters is refused before any reading
+  of it; a path or other string is read in full, each of its readings worked out once));
   a volume's own name, `\\?\Volume{...}\`, is read as the drive Windows mounts it at, or
   refused where it has none; a wildcard under a network path is not read; on Linux and
   macOS a wildcard reaches dot names where the line names `dotglob`, `GLOBIGNORE` or zsh's
@@ -81,11 +82,13 @@ adapter is a separate distribution on PyPI under its own version and tag.
   below the folder it names; bash's `for` and `select` with `do ... done` or `{ ...; }`, on
   one line or several, a body ended by `;`, `&` or a newline and not by one inside quotes,
   read as that shell reads quotes; bash 5.2's `${f%x}`, `${f#x}`, `${f/x/y}` (`&` the text
-  matched), case, `@U`, `@L`, slices and defaults worked out on the item as written, a
-  pattern matched without backtracking, and the line refused where a `${f/x/y}` would run on
-  an item over 1,024 characters or its pattern is one bash 5.2 reads in ways no one rule
-  gives (`[!]...` in a replacing form, a set holding `[=c=]`, `[.c.]` or a range to `[`, a
-  `[` no `]` closes, a replacing `*...\*`); loops inside loops and one after another, a loop
+  matched), case, `@U`, `@L`, slices and defaults worked out on the item as written, its
+  quotes gone, with `nocasematch` read and a quoted part of a pattern matched as its
+  letters, a pattern matched without backtracking, and the line refused where a `${f/x/y}`
+  would run on an item over 1,024 characters or its pattern is one bash 5.2 reads in ways no
+  one rule gives (`[!]...` or a `[` no `]` closes in a replacing form, `[=c=]` or `[.c.]` in
+  a set, a range to `[` or past ASCII, any range where the line names `globasciiranges`, an
+  `extglob` part, a replacing `*...\*`); loops inside loops and one after another, a loop
   over nothing with its
   body read once; each copy also with what a shell computes in it read as a wildcard), and
   a line is refused where its loops would make more than 256 such copies of the line as

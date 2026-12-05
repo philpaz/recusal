@@ -95,10 +95,8 @@ def test_each_form_gives_what_bash_gives(value, op, expected):
         "//[[.a.]]/Q",
         "//[]-[.b.]]/Q",  # a range to a `[`
         "//[x-[]/Q",
-        "/%[*/",  # a `[` no `]` closes
-        "%[ab",
+        "/%[*/",  # a `[` no `]` closes, in a replacing form
         "/*\\*/",  # `*...\*` matched only to the value's end
-        "//*\\?/X",
     ],
 )
 def test_a_pattern_bash_reads_two_ways_is_refused(op):

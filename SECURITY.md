@@ -78,8 +78,9 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `init` writes does, refuses a call whose policy and audit record have not finished in 45
   seconds and ends, inside Codex's 60-second hook limit; it acts between the interpreter's
   steps, so one long call into C code (a regex match, a read from a hung disk) delays it
-  until that call returns, and the deny-list keeps each such call short (a value over 4,096
-  characters is refused before any reading of it), so a protected name cannot hide behind a
+  until that call returns, and the deny-list keeps each such call short (a command value
+  over 4,096 characters is refused before any reading of it; a path or other string is read
+  in full, each of its readings worked out once), so a protected name cannot hide behind a
   costly
   read (on a slow disk an ordinary line over a large tree can reach the 15 seconds and be
   refused), and so is one
@@ -229,7 +230,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   and audit record have not finished in 45 seconds and ends, inside Codex's 60-second hook
   limit; it acts between the interpreter's steps, so one long call into C code (a regex
   match, a read from a hung disk) delays it until that call returns, and the deny-list keeps
-  each such call short (a value over 4,096 characters is refused before any reading of it);
+  each such call short (a command value over 4,096 characters is refused before any reading
+  of it; a path or other string is read in full, each of its readings worked out once);
   a custom policy that can stall is a policy that can be bypassed, and a
   native deny rule is the layer for anything that must hold even then. (An Agent SDK
   callback hook that exceeds its timeout blocks the call; that is a different hook family.)

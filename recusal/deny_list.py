@@ -695,24 +695,28 @@ def _bracket(
 
             return test, j + 1
         first = False
-        cls = re.match(r"\[([:=.])(.+?)\1\]", pattern[j:])
-        if c == "[" and not (cls and cls.group(1) == ":" and cls.group(2) in _CLASS_TESTS):
-            # (`[[=b=]]\ac]`, `[]-[.b.]]`): refused rather than read one way
-            raise _TooManyNames
-        if cls:  # a named class, the only `[` a set may hold here
-            tests.append(_CLASS_TESTS[cls.group(2)])
+        cls = re.match(r"\[:(\w+):\]", pattern[j:])
+        if cls:
+            # a class bash does not know (`[[:Alpha:]]`) matches nothing, as in bash 5.2
+            tests.append(_CLASS_TESTS.get(cls.group(1), lambda ch: False))
             j += cls.end()
             continue
+        if pattern[j : j + 2] in ("[=", "[.", "[:"):
+            # an equivalence class, a collating element, an unknown class
+            # (`[[=b=]]\ac]`, `[]-[.b.]]`): refused rather than read one way
+            raise _TooManyNames
         if c == "\\" and j + 1 < len(pattern):
             j += 1
             c = pattern[j]
         if j + 2 < len(pattern) and pattern[j + 1] == "-" and pattern[j + 2] != "]":
             hi = pattern[j + 2]
-            if hi == "[":
-                raise _TooManyNames  # a range to a `[`: see above
             if hi == "\\" and j + 3 < len(pattern):
                 hi = pattern[j + 3]
                 j += 1
+            if "[" in (c, hi) or not (c.isascii() and hi.isascii()):
+                # a range to or from a `[`, or past ASCII, where bash compares letters by
+                # the locale's collation (`[ǅ-z]` holds `Q`): refused rather than read one way
+                raise _TooManyNames
             tests.append(lambda ch, lo=c, hi=hi: lo <= ch <= hi)
             j += 3
             continue
@@ -738,13 +742,21 @@ def _glob_tokens(pattern: str, replacing: bool = False) -> List[Optional[Callabl
             i += 1
         elif c == "[":
             test, after = _bracket(pattern, i, replacing)
-            if test is None:
-                # a `[` no `]` closes: bash 5.2 reads it differently from form to form
-                # (`${f/%[*/}` keeps `[bc`), so the line is refused rather than read one way
+            if test is None and replacing:
+                # a `[` no `]` closes, in a replacing form: bash 5.2 reads it differently
+                # from form to form (`${f/%[*/}` keeps `[bc`); refused rather than read one way
                 raise _TooManyNames
+            if test is None:
+                out.append(lambda ch: ch == "[")
+                i += 1
             else:
                 out.append(test)
                 i = after
+        elif c in "'\"" and pattern.find(c, i + 1) > i:
+            # a quoted part matches its letters as they are (`${f//"*"/o}`)
+            close = pattern.find(c, i + 1)
+            out += [lambda ch, q=q: ch == q for q in pattern[i + 1 : close]]
+            i = close + 1
         else:
             if c == "\\" and i + 1 < len(pattern):
                 i += 1
@@ -791,11 +803,16 @@ def _bash_case(ch: str, up: bool) -> str:
 
 
 def _bash_replacement(rep: str, matched: str) -> str:
-    """bash 5.2's replacement word: `&` the text matched, a backslash the next letter as it is."""
+    """bash 5.2's replacement word: `&` the text matched, a backslash the next letter as it
+    is, a quoted part its letters as they are (`"&"` is `&`), the quotes gone."""
     out, i = [], 0
     while i < len(rep):
         c = rep[i]
-        if c == "\\" and i + 1 < len(rep):
+        if c in "'\"" and rep.find(c, i + 1) > i:
+            close = rep.find(c, i + 1)
+            out.append(rep[i + 1 : close])
+            i = close
+        elif c == "\\" and i + 1 < len(rep):
             i += 1
             out.append(rep[i])
         else:
@@ -804,15 +821,45 @@ def _bash_replacement(rep: str, matched: str) -> str:
     return "".join(out)
 
 
-def _bash_parameter(value: str, op: str, deadline: float = float("inf")) -> str:
+def _no_case(
+    tokens: List[Optional[Callable[[str], bool]]],
+) -> List[Optional[Callable[[str], bool]]]:
+    """``tokens`` matching a letter of either case (bash's `nocasematch`)."""
+    return [
+        None if t is None else (lambda ch, t=t: t(ch) or t(ch.lower()) or t(ch.upper()))
+        for t in tokens
+    ]
+
+
+#: a bash pattern part only `extglob` reads (`+(x)`, `@(a|b)`, `!(x)`)
+_EXTGLOB_PART = re.compile(r"[?*+@!]\(")
+#: a pattern's text: an escape, a quoted part, or a letter that is not `/`
+_PATTERN_TEXT = r"(?:\\.|\"[^\"]*\"|'[^']*'|[^\\/])*\\?"
+
+
+def _bash_parameter(
+    value: str,
+    op: str,
+    deadline: float = float("inf"),
+    no_case: bool = False,
+    ascii_ranges: bool = True,
+) -> str:
     """bash's `${f<op>}` worked out for ``f`` = ``value``: `#` and `##` (shortest and longest
     prefix off), `%` and `%%` (suffix off), `/x/y`, `//x/y`, `/#x/y` and `/%x/y` (replace, the
-    pattern ended by a `/` not escaped, `&` in the replacement the text matched), `^`, `^^`,
-    `,`, `,,`, `~` and `~~` with or without a pattern, `@U`, `@u`, `@L` and `@Q`, `:n` and
-    `:n:m` (a slice; `: -n` and `:(-n)` from the end), and the default forms (`:-x`, `-x`,
-    `:=x`, `:?x` read the value, `:+x` and `+x` the word). Any other: the value. A pattern is
-    matched without backtracking; a replacing form on a value past ``_PARAMETER_CHARS``, or
-    past ``deadline``, raises :class:`_TooManyNames`."""
+    pattern ended by a `/` not escaped or quoted, `&` in the replacement the text matched),
+    `^`, `^^`, `,`, `,,`, `~` and `~~` with or without a pattern, `@U`, `@u`, `@L` and `@Q`,
+    `:n` and `:n:m` (a slice; `: -n` and `:(-n)` from the end), and the default forms (`:-x`,
+    `-x`, `:=x`, `:?x` read the value, `:+x` and `+x` the word). Any other: the value.
+    ``no_case``: the line sets `nocasematch`, which makes the replacing forms ignore case;
+    ``ascii_ranges`` False: the line names `globasciiranges`, and a range is read by the
+    locale. A pattern is matched without backtracking. Raises :class:`_TooManyNames`,
+    refusing the line, for a replacing form on a value past ``_PARAMETER_CHARS`` or past
+    ``deadline``, and for a pattern bash reads in ways no one rule gives: an `extglob` part,
+    a range where `globasciiranges` is named, and those :func:`_bracket` names."""
+    if re.match(r"(##?|%%?|//?|/#|/%|\^\^?|,,?|~~?)", op):
+        body = re.sub(r"^(##?|%%?|//|/#|/%|/|\^\^|\^|,,|,|~~|~)", "", op)
+        if _EXTGLOB_PART.search(body) or (not ascii_ranges and re.search(r"\[[^\]]*-", body)):
+            raise _TooManyNames
     m = re.fullmatch(r"(##?|%%?)(.*)", op, re.DOTALL)
     if m:
         kind, pat = m.groups()
@@ -827,16 +874,18 @@ def _bash_parameter(value: str, op: str, deadline: float = float("inf")) -> str:
             return value
         return value[: len(value) - (min(cuts) if kind == "%" else max(cuts))]
     # after `//` a pattern may start with `/` (`${f////x}` puts `x` for each `/`)
-    m = re.fullmatch(r"(//)(/?(?:\\.|[^\\/])*\\?)(?:/(.*))?", op, re.DOTALL) or re.fullmatch(
-        r"(/#|/%|/)((?:\\.|[^\\/])*\\?)(?:/(.*))?", op, re.DOTALL
+    m = re.fullmatch(r"(//)(/?" + _PATTERN_TEXT + r")(?:/(.*))?", op, re.DOTALL) or re.fullmatch(
+        r"(/#|/%|/)(" + _PATTERN_TEXT + r")(?:/(.*))?", op, re.DOTALL
     )
     if m:
         kind, pat, rep = m.group(1), m.group(2), m.group(3) or ""
-        if pat.startswith("*") and re.search(r"\\.\Z", pat):
+        if pat.startswith("*") and pat.endswith("\\*"):
             # `*...\*`: bash 5.2 matches it only where the match runs to the value's end
             # (`${f//*\*/x}` keeps `C_*!![`), a rule of its own; the line is refused
             raise _TooManyNames
         tokens = _glob_tokens(pat, replacing=True)
+        if no_case:
+            tokens = _no_case(tokens)
         if kind == "/#":
             ends = _glob_ends(tokens, value)
             if not ends:
@@ -967,12 +1016,20 @@ def _loop_words(
                 found.append((m.start(), m.end(), items, spelled, body))
         return min(found, key=lambda f: f[0]) if found else None
 
+    # the shell options a line names that change how bash matches a pattern
+    no_case = bool(re.search(r"nocasematch", cmd, re.IGNORECASE))
+    ascii_ranges = not re.search(r"globasciiranges", cmd, re.IGNORECASE)
+
     def put(spelled: "re.Pattern[str]", item: str, body: str) -> str:
-        # bash's `${f%x}`, `${f/x/y}` and the rest worked out on the item; cmd's `%~d` and
-        # a plain `$f` are the item itself
+        # bash's `${f%x}`, `${f/x/y}` and the rest worked out on the item, its quotes gone
+        # as bash removes them ('.c*dex' is the letters .c*dex); cmd's `%~d` and a plain `$f`
+        # are the item itself
+        value = re.sub(r"'([^']*)'|\"([^\"]*)\"", lambda q: q.group(1) or q.group(2) or "", item)
         return spelled.sub(
             lambda m: (
-                _bash_parameter(item, m.group(1), deadline) if m.groups() and m.group(1) else item
+                _bash_parameter(value, m.group(1), deadline, no_case, ascii_ranges)
+                if m.groups() and m.group(1)
+                else item
             ),
             body,
         )
@@ -1723,6 +1780,13 @@ def _long_names(
         return None
 
 
+def _names_protected(low: str, protected: Sequence[str]) -> bool:
+    """Whether ``low`` names a protected path in either path reading, each reading worked out
+    once (a long path is not normalized again for every protected name)."""
+    normal, deobfuscated = _norm_path(low), _deobf_path(low)
+    return any(seg in normal or seg in deobfuscated for seg in protected)
+
+
 _CD_WORDS = ("cd", "pushd", "chdir", "set-location", "sl", "push-location")
 
 
@@ -2101,9 +2165,7 @@ def deny_list_policy(
                     path=path,
                 )
             ]
-        if not any(
-            seg in _norm_path(low_path) or seg in _deobf_path(low_path) for seg in protected
-        ) and _resolves_into_protected(path, protected):
+        if not _names_protected(low_path, protected) and _resolves_into_protected(path, protected):
             # Innocent name, protected target: a symlink resolves the write onto the
             # gate's own config/hook. Only reached when the *literal* path carries no
             # protected segment (a direct reference is caught by the kill-switch guard
@@ -2249,9 +2311,9 @@ def deny_list_policy(
             f"and folders, would be compared with more than {_MAX_MATCHES} names, resolve more "
             f"than {_MAX_RESOLVED}, take more than {_READ_SECONDS:g} seconds to read or "
             f"{_JUDGE_SECONDS:g} to read and judge, make more than {_LOOP_ITEMS} copies of the "
-            "line from its loops, hold a `${f/[!]...}` pattern bash reads two ways, or lie "
-            "under a device path the gate does not read as a drive: the gate reads what they "
-            "match before it judges a call",
+            "line from its loops, work out a loop's variable with a pattern bash reads in more "
+            "than one way, or lie under a device path the gate does not read as a drive: the "
+            "gate reads what they match before it judges a call",
             command=command[:120],
         )
 
@@ -2290,7 +2352,7 @@ def deny_list_policy(
         low = path.lower()
         if (
             under_home(path)
-            or any(seg in _norm_path(low) or seg in _deobf_path(low) for seg in protected)
+            or _names_protected(low, protected)
             or _CODEX_CONFIG_FILE.search(_norm_path(low))
         ):
             return [
@@ -2387,7 +2449,7 @@ def deny_list_policy(
                     and ("/" in stripped or "\\" in stripped or not re.search(r"\s", stripped))
                 )
                 if (
-                    any(seg in _norm_path(low) or seg in _deobf_path(low) for seg in protected)
+                    _names_protected(low, protected)
                     or _CODEX_CONFIG_FILE.search(_norm_path(low))
                     or (path_like and _resolves_into_protected(s, protected))
                 ):
