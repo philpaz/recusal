@@ -43,6 +43,7 @@ import os
 import re
 import shlex
 import sys
+import threading
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Tuple
 
 from ._adjudicate import (
@@ -288,6 +289,96 @@ def run_codex_hook(
             # Codex reads hook output as UTF-8; Windows would write it in its own code page,
             # and a path with a letter outside ASCII would reach the model garbled
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    watchdog = _Watchdog(stdout, stderr) if own_stdin and fail_closed else None
+    try:
+        return _run_codex_hook(
+            policy,
+            fail_closed,
+            audit,
+            actor,
+            control,
+            stdin,
+            stdout,
+            stderr,
+            safe_errors,
+            own_stdin,
+            watchdog,
+        )
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
+
+
+#: Seconds the gate process may take to judge a call, well inside Codex's 60-second
+#: ``HOOK_TIMEOUT`` (an older Codex lets a call run when its hook times out): past them the
+#: gate writes a refusal itself and ends, whatever the policy is still doing
+_GATE_SECONDS = 45.0
+
+
+class _Watchdog:
+    """Refuses the call and ends the gate process when it has not answered in
+    ``_GATE_SECONDS``. Exactly one answer is written: the gate's own, or this one. The call
+    refused this way is not recorded on an audit log: the policy that would have decided it
+    has not finished."""
+
+    def __init__(self, stdout: Any, stderr: Any) -> None:
+        self.stdout, self.stderr = stdout, stderr
+        self.lock = threading.Lock()
+        self.answered = False
+        self.timer = threading.Timer(_GATE_SECONDS, self._fire)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def claim(self) -> None:
+        """The gate's own answer: from here the watchdog writes nothing."""
+        with self.lock:
+            self.answered = True
+        self.timer.cancel()
+
+    def cancel(self) -> None:
+        self.claim()
+
+    def _fire(self) -> None:
+        with self.lock:
+            if self.answered:
+                return
+            self.answered = True
+            reason = (
+                f"Recusal failed closed: the call was not judged within {_GATE_SECONDS:g} "
+                f"seconds, inside Codex's {HOOK_TIMEOUT}-second hook limit"
+            )
+            try:
+                json.dump(
+                    {
+                        "hookSpecificOutput": {
+                            "hookEventName": "PreToolUse",
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": reason,
+                        }
+                    },
+                    self.stdout,
+                )
+                self.stdout.write("\n")
+                self.stdout.flush()
+                self.stderr.write(reason + "\n")
+                self.stderr.flush()
+            finally:
+                os._exit(2)
+
+
+def _run_codex_hook(
+    policy: Policy,
+    fail_closed: bool,
+    audit: Optional["AuditLog"],
+    actor: Optional[str],
+    control: Optional[Dict[str, Any]],
+    stdin: Any,
+    stdout: Any,
+    stderr: Any,
+    safe_errors: bool,
+    own_stdin: bool,
+    watchdog: Optional[_Watchdog],
+) -> int:
     _reset_control_identity(policy)
 
     tool_name: Optional[str] = None
@@ -346,6 +437,8 @@ def run_codex_hook(
             decision, reason = "defer", f"malformed PreToolUse event ignored: {detail}"
             input_sha256, event_ids = None, {}
 
+    if watchdog is not None:
+        watchdog.claim()  # the policy has decided: the gate's own answer stands
     if audit is not None:
         decision, reason = _record(
             audit,

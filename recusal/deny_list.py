@@ -636,8 +636,98 @@ _SH_FOR_LINES = re.compile(
     r"(?:do\b(.{0,4096}?)(?:[;&]|\n)\s*done\b|\{(.{0,4096}?)\})",
     re.DOTALL,
 )
-#: a quoted string, read as blank so a `; done` or `)` inside it ends no loop
-_QUOTED = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"")
+#: a quoted string as bash reads one, blank so a `; done` inside it ends no loop: a quote
+#: after a backslash is no quote, and in double quotes a backslash escapes the next letter
+_SH_QUOTED = re.compile(r"(?<!\\)'[^'\n]*'|(?<!\\)\"(?:[^\"\\\n]|\\.)*\"")
+#: a quoted string as cmd reads one: double quotes only (`it's` opens nothing in cmd)
+_CMD_QUOTED = re.compile(r"\"[^\"\n]*\"")
+
+
+def _blank(pattern: "re.Pattern[str]", s: str) -> str:
+    """``s`` with what ``pattern`` finds read as underscores between its quotes, the same
+    length, so a match in it is a span of ``s``."""
+    return pattern.sub(lambda q: q.group(0)[0] + "_" * (len(q.group(0)) - 2) + q.group(0)[-1], s)
+
+
+def _glob_regex(pattern: str, lazy: bool = False) -> str:
+    """A bash pattern (`*`, `?`, `[...]`, a backslash escape) as a regex; ``lazy`` reads `*`
+    as the shortest it can match."""
+    out, i = [], 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "*":
+            out.append(".*?" if lazy else ".*")
+        elif c == "?":
+            out.append(".")
+        elif c == "\\" and i + 1 < len(pattern):
+            i += 1
+            out.append(re.escape(pattern[i]))
+        elif c == "[":
+            end = pattern.find("]", i + 2)
+            if end < 0:
+                out.append(re.escape(c))
+            else:
+                inner = pattern[i + 1 : end]
+                inner = "^" + inner[1:] if inner[:1] in "!^" and inner else inner
+                out.append("[" + inner.replace("\\", "\\\\") + "]")
+                i = end
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return "".join(out)
+
+
+def _bash_parameter(value: str, op: str) -> str:
+    """bash's `${f<op>}` worked out for ``f`` = ``value``: `#` and `##` (shortest and longest
+    prefix off), `%` and `%%` (suffix off), `/x/y`, `//x/y`, `/#x/y` and `/%x/y` (replace),
+    `^`, `^^`, `,` and `,,` (case), `:n` and `:n:m` (a slice), and the default forms (`:-x`,
+    `-x`, `:=x`, `:?x` read the value, `:+x` and `+x` the word). Any other: the value."""
+    try:
+        m = re.fullmatch(r"(##?|%%?)(.*)", op, re.DOTALL)
+        if m:
+            kind, pat = m.groups()
+            if kind[0] == "#":
+                # `#` the shortest prefix (the pattern's `*` lazy), `##` the longest
+                rest = r"(.*)" if kind == "#" else r"(.*?)"
+                cut = re.fullmatch(
+                    r"(?s)(?:" + _glob_regex(pat, lazy=kind == "#") + r")" + rest, value
+                )
+                return cut.group(1) if cut else value
+            # `%` the shortest suffix (the longest head before it), `%%` the longest
+            head = r"(?s)(.*)" if kind == "%" else r"(?s)(.*?)"
+            cut = re.fullmatch(head + r"(?:" + _glob_regex(pat) + r")", value)
+            return cut.group(1) if cut else value
+        m = re.fullmatch(r"(//|/#|/%|/)([^/]*)(?:/(.*))?", op, re.DOTALL)
+        if m:
+            kind, pat, rep = m.group(1), m.group(2), m.group(3) or ""
+            if not pat:
+                return value
+            rx = _glob_regex(pat)
+            if kind == "/#":
+                return re.sub(r"(?s)\A(?:" + rx + ")", lambda _: rep, value, count=1)
+            if kind == "/%":
+                return re.sub(r"(?s)(?:" + rx + r")\Z", lambda _: rep, value, count=1)
+            return re.sub(r"(?s)" + rx, lambda _: rep, value, count=0 if kind == "//" else 1)
+        if op in ("^^", ",,"):
+            return value.upper() if op == "^^" else value.lower()
+        if op in ("^", ","):
+            return (value[:1].upper() if op == "^" else value[:1].lower()) + value[1:]
+        m = re.fullmatch(r":\s*(-?\d{1,6})(?::\s*(-?\d{1,6}))?", op)
+        if m:
+            start = int(m.group(1))
+            part = value[start:] if start >= 0 else value[len(value) + start :]
+            if m.group(2) is None:
+                return part
+            length = int(m.group(2))
+            return part[:length] if length >= 0 else part[: len(part) + length]
+        m = re.fullmatch(r":?([-=?+])(.*)", op, re.DOTALL)
+        if m:
+            return m.group(2) if m.group(1) == "+" else value
+    except re.error:
+        pass
+    return value
+
+
 #: the most copies of a line its loops are read into, all its loops and readings together
 #: (a loop of 300 items, or two nested loops of 20, is refused rather than read in part)
 _LOOP_ITEMS = 256
@@ -664,11 +754,9 @@ def _loop_words(
 
     def first_loop(s: str) -> Optional[Tuple[int, int, List[str], "re.Pattern[str]", str]]:
         found: List[Tuple[int, int, List[str], "re.Pattern[str]", str]] = []
-        # found in the line with its quoted strings blank, read from the line itself
-        blank = _QUOTED.sub(
-            lambda q: q.group(0)[0] + "_" * (len(q.group(0)) - 2) + q.group(0)[-1], s
-        )
-        m = _CMD_FOR.search(blank)
+        # found in the line with its quoted strings blank, as each shell reads quotes, and
+        # read from the line itself
+        m = _CMD_FOR.search(_blank(_CMD_QUOTED, s))
         if m:
             var, body = m.group(1), s[m.start(3) : m.end(3)]
             items = [i for i in re.split(r"[\s,;=]+", s[m.start(2) : m.end(2)]) if i]
@@ -684,16 +772,25 @@ def _loop_words(
                 re.escape(var[:-1]) + r"(?:~[a-zA-Z$:]{0,16})?" + re.escape(var[-1])
             )
             found.append((m.start(), m.end(), items, spelled, body))
+        blank = _blank(_SH_QUOTED, s)
         for pattern in (_SH_FOR, _SH_FOR_LINES):
             m = pattern.search(blank)
             if m:
                 var = m.group(1)
                 at = 3 if m.group(3) is not None else 4
                 body = s[m.start(at) : m.end(at)] if m.group(at) is not None else ""
-                spelled = re.compile(r"\$\{" + var + r"(?:[^{}]{0,64})?\}|\$" + var + r"\b")
+                spelled = re.compile(r"\$\{" + var + r"([^{}]{0,64})\}|\$" + var + r"\b")
                 items = s[m.start(2) : m.end(2)].split()
                 found.append((m.start(), m.end(), items, spelled, body))
         return min(found, key=lambda f: f[0]) if found else None
+
+    def put(spelled: "re.Pattern[str]", item: str, body: str) -> str:
+        # bash's `${f%x}`, `${f/x/y}` and the rest worked out on the item; cmd's `%~d` and
+        # a plain `$f` are the item itself
+        return spelled.sub(
+            lambda m: _bash_parameter(item, m.group(1)) if m.groups() and m.group(1) else item,
+            body,
+        )
 
     counts = counts if counts is not None else [0, 0]
     out: Dict[str, None] = {}
@@ -711,8 +808,12 @@ def _loop_words(
             # a loop over nothing runs its body never, but where it ends is not always plain
             # (cmd's runs to the end of the line, and may hold the next loop): its body is
             # read once, the variable empty, so nothing after it is lost
-            todo += [s[:start] + spelled.sub(lambda _: i, body) + s[end:] for i in items or [""]]
+            todo += [s[:start] + put(spelled, i, body) + s[end:] for i in items or [""]]
             if counts[1] > _LOOP_STEPS or len(todo) > _LOOP_ITEMS or time.monotonic() > deadline:
+                raise _TooManyNames
+            if any(len(t) > _MAX_CMD_LEN for t in todo):
+                # an item put in a body that names it many times: a copy past the length
+                # limit is refused, never read (its readings would grow with its length)
                 raise _TooManyNames
         if counts[0] > _LOOP_ITEMS:
             raise _TooManyNames
@@ -1881,6 +1982,9 @@ def deny_list_policy(
             or under_home(found)
         )
 
+    #: when the call being judged began; :func:`policy` sets it, every value of the call reads it
+    call: Dict[str, float] = {"started": 0.0}
+
     def long_names(command: str) -> Optional[List[str]]:
         """The line with its other spellings read, then once more in each way a shell may
         join its words, each beside the others and never in their place: quotes joined
@@ -1891,6 +1995,10 @@ def deny_list_policy(
         if len(command) > _MAX_CMD_LEN:
             return [command]  # refused as too long to judge; no reading is spent on it
         line = _line_budget()  # one budget and one deadline for every reading of the line
+        # and the call's: a call carrying many command values reads them all in that time
+        started = call["started"] or time.monotonic()
+        line["budget"][3] = min(line["budget"][3], started + _READ_SECONDS)
+        judged_by = started + _JUDGE_SECONDS
         longer = _long_names(command, matters, line)
         if longer is None:
             return None
@@ -1915,17 +2023,18 @@ def deny_list_policy(
             made: List[str] = []
             for source in dict.fromkeys((command, joined, loose)):
                 made += _loop_words(source, line["budget"][3])
-            copies: List[str] = []
+            copies: Dict[str, None] = {}
             for c in dict.fromkeys(made):
                 if c in (command, joined, loose):
                     continue
-                copies.append(c)
+                if time.monotonic() > judged_by:
+                    return None
+                copies[c] = None
                 for computed in (
                     _wide_words(_computed_spans(c)),
                     _wide_words(_computed_spans(c, "")),
                 ):
-                    if computed != c and computed not in copies:
-                        copies.append(computed)
+                    copies.setdefault(computed, None)
         except _TooManyNames:
             return None
         for other in dict.fromkeys(others):
@@ -1937,6 +2046,8 @@ def deny_list_policy(
             if other_longer != other:
                 readings.append(other_longer)
         for copy in copies:
+            if time.monotonic() > judged_by:
+                return None
             copy_longer = _long_names(copy, matters, line)
             if copy_longer is None:
                 return None
@@ -2009,7 +2120,7 @@ def deny_list_policy(
         """The findings of the line's other readings: each judged on its own, so the length
         limit is the line's, and all of them together too, as they were before, wherever
         that text is itself within the limit (never a refusal for their summed length)."""
-        started = time.monotonic()
+        started = call["started"] or time.monotonic()  # the call's clock, shared by its values
         readings = long_names(command)
         if readings is None:
             return [too_many_names(command)]
@@ -2034,6 +2145,8 @@ def deny_list_policy(
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
         findings: List[Any] = []
         tl = tool_name.lower()
+        # one clock for the call: every command value it carries shares its time
+        call["started"] = time.monotonic()
 
         if tool_name == "apply_patch":
             # the patch's files are judged; for Codex's own tool never its text as a shell
