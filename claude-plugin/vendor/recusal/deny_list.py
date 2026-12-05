@@ -228,8 +228,9 @@ _SELF_PROTECT_VERB = re.compile(
     r"|\breg(?:\.exe)?\s+(?:add|import|copy|restore|load)\b"
     r"|>>?"
 )
-#: A redirection that writes no file: to the null device or to another descriptor.
-_NO_FILE_REDIRECT = re.compile(r"\d*&?>>?\s*(?:/dev/null|nul|\$null|&\d|&-)(?=[\s;&|)]|$)")
+#: A redirection to another descriptor (`2>&1`, `>&-`): it writes no file. One to a file,
+#: `/dev/null` included, is read by its target below.
+_NO_FILE_REDIRECT = re.compile(r"\d*>&[\d-]")
 #: A redirection to a file, and the file: a quoted part may hold blanks.
 _FILE_REDIRECT = re.compile(r"\d*&?>[>|]?\s*((?:\"[^\"]*\"|'[^']*'|[^\s;&|)<>\"'])+)")
 

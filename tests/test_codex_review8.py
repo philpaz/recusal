@@ -152,6 +152,8 @@ def test_startup_files_stay_protected(path):
         "cp skel/bashrc build/bashrc",
         "cat ~/.bashrc &> /dev/null",
         "Get-Content $PROFILE 2>$null",
+        "cat ~/.bashrc >| out.txt",
+        "cat ~/.bashrc 2>&1 >/dev/null",
     ],
 )
 def test_reading_a_startup_file_with_a_redirection_elsewhere_passes(command):
@@ -241,6 +243,7 @@ def test_a_pager_named_in_text_passes(command):
         "git -c core.pager='less -R' log",
         "git config --global core.pager less",
         "$env:GIT_PAGER = 'less'; git log",
+        "$env:GIT_PAGER = 'less -R'; git log",
     ],
 )
 def test_a_pager_set_for_a_program_is_refused(command):
@@ -275,6 +278,7 @@ def test_start_process_parameters_are_bound_as_powershell_binds_them(command):
         "Start-Process py -NoNewWindow:$false",
         "Start-Process py",
         "Start-Process notepad.exe -Wait",
+        "Start-Process py -Wait",
     ],
 )
 def test_start_process_that_leaves_no_session_passes(command):
@@ -311,7 +315,7 @@ def test_a_long_assignment_chain_is_read_quickly():
 @pytest.mark.parametrize(
     "command",
     [
-        'reg add "HKCU\\Software\\Microsoft\\Command Processor" /v AutoRun /d "set CODEX_HOME=C:\\t"',
+        'reg add "HKCU\\Software\\Microsoft\\Command Processor" /v AutoRun /d "echo hi"',
         "Set-ItemProperty 'HKCU:\\Software\\Microsoft\\Command Processor' AutoRun 'x'",
         "New-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Command Processor' -Name AutoRun",
         "echo x | sudo tee /etc/profile.d/codex.sh",
