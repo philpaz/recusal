@@ -303,7 +303,7 @@ def _cmd(**fields):
                                     "type": "mcp_tool",
                                     "server": "s",
                                     "tool": "t",
-                                    "input": {"n": [-(2**63) - 1]},
+                                    "input": {"n": [2**64 - 1]},
                                 }
                             ]
                         }

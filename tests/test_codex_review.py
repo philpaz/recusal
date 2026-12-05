@@ -277,11 +277,14 @@ def _cmd(**fields):
 
 
 BAD = [
-    ([], "not a JSON object"),
+    # serde reads a struct from an array of its fields too, so `[]` and `{"hooks": []}` load
+    # (tests/test_codex_hooks_file_oracle.py); a longer array or another type does not
+    ("x", "not a JSON object"),
+    ([None, {}, 1], "not a JSON object"),
     ({"extra": 1}, "unknown top-level"),
     ({"description": 5}, "description"),
     ({"hooks": None}, "'hooks' is not an object"),
-    ({"hooks": []}, "'hooks' is not an object"),
+    ({"hooks": [[]] * 15}, "'hooks' is not an object"),
     ({"hooks": {"PreToolUse": None}}, "not a list"),
     ({"hooks": {"PreToolUse": {}}}, "not a list"),
     ({"hooks": {"PreToolUse": [5]}}, "not an object"),
@@ -380,7 +383,13 @@ def test_a_repeated_key_codex_ignores_is_not_an_error(text):
         ('{"description": "\\ud800"}', "surrogate"),
         ('{"description": "\\udc00 tail"}', "surrogate"),
         ("[" * 130 + "]" * 130, "nesting"),
-        ('{"hooks": {"NotAnEvent": ' + "[" * 127 + "]" * 127 + "}}", "nesting"),
+        (
+            '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x", "x": '
+            + "[" * 127
+            + "]" * 127
+            + "}]}]}}",
+            "nesting",
+        ),
     ],
 )
 def test_text_codex_cannot_read_is_refused_whatever_its_fields(text, why):

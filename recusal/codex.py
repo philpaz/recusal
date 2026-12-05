@@ -620,16 +620,17 @@ def hooks_file_errors(hooks_file: Any) -> List[str]:
     ``matcher`` is text or null and its ``hooks`` a list; a handler is tagged by ``type``
     (``command``, ``mcp_tool``, ``prompt``, ``agent``), with fields of exact types and other
     fields ignored."""
-    if not isinstance(hooks_file, dict):
-        return ["the file is not a JSON object"]
-    errors: List[str] = _repeated(hooks_file, {"description", "hooks"}, "the file")
-    unknown = sorted(set(hooks_file) - {"description", "hooks"})
+    top = _struct(hooks_file, _FILE_FIELDS)
+    if top is None:
+        return ["the file is not a JSON object (or a list of at most its two fields)"]
+    errors: List[str] = _repeated(top, _FILE_FIELDS, "the file")
+    unknown = sorted(set(top) - set(_FILE_FIELDS))
     if unknown:
         errors.append(f"unknown top-level field(s) {unknown}: Codex refuses unknown fields here")
-    if not _opt(hooks_file.get("description"), str):
+    if not _opt(top.get("description"), str):
         errors.append("'description' is not text")
-    events = hooks_file.get("hooks", {})
-    if not isinstance(events, dict):
+    events = _struct(top.get("hooks", {}), _EVENT_ORDER)
+    if events is None:
         return errors + ["'hooks' is not an object"]
     errors += _repeated(events, _KNOWN_EVENTS, "'hooks'")
     for event, groups in events.items():
@@ -638,12 +639,13 @@ def hooks_file_errors(hooks_file: Any) -> List[str]:
         if not isinstance(groups, list):
             errors.append(f"{event}: not a list")
             continue
-        for i, group in enumerate(groups):
+        for i, raw_group in enumerate(groups):
             where = f"{event}[{i}]"
-            if not isinstance(group, dict):
+            group = _struct(raw_group, _GROUP_FIELDS)
+            if group is None:
                 errors.append(f"{where}: not an object")
                 continue
-            errors += _repeated(group, {"matcher", "hooks"}, where)
+            errors += _repeated(group, _GROUP_FIELDS, where)
             if not _opt(group.get("matcher"), str):
                 errors.append(f"{where}.matcher: not text")
             handlers = group.get("hooks", [])
@@ -680,9 +682,11 @@ def _repeated(obj: Any, fields: Any, where: str) -> List[str]:
 
 
 def _holds_big_int(value: Any) -> bool:
-    """A whole number TOML cannot hold (Codex hashes an mcp_tool input as TOML)."""
+    """A whole number Codex refuses in an mcp_tool input: one that fits 64 bits unsigned
+    but not signed (``representable``: ``!n.is_u64() || n.as_i64().is_some()``). A larger or
+    more negative one is read as a float, which it accepts."""
     if type(value) is int:
-        return not -(2**63) <= value < 2**63
+        return 2**63 <= value < 2**64
     if isinstance(value, dict):
         return any(_holds_big_int(v) for v in value.values())
     if isinstance(value, list):
@@ -690,24 +694,56 @@ def _holds_big_int(value: Any) -> bool:
     return False
 
 
-_KNOWN_EVENTS = frozenset(
-    {
-        "PreModelRequest",
-        "PostModelRequest",
-        "PreToolUse",
-        "PermissionRequest",
-        "PostToolUse",
-        "PreCompact",
-        "PostCompact",
-        "SessionStart",
-        "SessionEnd",
-        "UserPromptSubmit",
-        "SubagentStart",
-        "SubagentStop",
-        "Stop",
-        "Interrupt",
-    }
+#: Codex's hook events in the order ``HookEventsToml`` declares them
+#: (``protocol/src/hooks.rs``): the order its positional array form is read in.
+_EVENT_ORDER = (
+    "PreModelRequest",
+    "PostModelRequest",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "PreCompact",
+    "PostCompact",
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "SubagentStart",
+    "SubagentStop",
+    "Stop",
+    "Interrupt",
 )
+_KNOWN_EVENTS = frozenset(_EVENT_ORDER)
+_FILE_FIELDS = ("description", "hooks")
+_GROUP_FIELDS = ("matcher", "hooks")
+
+
+def _struct(value: Any, fields: Tuple[str, ...]) -> Optional[dict]:
+    """``value`` as serde reads one of Codex's structs: an object, or an array giving its
+    fields in declared order (serde accepts both, and every field here has a default, so a
+    shorter array is whole). None for anything else, or an array longer than the fields."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, list) and len(value) <= len(fields):
+        return dict(zip(fields, value))
+    return None
+
+
+def _pre_tool_use_groups(hooks_file: Any) -> List[dict]:
+    """The PreToolUse groups of a file Codex loads, read in either form."""
+    top = _struct(hooks_file, _FILE_FIELDS) or {}
+    events = _struct(top.get("hooks", {}), _EVENT_ORDER) or {}
+    groups = events.get("PreToolUse")
+    found = [_struct(g, _GROUP_FIELDS) for g in groups] if isinstance(groups, list) else []
+    return [g for g in found if g is not None]
+
+
+def _plain_form(hooks_file: Any) -> bool:
+    """A file written with objects all the way to its PreToolUse handlers: the form ``init``
+    edits. A file in serde's array form loads in Codex, but is left for its author to edit."""
+    if not isinstance(hooks_file, dict) or not isinstance(hooks_file.get("hooks", {}), dict):
+        return False
+    groups = hooks_file.get("hooks", {}).get("PreToolUse", [])
+    return isinstance(groups, list) and all(isinstance(g, dict) for g in groups)
 
 
 def _handler_errors(handler: Any) -> List[str]:
@@ -715,7 +751,7 @@ def _handler_errors(handler: Any) -> List[str]:
         return ["not an object"]
     kind = handler.get("type")
     if kind in ("prompt", "agent"):
-        return []
+        return _repeated(handler, {"type"}, "the handler")
     errors: List[str] = _repeated(handler, _HANDLER_FIELDS, "the handler")
     if kind == "command":
         if "commandWindows" in handler and "command_windows" in handler:
@@ -731,7 +767,15 @@ def _handler_errors(handler: Any) -> List[str]:
         for key in ("server", "tool"):
             if type(handler.get(key)) is not str:
                 errors.append(f"'{key}' is missing or not text")
-        if "input" in handler and not isinstance(handler["input"], dict):
+        given = handler.get("input")
+        if "input" in handler and not (
+            isinstance(given, dict)
+            # serde_json with arbitrary_precision, as the codex CLI is built, hands a float, or a
+            # whole number past 64 bits, to a map as its own one-entry map; one that fits 64
+            # bits is a plain integer, which a map refuses
+            or isinstance(given, float)
+            or (type(given) is int and not -(2**63) <= given < 2**64)
+        ):
             errors.append("'input' is not an object")
         elif _holds_null(handler.get("input")):
             errors.append("'input' holds a null, which Codex refuses")
@@ -804,8 +848,35 @@ def load_hooks_file(text: str) -> Any:
         raise ValueError(f"{name} is not JSON that Codex reads")
 
     value = json.loads(text, object_pairs_hook=remember, parse_constant=refuse)
-    _check_values(value, 0)
+    _check_values(_parsed_parts(value), 0)
     return value
+
+
+def _parsed_parts(doc: Any) -> Any:
+    """``doc`` with the parts serde skips unread set to None: an unknown event's value and a
+    group's unknown fields (``IgnoredAny``), where a lone surrogate or deep nesting is never
+    decoded. Everything else, handlers whole, is read. Same shape, so depth counts the same."""
+
+    def group(g: Any) -> Any:
+        if isinstance(g, dict):
+            return {k: (v if k in _GROUP_FIELDS else None) for k, v in g.items()}
+        return g
+
+    def groups(gs: Any) -> Any:
+        return [group(g) for g in gs] if isinstance(gs, list) else gs
+
+    def events(e: Any) -> Any:
+        if isinstance(e, dict):
+            return {k: (groups(v) if k in _KNOWN_EVENTS else None) for k, v in e.items()}
+        if isinstance(e, list):
+            return [groups(v) for v in e]
+        return e
+
+    if isinstance(doc, dict):
+        return {k: (events(v) if k == "hooks" else v) for k, v in doc.items()}
+    if isinstance(doc, list) and 1 <= len(doc) <= 2:
+        return doc[:1] + [events(v) for v in doc[1:]]
+    return doc
 
 
 def _check_values(value: Any, depth: int) -> None:
@@ -824,12 +895,9 @@ def _check_values(value: Any, depth: int) -> None:
 def _gate_handlers(hooks_file: dict, gate: str) -> List[Tuple[Any, dict]]:
     """Every ``(matcher, handler)`` under PreToolUse in ``hooks_file`` that starts ``gate``."""
     found: List[Tuple[Any, dict]] = []
-    hooks = hooks_file.get("hooks")
-    groups = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
-    for group in groups if isinstance(groups, list) else []:
-        if not isinstance(group, dict):
-            continue
-        for handler in group.get("hooks") or []:
+    for group in _pre_tool_use_groups(hooks_file):
+        handlers = group.get("hooks")
+        for handler in handlers if isinstance(handlers, list) else []:
             if not isinstance(handler, dict):
                 continue
             words = _command_words(handler, windows=os.name == "nt")
@@ -958,6 +1026,12 @@ def init(
         out.write(
             f"REFUSING to edit {hooks_path}: Codex would not load it ({'; '.join(problems[:3])}). "
             "Fix it by hand, then run this again.\n"
+        )
+        return 1
+    if not _plain_form(hooks_file):
+        out.write(
+            f"REFUSING to edit {hooks_path}: it is written in serde's array form, which Codex "
+            "reads but this command does not rewrite. Write it with objects, then run this again.\n"
         )
         return 1
     assert isinstance(hooks_file, dict)

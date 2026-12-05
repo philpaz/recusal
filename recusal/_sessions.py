@@ -4,40 +4,34 @@ Codex CLI runs a shell command in a session that can stay open, and sends it mor
 ``write_stdin``, a tool no ``PreToolUse`` hook sees (``core/src/tools/handlers/unified_exec/``
 at ``rust-v0.174.0``). A bare ``bash`` or ``python3`` started that way would run every later
 line unchecked. :func:`starts_interactive` names such a program, so the Codex hook can refuse
-starting it.
+starting it. The hook is not told whether the call asked Codex for a terminal, so the reading
+is the same either way.
 
 It reads the command's text, so it is a best effort with a known edge: a program it does not
-know, or an option value it reads as a script, can still leave a session open. It is built to
-refuse the common ways an agent opens a session and to leave alone the commands an agent runs
-all day (``python script.py``, ``bash -c '...'``, ``python -m pytest``, ``ssh host ls``).
+know, or a command built at run time, can still leave a session open. It is built to refuse
+the common ways an agent opens a session (a shell, an interpreter, a database or remote
+prompt, an editor or pager, a terminal multiplexer, a container with its input open) and to
+leave alone the commands an agent runs all day (``python script.py``, ``bash -c '...'``,
+``python3 - <<'EOF'``, ``psql -f x.sql``, ``ssh host ls``, ``docker run -i img echo hi``).
 """
 
 import re
 import shlex
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
+#: How deep commands inside commands are read (``bash -c "sh -c 'python'"``).
+_MAX_DEPTH = 6
+
 # --- program families ---------------------------------------------------------------------
 
 #: Shells: given code by an option cluster holding ``c`` (``-c``, ``-lc``, ``-ec``).
 _SHELL = re.compile(r"(?:(?:ba|z|da|k|c|tc|fi|a|mk|ya|r)?sh|nu|xonsh|elvish|ion|oil|osh)")
-#: Language interpreters and prompts.
-_PYTHON = re.compile(r"(?:python|pypy)(?:[0-9][0-9.]*)?w?|py")
+#: Python and its prompts.
+_PYTHON = re.compile(r"(?:python|pypy)(?:[0-9][0-9.]*)?(?:w|-dbg|d|m)?|py|(?:i|pt|b)python[0-9.]*")
 _OTHER = frozenset(
     {
-        "ipython",
-        "ptpython",
-        "bpython",
-        "node",
-        "nodejs",
-        "deno",
-        "bun",
         "irb",
         "pry",
-        "ruby",
-        "perl",
-        "php",
-        "lua",
-        "luajit",
         "r",
         "julia",
         "ghci",
@@ -53,12 +47,26 @@ _OTHER = frozenset(
         "pdb",
         "jshell",
         "groovysh",
-        "pwsh",
-        "powershell",
-        "cmd",
+        "expect",
+        "ocaml",
+        "utop",
+        "guile",
+        "racket",
+        "sbcl",
+        "clisp",
+        "swipl",
+        "gforth",
+        "bc",
+        "dc",
+        "octave",
+        "maxima",
+        "sage",
+        "kotlinc",
+        "rscript",
     }
 )
-#: Programs whose plain arguments say where to connect, not what to run.
+#: Programs whose plain arguments say where to connect, not what to run: a prompt or remote
+#: shell opens unless the command gives them more (``ssh host ls``, ``psql db -c ...``).
 _CONNECT = frozenset(
     {
         "ssh",
@@ -70,7 +78,6 @@ _CONNECT = frozenset(
         "mariadb",
         "mongo",
         "mongosh",
-        "redis-cli",
         "sqlite3",
         "sqlcmd",
         "nc",
@@ -78,19 +85,48 @@ _CONNECT = frozenset(
         "socat",
     }
 )
+#: Prompts that open only with no plain argument at all (``redis-cli ping`` runs and ends).
+_BARE_PROMPTS = frozenset({"redis-cli", "valkey-cli", "wsl", "clickhouse-client", "duckdb"})
+#: Editors and pagers: each runs a command typed into it (``:!sh``, ``!sh``).
+_EDITORS = frozenset(
+    {
+        "vi",
+        "vim",
+        "nvim",
+        "view",
+        "vimdiff",
+        "ex",
+        "ed",
+        "nano",
+        "pico",
+        "emacs",
+        "less",
+        "more",
+        "most",
+        "man",
+        "info",
+        "mc",
+        "ranger",
+    }
+)
 #: Programs that hold a terminal open and run a shell in it.
 _MULTIPLEXERS = frozenset({"tmux", "screen", "zellij", "byobu"})
-#: Container and cluster tools: ``exec``/``run``/``attach`` with ``-i`` keeps input open.
+#: Container and cluster tools.
 _CONTAINERS = frozenset({"docker", "podman", "nerdctl", "kubectl", "oc", "lxc", "incus"})
 
 #: Options that take the next word as their value, per program (an option's value is not a
 #: script or a host). Long options written ``--opt=value`` carry their own value.
 _VALUE: Dict[str, FrozenSet[str]] = {
+    "shell": frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}),
     "python": frozenset({"-W", "-X", "-Q"}),
     "node": frozenset({"-r", "--require", "--import", "--loader", "--input-type", "--title"}),
     "ssh": frozenset("-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w".split()),
     "psql": frozenset({"-U", "-h", "-p", "-d", "-v", "--set", "-P", "-T", "-L", "-o"}),
     "mysql": frozenset({"-u", "-h", "-P", "-D", "-S", "--user", "--host", "--port"}),
+    "mariadb": frozenset({"-u", "-h", "-P", "-D", "-S", "--user", "--host", "--port"}),
+    "redis-cli": frozenset({"-h", "-p", "-a", "-n", "-u", "-s", "--user", "--pass"}),
+    "sqlcmd": frozenset({"-S", "-U", "-P", "-d", "-o"}),
+    "wsl": frozenset({"-d", "--distribution", "-u", "--user", "--cd"}),
     "php": frozenset({"-d", "-c", "-z"}),
     "lua": frozenset({"-l"}),
     "pwsh": frozenset(
@@ -105,8 +141,15 @@ _CODE: Dict[str, FrozenSet[str]] = {
     "ruby": frozenset({"-e"}),
     "php": frozenset({"-r", "-f"}),
     "lua": frozenset({"-e"}),
-    "pwsh": frozenset({"-command", "-c", "-file", "-f", "-encodedcommand", "-ec", "-e"}),
-    "cmd": frozenset({"/c", "/r"}),
+    "pwsh": frozenset({"-file", "-f", "-encodedcommand", "-ec", "-e"}),
+    "psql": frozenset({"-c", "--command", "-f", "--file", "-l", "--list"}),
+    "mysql": frozenset({"-e", "--execute"}),
+    "mariadb": frozenset({"-e", "--execute"}),
+    "mongo": frozenset({"--eval", "-f", "--file"}),
+    "mongosh": frozenset({"--eval", "-f", "--file"}),
+    "sftp": frozenset({"-b"}),
+    "sqlcmd": frozenset({"-Q", "-i"}),
+    "wsl": frozenset({"-e", "--exec", "--", "-l", "--list", "--shutdown", "--status"}),
     "default": frozenset({"-c", "-e", "-p", "--eval", "--print", "-x", "--execute"}),
 }
 #: Options that keep the program reading input after it starts.
@@ -152,9 +195,68 @@ _WRAPPERS: Dict[str, Tuple[FrozenSet[str], int]] = {
     "sudo": (frozenset({"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T"}), 0),
     "doas": (frozenset({"-u", "-C"}), 0),
     "runas": (frozenset(), 0),
+    "uvx": (frozenset({"--from", "--with", "-w", "--python", "-p"}), 0),
+    "npx": (frozenset({"-p", "--package"}), 0),
+    "bunx": (frozenset(), 0),
+    "pnpx": (frozenset(), 0),
+}
+#: Tools that run a program after a subcommand (``uv run python``, ``poetry run python``),
+#: with the options that take a value, the subcommands that run a program, and those that
+#: open a shell themselves.
+_RUNNERS: Dict[str, Tuple[FrozenSet[str], FrozenSet[str], FrozenSet[str]]] = {
+    "uv": (
+        frozenset(
+            {"--with", "-w", "--python", "-p", "--project", "--directory", "--env-file"}
+            | {"--package", "--extra", "--group", "--index", "--from"}
+        ),
+        frozenset({"run"}),
+        frozenset(),
+    ),
+    "pipx": (frozenset({"--spec", "--python"}), frozenset({"run"}), frozenset()),
+    "poetry": (
+        frozenset({"-C", "--directory", "-P", "--project"}),
+        frozenset({"run"}),
+        frozenset({"shell"}),
+    ),
+    "pipenv": (frozenset(), frozenset({"run"}), frozenset({"shell"})),
+    "pdm": (frozenset({"-p", "--project"}), frozenset({"run"}), frozenset()),
+    "hatch": (frozenset({"-e", "--env"}), frozenset({"run"}), frozenset({"shell"})),
+    "rye": (frozenset(), frozenset({"run"}), frozenset({"shell"})),
+    "pixi": (frozenset({"-e", "--environment"}), frozenset({"run"}), frozenset({"shell"})),
+    "conda": (
+        frozenset({"-n", "--name", "-p", "--prefix", "--cwd"}),
+        frozenset({"run"}),
+        frozenset(),
+    ),
+    "mamba": (
+        frozenset({"-n", "--name", "-p", "--prefix", "--cwd"}),
+        frozenset({"run"}),
+        frozenset(),
+    ),
+    "micromamba": (frozenset({"-n", "--name", "-p", "--prefix"}), frozenset({"run"}), frozenset()),
+    "npm": (frozenset({"-p", "--package"}), frozenset({"exec"}), frozenset()),
+    "pnpm": (frozenset(), frozenset({"exec", "dlx"}), frozenset()),
+    "yarn": (frozenset(), frozenset({"exec", "dlx"}), frozenset()),
+    "bundle": (frozenset(), frozenset({"exec"}), frozenset()),
+    "nix": (frozenset(), frozenset(), frozenset({"develop", "shell"})),
+    "vagrant": (frozenset(), frozenset(), frozenset({"ssh"})),
+    "rails": (frozenset(), frozenset(), frozenset({"console", "c", "dbconsole", "db"})),
+    "flask": (frozenset({"--app", "-A", "-e", "--env-file"}), frozenset(), frozenset({"shell"})),
+    "jupyter": (frozenset(), frozenset(), frozenset({"console", "qtconsole"})),
+    "django-admin": (frozenset(), frozenset(), frozenset({"shell", "dbshell"})),
 }
 #: Wrapper options that start a shell of their own.
 _ROOT_SHELL = frozenset({"-i", "-s", "-", "-l", "--login", "--shell"})
+#: Words of shell grammar before or after a command: ``(bash)``, ``{ bash; }``, ``! bash``,
+#: ``if true; then bash; fi``.
+_GRAMMAR = frozenset(
+    {"(", ")", "{", "}", "!", "then", "do", "else", "elif", "if", "while", "until"}
+)
+_GRAMMAR_END = frozenset({")", "}", "fi", "done", "esac"})
+#: A redirection: optional file descriptor, the operator, and maybe its target joined on.
+_REDIRECT = re.compile(r"^(\d*)(<<<|<<-|<<|<>|<&|>&|&>>|&>|>>|>\||<|>)(.*)$")
+#: Input that is the session's own: Codex's terminal, or the input passed down unchanged.
+_SESSION_INPUT = frozenset({"/dev/tty", "/dev/stdin", "/dev/fd/0", "con", "con:", "&0", "0"})
 
 
 def _family(name: str) -> Optional[str]:
@@ -164,12 +266,14 @@ def _family(name: str) -> Optional[str]:
         return "cmd"
     if _SHELL.fullmatch(name) and name != "ssh":
         return "shell"
-    if _PYTHON.fullmatch(name) or name in ("ipython", "ptpython", "bpython"):
+    if _PYTHON.fullmatch(name):
         return "python"
-    if name in ("node", "nodejs", "deno", "bun"):
+    if name in ("node", "nodejs", "deno", "bun", "ts-node", "tsx"):
         return "node"
-    if name in ("perl", "ruby", "php", "lua", "luajit"):
-        return "lua" if name == "luajit" else name
+    if name in ("perl", "ruby", "php"):
+        return name
+    if re.fullmatch(r"lua(?:jit|[0-9.]*)", name):
+        return "lua"
     if name in _OTHER:
         return "default"
     return None
@@ -177,7 +281,7 @@ def _family(name: str) -> Optional[str]:
 
 def _strip_heredocs(command: str) -> str:
     """The command without heredoc bodies: a script written by ``cat <<'EOF'`` is data, and its
-    ``#!/bin/bash`` line is not a command."""
+    ``#!/bin/bash`` line is not a command. The ``<<EOF`` itself stays, as the input it is."""
     out: List[str] = []
     ends: List[Tuple[str, bool]] = []
     for line in command.split("\n"):
@@ -209,21 +313,31 @@ def _name(word: str) -> str:
     return name
 
 
-def starts_interactive(command: object) -> Optional[str]:
+#: Where a command line splits into commands: ``;``, ``&&``, ``||``, new lines, and a lone
+#: ``&`` (not the one in ``2>&1`` or ``&>``).
+_PARTS = re.compile(r"&&|\|\||[;\n]|(?<![<>&])&(?![>&])")
+#: Where a command splits into pipeline stages: ``|`` and ``|&``, not ``>|``.
+_STAGES = re.compile(r"(?<!>)\|&?")
+
+
+def starts_interactive(command: object, _depth: int = 0) -> Optional[str]:
     """The program ``command`` leaves running for input, or None.
 
     Each part of the command (split on ``;``, ``&&``, ``||``, ``&`` and new lines) is read.
     In a pipeline the first program reads the session's input; a later one does too when the
-    programs before it only pass input along (``cat | bash``). A known shell, interpreter,
-    prompt or remote shell counts when it is given no script or command, or is told to stay
-    interactive."""
-    if not isinstance(command, str):
+    programs before it only pass input along (``cat | bash``). A stage whose input is a file,
+    a heredoc or a string (``bash -s < setup.sh``, ``python3 - <<'EOF'``) reads that and ends.
+    A known shell, interpreter, prompt, editor, pager, multiplexer or remote shell counts when
+    it is given no script or command, or is told to stay interactive."""
+    if not isinstance(command, str) or _depth > _MAX_DEPTH:
         return None
-    for part in re.split(r"&&|\|\||[;\n&]", _strip_heredocs(command)):
-        stages = re.split(r"\|", part)
+    for part in _PARTS.split(_strip_heredocs(command)):
+        stages = _STAGES.split(part)
         for index, stage in enumerate(stages):
-            words = _words(stage)
-            program = _interactive_words(words)
+            words, own_input = _redirections(_ungroup(_words(stage)))
+            if own_input:
+                break  # it reads its own input, and the stages after it read its output
+            program = _interactive_words(words, _depth)
             if program is not None:
                 return program
             if not _passes_input(words) or index == len(stages) - 1:
@@ -231,19 +345,70 @@ def starts_interactive(command: object) -> Optional[str]:
     return None
 
 
+def _ungroup(words: List[str]) -> List[str]:
+    """The command without the shell grammar around it."""
+    while words and words[0] in _GRAMMAR:
+        words = words[1:]
+    while words and words[-1] in _GRAMMAR_END:
+        words = words[:-1]
+    if words:
+        words = [words[0].lstrip("({")] + words[1:]
+        last = words[-1]
+        if "${" not in last and "$(" not in last:  # ${SHELL} keeps its own brace
+            last = last.rstrip(")}")
+        words = words[:-1] + [last]
+        words = [w for w in words if w]
+    return words
+
+
+def _redirections(words: List[str]) -> Tuple[List[str], bool]:
+    """``words`` without their redirections, and whether the command's input comes from
+    somewhere other than the session: a file, a heredoc, a here-string, or closed."""
+    out: List[str] = []
+    own_input = False
+    i = 0
+    while i < len(words):
+        match = _REDIRECT.match(words[i])
+        if match is None or words[i] in ("-", "--"):
+            out.append(words[i])
+            i += 1
+            continue
+        fd, op, target = match.groups()
+        if not target and op not in ("<<", "<<-", "<<<") and i + 1 < len(words):
+            target = words[i + 1]
+            i += 1
+        elif not target and op in ("<<", "<<-", "<<<") and i + 1 < len(words):
+            i += 1  # the heredoc's end word or the here-string
+        i += 1
+        if op.startswith("<") and fd in ("", "0"):
+            if op in ("<<", "<<-", "<<<"):
+                own_input = True
+            elif op == "<&":
+                own_input = target.lower() not in _SESSION_INPUT
+            else:
+                own_input = target.lower() not in _SESSION_INPUT
+    return out, own_input
+
+
 def _passes_input(words: List[str]) -> bool:
     """A pipeline stage that hands its own input to the next: ``cat``, ``tee`` or ``dd`` with
     no file to read instead."""
-    if not words or _name(words[0]) not in ("cat", "tee", "dd", "stdbuf", "pv"):
+    if not words or _name(words[0]) not in ("cat", "tee", "dd", "stdbuf", "pv", "head", "tail"):
         return False
+    if _name(words[0]) in ("head", "tail"):
+        # `head -c 100`, `head -n 5`: values, not files
+        words = [words[0]] + _after_options(words[1:], frozenset({"-c", "-n"}), 0)
+        return len(words) == 1
     return all(w.startswith("-") or w == "-" for w in words[1:])
 
 
-def _interactive_words(words: List[str]) -> Optional[str]:
+def _interactive_words(words: List[str], depth: int) -> Optional[str]:
+    assigned = set()
     while words:
         head, rest = words[0], words[1:]
         name = _name(head)
         if "=" in head and not head.startswith("-") and name == head.lower():
+            assigned.add(head.split("=", 1)[0].upper())
             words = rest  # VAR=value before the program
             continue
         if name == "command":
@@ -251,6 +416,11 @@ def _interactive_words(words: List[str]) -> Optional[str]:
                 return None  # `command -v python3` looks a name up
             words = [w for w in rest if not w.startswith("-")]
             continue
+        if name == "env":
+            for k, w in enumerate(rest[:-1]):
+                if w in ("-S", "--split-string"):
+                    # env -S "bash -i": the value is the command line, split in words
+                    return _interactive_words(_words(rest[k + 1]) + rest[k + 2 :], depth + 1)
         if name in _WRAPPERS:
             values, skip = _WRAPPERS[name]
             if name in ("sudo", "doas", "su", "runas") and (
@@ -259,9 +429,39 @@ def _interactive_words(words: List[str]) -> Optional[str]:
                 return name  # a root shell
             words = _after_options(rest, values, skip)
             continue
+        if name in _RUNNERS:
+            values, runs, shells = _RUNNERS[name]
+            after = _after_options(rest, values, 0)
+            if not after:
+                return None
+            if after[0] in shells:
+                return f"{name} {after[0]}"
+            if after[0] not in runs:
+                return None
+            if name == "uv" and after[0] == "tool" and after[1:2] == ["run"]:
+                after = after[1:]
+            words = _after_options(after[1:], values, 0)
+            continue
         if name == "su":
             return name if all(w.startswith("-") for w in rest) else None
-        return _program(name, rest)
+        if name == "xargs":
+            # at the head of the line it reads the session's input, one command per line
+            return None if any(w.startswith(("-a", "--arg-file")) for w in rest) else name
+        if name in ("source", ".", "eval"):
+            if name == "eval":
+                return starts_interactive(" ".join(rest), depth + 1)
+            return name if rest[:1] and rest[0].lower() in _SESSION_INPUT | {"-"} else None
+        if name in ("awk", "gawk", "mawk", "nawk", "sed", "gsed") and any(
+            rest[k] == "-f" and rest[k + 1].lower() in _SESSION_INPUT for k in range(len(rest) - 1)
+        ):
+            return name  # its program is the session's input
+        if name == "docker-compose":
+            return _container("docker", ["compose", *rest], depth)
+        if name == "git":
+            if assigned & {"GIT_EDITOR", "EDITOR", "VISUAL", "GIT_SEQUENCE_EDITOR"}:
+                return None  # the editor is named for this command, not the terminal
+            return _git(rest, words)
+        return _program(name, rest, depth)
     return None
 
 
@@ -282,29 +482,57 @@ def _after_options(rest: List[str], values: FrozenSet[str], skip: int) -> List[s
     return rest[i + skip :]
 
 
-def _program(name: str, rest: List[str]) -> Optional[str]:
+#: ``git`` subcommands that open an editor in the terminal unless told what to write.
+_GIT_MESSAGE = frozenset(
+    {"-m", "--message", "-F", "--file", "-C", "--reuse-message", "--no-edit", "--fixup"}
+)
+
+
+def _git(rest: List[str], words: List[str]) -> Optional[str]:
+    """``git commit`` with no message, ``git rebase -i``, ``git tag -a`` with no message,
+    ``git add -p``: each waits in an editor or prompt for what the terminal types. An editor
+    named for the command (``GIT_EDITOR=true``, ``-c core.editor=...``) is not the terminal's."""
+    if any(w.startswith("core.editor=") or w.startswith("sequence.editor=") for w in rest):
+        return None
+    sub_args = _after_options(rest, frozenset({"-c", "-C", "--git-dir", "--work-tree"}), 0)
+    if not sub_args:
+        return None
+    sub, args = sub_args[0], sub_args[1:]
+    given = any(a.split("=")[0] in _GIT_MESSAGE or a.startswith("-m") for a in args)
+    if sub == "commit" and not given:
+        return "git commit"
+    if sub == "tag" and any(a in ("-a", "-s", "--annotate", "--sign") for a in args) and not given:
+        return "git tag"
+    if sub == "rebase" and any(a in ("-i", "--interactive") for a in args):
+        return "git rebase -i"
+    if sub in ("add", "checkout", "reset", "restore", "stash") and any(
+        a in ("-p", "--patch", "-i", "--interactive", "-e", "--edit") for a in args
+    ):
+        return f"git {sub}"
+    return None
+
+
+def _program(name: str, rest: List[str], depth: int) -> Optional[str]:
     if name in _MULTIPLEXERS:
-        if any(w in ("-ls", "-list", "-Q", "-v", "-V", "--version", "-h", "--help") for w in rest):
-            return None  # lists sessions or prints and exits
-        args = [w for w in rest if not w.startswith("-")]
-        return name if not args or args[0] in ("new", "new-session", "attach", "a") else None
+        return _multiplexer(name, rest)
     if name == "script":
         return None if any(w in ("-c", "--command") for w in rest) else name
     if name in _CONTAINERS:
-        sub = [w for w in rest if not w.startswith("-")]
-        flags = [w for w in rest if w.startswith("-")]
-        opens = any(
-            w in ("-i", "--interactive", "--stdin", "-it", "-ti", "-itd")
-            or (len(w) > 1 and not w.startswith("--") and "i" in w[1:] and len(w) <= 4)
-            for w in flags
-        )
-        return name if opens and set(sub) & {"exec", "run", "attach", "debug"} else None
+        return _container(name, rest, depth)
+    if name in _EDITORS:
+        if any(w in _INFO or w in ("--batch", "-batch", "--headless") for w in rest):
+            return None
+        return name
+    if name == "nix-shell":
+        return None if any(w in ("--run", "--command") for w in rest) else name
+    if name == "manage.py" or (name in ("artisan",) and rest[:1] == ["tinker"]):
+        return name
     family = _family(name)
-    if family is None and name not in _CONNECT:
+    if family is None and name not in _CONNECT and name not in _BARE_PROMPTS:
         return None
     key = family or name
     values = _VALUE.get(key, _VALUE.get(name, frozenset()))
-    code = _CODE.get(key, _CODE["default"])
+    code = _CODE.get(key, frozenset() if family is None else _CODE["default"])
     # a connection program's -i is an identity file or a flag of its own, never "stay"
     stay = frozenset() if family is None else _STAY.get(key, _STAY["default"])
     fold = key in ("pwsh", "cmd")  # option names are not case sensitive there
@@ -314,7 +542,11 @@ def _program(name: str, rest: List[str]) -> Optional[str]:
     while i < len(rest):
         word = rest[i]
         prefix = word.startswith("-") or (key == "cmd" and word.startswith("/"))
-        if not prefix or len(word) == 1 or word == "--":
+        prefix = prefix or (key == "shell" and word.startswith("+") and len(word) > 1)
+        if word == "--" and key != "wsl":
+            plain.extend(rest[i + 1 :])  # options end: the rest is plain
+            break
+        if not prefix or len(word) == 1:
             plain.append(word)
             i += 1
             continue
@@ -324,10 +556,17 @@ def _program(name: str, rest: List[str]) -> Optional[str]:
         if option in stay:
             return name
         if key == "shell":
-            if not option.startswith("--") and "c" in option[1:]:
-                return None  # bash -c, -lc, -ec: given its command
-            if not option.startswith("--") and ("i" in option[1:] or "s" in option[1:]):
+            if not option.startswith(("--", "+")) and "c" in option[1:]:
+                return _given(rest[i + 1 :], depth)  # bash -c CMD: read CMD
+            if not option.startswith(("--", "+")) and ("i" in option[1:] or "s" in option[1:]):
                 return name  # bash -li, -ls
+        elif key == "pwsh" and option in ("-command", "-c"):
+            given = rest[i + 1 :]
+            if given[:1] == ["-"]:
+                return name  # -Command -: reads its commands from input
+            return _given(given, depth, joined=True)
+        elif key == "cmd" and option in ("/c", "/r"):
+            return _given(rest[i + 1 :], depth, joined=True)
         elif key == "python":
             if option == "-m":
                 module = rest[i + 1] if i + 1 < len(rest) else ""
@@ -347,11 +586,108 @@ def _program(name: str, rest: List[str]) -> Optional[str]:
             i += 1
         else:
             i += 2 if option in values else 1
-    if plain and plain[0] == "-":
-        return name  # `bash -`, `python3 -`: the script is the input
+    if plain and (plain[0] == "-" or plain[0].lower() in _SESSION_INPUT):
+        return name  # `bash -`, `python3 /dev/stdin`: the script is the input
+    if name == "ssh" and len(plain) > 1:
+        return _interactive_words(plain[1:], depth + 1)  # the remote command, read the same way
+    if name == "telnet":
+        return name  # it sends what is typed, whatever it connects to
     if family == "node" and plain and plain[0] in _PROMPT_SUBCOMMANDS:
         return name  # deno repl, bun repl
+    if family == "python" and plain and _name(plain[0]) == "manage.py":
+        return name if plain[1:2] and plain[1] in ("shell", "dbshell", "shell_plus") else None
+    if name in _BARE_PROMPTS:
+        return None if plain else name
     if name in _CONNECT:
         # `ssh host` with no remote command is a shell; `psql db` is a prompt
         return name if len(plain) <= 1 else None
     return None if plain else name
+
+
+def _given(words: List[str], depth: int, *, joined: bool = False) -> Optional[str]:
+    """The command handed to ``bash -c``, ``pwsh -Command`` or ``cmd /c``, read the same way."""
+    if not words:
+        return None
+    # `pwsh -Command a b` and `cmd /c a b` run the rest of the line; `bash -c CMD` only CMD
+    text = " ".join(words) if joined else words[0]
+    return starts_interactive(text, depth + 1)
+
+
+def _multiplexer(name: str, rest: List[str]) -> Optional[str]:
+    if any(w in ("-ls", "-list", "-Q", "-v", "-V", "--version", "-h", "--help") for w in rest):
+        return None  # lists sessions or prints and exits
+    flags = [w[1:] for w in rest if w.startswith("-") and not w.startswith("--")]
+    args = [w for w in rest if not w.startswith("-")]
+    if name == "screen":
+        # -dm (and -d -m): starts its session detached; -d -r reattaches one here
+        detached = any("d" in f and "m" in f for f in flags) or (
+            any("d" in f for f in flags) and any("m" in f for f in flags)
+        )
+        return None if detached else name
+    if not args or args[0] in ("new", "new-session"):
+        return None if any("d" in f for f in flags) else name
+    return name if args[0] in ("attach", "attach-session", "a") else None
+
+
+#: Container options that take a value (``docker run -e K=V -v a:b img``).
+_CONTAINER_VALUES = frozenset(
+    "-e --env -v --volume -w --workdir -u --user --name -p --publish --network --net "
+    "--entrypoint --env-file -l --label --mount --platform -m --memory --cpus --add-host "
+    "--device --hostname -h --log-driver --restart --pull --cap-add --cap-drop --security-opt "
+    "--tmpfs --ulimit --gpus --detach-keys --shm-size --pid --ipc --index -c --container "
+    "--image -n --namespace --context -f --file --project-name --profile --kubeconfig "
+    "--project-directory --target --env-from --overrides --mode".split()
+)
+_CONTAINER_GLOBAL = frozenset(
+    "-H --host --context -c --config -n --namespace --kubeconfig --log-level -l --cluster "
+    "--user -s --server -f --file -p --project-name --profile --env-file "
+    "--project-directory".split()
+)
+
+
+def _container(name: str, rest: List[str], depth: int) -> Optional[str]:
+    """A container or cluster command that keeps the session's input open to a program in
+    it: ``docker exec -it c sh``, ``kubectl exec -it pod -- sh``, ``docker compose exec web
+    bash``, ``docker run -it img`` (its default program). A command it runs is read the same
+    way (``docker exec -i db psql -c 'select 1'`` runs and ends); a detached one is not."""
+    head = _after_options(rest, _CONTAINER_GLOBAL, 0)
+    if not head:
+        return None
+    sub, args = head[0], head[1:]
+    compose = sub == "compose"
+    if compose:
+        head = _after_options(args, _CONTAINER_GLOBAL, 0)
+        if not head:
+            return None
+        sub, args = head[0], head[1:]
+    if name in ("lxc", "incus"):
+        if sub in ("shell", "console"):
+            return name
+        if sub != "exec":
+            return None
+    elif sub not in ("exec", "run", "attach", "debug", "start"):
+        return None
+    flags = [w for w in args if w.startswith("-") and w != "--"]
+    short = "".join(w[1:] for w in flags if not w.startswith("--"))
+    if "--detach" in flags or "-d" in flags or (short and "d" in short and len(short) <= 4):
+        return None
+    opens = (
+        compose
+        or name in ("lxc", "incus")
+        or sub == "attach"
+        or any(w in ("--interactive", "--stdin", "--interactive=true", "-a") for w in flags)
+        or "i" in short
+    )
+    if not opens:
+        return None
+    if sub == "attach":
+        return name
+    if name in ("kubectl", "oc", "lxc", "incus"):
+        inner = args[args.index("--") + 1 :] if "--" in args else []
+    else:
+        after = _after_options(args, _CONTAINER_VALUES, 0)
+        inner = after[1:]  # past the container, image or service
+    if not inner:
+        return name  # its own default program, a shell in most images
+    found = _interactive_words(_redirections(inner)[0], depth + 1)
+    return found
