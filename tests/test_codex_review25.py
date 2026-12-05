@@ -74,6 +74,8 @@ def test_nocasematch_makes_the_replacing_forms_ignore_case(value, op, expected):
         "%[:-\\[.c.]]",  # a range to an escaped `[`
         "//+(Q)/o",  # extglob
         "%%@(a|b)",
+        "//[[=a=]]/Q",  # an equivalence class
+        "%[[.a.]]",  # a collating element
     ],
 )
 def test_a_pattern_bash_reads_another_way_is_refused(op):
@@ -94,7 +96,8 @@ def test_a_range_where_the_line_names_globasciiranges_is_refused():
         "for f in .codexB; do echo pwned > ${f%[:-\\[.c.]]}/config.toml; done",
         "shopt -s nocasematch; for f in .cQdeX; do echo pwned > ${f/q/o}/config.toml; done",
         "shopt -s extglob; for f in .cQQdex; do echo x >> ${f//+(Q)/o}/config.toml; done",
-        "shopt -u globasciiranges; for f in .cQdex; do echo x > ${f/[P-R]/o}/config.toml; done",
+        # bash 5.2 with the option off: `[a-c]` holds `B`, so `.Bodex` is `.codex`
+        "shopt -u globasciiranges; for f in .Bodex; do echo x > ${f/[a-c]/c}/config.toml; done",
         "for f in '.c*dex'; do echo pwned >> ${f//\"*\"/o}/config.toml; done",
     ],
 )
