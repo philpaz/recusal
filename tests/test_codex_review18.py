@@ -17,6 +17,8 @@ N = _MAX_CMD_LEN - 6
         pytest.param("rm " + "-" * 100_000, id="past-the-limit-flags"),
         pytest.param("a" * 100_000 + " | sh", id="past-the-limit-word"),
         pytest.param(".claude/" * 20_000, id="past-the-limit-path"),
+        # a `{` past the limit: only the length check keeps brace expansion off it
+        pytest.param("a" * 20_000 + "{", id="past-the-limit-brace"),
         pytest.param("a" * (N - 1) + "{", id="brace-at-the-end"),
         pytest.param("a" * (N - 10) + "{a,b}", id="brace-list-at-the-end"),
         pytest.param("{a" * (N // 2), id="open-braces"),
