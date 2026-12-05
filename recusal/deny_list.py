@@ -602,37 +602,53 @@ _CODEX_HOOKS_OFF_OPTION = re.compile(
     r")",
     re.IGNORECASE,
 )
-#: A Codex pointed at another folder of its own, where no gate is registered.
+#: A line that runs Codex: ``codex`` as a command word, not ``.codex`` or ``codex-rs``.
+_CODEX_RUN = re.compile(
+    r"(?:^|[\s;&|(`'\"/\\])codex(?:\.exe|\.cmd|\.ps1)?(?=[\s;&|)`'\"]|$)", re.IGNORECASE
+)
+#: Codex pointed at another folder of its own, where no gate is registered: ``CODEX_HOME``,
+#: or ``HOME`` where Codex reads it (``utils/home-dir``: ``$HOME/.codex`` on Linux and
+#: macOS), set for the Codex the same line starts. Each Codex shell command is a process of
+#: its own, so a variable set without Codex in the line reaches no Codex.
 _CODEX_HOME_SET = re.compile(
     r"(?:"
-    # CODEX_HOME=, export, set, env "CODEX_HOME=...", $env:CODEX_HOME =
-    r"(?<![\w$])codex_home\s*=(?!=)"
+    # CODEX_HOME=, export, set, env "CODEX_HOME=...", $env:CODEX_HOME =, ${env:CODEX_HOME} =
+    r"(?<![\w$-])(?:codex_)?home\s*=(?!=)"
     r"|\$\{env:codex_home\}\s*=(?!=)"
-    # Set-Item env:CODEX_HOME, New-Item -Path Env:\CODEX_HOME
+    # Set-Item env:CODEX_HOME, New-Item -Path Env:\CODEX_HOME, Set-Content env:HOME
     r"|\b(?:set-item|si|new-item|ni|set-content|sc|add-content|ac)\b[^|;&\n]{0,64}"
-    r"(?<![\w$])env:[\\/]?codex_home\b"
-    r"|setenvironmentvariable\s*\(\s*['\"]codex_home\b"
-    # setx, fish's set -x, csh's setenv
-    r"|\b(?:setx|set(?:\s+-{1,2}[a-z-]+)+|setenv|read(?:\s+-\w+)*|printf\s+-v)\s+codex_home\b"
+    r"(?<![\w$])env:[\\/]?(?:codex_)?home\b"
+    # the shells' setters, each with the bare name
+    r"|\b(?:export|declare|typeset|readonly|local|setenv|set(?:\s+-[a-z-]+)+|read(?:\s+-\w+)*"
+    r"|printf\s+-v)\s+(?:codex_)?home\b"
     r")",
     re.IGNORECASE,
 )
-
-
+#: ``CODEX_HOME`` saved for later sessions: the user's next Codex would start without a gate.
+_CODEX_HOME_SAVED = re.compile(
+    r"\bsetx(?:\.exe)?\s+['\"]?codex_home\b"
+    r"|setenvironmentvariable\s*\(\s*['\"]codex_home['\"][^)]{0,256}"
+    r"(?:\b(?:user|machine)\b|,\s*[12]\s*\))"
+    # the registry's Environment keys; /etc/environment and ~/.pam_environment
+    r"|\breg(?:\.exe)?\s+add\b[^|;&\n]{0,256}\bcodex_home\b"
+    r"|[\\/]environment\b[^|;&\n]{0,256}\bcodex_home\b"
+    r"|\bcodex_home\b[^;&\n]{0,256}(?:/etc/|\.pam_)environment\b"  # `echo ... | tee -a`
+    # macOS's launchd and systemd's user manager: what later programs start with
+    r"|\blaunchctl\s+setenv\s+codex_home\b"
+    r"|\bsystemctl\b[^|;&\n]{0,64}\bset-environment\b[^|;&\n]{0,256}\bcodex_home\b",
+    re.IGNORECASE,
+)
 #: ``CODEX_HOME`` read for its value: ``$CODEX_HOME``, ``${CODEX_HOME}``, ``%CODEX_HOME%``,
-#: ``$env:CODEX_HOME``, ``${env:CODEX_HOME}``.
-_CODEX_HOME_READ = re.compile(r"(?:\$\{?|%|\$\{?env:)$", re.IGNORECASE)
+#: ``$env:CODEX_HOME``, ``${env:CODEX_HOME}``, PowerShell's ``Env:CODEX_HOME`` drive.
+_CODEX_HOME_READ = re.compile(r"(?:\$\{?|%|\$?\{?env:[\\/]?)$", re.IGNORECASE)
 _CODEX_HOME_NAME = re.compile(r"(?<!\w)codex_home(?!\w)", re.IGNORECASE)
 
 
 def _names_codex_home(command: str) -> bool:
-    """A command that runs Codex and names ``CODEX_HOME`` other than to read its value: a
-    shell sets a variable many ways (``read``, ``printf -v``, ``declare``, ``typeset``), and
-    each needs the bare name."""
-    if not _CODEX_PROGRAM.search(command):
-        return False
+    """``CODEX_HOME`` named other than to read its value: a shell sets a variable many ways
+    (``read``, ``printf -v``, ``declare``, ``Set-Item env:``), and each needs the bare name."""
     return any(
-        not _CODEX_HOME_READ.search(command[max(0, m.start() - 6) : m.start()])
+        not _CODEX_HOME_READ.search(command[max(0, m.start() - 7) : m.start()])
         for m in _CODEX_HOME_NAME.finditer(command)
     )
 
@@ -640,7 +656,11 @@ def _names_codex_home(command: str) -> bool:
 def _codex_hooks_off(command: str) -> bool:
     """A command that starts a Codex with its hooks off or untrusted, or points Codex at
     another folder. Each simple command is read once, so a long line stays linear."""
-    if _CODEX_HOME_SET.search(command) or _names_codex_home(command):
+    if _CODEX_HOME_SAVED.search(command):
+        return True
+    if _CODEX_RUN.search(command) and (
+        _CODEX_HOME_SET.search(command) or _names_codex_home(command)
+    ):
         return True
     return any(
         _CODEX_PROGRAM.search(part.group(0)) and _CODEX_HOOKS_OFF_OPTION.search(part.group(0))

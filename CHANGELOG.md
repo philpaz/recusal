@@ -72,7 +72,9 @@ adapter is a separate distribution on PyPI under its own version and tag.
 - **The deny-list refuses moving or removing `.codex`**, like `.claude` and `.git`, and a shell
   command that starts a Codex with its hooks off (`--disable hooks`, `features.hooks=false` or
   `codex_hooks=false`, `--ignore-user-config`, a `projects` override,
-  `--dangerously-bypass-hook-trust`, or another `CODEX_HOME`).
+  `--dangerously-bypass-hook-trust`, or another `CODEX_HOME`, or `HOME` on Linux and
+  macOS, set for the Codex the same line starts), and `CODEX_HOME` saved for later sessions
+  (`setx`, the user's environment, `launchctl setenv`).
 - **`update_plan`, `view_image` and `request_user_input`** (Codex tools that write nothing) are
   read-only tools.
 

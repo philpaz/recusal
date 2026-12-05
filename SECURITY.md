@@ -63,7 +63,9 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `.codex/hooks`, and Codex's folder written as `$CODEX_HOME`; it also refuses a shell command
   that starts a Codex with its hooks off (`--disable hooks`, `features.hooks=false` or its
   older name `codex_hooks`, `--ignore-user-config`, a `projects` override,
-  `--dangerously-bypass-hook-trust`, or another `CODEX_HOME`). It reads PowerShell's aliases,
+  `--dangerously-bypass-hook-trust`, or another `CODEX_HOME`, or `HOME` on Linux and
+  macOS, set for the Codex the same line starts), and `CODEX_HOME` saved for later sessions
+  (`setx`, the user's environment, `launchctl setenv`). It reads PowerShell's aliases,
   Windows short names (`CODEX~1`), `.` and `..` folders, NTFS stream names, cmd.exe's `^`
   escape and wildcards that match a protected folder, and protects the files a shell runs
   first (`.zshenv`, `.bash_profile`, `~/.profile`, `.zprofile`), but it reads

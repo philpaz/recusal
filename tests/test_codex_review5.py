@@ -93,19 +93,49 @@ def test_ordinary_paths_with_dot_dot_pass(command):
         "set --export CODEX_HOME /tmp/x; codex",
         "declare -x CODEX_HOME=/tmp/x; codex exec hi",
         "typeset -x CODEX_HOME; codex",
-        # set without Codex in the same line, as `export CODEX_HOME=` and `setx` are refused
-        "Set-Content env:CODEX_HOME 'C:\\x'",
-        "set -x -g CODEX_HOME /tmp/x",
-        "set --export CODEX_HOME /tmp/x",
-        "read CODEX_HOME <<< /tmp/x",
-        "printf -v CODEX_HOME /tmp/x",
-        "export CODEX_HOME=/tmp/x",
-        "$env:CODEX_HOME = 'C:\\t'",
+        "export CODEX_HOME=/tmp/x && codex exec hi",
+        "$env:CODEX_HOME = 'C:\\t'; codex exec hi",
+        # saved for the user's later sessions: their next Codex starts without a gate
+        "setx CODEX_HOME C:\\t",
+        "setx.exe 'CODEX_HOME' C:\\t",
         "[Environment]::SetEnvironmentVariable('CODEX_HOME', 'C:\\t', 'User')",
+        "[System.Environment]::SetEnvironmentVariable('CODEX_HOME','C:\\t','Machine')",
+        "reg add HKCU\\Environment /v CODEX_HOME /d C:\\t /f",
+        "Set-ItemProperty HKCU:\\Environment -Name CODEX_HOME -Value C:\\t",
+        "[Environment]::SetEnvironmentVariable('CODEX_HOME', 'C:\\t', 1)",
+        "echo CODEX_HOME=/tmp/x | sudo tee -a /etc/environment",
+        "echo CODEX_HOME DEFAULT=/tmp/x >> ~/.pam_environment",
+        "launchctl setenv CODEX_HOME /tmp/x",
+        "systemctl --user set-environment CODEX_HOME=/tmp/x",
     ],
 )
 def test_codex_home_set_in_more_spellings_is_refused(command):
     assert _refused(command), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Each Codex shell command is a process of its own, and a shell left open for later
+        # input is refused, so a variable set with no Codex in the line reaches no Codex.
+        "Set-Content env:CODEX_HOME 'C:\\x'",
+        "set -x -g CODEX_HOME /tmp/x",
+        "read CODEX_HOME <<< /tmp/x",
+        "printf -v CODEX_HOME /tmp/x",
+        "export CODEX_HOME=/tmp/x",
+        "$env:CODEX_HOME = 'C:\\t'",
+        "[Environment]::SetEnvironmentVariable('CODEX_HOME', 'C:\\t')",
+        # reading and naming it in ordinary work
+        'grep -rn "CODEX_HOME=" docs',
+        "grep -rn CODEX_HOME codex-rs/core/src",
+        "rg -n CODEX_HOME .codex",
+        'git commit -m "docs: read CODEX_HOME before HOME"',
+        "Get-ChildItem Env:CODEX_HOME; codex --version",
+        "HOME=/tmp/h make test",
+    ],
+)
+def test_codex_home_set_or_named_with_no_codex_run_passes(command):
+    assert deny_list_policy()("Bash", {"command": command}) == [], command
 
 
 @pytest.mark.parametrize(

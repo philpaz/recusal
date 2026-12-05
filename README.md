@@ -513,20 +513,25 @@ names (`CODEX~1`), a path written with `.` or `..` folders, NTFS stream names
 (`.codex::$INDEX_ALLOCATION`), cmd.exe's `^` escape, and wildcards that match a protected
 folder, and refuses starting a Codex with
 its hooks off (`--disable hooks`, `codex_hooks=false`, `--ignore-user-config`, the hook-trust
-bypass, or another `CODEX_HOME`). Codex lets the model choose each command's working folder, so
+bypass, another `CODEX_HOME`, or `HOME` on Linux and macOS, set for the Codex the same line
+starts), or saving `CODEX_HOME` for later sessions (`setx`, the user's environment,
+`launchctl setenv`). Codex lets the model choose each command's working folder, so
 a call that can write, run inside `.codex`, `.git`, `site-packages`, Codex's folder or another
 protected folder, is refused in either posture: there a bare `hooks.json` names a control file.
 Starting an interactive shell or
 interpreter (a bare `bash`, `python3 -`, `pwsh`, `tmux`, `docker exec -it`) is refused in
 either posture: when the call asks for a terminal, Codex keeps the program open and sends it
 later input through `write_stdin`, which no hook sees, and the hook is not told whether a
-terminal was asked for.
+terminal was asked for. The program has that terminal on its input, output and error, so
+input taken from any of them (`bash <&2`, `python3 /dev/stderr`) is refused too, as is a
+pager or an editor anywhere in a pipeline (`git diff | less`): it reads its keys from the
+terminal.
 
 **What this hook cannot see.** Codex routes only some tools through `PreToolUse`. Input
 written to a shell that is already running (`write_stdin`), code-mode cells, tool search and
 hosted web search never reach it, and a hook Codex does not trust never runs. The
 interactive-session check reads the command text, as bash reads it and as PowerShell
-reads it, and refuses a line longer than 32,768 characters or nested more than six levels
+reads it (its blocks, groups, assignments and `Invoke-Expression` included), and refuses a line longer than 32,768 characters or nested more than six levels
 deep rather than pass it unread; a program it does not know, an option value that looks like
 a script, or a shell construct it does not model can still leave a session open. The deny-list reads
 text too: a name built at run time, or a tool that unpacks files (`git apply`, `tar`,

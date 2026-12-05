@@ -192,6 +192,7 @@ _WRAPPERS: Dict[str, Tuple[FrozenSet[str], int]] = {
     "exec": (frozenset({"-a"}), 0),
     "env": (frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}), 0),
     "nohup": (frozenset(), 0),
+    "call": (frozenset(), 0),  # cmd's `call py`
     "builtin": (frozenset(), 0),
     "time": (frozenset({"-f", "-o"}), 0),
     "nice": (frozenset({"-n", "--adjustment"}), 0),
@@ -453,7 +454,8 @@ def _lex(command: str, dialect: str = "sh") -> Tuple[str, List[str]]:
             j = i + 2  # bash's $'...': a backslash escapes, `\'` included
             while j < n and command[j] != "'":
                 j += 2 if command[j] == "\\" else 1
-            out.append(_masked(command[i : j + 1]))
+            # the word it makes: `$'bash'` is bash (escapes read as the letter they escape)
+            out.append(_masked(re.sub(r"\\(.)", r"\1", command[i + 2 : j])))
             i = j + 1
             word_start = False
             continue
@@ -565,7 +567,7 @@ def _words(text: str) -> List[str]:
 
 
 def _name(word: str) -> str:
-    name = word.rsplit("/", 1)[-1].lower()
+    name = word.rsplit("/", 1)[-1].lower().replace("^", "")  # cmd's escape: p^y is py
     if name.endswith(".exe"):
         name = name[:-4]
     if name in ("$shell", "${shell}", "$0", "$comspec", "%comspec%", "$env:comspec"):
@@ -612,19 +614,35 @@ def _read_line(command: str, depth: int, dialect: str) -> Optional[str]:
         found = starts_interactive(body, depth + 1, dialect)
         if found is not None:
             return found
+    if dialect == "pwsh":
+        # PowerShell runs what is in `( )`, `{ }` and after `=` as statements of their own:
+        # `Write-Output (py)`, `if ($a) { py }`, `1 | ForEach-Object { py }`, `$x = py`
+        text = _PWSH_ASSIGNMENT.sub(";", _PWSH_STATEMENT.sub(";", text))
     for part in _PARTS.split(text):
-        stages = _STAGES.split(part)
-        for index, stage in enumerate(stages):
+        reading = True  # this stage reads the session's input
+        for stage in _STAGES.split(part):
             masked, own_input = _redirections(_ungroup(_words(stage)))
             words = [_unmask(w) for w in masked]
-            if own_input:
-                break  # it reads its own input, and the stages after it read its output
-            program = _interactive_words(words, depth)
-            if program is not None:
-                return program
-            if not _passes_input(words) or index == len(stages) - 1:
-                break
+            if words and _name(words[0]) in _EDITORS:
+                # a pager or an editor reads its keys from the terminal, whatever its input
+                program = _interactive_words(words, depth)
+                if program is not None:
+                    return program
+            if reading and not own_input:
+                program = _interactive_words(words, depth)
+                if program is not None:
+                    return program
+            reading = reading and not own_input and _passes_input(words)
     return None
+
+
+#: What PowerShell reads as the end of one statement and the start of another, outside
+#: quotes: a block's or a group's bracket.
+_PWSH_STATEMENT = re.compile(r"[{}()]")
+#: A statement that assigns to a variable (`$x = py`, `$env:A += py`): what follows the `=`
+#: is a statement of its own. Only a `$variable` at a statement's start, so `EDITOR=vim` is
+#: not one.
+_PWSH_ASSIGNMENT = re.compile(r"(?:^|(?<=[;\n|]))[ \t]*\$[\w:]+[ \t]*[+\-*/]?=(?!=)")
 
 
 def _ungroup(words: List[str]) -> List[str]:
@@ -656,14 +674,18 @@ def _ungroup(words: List[str]) -> List[str]:
     return words
 
 
-#: ``/proc/self/fd/0`` and its kin: the reading process's own input.
-_PROC_INPUT = re.compile(r"/proc/(?:self|thread-self|\$\$|\$bashpid|\d+)/fd/0")
+#: A process's descriptors by path: ``/proc/self/fd/0``, ``/proc/$PPID/fd/2``.
+_PROC_FD = re.compile(r"/proc/[^/]+/fd/\d+")
+#: Devices that are not a terminal.
+_NOT_A_TERMINAL = frozenset({"/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/full"})
 
 
 def _is_session_input(word: str) -> bool:
-    """A file name that is the session's input: the terminal, standard input by any of its
-    names (``/dev/stdin``, ``/dev/./stdin``, ``/proc/self/fd/0``), or a process substitution
-    that passes it along (``<(cat)``)."""
+    """A file name that may be the session's terminal. Codex gives a terminal session's
+    program the same terminal on its input, output and error (``utils/pty``), so any of them
+    is the input ``write_stdin`` sends: ``/dev/stdin``, ``/dev/stderr``, ``/dev/tty``, a
+    ``/proc`` descriptor, any device but ``/dev/null`` and its kin, or a process
+    substitution that passes its input along (``<(cat)``)."""
     low = word.lower()
     if low.startswith("<(") and len(low) > 2:
         body = word[2:-1] if word.endswith(")") else word[2:]
@@ -671,7 +693,9 @@ def _is_session_input(word: str) -> bool:
     if low.startswith("/"):
         low = posixpath.normpath(low)
         low = "/" + low.lstrip("/")
-    return low in _SESSION_INPUT or bool(_PROC_INPUT.fullmatch(low))
+        if low.startswith("/dev/") and low not in _NOT_A_TERMINAL:
+            return True
+    return low in _SESSION_INPUT or bool(_PROC_FD.fullmatch(low))
 
 
 def _redirections(words: List[str]) -> Tuple[List[str], bool]:
@@ -694,10 +718,15 @@ def _redirections(words: List[str]) -> Tuple[List[str], bool]:
             i += 1  # the heredoc's end word or the here-string
         i += 1
         if op.startswith("<") and fd in ("", "0"):
+            target = _unmask(target)
             if op in ("<<", "<<-", "<<<"):
                 own_input = True
+            elif op == "<&":
+                own_input = target == "-"  # <&2, <&3: another descriptor; <&- closes it
             else:
-                own_input = not _is_session_input(_unmask(target))
+                # a name the shell computes (`< "$(tty)"`) cannot be read here
+                computed = target.startswith(("$(", "`", "<("))
+                own_input = not (_is_session_input(target) or computed)
     return out, own_input
 
 
@@ -764,9 +793,11 @@ def _interactive_words(words: List[str], depth: int) -> Optional[str]:
         if name == "xargs":
             # at the head of the line it reads the session's input, one command per line
             return None if any(w.startswith(("-a", "--arg-file")) for w in rest) else name
+        if name in ("iex", "invoke-expression"):
+            return starts_interactive(" ".join(rest), depth + 1, "pwsh")
         if name in ("source", ".", "eval"):
             if name == "eval":
-                return starts_interactive(" ".join(rest), depth + 1)
+                return starts_interactive(" ".join(rest), depth + 1, "sh")
             return name if rest[:1] and (rest[0] == "-" or _is_session_input(rest[0])) else None
         if name in ("awk", "gawk", "mawk", "nawk", "sed", "gsed") and any(
             rest[k] == "-f" and _is_session_input(rest[k + 1]) for k in range(len(rest) - 1)
@@ -887,16 +918,17 @@ def _program(name: str, rest: List[str], depth: int) -> Optional[str]:
             return name
         if key == "shell":
             if not option.startswith(("--", "+")) and "c" in option[1:]:
-                return _given(rest[i + 1 :], depth)  # bash -c CMD: read CMD
+                return _given(rest[i + 1 :], depth, dialect="sh")  # bash -c CMD: read CMD
             if not option.startswith(("--", "+")) and ("i" in option[1:] or "s" in option[1:]):
                 return name  # bash -li, -ls
         elif key == "pwsh" and option in ("-command", "-c"):
             given = rest[i + 1 :]
             if given[:1] == ["-"]:
                 return name  # -Command -: reads its commands from input
-            return _given(given, depth, joined=True)
+            return _given(given, depth, joined=True, dialect="pwsh")
         elif key == "cmd" and option in ("/c", "/r"):
-            return _given(rest[i + 1 :], depth, joined=True)
+            # cmd keeps a backslash as text, as PowerShell does; its `^` is dropped from names
+            return _given(rest[i + 1 :], depth, joined=True, dialect="pwsh")
         elif key == "python":
             if option == "-m":
                 module = rest[i + 1] if i + 1 < len(rest) else ""
@@ -934,13 +966,16 @@ def _program(name: str, rest: List[str], depth: int) -> Optional[str]:
     return None if plain else name
 
 
-def _given(words: List[str], depth: int, *, joined: bool = False) -> Optional[str]:
-    """The command handed to ``bash -c``, ``pwsh -Command`` or ``cmd /c``, read the same way."""
+def _given(
+    words: List[str], depth: int, *, joined: bool = False, dialect: Optional[str] = None
+) -> Optional[str]:
+    """The command handed to ``bash -c``, ``pwsh -Command`` or ``cmd /c``, read the same way,
+    in that shell's grammar, so a command handed on is read once at each level."""
     if not words:
         return None
     # `pwsh -Command a b` and `cmd /c a b` run the rest of the line; `bash -c CMD` only CMD
     text = " ".join(words) if joined else words[0]
-    return starts_interactive(text, depth + 1)
+    return starts_interactive(text, depth + 1, dialect)
 
 
 def _multiplexer(name: str, rest: List[str]) -> Optional[str]:
