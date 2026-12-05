@@ -42,7 +42,9 @@ def project(tmp_path, monkeypatch):
         "Clear-Content *\\hooks.json",
     ],
 )
-def test_a_powershell_wildcard_reaches_a_dot_folder(project, command):
+def test_a_powershell_wildcard_reaches_a_dot_folder(project, command, monkeypatch):
+    # as on Windows, where PowerShell is Codex's shell (round 14: elsewhere, bash's rule)
+    monkeypatch.setattr(deny_list, "_DOT_NAMES_MATCH", True)
     assert _refused(command), command
 
 
@@ -223,9 +225,11 @@ def test_each_folder_is_read_once_in_a_line(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "command",
     [
-        "grep -n apply_patch recusal/codex.py",
-        "rg apply_patch .codex/hooks.json",
-        "git log -S apply_patch -- recusal/deny_list.py",
+        # round 14: named beside a protected path it is a write again (any position can run
+        # it); named elsewhere it is a read
+        "grep -n apply_patch src/app.py",
+        "rg apply_patch docs/",
+        "git log -S apply_patch -- src/",
     ],
 )
 def test_naming_apply_patch_is_a_read(command):

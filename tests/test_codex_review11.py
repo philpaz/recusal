@@ -133,6 +133,7 @@ def test_the_docs_name_the_wildcard_budget_the_code_uses(doc):
 
 def test_a_plain_wildcard_matches_dot_names_as_powershell_does(tmp_path, monkeypatch):
     # round 13: PowerShell's `?codex` and `*` reach `.codex`, where bash's glob would not
+    monkeypatch.setattr(deny_list, "_DOT_NAMES_MATCH", True)
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".claude").mkdir()
     (tmp_path / "a.txt").write_text("x")
