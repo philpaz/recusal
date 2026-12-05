@@ -33,6 +33,7 @@ files are the long form, annotated and adaptable; the shipped demo is the thirty
 | [`mcp_security_demo.py`](mcp_security_demo.py) | **The executable MCP launch-command proof**: pin a real local MCP process, change its configured command to a marker-writing program, and watch `verify` refuse before the substituted command runs; then refuse instructions-only drift and an unpinned call. Offline, no key. |
 | [`mcp_full_stack.py`](mcp_full_stack.py) | **All three MCP boundaries composed** (cookbook recipe 15): one `manifest_policy(policy=...)` gate runs discovery (unpinned tools refuse) then invocation (your argument-level rules), and a separate output screen quarantines a poisoned tool *response*. Offline. |
 | [`claude_agent_live.py`](claude_agent_live.py) | The **live** version (real Anthropic SDK, manual agent loop): Claude proposes a wrong-subject write, Recusal refuses, Claude self-corrects. Needs `pip install anthropic` + a key. |
+| [`customer_support_agent.py`](customer_support_agent.py) | A scripted customer-support loop that allows an active-customer update and refuses a wrong-customer update and an email to an unapproved domain. Offline; email is simulated. |
 | [`agent_loop.py`](agent_loop.py) | **Framework-neutral**, a full gate in a plain `propose → gate → act` loop whose only import is `recusal`. No Claude, no SDK. Proof it works in any agent loop. |
 
 ## Cookbook recipe modules (offline, no key)
