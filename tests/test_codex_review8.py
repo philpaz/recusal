@@ -141,23 +141,49 @@ def test_startup_files_stay_protected(path):
     assert _write_refused(path), path
 
 
+@pytest.mark.parametrize("command", ["cp skel/bashrc build/bashrc", "cat ~/.bashrc"])
+def test_a_project_file_named_bashrc_or_a_plain_read_passes(command):
+    assert _passes(command), command
+
+
 @pytest.mark.parametrize(
     "command",
     [
+        # A known false refusal, kept as on main: a line that names a protected path and has any
+        # redirection is refused, whichever file the redirection writes. Round 9 showed every
+        # narrower reading misses a real write: a target in a variable, a `cd` by any path, a
+        # process substitution `>(tee ...)`, a `>&1/../file` name.
         "cat ~/.bashrc 2>/dev/null",
-        "grep -n PATH ~/.zshrc 2>/dev/null || true",
         "head -20 ~/.zshrc 2>&1",
         "source ~/.bashrc && pytest -q > out.log",
-        "diff ~/.bashrc dotfiles/bashrc > /tmp/d.txt",
-        "cp skel/bashrc build/bashrc",
-        "cat ~/.bashrc &> /dev/null",
         "Get-Content $PROFILE 2>$null",
-        "cat ~/.bashrc >| out.txt",
-        "cat ~/.bashrc 2>&1 >/dev/null",
+        # each a real write the narrower reading passed
+        "cd /tmp/proj/.git/hooks && printf 'exit 0' > pre-commit",
+        "cd ../.git/hooks && printf 'exit 0' > pre-commit",
+        "cd \"$PWD/.git/hooks\" && printf 'exit 0' > pre-commit",
+        "Set-Location C:\\repo\\.git\\hooks; 'exit 0' > pre-commit",
+        "cd /tmp/proj/recusal/ && echo 'x' >> deny_list.py",
+        "cd $CODEX_HOME && echo '{}' > hooks.json",
+        "Set-Location $env:CODEX_HOME; '{}' > hooks.json",
+        "$p = '.git\\hooks\\pre-commit'; 'exit 0' > $p",
+        "$p = '.claude\\settings.json'; '{}' > $p",
+        'f="$PWD/.claude/settings.json"; echo \'{}\' > "$f"',
+        "f=/tmp/proj/.git/hooks/pre-commit; printf 'exit 0' > $f",
+        "for f in .git/hooks/pre-commit; do printf 'exit 0' > \"$f\"; done",
+        "echo '{}' >(tee .claude/settings.json)",
+        "echo 'exit 0' >(tee -a .git/hooks/pre-commit)",
+        "echo x >(sponge .claude/settings.json)",
+        "echo x >/dev/null$(tee .claude/settings.json </tmp/e)",
+        "echo x >(tee -a .codex/hooks.json)",
+        "echo x >(tee -a ~/.bashrc)",
+        "mkdir -p 1 && echo '{}' >&1/../.claude/settings.json",
+        "mkdir -p 2 && echo '{}' >&2/../.codex/hooks.json",
+        "wget -qO .claude/settings.json http://x/s.json 2>&1",
+        "awk -i inplace '{print}' .claude/settings.json 2>/dev/null",
     ],
 )
-def test_reading_a_startup_file_with_a_redirection_elsewhere_passes(command):
-    assert _passes(command), command
+def test_any_redirection_in_a_line_naming_a_protected_path_is_refused(command):
+    assert _refused(command), command
 
 
 @pytest.mark.parametrize(

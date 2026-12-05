@@ -35,7 +35,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   terminal, Codex sends later input to it through `write_stdin`, which no hook sees.
 - **`site-packages/`, `dist-packages/` and `pyvenv.cfg` are protected paths by default**, in
   both hosts: a `.pth` file there runs before the gate. Codex's folder is protected as well,
-  by its path or written as `$CODEX_HOME`, and the Codex deny-list gate protects the virtual
+  by its path or written as `$CODEX_HOME` (`${CODEX_HOME:-...}`, `$env:CODEX_HOME`,
+  `${env:CODEX_HOME}` and `%CODEX_HOME%` too), and the Codex deny-list gate protects the virtual
   environment running it.
 - **The Codex hook refuses a call that can write when it runs inside a protected folder**
   (`.codex`, `.claude`, `.git`, `site-packages`, `dist-packages`, the recusal package, Codex's
@@ -61,10 +62,9 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `$'...'` word is read as the text it makes (`$'\x2ecodex'` is `.codex`, `$'\x72\x6d'` is
   `rm`), under the Claude Code hook too; a name built by a command at run time
   (`$(printf ...)`) is still not read. Bash's brace expansion is read (`~/.bash{rc,_x}`).
-  A redirection to the null device or another descriptor (`2>/dev/null`, `2>&1`) is not a
-  write, and a line whose only writes are redirections is refused when a redirection's own
-  target is protected, so `cat ~/.bashrc 2>/dev/null` and
-  `source ~/.bashrc && pytest > out.log` pass and `echo x >> ~/.bashrc` does not.
+  As before, any redirection in a line that names a protected path counts as a write to
+  it, so reading a startup file with one (`cat ~/.bashrc 2>/dev/null`) is refused too.
+  `sp`, PowerShell's alias for `Set-ItemProperty`, is a write.
 - **The interactive-session check reads the command line with its quoting**: a shell started
   inside a command substitution (`$(bash)`, backticks, `<(bash)`) or after a separator in
   quotes (`bash -c "true; bash"`) is found, while quoted text, comments, here-strings and the

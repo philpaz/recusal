@@ -205,7 +205,7 @@ _SELF_PROTECT_VERB = re.compile(
     # PowerShell's long names and built-in aliases for the same verbs: Remove-Item is `ri`,
     # `erase`; New-Item `ni`; Set-Content `sc`; Add-Content `ac`; Clear-Content `clc`;
     # Move-Item `mi`, `move`; Copy-Item `cpi`, `copy`; Rename-Item `rni`, `ren`
-    r"|ri|erase|ni|sc|ac|clc|move-item|mi|copy-item|cpi|rename-item|rni|set-acl|sponge)\b"
+    r"|ri|erase|ni|sc|ac|clc|move-item|mi|copy-item|cpi|rename-item|rni|set-acl|sp|sponge)\b"
     r"|\bperl\b[^|;&\n]{0,256}\s-\w*i"  # perl -i, -pi: edits the named files in place
     r"|\bsed\s+-\w*i"  # sed -i (in-place write); sed -n / print-to-stdout is a read
     # Inline interpreter code (`... -c`/`-e`/`eval`) can open(...,'w') a protected file.
@@ -228,11 +228,6 @@ _SELF_PROTECT_VERB = re.compile(
     r"|\breg(?:\.exe)?\s+(?:add|import|copy|restore|load)\b"
     r"|>>?"
 )
-#: A redirection to another descriptor (`2>&1`, `>&-`): it writes no file. One to a file,
-#: `/dev/null` included, is read by its target below.
-_NO_FILE_REDIRECT = re.compile(r"\d*>&[\d-]")
-#: A redirection to a file, and the file: a quoted part may hold blanks.
-_FILE_REDIRECT = re.compile(r"\d*&?>[>|]?\s*((?:\"[^\"]*\"|'[^']*'|[^\s;&|)<>\"'])+)")
 
 
 #: One level of bash's brace expansion in a word: `pre{a,b}post`.
@@ -242,10 +237,6 @@ _BRACES = re.compile(r"([^\s{},;&|<>]*)\{([^\s{}]{0,256},[^\s{}]{0,256})\}([^\s{
 def _brace_words(m: "re.Match[str]") -> str:
     """The words a brace expansion makes: `x{a,b}y` is `xay xby`."""
     return " ".join(m.group(1) + part + m.group(3) for part in m.group(2).split(",")[:64])
-
-
-def _unquoted(word: str) -> str:
-    return word.replace('"', "").replace("'", "")
 
 
 # `git config core.hooksPath <dir>` redirects git's hooks to an attacker-controlled
@@ -702,10 +693,13 @@ _CODEX_HOME_NAME = re.compile(r"(?<!\w)codex_home(?!\w)", re.IGNORECASE)
 #: ``_CODEX_HOME_SET``). Case-sensitive, as the shells that read it are, and only a setter:
 #: `printenv HOME` and a prompt that mentions HOME are not it.
 _HOME_SETTER = re.compile(
-    r"\b(?:export|declare|typeset|readonly|local|set|setenv|printf\s+-v)"
-    r"(?:\s+-{1,2}[a-zA-Z]+)*\s+HOME\b"
+    r"\b(?:export|declare|typeset|readonly|local|setenv)(?:\s+-{1,2}[a-zA-Z]+)*\s+HOME\b"
+    r"|\bset(?:\s+-{1,2}[a-zA-Z]+)+\s+HOME\b"  # fish exports with -x; a bare `set` does not
+    r"|\bprintf\s+-v\s*HOME\b"
     r"|\bread\b[^;&|\n]{0,256}?\sHOME\b"
-    r"|\s-n\s+\w+=HOME\b"
+    r"|\b(?:for|select)\s+HOME\s+in\b"
+    # a nameref: `declare -n r=HOME`, `-gn`, `-n -g`, `typeset -nx`
+    r"|\s-(?=[a-zA-Z]*n)[a-zA-Z]+(?:\s+-[a-zA-Z]+)*\s+\w+=HOME\b"
 )
 
 
@@ -963,7 +957,7 @@ def analyze_command(
     #   _deobf_path(cmd)      -> `.cla""ude/hooks`         => `.claude/hooks`
     #   _norm_path(cmd_deobf) -> `.cl\aude/hooks` (escape) => `.claude/hooks`
     variants = (cmd, cmd_deobf)
-    path_variants = (_norm_path(cmd), _deobf_path(cmd), _norm_path(cmd_deobf))
+    path_variants: Tuple[str, ...] = (_norm_path(cmd), _deobf_path(cmd), _norm_path(cmd_deobf))
     if "{" in cmd:  # bash's brace expansion: `~/.bash{rc,_x}` names `~/.bashrc`
         path_variants += (_norm_path(_BRACES.sub(_brace_words, cmd_deobf)),)
 
@@ -1061,25 +1055,10 @@ def analyze_command(
         or _search_any(_CD_INTO_CONTROL, variants)
         or _search_any(_CODEX_CONFIG_FILE, path_variants)
     )
-    writes = tuple(_NO_FILE_REDIRECT.sub(" ", v) for v in variants)
-    if targets_protected and not _search_any(
-        _SELF_PROTECT_VERB, tuple(_FILE_REDIRECT.sub(" ", w) for w in writes)
-    ):
-        # the line's only writes are redirections: one counts when its own target is
-        # protected (`cat ~/.bashrc && pytest > out.log` reads one and writes the other), or
-        # when the line runs inside a control folder, where any name is a control file
-        targets = [
-            _long_names(_unquoted(m.group(1)))  # `> CODEX~1\hooks.json` is `.codex`'s
-            for w in writes
-            for m in _FILE_REDIRECT.finditer(w)
-        ]
-        target_paths = tuple(r for t in targets for r in (_norm_path(t), _deobf_path(t)))
-        targets_protected = (
-            any(seg in tp for tp in target_paths for seg in protected_paths)
-            or _search_any(_CD_INTO_CONTROL, variants)
-            or _search_any(_CODEX_CONFIG_FILE, target_paths)
-        )
-    if _search_any(_SELF_PROTECT_VERB, writes) and targets_protected:
+    # Any redirection in a line that names a protected path counts as a write to it, as on
+    # main: a target held in a variable, a `cd` by any path, or a process substitution
+    # (`>(tee ...)`) would each hide which file a narrower reading thinks is written.
+    if _search_any(_SELF_PROTECT_VERB, variants) and targets_protected:
         findings.append(
             Finding.fail(
                 "self_protection",
@@ -1129,7 +1108,9 @@ def deny_list_policy(
     """
     protected = tuple(protected_paths)
     # Codex's folder named by its variable, whatever it holds: `rm "$CODEX_HOME/hooks.json"`
-    protected += ("$codex_home", "${codex_home}", "%codex_home%", "$env:codex_home")
+    # `${CODEX_HOME:-...}`, `${CODEX_HOME%/}` and `${env:CODEX_HOME}` start the same way
+    protected += ("$codex_home", "${codex_home", "%codex_home%", "$env:codex_home")
+    protected += ("${env:codex_home}",)
     home = _codex_home_prefix()
     if home:
         protected += (home,)

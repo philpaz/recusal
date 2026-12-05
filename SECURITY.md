@@ -60,7 +60,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   review, so an untrusted gate never runs, and `codex exec` does not ask; `features.hooks =
   false` in a Codex `config.toml` turns every hook off, which is why the deny-list protects
   `codex/config.toml`, `codex/requirements.toml`, `codex/managed_config.toml` and
-  `.codex/hooks`, and Codex's folder written as `$CODEX_HOME`; it also refuses a shell command
+  `.codex/hooks`, and Codex's folder written as `$CODEX_HOME` in any of its spellings; it
+  also refuses a shell command
   that starts a Codex with its hooks off (`--disable hooks`, `features.hooks=false` or its
   older name `codex_hooks`, `--ignore-user-config`, a `projects` override,
   `--dangerously-bypass-hook-trust`, or another `CODEX_HOME`, or `HOME` on Linux and

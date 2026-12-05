@@ -1114,6 +1114,8 @@ _SAPS_VALUES = {
     "ob": "outbuffer",
     "pipelinevariable": "pipelinevariable",
     "pv": "pipelinevariable",
+    "progressaction": "progressaction",  # PowerShell 7.4
+    "proga": "progressaction",
 }
 _SAPS_SWITCHES = {
     "nonewwindow": "nonewwindow",
@@ -1127,11 +1129,11 @@ _SAPS_SWITCHES = {
     "vb": "verbose",
     "debug": "debug",
     "db": "debug",
-    "whatif": "whatif",
-    "wi": "whatif",
-    "confirm": "confirm",
-    "cf": "confirm",
 }
+
+
+#: The dashes PowerShell reads as a parameter's `-`.
+_PWSH_DASHES = "–—―"
 
 
 def _saps_parameter(word: str) -> Optional[str]:
@@ -1154,6 +1156,8 @@ def _started_process(rest: List[str], depth: int) -> Optional[str]:
     i = 0
     while i < len(rest):
         word = rest[i]
+        if word[:1] in _PWSH_DASHES:
+            word = "-" + word[1:]  # PowerShell reads an en dash or an em dash as `-`
         head, colon, attached = word.partition(":")
         parameter = _saps_parameter(head) if word.startswith("-") and len(head) > 1 else None
         if parameter is None:
