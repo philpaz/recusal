@@ -93,6 +93,12 @@ def test_ordinary_paths_with_dot_dot_pass(command):
         "set --export CODEX_HOME /tmp/x; codex",
         "declare -x CODEX_HOME=/tmp/x; codex exec hi",
         "typeset -x CODEX_HOME; codex",
+        # set without Codex in the same line, as `export CODEX_HOME=` and `setx` are refused
+        "Set-Content env:CODEX_HOME 'C:\\x'",
+        "set -x -g CODEX_HOME /tmp/x",
+        "set --export CODEX_HOME /tmp/x",
+        "read CODEX_HOME <<< /tmp/x",
+        "printf -v CODEX_HOME /tmp/x",
     ],
 )
 def test_codex_home_set_in_more_spellings_is_refused(command):
@@ -150,6 +156,9 @@ OPENS = [
     'echo `"; python',
     "<# ' #> python",
     "Write-Host 'x' <# ; #> ; python",
+    "p`ython",
+    "& p`ython",
+    'Write-Host @"\n$(python)\n"@',
 ]
 
 

@@ -55,8 +55,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   quotes (`bash -c "true; bash"`) is found, while quoted text, comments, here-strings and the
   body of a quoted heredoc are not read as commands. The line is read as bash reads it
   (assignments, arithmetic, `$'...'`, heredoc end words in parts quoted, `case` arms,
-  functions) and as PowerShell reads it (a backtick escapes, `<# #>` is a comment, `@' '@` is
-  text), and either finding counts. Standard input under its other names (`/dev/./stdin`,
+  functions) and as PowerShell reads it (a backtick escapes, `<# #>` is a comment), and
+  either finding counts. Standard input under its other names (`/dev/./stdin`,
   `/proc/self/fd/0`, `<(cat)`) is the session's. A command nested more than six levels deep,
   or longer than 32,768 characters, is refused rather than passed. `git commit -am`, short
   version options (`node -v`, `python -VV`) pass; `python -m pdb` is a prompt.

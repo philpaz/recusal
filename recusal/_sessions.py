@@ -395,7 +395,8 @@ def _lex(command: str, dialect: str = "sh") -> Tuple[str, List[str]]:
     (``$(...)``, backticks) and process substitution (``<(...)``, ``>(...)``) is returned to
     be read in its turn: each starts with the session's input. A heredoc whose end word is
     not quoted expands its substitutions too. ``dialect`` is ``sh`` (bash and its kin) or
-    ``pwsh`` (PowerShell: a backtick escapes, ``<# #>`` is a comment, ``@' '@`` a string);
+    ``pwsh`` (PowerShell: a backtick escapes, ``<# #>`` is a comment; a here-string's quotes
+    are read as quotes, so ``@"$(python)"@`` runs ``python`` as PowerShell runs it);
     what one of them cannot parse runs nothing in it, so each reading may keep the other's
     rules where they do not conflict."""
     pwsh = dialect == "pwsh"
@@ -418,9 +419,9 @@ def _lex(command: str, dialect: str = "sh") -> Tuple[str, List[str]]:
             if command[i + 1] == "\n":
                 i += 2  # a line continued
                 continue
-            escaped = _MASK.get(command[i + 1], command[i + 1])
-            # PowerShell drops its backtick; bash's backslash is kept, as a Windows path's
-            out.append(escaped if pwsh else "\\" + escaped)
+            # each shell drops its escape character (a Windows path's backslashes are read by
+            # the PowerShell reading, where they are plain text)
+            out.append(_MASK.get(command[i + 1], command[i + 1]))
             i += 2
             word_start = False
             continue
@@ -475,14 +476,6 @@ def _lex(command: str, dialect: str = "sh") -> Tuple[str, List[str]]:
         if pwsh and command.startswith("<#", i):
             end = command.find("#>", i + 2)
             i = n if end < 0 else end + 2  # a block comment
-            continue
-        if pwsh and c == "@" and command[i + 1 : i + 2] in ("'", '"'):
-            close = "\n" + command[i + 1] + "@"
-            end = command.find(close, i + 2)
-            end = n if end < 0 else end + len(close)
-            out.append(_masked(command[i:end]))  # a here-string: text
-            i = end
-            word_start = False
             continue
         if c in "'\"":
             quote = c
