@@ -188,5 +188,5 @@ def test_many_repeated_wildcards_are_judged_quickly(tmp_path, monkeypatch):
     # the same word read once, not once for every one of its 200 times
     assert len(globs) <= 4, len(globs)
     # each of the 500 names resolved once, not once for every word that reaches it
-    assert len(calls) <= 1000, len(calls)
+    assert len(calls) <= 600, len(calls)
     assert time.perf_counter() - started < 20
