@@ -54,7 +54,8 @@ from ._adjudicate import (
     _record,
     _reset_control_identity,
 )
-from ._sessions import starts_interactive
+from ._sessions import _MAX_DEPTH as _MAX_COMMAND_DEPTH
+from ._sessions import TOO_DEEP, starts_interactive
 from .evidence import Finding, compute_verdict
 
 if TYPE_CHECKING:
@@ -224,6 +225,13 @@ def _guard_finding(tool_name: str, tool_input: dict, cwd: str) -> Optional[Findi
                 "gate's own control files; run it from the project folder and name the path",
             )
     program = starts_interactive(tool_input.get("command")) if tool_name == "Bash" else None
+    if program == TOO_DEEP:
+        return Finding.fail(
+            "codex_interactive_session",
+            severity="CRITICAL",
+            message=f"refusing a command nested more than {_MAX_COMMAND_DEPTH} levels deep: the hook "
+            "reads that far for a program left open for later input; write it flatter",
+        )
     if program is not None:
         return Finding.fail(
             "codex_interactive_session",
@@ -657,24 +665,6 @@ def hooks_file_errors(hooks_file: Any) -> List[str]:
     return errors
 
 
-_HANDLER_FIELDS = frozenset(
-    {
-        "type",
-        "command",
-        "commandWindows",
-        "command_windows",
-        "timeout",
-        "async",
-        "statusMessage",
-        "onFailure",
-        "additionalContextLimit",
-        "server",
-        "tool",
-        "input",
-    }
-)
-
-
 def _repeated(obj: Any, fields: Any, where: str) -> List[str]:
     """A field of Codex's own types that the text gives twice: serde refuses it."""
     twice = sorted(set(getattr(obj, "repeats", ())) & set(fields))
@@ -737,22 +727,80 @@ def _pre_tool_use_groups(hooks_file: Any) -> List[dict]:
     return [g for g in found if g is not None]
 
 
+def _as_list(value: Any) -> List[Any]:
+    return value if isinstance(value, list) else []
+
+
 def _plain_form(hooks_file: Any) -> bool:
     """A file written with objects all the way to its PreToolUse handlers: the form ``init``
     edits. A file in serde's array form loads in Codex, but is left for its author to edit."""
     if not isinstance(hooks_file, dict) or not isinstance(hooks_file.get("hooks", {}), dict):
         return False
     groups = hooks_file.get("hooks", {}).get("PreToolUse", [])
-    return isinstance(groups, list) and all(isinstance(g, dict) for g in groups)
+    return isinstance(groups, list) and all(
+        isinstance(g, dict) and all(isinstance(h, dict) for h in _as_list(g.get("hooks")))
+        for g in groups
+    )
+
+
+#: Each handler type's fields in the order ``HookHandlerConfig`` declares them
+#: (``protocol/src/hooks.rs``), and how many lead without a default: serde reads a handler
+#: from a list too, its type first and these fields after it, in this order.
+_VARIANT_FIELDS: Dict[str, Tuple[Tuple[str, ...], int]] = {
+    "command": (
+        (
+            "command",
+            "commandWindows",
+            "timeout",
+            "async",
+            "statusMessage",
+            "onFailure",
+            "additionalContextLimit",
+        ),
+        1,
+    ),
+    "mcp_tool": (
+        (
+            "server",
+            "tool",
+            "input",
+            "timeout",
+            "statusMessage",
+            "onFailure",
+            "additionalContextLimit",
+        ),
+        2,
+    ),
+    "prompt": ((), 0),
+    "agent": ((), 0),
+}
 
 
 def _handler_errors(handler: Any) -> List[str]:
+    if isinstance(handler, list):
+        if not handler:
+            return ["missing its 'type'"]
+        kind = handler[0]
+        if not isinstance(kind, str) or kind not in _VARIANT_FIELDS:
+            return [f"'type' is {kind!r}, not one Codex knows"]
+        fields, required = _VARIANT_FIELDS[kind]
+        values = handler[1:]
+        if not required <= len(values) <= len(fields):
+            return [f"a {kind} handler written as a list takes {required} to {len(fields)} fields"]
+        handler = {"type": kind, **dict(zip(fields, values))}
     if not isinstance(handler, dict):
         return ["not an object"]
     kind = handler.get("type")
+    own = (
+        set(_VARIANT_FIELDS[kind][0])
+        if isinstance(kind, str) and kind in _VARIANT_FIELDS
+        else set()
+    )
+    if kind == "command":
+        own.add("command_windows")  # the alias of commandWindows
+    errors: List[str] = _repeated(handler, own | {"type"}, "the handler")
     if kind in ("prompt", "agent"):
-        return _repeated(handler, {"type"}, "the handler")
-    errors: List[str] = _repeated(handler, _HANDLER_FIELDS, "the handler")
+        return errors
     if kind == "command":
         if "commandWindows" in handler and "command_windows" in handler:
             errors.append("both 'commandWindows' and its alias 'command_windows'")

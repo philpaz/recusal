@@ -21,6 +21,8 @@ from typing import Dict, FrozenSet, List, Optional, Tuple
 
 #: How deep commands inside commands are read (``bash -c "sh -c 'python'"``).
 _MAX_DEPTH = 6
+#: What a command nested deeper than that is reported as: unread, so refused.
+TOO_DEEP = "a command nested too deeply to read"
 
 # --- program families ---------------------------------------------------------------------
 
@@ -168,8 +170,18 @@ _STAY: Dict[str, FrozenSet[str]] = {
 _INFO = frozenset(
     {"--version", "-V", "-version", "-Version", "--help", "-h", "-help", "-Help", "/?", "-?"}
 )
-#: ``python -m`` modules that are prompts themselves.
-_PROMPT_MODULES = frozenset({"code", "asyncio", "idlelib", "IPython", "ptpython", "bpython"})
+#: Short version options of one family (``python -v`` is verbose, ``ruby -v`` reads a script).
+_VERSION = {
+    "node": frozenset({"-v"}),
+    "perl": frozenset({"-v"}),
+    "php": frozenset({"-v"}),
+    "pwsh": frozenset({"-v"}),
+    "python": frozenset({"-VV"}),
+}
+#: ``python -m`` modules that are prompts themselves: a debugger runs what is typed at it.
+_PROMPT_MODULES = frozenset(
+    {"code", "asyncio", "idlelib", "IPython", "ptpython", "bpython", "pdb", "ipdb", "pudb"}
+)
 #: Subcommands that start a prompt.
 _PROMPT_SUBCOMMANDS = frozenset({"repl", "shell", "console", "inspect"})
 
@@ -279,21 +291,172 @@ def _family(name: str) -> Optional[str]:
     return None
 
 
-def _strip_heredocs(command: str) -> str:
-    """The command without heredoc bodies: a script written by ``cat <<'EOF'`` is data, and its
-    ``#!/bin/bash`` line is not a command. The ``<<EOF`` itself stays, as the input it is."""
+#: Characters with a meaning to the shell, kept as text when quoted: each is read as a
+#: private stand-in until the words are split, so `bash -c "true; bash"` stays one command.
+_SPECIAL = ";&|<>()\n#`$"
+_MASK = {c: chr(0xE000 + i) for i, c in enumerate(_SPECIAL)}
+_UNMASK = {v: k for k, v in _MASK.items()}
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)(\\?)([A-Za-z_][\w.-]*)\2")
+
+
+def _masked(text: str) -> str:
+    return "".join(_MASK.get(c, c) for c in text)
+
+
+def _unmask(word: str) -> str:
+    return "".join(_UNMASK.get(c, c) for c in word)
+
+
+def _close(text: str, start: int) -> int:
+    """The index of the ``)`` that closes a ``(`` before ``start``, or the text's end."""
+    depth, quote, i = 1, "", start
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == quote:
+                quote = ""
+            elif c == "\\" and quote == '"':
+                i += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "\\":
+            i += 1
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return len(text)
+
+
+def _substitutions(body: str) -> List[str]:
+    """The commands a heredoc body runs as it expands: ``$(...)`` and backticks. Quotes and
+    ``<<`` are text there; only ``\\`` escapes a ``$`` or a backtick."""
+    found: List[str] = []
+    i, n = 0, len(body)
+    while i < n:
+        c = body[i]
+        if c == "\\":
+            i += 2
+        elif body.startswith("$((", i):
+            end = _close(body, i + 3)
+            i = (_close(body, end + 1) if end < n else end) + 1
+        elif body.startswith("$(", i):
+            end = _close(body, i + 2)
+            found.append(body[i + 2 : end])
+            i = end + 1
+        elif c == "`":
+            end = body.find("`", i + 1)
+            end = n if end < 0 else end
+            found.append(body[i + 1 : end])
+            i = end + 1
+        else:
+            i += 1
+    return found
+
+
+def _lex(command: str) -> Tuple[str, List[str]]:
+    """The command as the shell splits it, and the commands it runs inside it.
+
+    Quoted text and substitutions are kept as text (their special characters stood in for),
+    a comment and a heredoc's body are left out, and the body of each command substitution
+    (``$(...)``, backticks) and process substitution (``<(...)``, ``>(...)``) is returned to
+    be read in its turn: each starts with the session's input. A heredoc whose end word is
+    not quoted expands its substitutions too."""
     out: List[str] = []
-    ends: List[Tuple[str, bool]] = []
-    for line in command.split("\n"):
-        if ends:
-            word, tabs = ends[0]
-            if (line.lstrip("\t") if tabs else line) == word:
-                ends.pop(0)
+    bodies: List[str] = []
+    pending: List[Tuple[str, bool, bool]] = []
+    quote = ""
+    word_start = True
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote == "'":
+            out.append(c if c == "'" else _MASK.get(c, c))
+            quote = "" if c == "'" else quote
+            i += 1
             continue
-        out.append(line)
-        for dash, word in re.findall(r"<<(-?)\s*['\"]?([A-Za-z_][\w.-]*)['\"]?", line):
-            ends.append((word, dash == "-"))
-    return "\n".join(out)
+        if c == "\\" and i + 1 < n:
+            if command[i + 1] == "\n":
+                i += 2  # a line continued
+                continue
+            out.append(c + _MASK.get(command[i + 1], command[i + 1]))
+            i += 2
+            word_start = False
+            continue
+        if command.startswith("$((", i):
+            end = _close(command, i + 3)
+            end = _close(command, end + 1) if end < n else end
+            out.append(_masked(command[i : end + 1]))
+            i = end + 1
+            continue
+        if command.startswith("$(", i) or (
+            not quote and c in "<>" and command.startswith("(", i + 1)
+        ):
+            end = _close(command, i + 2)
+            bodies.append(command[i + 2 : end])
+            out.append(_masked(command[i : end + 1]))
+            i = end + 1
+            word_start = False
+            continue
+        if c == "`":
+            end = command.find("`", i + 1)
+            end = n if end < 0 else end
+            bodies.append(command[i + 1 : end])
+            out.append(_masked(command[i : end + 1]))
+            i = end + 1
+            word_start = False
+            continue
+        if quote == '"':
+            out.append(c if c == '"' else _MASK.get(c, c))
+            quote = "" if c == '"' else quote
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            out.append(c)
+            i += 1
+            word_start = False
+            continue
+        if c == "#" and word_start:
+            end = command.find("\n", i)
+            i = n if end < 0 else end  # a comment, to the end of its line
+            continue
+        if command.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+            continue
+        match = _HEREDOC.match(command, i) if command.startswith("<<", i) else None
+        if match:
+            dash, quoted, escaped, word = match.groups()
+            pending.append((word, dash == "-", not (quoted or escaped)))
+            out.append(match.group(0))
+            i = match.end()
+            continue
+        if c == "\n" and pending:
+            out.append(c)
+            i += 1
+            for word, tabs, expands in pending:
+                lines: List[str] = []
+                while i < n:
+                    end = command.find("\n", i)
+                    end = n if end < 0 else end
+                    line = command[i:end]
+                    i = end + 1
+                    if (line.lstrip("\t") if tabs else line) == word:
+                        break
+                    lines.append(line)
+                if expands:
+                    bodies.extend(_substitutions("\n".join(lines)))
+            pending = []
+            word_start = True
+            continue
+        out.append(c)
+        word_start = c in " \t\n;&|()"
+        i += 1
+    return "".join(out), bodies
 
 
 def _words(text: str) -> List[str]:
@@ -329,12 +492,20 @@ def starts_interactive(command: object, _depth: int = 0) -> Optional[str]:
     a heredoc or a string (``bash -s < setup.sh``, ``python3 - <<'EOF'``) reads that and ends.
     A known shell, interpreter, prompt, editor, pager, multiplexer or remote shell counts when
     it is given no script or command, or is told to stay interactive."""
-    if not isinstance(command, str) or _depth > _MAX_DEPTH:
+    if not isinstance(command, str):
         return None
-    for part in _PARTS.split(_strip_heredocs(command)):
+    if _depth > _MAX_DEPTH:
+        return TOO_DEEP  # not read, so not passed
+    text, bodies = _lex(command)
+    for body in bodies:  # $(bash), `bash`, <(bash): each reads the session's input
+        found = starts_interactive(body, _depth + 1)
+        if found is not None:
+            return found
+    for part in _PARTS.split(text):
         stages = _STAGES.split(part)
         for index, stage in enumerate(stages):
-            words, own_input = _redirections(_ungroup(_words(stage)))
+            masked, own_input = _redirections(_ungroup(_words(stage)))
+            words = [_unmask(w) for w in masked]
             if own_input:
                 break  # it reads its own input, and the stages after it read its output
             program = _interactive_words(words, _depth)
@@ -488,6 +659,19 @@ _GIT_MESSAGE = frozenset(
 )
 
 
+def _short_message(arg: str) -> bool:
+    """A cluster of git's short options that gives the message: ``-m``, ``-am``, ``-qam``,
+    ``-Fmsg.txt``, ``-C HEAD``. Read left to right up to the first option that takes a value."""
+    if not arg.startswith("-") or arg.startswith("--"):
+        return False
+    for letter in arg[1:]:
+        if letter in "mFC":
+            return True
+        if not letter.isalpha() or letter in "ctSu":  # -c, -t, -S, -u take a value
+            return False
+    return False
+
+
 def _git(rest: List[str], words: List[str]) -> Optional[str]:
     """``git commit`` with no message, ``git rebase -i``, ``git tag -a`` with no message,
     ``git add -p``: each waits in an editor or prompt for what the terminal types. An editor
@@ -498,7 +682,7 @@ def _git(rest: List[str], words: List[str]) -> Optional[str]:
     if not sub_args:
         return None
     sub, args = sub_args[0], sub_args[1:]
-    given = any(a.split("=")[0] in _GIT_MESSAGE or a.startswith("-m") for a in args)
+    given = any(a.split("=")[0] in _GIT_MESSAGE or _short_message(a) for a in args)
     if sub == "commit" and not given:
         return "git commit"
     if sub == "tag" and any(a in ("-a", "-s", "--annotate", "--sign") for a in args) and not given:
@@ -551,7 +735,7 @@ def _program(name: str, rest: List[str], depth: int) -> Optional[str]:
             i += 1
             continue
         option = word.lower() if fold else word
-        if word in _INFO:
+        if word in _INFO or option in _VERSION.get(key, ()):
             return None  # prints and exits
         if option in stay:
             return name

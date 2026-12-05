@@ -46,7 +46,16 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `cpi`, `rni`, `sl`, `Set-Location`, `Push-Location`), **Windows short names** (`CODEX~1`,
   `SITE-P~1`) and **wildcards that match a protected folder**, and refuses `perl -i`, `sponge`,
   and `git stash`, `clean`, `restore` and `checkout` on a control folder. Codex's profile
-  files (`<name>.config.toml`) and `.zshenv` are protected paths.
+  files (`<name>.config.toml`), `.zshenv` and the files a login shell runs first
+  (`.bash_profile`, `.bash_login`, `~/.profile`, `.zprofile`, `.zlogin`) are protected paths,
+  and a path is read with its `.` and `..` folders resolved, an NTFS stream name
+  (`.codex::$INDEX_ALLOCATION`, `::$DATA`) dropped and cmd.exe's `^` escape removed.
+- **The interactive-session check reads the command line with its quoting**: a shell started
+  inside a command substitution (`$(bash)`, backticks, `<(bash)`) or after a separator in
+  quotes (`bash -c "true; bash"`) is found, while quoted text, comments, here-strings and the
+  body of a quoted heredoc are not read as commands. A command nested more than six levels
+  deep is refused rather than passed. `git commit -am`, short version options (`node -v`,
+  `python -VV`) pass; `python -m pdb` is a prompt.
 - **`recusal init --host codex` refuses a project hook in a linked git worktree**, where Codex
   reads project hooks from the root checkout, and leaves a `hooks.json` written in serde's array
   form for its author to edit. `recusal doctor --host codex` reports such a worktree, reads the

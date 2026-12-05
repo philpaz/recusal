@@ -455,6 +455,13 @@ DEFAULT_PROTECTED_PATHS: Tuple[str, ...] = DEFAULT_SELF_PROTECT + (
     "dist-packages/",
     "pyvenv.cfg",  # names the interpreter a virtual environment starts
     "zshenv",  # zsh runs ~/.zshenv (and /etc/zshenv) before every `zsh -c`, the gate too
+    # a login shell runs these first: Codex starts a hook with `$SHELL -lc` when the session
+    # names no shell (hooks/src/engine/command_runner.rs)
+    "bash_profile",
+    "bash_login",
+    "/.profile",  # with its folder: `a.profile.json` is not it
+    "zprofile",
+    "zlogin",
 )
 # The distribution the gate imports, protected at the package-manager layer: uninstalling,
 # reinstalling, or shadowing it changes the enforcement code without any protected path
@@ -502,8 +509,12 @@ def _norm(cmd: str) -> str:
 def _deobfuscate(cmd: str) -> str:
     # Catch simple token-splitting obfuscations: r''m, g""it, cu\rl, rm${IFS}-rf, etc.
     s = cmd.replace("'", "").replace('"', "").replace("`", "").replace("\\", "")
+    s = s.replace("^", "")  # cmd.exe's escape: `.co^dex` is `.codex`
     # $IFS / ${IFS} word-splitting -> space (any case: the original-case reading uses it too)
     return re.sub(r"\$\{?ifs\}?", " ", s, flags=re.I)
+
+
+_NTFS_STREAM = re.compile(r":(?:\$i30)?:\$(?:index_allocation|data)\b", re.IGNORECASE)
 
 
 def _norm_path(s: str) -> str:
@@ -513,9 +524,21 @@ def _norm_path(s: str) -> str:
     package; normalizing them keeps a protected segment from being hidden behind a trailing
     dot (biases toward refusal, never away)."""
     s = re.sub(r"/+", "/", s.replace("\\", "/"))
+    # a folder's or a file's main stream named in full (`.codex::$INDEX_ALLOCATION`,
+    # `.git:$I30:$INDEX_ALLOCATION`, `hooks.json::$DATA`) is the folder or the file itself
+    s = _NTFS_STREAM.sub("", s)
     # rstrip each '/'-delimited component: linear, unlike a lookahead like `[ .]+(?=/)`
     # which backtracks quadratically on a long run of dots/spaces (a ReDoS foot-gun).
-    return "/".join(part.rstrip(" .") for part in s.split("/"))
+    parts: List[str] = []
+    for part in s.split("/"):
+        if part == "." and parts:
+            continue  # `.codex/./hooks.json` is `.codex/hooks.json`
+        if part == ".." and parts and parts[-1] not in ("", "..") and " " not in parts[-1]:
+            parts.pop()  # `.codex/src/../hooks.json`: within one word only
+            continue
+        parts.append(part.rstrip(" ."))
+    # a part all dots and spaces is the folder it is in, on Windows
+    return "/".join(p for i, p in enumerate(parts) if p or i in (0, len(parts) - 1))
 
 
 def _deobf_path(s: str) -> str:
@@ -523,7 +546,7 @@ def _deobf_path(s: str) -> str:
     backslashes as separators, so `.cla""ude/hooks` and `.claude\\hooks` both surface as
     `.claude/hooks`. (Distinct from ``_deobfuscate``, which removes backslashes entirely
     for verb matching, that would destroy Windows path separators.)"""
-    s = s.replace("'", "").replace('"', "").replace("`", "")
+    s = s.replace("'", "").replace('"', "").replace("`", "").replace("^", "")
     s = re.sub(r"\$\{?ifs\}?", " ", s)
     return _norm_path(s)
 
@@ -567,14 +590,23 @@ _CODEX_HOOKS_OFF_OPTION = re.compile(
     # no user config: no record that the hook is trusted, so none runs (exec/src/cli.rs)
     r"|--ignore-user-config\b"
     # the project marked untrusted, so Codex loads none of its hooks (config/src/loader)
-    r"|(?:-c|--config)[\s=]+['\"]?projects\b"
+    r"|(?<![\w-])(?:-c|--config)[\s=]*['\"]?\s*projects\b"
     r"|--dangerously-bypass-hook-trust\b"
     r")",
     re.IGNORECASE,
 )
 #: A Codex pointed at another folder of its own, where no gate is registered.
 _CODEX_HOME_SET = re.compile(
-    r"(?:^|[\s;&|(])(?:export\s+|set\s+)?codex_home\s*=|\$env:codex_home\s*=", re.IGNORECASE
+    r"(?:"
+    # CODEX_HOME=, export, set, env "CODEX_HOME=...", $env:CODEX_HOME =
+    r"(?<![\w$])codex_home['\"]?\s*=(?!=)"
+    # Set-Item env:CODEX_HOME, New-Item -Path Env:\CODEX_HOME
+    r"|\b(?:set-item|si|new-item|ni)\b[^|;&\n]{0,64}(?<![\w$])env:[\\/]?codex_home\b"
+    r"|setenvironmentvariable\s*\(\s*['\"]codex_home\b"
+    # setx, fish's set -x, csh's setenv
+    r"|\b(?:setx|set\s+-[a-z]+|setenv)\s+codex_home\b"
+    r")",
+    re.IGNORECASE,
 )
 
 

@@ -64,7 +64,9 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   that starts a Codex with its hooks off (`--disable hooks`, `features.hooks=false` or its
   older name `codex_hooks`, `--ignore-user-config`, a `projects` override,
   `--dangerously-bypass-hook-trust`, or another `CODEX_HOME`). It reads PowerShell's aliases,
-  Windows short names (`CODEX~1`) and wildcards that match a protected folder, but it reads
+  Windows short names (`CODEX~1`), `.` and `..` folders, NTFS stream names, cmd.exe's `^`
+  escape and wildcards that match a protected folder, and protects the files a shell runs
+  first (`.zshenv`, `.bash_profile`, `~/.profile`, `.zprofile`), but it reads
   text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
   can still reach a protected path. Codex lets the model choose a command's working folder,
   so the hook refuses, in either posture, a call that can write when it runs inside `.codex`,

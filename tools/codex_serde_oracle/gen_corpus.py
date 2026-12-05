@@ -157,6 +157,31 @@ raw('{"hooks":{}} // comment')
 raw("{'hooks':{}}")
 raw('{"hooks":{},}')
 
+# --- a handler as a sequence: its tag, then its variant's fields in declared order ---------
+SEQUENCE_FIELDS = {
+    "command": [["echo"], [None, "w"], [None, 5, -1, 1.5], [True, False, None, 0], [None, "m", 1], [None, "block", "x"], [None, 3, -1]],
+    "mcp_tool": [["s", 5], ["t", None], [{}, {"a": 1}, None, 5, 2**64, 1.5, [1]], [None, 5], [None, "m"], [None, "continue"], [None, 2]],
+    "prompt": [],
+    "agent": [],
+}
+for kind, fields in SEQUENCE_FIELDS.items():
+    firsts = [field[0] for field in fields]
+    for length in range(len(fields) + 2):
+        add({"hooks": {"Stop": [{"hooks": [[kind] + (firsts + [0])[:length]]}]}})
+    for index, field in enumerate(fields):
+        for value in field[1:]:
+            add({"hooks": {"Stop": [{"hooks": [[kind] + firsts[:index] + [value]]}]}})
+for kind in ["nope", None, 5, "Command"]:
+    add({"hooks": {"Stop": [{"hooks": [[kind]]}]}})
+add({"hooks": {"Stop": [{"hooks": [[]]}]}})
+add({"hooks": {"PreToolUse": [["*", [["command", "python gate.py", None, 600, False, None, "block"]]]]}})
+# --- a key given twice: only the variant's own fields are refused --------------------------
+ALL_FIELDS = sorted(set(COMMAND_FIELDS) | set(MCP_FIELDS) | {"type", "prompt"})
+for base in ('"type":"command","command":"a"', '"type":"mcp_tool","server":"s","tool":"t"', '"type":"prompt"', '"type":"agent"'):
+    for field in ALL_FIELDS:
+        raw('{"hooks":{"Stop":[{"hooks":[{%s,"%s":true,"%s":true}]}]}}' % (base, field, field))
+        raw('{"hooks":{"Stop":[{"hooks":[{%s,"%s":"x","%s":"y"}]}]}}' % (base, field, field))
+
 texts = list(dict.fromkeys(texts))
 out = subprocess.run([EXE], input=json.dumps(texts), capture_output=True, text=True, check=True).stdout
 verdicts = out.splitlines()
