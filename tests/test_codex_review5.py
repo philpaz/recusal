@@ -218,6 +218,7 @@ ENDS = [
     "bash < /dev/null",
     "bash < <(echo ls)",
     "while read -r f; do echo $f; done < <(git ls-files)",
+    "bash < <(date)",
     "bash < <(echo ls)",
     "git commit -m \"$(cat <<'EOF'\nIt's done (part 1)\nEOF\n)\"",
     'Write-Host "a`tb`nc"',
