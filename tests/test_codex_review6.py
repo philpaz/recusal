@@ -193,7 +193,7 @@ def test_the_codex_home_rule_reads_a_long_line_quickly(command):
         "cmd /c ^p^y^t^h^o^n",
         "$'bash'",
         "bash -c $'python3'",
-        "$'pyth\\on'",
+        "$'pyth\\x6fn'",
     ],
 )
 def test_cmd_and_ansi_c_spellings_of_a_program_are_read(command):

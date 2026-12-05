@@ -553,7 +553,7 @@ def _ansi_c_words(cmd: str) -> str:
 
 def _deobfuscate(cmd: str) -> str:
     # Catch simple token-splitting obfuscations: r''m, g""it, cu\rl, rm${IFS}-rf, etc.
-    s = _ansi_c_words(cmd).replace("'", "").replace('"', "").replace("`", "").replace("\\", "")
+    s = cmd.replace("'", "").replace('"', "").replace("`", "").replace("\\", "")
     s = s.replace("^", "")  # cmd.exe's escape: `.co^dex` is `.codex`
     # $IFS / ${IFS} word-splitting -> space (any case: the original-case reading uses it too)
     return re.sub(r"\$\{?ifs\}?", " ", s, flags=re.I)
@@ -569,8 +569,28 @@ def _norm_path(s: str) -> str:
     drop trailing dots/spaces from each path component. Windows strips trailing dots and
     spaces from a name, so `recusal./x` and `recusal /x` both resolve into the `recusal`
     package; normalizing them keeps a protected segment from being hidden behind a trailing
-    dot (biases toward refusal, never away)."""
+    dot (biases toward refusal, never away).
+
+    The path as written comes first, as it always has been read; when folding `..`, `.` and
+    an NTFS stream name changes it, the folded path follows on its own line. Folding alone
+    would erase a name: `.claude/hooks/..` folds to `.claude`, which an install or a chmod
+    still reaches through `hooks`."""
     s = re.sub(r"/+", "/", s.replace("\\", "/"))
+    written = "/".join(part.rstrip(" .") for part in s.split("/"))
+    folded = _folded_path(s)
+    return written if folded == written else written + "\n" + folded
+
+
+def _one_folder(s: str) -> str:
+    """A folder the gate resolved itself (an absolute path, a relative one from
+    ``os.path``) as one folded path, ending in ``/``: a prefix other paths are matched
+    against."""
+    return _folded_path(re.sub(r"/+", "/", s.lower().replace("\\", "/"))).rstrip("/") + "/"
+
+
+def _folded_path(s: str) -> str:
+    """The path with `..`, `.` and an NTFS stream name folded away: `.codex/src/../hooks.json`
+    is `.codex/hooks.json`. ``s`` already has forward slashes, one at a time."""
     # a folder's or a file's main stream named in full (`.codex::$INDEX_ALLOCATION`,
     # `.git:$I30:$INDEX_ALLOCATION`, `hooks.json::$DATA`) is the folder or the file itself
     s = _NTFS_STREAM.sub("", s)
@@ -716,8 +736,11 @@ def _codex_hooks_off(command: str) -> bool:
     """A command that starts a Codex with its hooks off or untrusted, or points Codex at
     another folder, read as written and with its quotes and escapes taken out
     (``co''dex``, ``HO""ME``, ``$'\x63odex'``)."""
-    plain = _deobfuscate(command)
-    return _codex_off_reading(command) or (plain != command and _codex_off_reading(plain))
+    readings = {command, _deobfuscate(command)}
+    if "$'" in command:
+        decoded = _ansi_c_words(command)
+        readings |= {decoded, _deobfuscate(decoded)}
+    return any(_codex_off_reading(r) for r in readings)
 
 
 def _codex_off_reading(command: str) -> bool:
@@ -849,7 +872,7 @@ def _codex_home_prefix() -> str:
     full = os.path.abspath(os.path.expanduser(home))
     if os.path.dirname(full) == full:
         return ""
-    return _norm_path(full.lower()).rstrip("/") + "/"
+    return _one_folder(full)
 
 
 def _resolves_into_protected(path: str, protected_paths: Sequence[str]) -> bool:
@@ -948,7 +971,7 @@ def analyze_command(
             )
         )
         return findings
-    cmd = _norm(_ansi_c_words(raw))  # before lowercasing: `\U` and `\u` differ
+    cmd = _norm(raw)
     cmd_deobf = _deobfuscate(cmd)
     # Command variants for verb/marker matching, and path variants for path matching.
     # Three path readings so neither a Windows separator (\ -> /), a quote split, nor a
@@ -956,8 +979,15 @@ def analyze_command(
     #   _norm_path(cmd)       -> `.claude\hooks` (Windows) => `.claude/hooks`
     #   _deobf_path(cmd)      -> `.cla""ude/hooks`         => `.claude/hooks`
     #   _norm_path(cmd_deobf) -> `.cl\aude/hooks` (escape) => `.claude/hooks`
-    variants = (cmd, cmd_deobf)
+    variants: Tuple[str, ...] = (cmd, cmd_deobf)
     path_variants: Tuple[str, ...] = (_norm_path(cmd), _deobf_path(cmd), _norm_path(cmd_deobf))
+    # Each further reading is added beside these, never in their place: a reading that
+    # rewrites the line can also erase what the literal one sees.
+    if "$'" in raw:  # bash's `$'\x2ecodex'` is `.codex`; decoded before lowercasing
+        decoded = _norm(_ansi_c_words(raw))
+        decoded_deobf = _deobfuscate(decoded)
+        variants += (decoded, decoded_deobf)
+        path_variants += (_norm_path(decoded), _deobf_path(decoded), _norm_path(decoded_deobf))
     if "{" in cmd:  # bash's brace expansion: `~/.bash{rc,_x}` names `~/.bashrc`
         path_variants += (_norm_path(_BRACES.sub(_brace_words, cmd_deobf)),)
 
@@ -983,7 +1013,7 @@ def analyze_command(
     # the original case, for the case-sensitive branch flags (-D vs -d)
     cased = re.sub(r"\s+", " ", raw).strip()
     if _search_any(_GIT_HISTORY_LOSS, variants) or _search_any(
-        _GIT_BRANCH_FORCE, (cased, _deobfuscate(cased))
+        _GIT_BRANCH_FORCE, (cased, _deobfuscate(cased), _deobfuscate(_ansi_c_words(cased)))
     ):
         markers.append("git history loss")
     if markers:
@@ -1123,7 +1153,7 @@ def deny_list_policy(
             full = os.path.abspath(path)
         except ValueError:
             return False
-        return (_norm_path(full.lower()).rstrip("/") + "/").startswith(home)
+        return _one_folder(full).startswith(home)
 
     protected_pkgs = tuple(protected_packages)
     if protected_pkgs:

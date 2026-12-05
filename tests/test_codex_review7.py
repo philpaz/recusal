@@ -133,7 +133,12 @@ def test_codex_lines_that_only_read_home_pass(command):
         ("\\\\", "\\"),
         ("\\cA", "\x01"),
         ("\\e", "\x1b"),
-        ("\\q", "q"),
+        # bash keeps an escape it does not know, backslash and all: `$'pyth\on'` is
+        # `pyth\on`, not `python`
+        ("\\q", "\\q"),
+        ("pyth\\on", "pyth\\on"),
+        ("a\\?b", "a?b"),
+        ('\\"', '"'),
     ],
 )
 def test_ansi_c_bodies_are_read_as_bash_reads_them(body, text):

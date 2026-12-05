@@ -503,7 +503,7 @@ def gate_protected_paths(gate_file: str) -> Tuple[str, ...]:
     the gate. An interpreter that is not a virtual environment adds nothing: its folder is
     a system one (``/usr``), where a path like ``/usr/bin/env`` is ordinary work, and its
     ``site-packages`` is protected by name already. A filesystem root is never added."""
-    from .deny_list import _norm_path
+    from .deny_list import _one_folder
 
     gate_dir = os.path.dirname(os.path.abspath(gate_file))
     project = os.path.dirname(os.path.dirname(gate_dir))
@@ -514,13 +514,13 @@ def gate_protected_paths(gate_file: str) -> Tuple[str, ...]:
             continue
         if not os.path.isfile(os.path.join(full, "pyvenv.cfg")):
             continue
-        found.append(_norm_path(full.lower()).rstrip("/") + "/")
+        found.append(_one_folder(full))
         try:
             rel = os.path.relpath(full, project)
         except ValueError:  # another drive
             continue
         if rel != os.curdir and not rel.startswith(os.pardir):
-            found.append(_norm_path(rel.lower()).rstrip("/") + "/")
+            found.append(_one_folder(rel))
     return tuple(dict.fromkeys(found))
 
 

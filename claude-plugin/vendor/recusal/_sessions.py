@@ -636,7 +636,10 @@ def ansi_c(body: str) -> str:
             return chr(int(octal, 8) & 0xFF)
         if control is not None:
             return chr(ord(control) & 0x1F)
-        return _ANSI_C_LETTERS.get(letter, letter)
+        if letter in _ANSI_C_LETTERS:
+            return _ANSI_C_LETTERS[letter]
+        # `\\`, `\'`, `\"` and `\?` are the character; bash keeps any other escape whole
+        return letter if letter in "\\'\"?" else "\\" + letter
 
     return _ANSI_C_ESCAPE.sub(one, body)
 
