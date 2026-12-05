@@ -53,9 +53,13 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `SITE-P~1`) and **wildcards that match a protected folder** (after `~`, `$HOME` or
   `$env:USERPROFILE` too; a line whose wildcards would read more than 65,536 files and
   folders is refused, and so is one under a device path the gate does not read as a drive;
-  a volume's own name, `\\?\Volume{...}\`, is read as its drive; on Linux and macOS a
-  wildcard reaches dot names where the line sets `dotglob`, `GLOBIGNORE`, `globdots` or
-  `(D)`, as bash and zsh do), each read beside the line as written, never in its place, and
+  a volume's own name, `\\?\Volume{...}\`, is read as the drive Windows mounts it at, or
+  refused where it has none; a wildcard under a network path is not read; on Linux and
+  macOS a wildcard reaches dot names where the line names `dotglob`, `GLOBIGNORE` or zsh's
+  `globdots` in any spelling, `set -4`, `setopt -m`, or a `(D)` qualifier after a
+  wildcard; a word is read again with PowerShell's backtick, bash's `$'...'`, a
+  backslash-newline and quotes gone), each read beside the line as written, never in its
+  place, and
   refuses `perl -i`, `sponge`,
   and `git stash`, `clean`, `restore` and `checkout` on a control folder, also when the
   folder is written with trailing dots (`ren .git. x`), which Windows drops. An

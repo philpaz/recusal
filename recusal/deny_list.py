@@ -566,6 +566,16 @@ def _ansi_c_words(cmd: str) -> str:
     return ANSI_C_WORD.sub(lambda m: ansi_c(m.group(1)), cmd) if "$'" in cmd else cmd
 
 
+def _loose_words(cmd: str) -> str:
+    """``cmd`` with what any shell drops from a word before it reads a wildcard: a
+    backslash-newline, PowerShell's backtick escape, bash's ``$'...'`` decoded, and quotes.
+    It can only add readings: the line as written is read on its own."""
+    s = re.sub(r"\\\r?\n", "", cmd)
+    s = re.sub(r"`(.)", r"\1", s)
+    s = _ansi_c_words(s)
+    return s.replace('"', "").replace("'", "")
+
+
 def _deobfuscate(cmd: str) -> str:
     # Catch simple token-splitting obfuscations: r''m, g""it, cu\rl, rm${IFS}-rf, etc.
     s = cmd.replace("'", "").replace('"', "").replace("`", "").replace("\\", "")
@@ -844,7 +854,10 @@ def _volume_drive(name: str) -> Optional[str]:
         size = ctypes.c_ulong(0)
         kernel32 = getattr(ctypes, "windll").kernel32  # Windows only
         ok = kernel32.GetVolumePathNamesForVolumeNameW(
-            "\\\\?\\" + name + "\\", buffer, len(buffer), ctypes.byref(size)
+            "\\\\?\\" + name.lower().replace("volume", "Volume") + "\\",
+            buffer,
+            len(buffer),
+            ctypes.byref(size),
         )
     except (OSError, AttributeError, ValueError):
         return None
@@ -863,10 +876,21 @@ def _local_spelling(path: str) -> str:
 
 #: Whether a wildcard reaches dot names: PowerShell's does, bash's and zsh's do not
 _DOT_NAMES_MATCH = os.name == "nt"
-#: A line that makes bash's or zsh's wildcards reach dot names
+#: A line that makes bash's or zsh's wildcards reach dot names, read once its case,
+#: underscores, escapes and quotes are gone (zsh ignores case and `_` in an option's name;
+#: `no...` and `unsetopt` name the same option): `dotglob`, `GLOBIGNORE`, zsh's
+#: `globdots`, its short `set -4`, or options set by pattern (`setopt -m`)
 _DOT_SWITCH = re.compile(
-    r"\bdotglob\b|\bglobignore\b|\bglob_?dots\b|\([^()\s]{0,16}D[^()\s]{0,16}\)", re.IGNORECASE
+    r"dotglob|globignore|globdots|\bset(?:opt)?\s+[-+]\w*4|\b(?:un)?setopt\s+[-+]\w*m"
 )
+#: zsh's `D` qualifier, after a wildcard in the same word (`*(D)`, `*/hooks.json(Dom[1])`)
+_DOT_QUALIFIER = re.compile(r"[*?\]][^\s()]*\([^()\s]*D[^()\s]*\)")
+
+
+def _dot_switch(command: str) -> bool:
+    """Whether ``command`` makes its wildcards reach dot names under bash or zsh."""
+    loose = re.sub(r"[\\_'\"`]", "", command).lower()
+    return bool(_DOT_SWITCH.search(loose) or _DOT_QUALIFIER.search(command))
 
 
 def _reaches_network(path: str) -> bool:
@@ -995,7 +1019,7 @@ def _long_names(command: str, matters: Callable[[str], bool] = lambda _: True) -
     listed: Dict[str, List[Tuple[str, bool]]] = {}  # each folder read once in a line
     # bash's `dotglob` and `GLOBIGNORE`, zsh's `globdots` and `(D)`: a wildcard reaches dot
     # names wherever the line sets one
-    dot_names = bool(_DOT_SWITCH.search(command))
+    dot_names = _dot_switch(command)
     reals: Dict[str, str] = {}  # each name resolved once
     expanded: Dict[str, str] = {}  # each word read once
 
@@ -1014,7 +1038,8 @@ def _long_names(command: str, matters: Callable[[str], bool] = lambda _: True) -
         if len(token) > _MAX_WORD or not _SPELLED_OTHERWISE.search(token):
             return token
         words: List[str] = []
-        if re.search(r"[*?\[]", token):
+        # a long prefix's own `?` (`\\?\C:\x`) is no wildcard
+        if re.search(r"[*?\[]", token[4:] if _LONG_PREFIX.match(token) else token):
             token = _HOME_WORD.sub(lambda _: _home_folder(), token, count=1)
             found = []
             # `\` a folder's separator (Windows) and, beside it, an escape (`.\c?dex` is
@@ -1499,16 +1524,24 @@ def deny_list_policy(
         )
 
     def long_names(command: str) -> Optional[str]:
-        """The line with its other spellings read, and once more with its quotes joined
-        (`.c*x"/hooks.json"` is the word `.c*x/hooks.json`); None past a budget."""
+        """The line with its other spellings read, then once more as each shell would join
+        its words: quotes joined (`.c*x"/hooks.json"`), and loosely, with every escape a
+        shell drops gone (`?c`odex`, `.c$'o'?ex`, a backslash-newline); None past a budget."""
         longer = _long_names(command, matters)
-        joined = command.replace('"', "").replace("'", "")
-        if longer is None or joined == command:
-            return longer
-        joined_longer = _long_names(joined, matters)
-        if joined_longer is None:
+        if longer is None:
             return None
-        return longer if joined_longer == joined else longer + "\n" + joined_longer
+        readings = [longer]
+        for other in dict.fromkeys(
+            (command.replace('"', "").replace("'", ""), _loose_words(command))
+        ):
+            if other == command:
+                continue
+            other_longer = _long_names(other, matters)
+            if other_longer is None:
+                return None
+            if other_longer != other:
+                readings.append(other_longer)
+        return "\n".join(readings)
 
     def too_many_names(command: str) -> Any:
         return Finding.fail(

@@ -514,8 +514,10 @@ names (`CODEX~1`), a path written with `.` or `..` folders, NTFS stream names
 (`.codex::$INDEX_ALLOCATION`), cmd.exe's `^` escape, bash's `$'...'` and brace expansion,
 and wildcards that match a protected folder (after `~` or `$HOME` too; a line whose
 wildcards would read more than 65,536 files and folders is refused, and so is one under a
-device path the gate does not read as a drive; bash's and zsh's wildcards reach dot names
-only where the line sets `dotglob`, `GLOBIGNORE`, `globdots` or `(D)`, PowerShell's always),
+device path the gate does not read as a drive; a wildcard under a network path is not read;
+bash's and zsh's wildcards reach dot names where the line names `dotglob`, `GLOBIGNORE` or
+zsh's `globdots` in any spelling, `set -4`, `setopt -m`, or a `(D)` qualifier after a
+wildcard, PowerShell's always; a word is read again with the escapes a shell drops gone),
 and refuses starting a Codex with
 its hooks off (`--disable hooks`, `codex_hooks=false`, `--ignore-user-config`, the hook-trust
 bypass, another `CODEX_HOME`, or `HOME` on Linux and macOS, set for the Codex the same line
