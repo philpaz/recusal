@@ -92,6 +92,7 @@ def test_ordinary_paths_with_dot_dot_pass(command):
         "set -x -g CODEX_HOME /tmp/x; codex",
         "set --export CODEX_HOME /tmp/x; codex",
         "declare -x CODEX_HOME=/tmp/x; codex exec hi",
+        "declare -n r=CODEX_HOME; r=/tmp/x; codex exec hi",
         "typeset -x CODEX_HOME; codex",
         "export CODEX_HOME=/tmp/x && codex exec hi",
         "$env:CODEX_HOME = 'C:\\t'; codex exec hi",
@@ -181,6 +182,8 @@ OPENS = [
     "bash < /proc/self/fd/0",
     "bash < /dev/./stdin",
     "bash < //dev/stdin",
+    "bash < /proc/self/./fd/0",
+    "bash < /tmp/../dev/stdin",
     "python3 /proc/self/fd/0",
     "python3 /proc/$$/fd/0",
     "python3 /dev/./stdin",
@@ -200,6 +203,12 @@ def test_a_session_hidden_by_these_forms_is_found(command):
     assert starts_interactive(command) is not None, command
 
 
+@pytest.mark.parametrize("command", [c for c in OPENS if "`" not in c and "<#" not in c])
+def test_the_bash_reading_finds_each_bash_form_on_its_own(command):
+    # either reading's finding counts, so each must find its own shell's forms by itself
+    assert starts_interactive(command, 0, "sh") is not None, command
+
+
 ENDS = [
     "FOO=bar/baz make test",
     "echo $((1+2)) # sum",
@@ -207,6 +216,8 @@ ENDS = [
     "case $1 in start) make run;; stop) make stop;; esac",
     "f() { ls; }; f",
     "bash < /dev/null",
+    "bash < <(echo ls)",
+    "while read -r f; do echo $f; done < <(git ls-files)",
     "bash < <(echo ls)",
     "git commit -m \"$(cat <<'EOF'\nIt's done (part 1)\nEOF\n)\"",
     'Write-Host "a`tb`nc"',

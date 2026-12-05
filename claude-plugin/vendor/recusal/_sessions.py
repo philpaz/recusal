@@ -725,7 +725,7 @@ def _redirections(words: List[str]) -> Tuple[List[str], bool]:
                 own_input = target == "-"  # <&2, <&3: another descriptor; <&- closes it
             else:
                 # a name the shell computes (`< "$(tty)"`) cannot be read here
-                computed = target.startswith(("$(", "`", "<("))
+                computed = target.startswith(("$(", "`"))
                 own_input = not (_is_session_input(target) or computed)
     return out, own_input
 

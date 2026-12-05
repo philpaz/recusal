@@ -139,6 +139,8 @@ def test_a_pipeline_into_an_ordinary_filter_passes(command):
         "HOME=/tmp/h codex exec 'touch x'",
         "env HOME=/tmp/h codex exec 'touch x'",
         "export HOME=/tmp/h; codex exec hi",
+        "set -gx HOME /tmp/h; codex exec hi",
+        "read HOME <<< /tmp/h; export HOME; codex exec hi",
         "HOME=/tmp/h /usr/local/bin/codex exec hi",
         "$env:HOME = 'C:\\h'; codex exec hi",
     ],
