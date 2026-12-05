@@ -40,6 +40,7 @@ Pure logic, standard library only.
 """
 
 import os
+import posixpath
 import re
 from functools import lru_cache
 from typing import Any, Callable, FrozenSet, Iterable, List, Sequence, Tuple
@@ -501,6 +502,30 @@ def _deobf_path(s: str) -> str:
     return _norm_path(s)
 
 
+def _codex_path_forms(path: str) -> List[str]:
+    """The names a patch path can land on: as written; with ``..`` joined lexically, as Codex
+    joins it before writing (``.codex/L/../hooks.json`` is ``.codex/hooks.json`` whatever
+    ``L`` links to); and with trailing dots and spaces dropped from each part, as Windows
+    drops them (``id_rsa.`` is written as ``id_rsa``). Judging every form can only add a
+    refusal."""
+    slashed = path.replace("\\", "/")
+    stripped = "/".join(
+        part if part in (".", "..") else part.rstrip(". ") for part in slashed.split("/")
+    )
+    forms = [path]
+    for form in (slashed, stripped, posixpath.normpath(slashed), posixpath.normpath(stripped)):
+        if form and form != "." and form not in forms:
+            forms.append(form)
+    return forms
+
+
+#: A shell command that Codex may apply as a patch (``apply_patch <<'EOF'``, ``applypatch``,
+#: or ``cd DIR && apply_patch``: codex-rs/apply-patch/src/invocation.rs)
+_SHELL_PATCH = re.compile(r"\bapply_?patch\b|\*\*\*\s*begin patch", re.IGNORECASE)
+#: Every ``cd DIR`` in a command: a patch after it names paths under DIR
+_CD = re.compile(r"(?:^|[;&|(\s])cd\s+(['\"]?)([^\s;&|'\")]+)\1")
+
+
 def _resolves_into_protected(path: str, protected_paths: Sequence[str]) -> bool:
     """Best-effort symlink resolution for the innocent-name -> protected-target TOCTOU case:
     an attacker creates ``notes.txt`` -> ``.claude/settings.json`` and writes the innocent
@@ -757,7 +782,7 @@ def deny_list_policy(
     cmd_keys = frozenset(command_keys)
     readonly = frozenset(t.lower() for t in read_only_tools)
 
-    def write_findings(path: str) -> List[Any]:
+    def write_findings(path: str, verb: str = "write to") -> List[Any]:
         """A file a tool writes: a secret file, or a path that resolves onto a protected one."""
         base = os.path.basename(path).lower()
         low_path = path.lower()
@@ -771,7 +796,7 @@ def deny_list_policy(
                 Finding.fail(
                     "protected_file",
                     severity="CRITICAL",
-                    message=f"refusing write to a protected/secret file: {path}",
+                    message=f"refusing {verb} a protected/secret file: {path}",
                     path=path,
                 )
             ]
@@ -787,7 +812,7 @@ def deny_list_policy(
                 Finding.fail(
                     "self_protection",
                     severity="CRITICAL",
-                    message=f"refusing a write whose path resolves via a symlink onto a "
+                    message=f"refusing a {verb.split()[0]} whose path resolves via a symlink onto a "
                     f"protected control path: {path}",
                     path=path,
                 )
@@ -796,40 +821,53 @@ def deny_list_policy(
 
     def patch_findings(tool_input: dict) -> List[Any]:
         """A Codex ``apply_patch``: the files it names are judged, never its text as a shell
-        command. Every named file is checked as a protected path, and every file it writes
-        (added, updated, or the new name of a move) as a write."""
+        command. Every named file is checked as a protected path, and every file it adds,
+        updates, deletes or moves onto as a secret file, in every form it can land on."""
         try:
             touched = patch_files(tool_input.get("command"))
         except ValueError as exc:
             return [Finding.fail("patch_unreadable", severity="CRITICAL", message=str(exc))]
+        return touched_findings(touched, [""])
+
+    def shell_patch_findings(command: str) -> List[Any]:
+        """A shell command Codex would apply as a patch: the same judgement as ``apply_patch``,
+        with each path also read under every directory the command ``cd``s into."""
+        if not _SHELL_PATCH.search(command):
+            return []
+        dirs = [""] + [m.group(2) for m in _CD.finditer(command)]
+        return touched_findings(patch_files(command), dirs)
+
+    def touched_findings(touched: List[Any], dirs: List[str]) -> List[Any]:
         out: List[Any] = []
-        for operation, path in touched:
-            low = path.lower()
-            if any(seg in _norm_path(low) or seg in _deobf_path(low) for seg in protected):
-                out.append(
-                    Finding.fail(
-                        "self_protection",
-                        severity="CRITICAL",
-                        message=f"refusing an `apply_patch` that would {operation} a "
-                        f"protected control path (gate config, hook, the recusal enforcement "
-                        f"package, or git hooks): {path}",
-                        path=path,
-                    )
-                )
-            elif operation == "delete":
-                if _resolves_into_protected(path, protected):
-                    out.append(
-                        Finding.fail(
-                            "self_protection",
-                            severity="CRITICAL",
-                            message=f"refusing an `apply_patch` delete whose path resolves "
-                            f"via a symlink onto a protected control path: {path}",
-                            path=path,
-                        )
-                    )
-            else:
-                out.extend(write_findings(path))
+        for operation, written in touched:
+            found = None
+            for base in dirs:
+                joined = written if not base or os.path.isabs(written) else f"{base}/{written}"
+                for path in _codex_path_forms(joined):
+                    found = path_findings(operation, path, written)
+                    if found:
+                        break
+                if found:
+                    break
+            out.extend(found or [])
         return out
+
+    def path_findings(operation: str, path: str, written: str) -> List[Any]:
+        """One form of one patch path. ``written`` is the path as the patch names it."""
+        low = path.lower()
+        if any(seg in _norm_path(low) or seg in _deobf_path(low) for seg in protected):
+            return [
+                Finding.fail(
+                    "self_protection",
+                    severity="CRITICAL",
+                    message=f"refusing an `apply_patch` that would {operation} a "
+                    f"protected control path (gate config, hook, the recusal enforcement "
+                    f"package, or git hooks): {written}",
+                    path=written,
+                )
+            ]
+        # a secret file, or a name that a symlink lands on a protected path
+        return write_findings(path, "delete" if operation == "delete" else "write to")
 
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
         findings: List[Any] = []
@@ -839,15 +877,16 @@ def deny_list_policy(
             return patch_findings(tool_input)
 
         if tool_name == "Bash":
-            findings.extend(
-                analyze_command(str(tool_input.get("command", "")), protected, protected_pkgs)
-            )
+            command = str(tool_input.get("command", ""))
+            findings.extend(analyze_command(command, protected, protected_pkgs))
+            findings.extend(shell_patch_findings(command))
         else:
             # A non-Bash tool that carries a shell command (MCP shell, task runner) is analyzed
             # exactly like Bash, so it cannot become a second, ungated shell. Command-like keys
             # are found case-insensitively and at any nesting depth, and argv arrays are joined.
             for val in _iter_command_values(tool_input, cmd_keys):
                 findings.extend(analyze_command(val, protected, protected_pkgs))
+                findings.extend(shell_patch_findings(val))
 
         if tool_name in _WRITE_TOOLS:
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
