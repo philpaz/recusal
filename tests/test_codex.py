@@ -199,6 +199,17 @@ def test_a_gate_that_cannot_start_refuses_by_itself(tmp_path, posture):
     assert ran.returncode == 2 and b"could not start" in ran.stderr
 
 
+@pytest.mark.parametrize("posture", ["deny-list", "allowlist"])
+def test_a_policy_that_cannot_be_built_refuses(tmp_path, posture, python):
+    """recusal imports, but the edited policy raises while it is built: still a refusal."""
+    gate = tmp_path / "gate.py"
+    source = codex.gate_source(posture, str(tmp_path))
+    source = source.replace("    policy = ", "    policy = 1 / 0 or ", 1)
+    gate.write_text(source, encoding="utf-8")
+    ran = subprocess.run([python, "-E", str(gate)], input=b"{}", capture_output=True, cwd=tmp_path)
+    assert ran.returncode == 2 and b"ZeroDivisionError" in ran.stderr
+
+
 # --- the commands Codex runs --------------------------------------------------------------
 
 
