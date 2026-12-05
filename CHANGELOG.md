@@ -49,7 +49,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   files (`<name>.config.toml`), `.zshenv` and the files a login shell runs first
   (`.bash_profile`, `.bash_login`, `~/.profile`, `.zprofile`, `.zlogin`), `.bashrc`, `.zshrc`,
   `.kshrc`, `.cshrc`, `.tcshrc`, fish's `config.fish` and `conf.d/`, and the PowerShell
-  profiles (`*_profile.ps1`, `profile.ps1`) are protected paths, under the Claude Code hook
+  profiles (`Microsoft.*_profile.ps1` and `profile.ps1` in a `PowerShell` or
+  `WindowsPowerShell` folder) are protected paths, under the Claude Code hook
   too: Codex runs each command in a login shell and its shell snapshot reads `.bashrc` and
   `.zshrc`, so a line written there reaches every later command,
   and a path is read with its `.` and `..` folders resolved, an NTFS stream name

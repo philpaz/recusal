@@ -65,7 +65,15 @@ def test_reading_a_startup_file_passes_the_deny_list(command):
     assert deny_list_policy()("Bash", {"command": command}) == [], command
 
 
-@pytest.mark.parametrize("path", ["/repo/docs/profile.md", "/repo/src/user_profile.py"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/repo/docs/profile.md",
+        "/repo/src/user_profile.py",
+        "/repo/scripts/build_profile.ps1",
+        "/repo/powershell/build.ps1",
+    ],
+)
 def test_files_named_like_a_profile_are_not_startup_files(path):
     assert not _write_refused(path), path
 
@@ -152,6 +160,8 @@ def test_a_program_spelled_with_ansi_c_escapes_is_found(command):
         "rm $'\\x2ecodex/hooks.json'",
         "rm $'\\056codex/hooks.json'",
         "tee $'.cl\\x61ude/settings.json' < x",
+        # a backslash made by an escape is a Windows separator to the path reading
+        "tee $'.claude\\x5csettings.json' < x",
     ],
 )
 def test_a_protected_path_spelled_with_ansi_c_escapes_is_refused(command):
@@ -212,6 +222,7 @@ def test_more_powershell_statement_forms_are_read(command):
         "Start-Process python -ArgumentList 'x.py' -NoNewWindow -Wait",
         "Start-Process -FilePath py -ArgumentList '-3.12', 'x.py' -NoNewWindow",
         "Start-Process py -NoNewWindow -RedirectStandardInput in.txt",
+        "Start-Process py x.py -NoNewWindow",
         "echo 'echo hi' | $'\\x62ash'",
         "$a[0] = py --version",
         ". ./build.ps1",

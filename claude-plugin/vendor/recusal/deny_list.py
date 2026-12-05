@@ -474,7 +474,7 @@ DEFAULT_PROTECTED_PATHS: Tuple[str, ...] = DEFAULT_SELF_PROTECT + (
     "/.tcshrc",
     "fish/config.fish",
     "fish/conf.d/",
-    "_profile.ps1",  # Microsoft.PowerShell_profile.ps1, Microsoft.VSCode_profile.ps1
+    "powershell/microsoft.",  # Microsoft.PowerShell_profile.ps1, Microsoft.VSCode_profile.ps1
     "powershell/profile.ps1",  # the all-hosts profile, Windows PowerShell and PowerShell
 )
 # The distribution the gate imports, protected at the package-manager layer: uninstalling,
@@ -624,7 +624,7 @@ _CODEX_HOOKS_OFF_OPTION = re.compile(
 )
 #: A line that runs Codex: ``codex`` as a command word, not ``.codex`` or ``codex-rs``.
 _CODEX_RUN = re.compile(
-    r"(?:^|[\s;&|(`'\"/\\@])codex"
+    r"(?:^|[\s;&|(`'\"/\\])codex"
     r"(?:\.exe|\.cmd|\.ps1|\.js|-(?:x86_64|aarch64|arm64|amd64)[\w.-]*)?"
     r"(?=[\s;&|)`'\"@]|$)",
     re.IGNORECASE,
