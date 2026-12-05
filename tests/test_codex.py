@@ -152,7 +152,7 @@ def test_init_preserves_a_hooks_file_with_invalid_utf8(tmp_path, python):
     assert path.read_bytes() == b"\xff" and not (folder / "hooks").exists()
 
 
-@pytest.mark.parametrize("package", ["missing", "incompatible"])
+@pytest.mark.parametrize("package", ["missing", "incompatible", "exits"])
 def test_init_refuses_an_interpreter_without_the_gate_api(tmp_path, package):
     bare = tmp_path / "bare"
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(bare)], check=True)
@@ -162,6 +162,11 @@ def test_init_refuses_an_interpreter_without_the_gate_api(tmp_path, package):
         installed.mkdir()
         (installed / "__init__.py").touch()
         (installed / "codex.py").touch()
+    if package == "exits":  # a package that ends the process cleanly before the gate is ready
+        installed = next(bare.rglob("site-packages")) / "recusal"
+        installed.mkdir()
+        (installed / "__init__.py").write_text("raise SystemExit(0)
+", encoding="utf-8")
     code, out = _init(tmp_path / "p", str(exe))
     assert code == 1 and "cannot import recusal" in out
     assert not (tmp_path / "p" / ".codex").exists()
