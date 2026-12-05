@@ -26,7 +26,7 @@ Scaffolds a Claude Code PreToolUse gate (`.claude/hooks` and `settings.json`), o
 | `--repair-launcher` | Replaces the canonical recusal launchers already in `settings.json` with the right ones for this host: the migration path for a Windows install from before 0.4.2, whose POSIX launcher fails open under the PowerShell fallback. Custom hooks and the gate's policy file are never touched. |
 | `--host {claude-code,codex}` | Which agent to scaffold for. `claude-code` (the default) writes `.claude/`; `codex` writes `.codex/hooks/recusal_gate.py` and registers it in `.codex/hooks.json` for every tool, with `"onFailure": "block"`. Codex runs the hook only once you trust it in its hooks review. `--launcher` and `--repair-launcher` are for Claude Code only. |
 | `--scope {project,user}` | Codex only: register in the project's `.codex` folder (the default), or in your Codex folder (`CODEX_HOME`, else `~/.codex`) for every project. |
-| `--python PYTHON` | Codex only: the interpreter the hook starts the gate with, named by absolute path. Default: the one running `init`. It must import recusal with `-E` (no `PYTHONPATH`), or `init` refuses. |
+| `--python PYTHON` | Codex only: the interpreter the hook starts the gate with, named by absolute path. Default: the one running `init`. It must import recusal with `-I` (no `PYTHONPATH`, no user site folder), or `init` refuses; `init` warns when it is inside the project. |
 
 ## `verdict`
 

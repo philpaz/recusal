@@ -30,6 +30,11 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `codex/requirements.toml` and `codex/managed_config.toml` are protected paths by default, and
   `spawn_agent` is treated like `agent`.
 - **The audit surface `codex.pretooluse`** is reserved for the Codex hook: `decide()` refuses it.
+- **The Codex hook refuses starting an interactive shell or interpreter** (a bare `bash`,
+  `python3`, `pwsh`, `ssh host`): Codex sends later input to it through `write_stdin`, which
+  no hook sees.
+- **`site-packages/` and `dist-packages/` are protected paths by default**, in both hosts: a
+  `.pth` file there runs before the gate. A custom `CODEX_HOME` folder is protected as well.
 
 ### Changed
 

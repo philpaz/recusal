@@ -476,8 +476,10 @@ scaffolds `.codex/hooks/recusal_gate.py` (the same deny-list starter; `--posture
 for default-deny) and registers it in `.codex/hooks.json` for every tool, with
 `"onFailure": "block"`, merging with an existing file. `--scope user` registers it in your
 Codex folder (`CODEX_HOME`, else `~/.codex`) for every project instead. The hook names the
-interpreter and the gate by absolute path and starts Python with `-E`, so no `PYTHONPATH`
-reaches it; `init` refuses an interpreter that cannot import recusal that way.
+interpreter and the gate by absolute path and starts Python isolated (`-I`), so no
+`PYTHONPATH` and no user site folder reaches it; `init` refuses an interpreter that cannot
+import recusal that way, refuses to add to a `hooks.json` that Codex would not load, and warns
+when the interpreter is inside the project, where the agent can write.
 
 **Codex runs a new hook only after you trust it.** Start `codex` in the project and approve
 the hook when Codex asks you to review hooks (and trust the folder, for a project hook).
@@ -494,12 +496,20 @@ refuse a call when the gate crashes or times out.
 
 A file edit is judged by the files it names: the deny-list refuses a patch that adds,
 changes, deletes or moves onto a protected path (`.codex/hooks`, Codex's `config.toml`,
-`.claude/settings`, `.git/hooks`, `recusal/`) or writes a secret file such as `.env`; the
-allowlist allows a patch only when every file it names is under the writable root.
+`.claude/settings`, `.git/hooks`, `recusal/`, `site-packages/`, a custom `CODEX_HOME`) or
+writes or deletes a secret file such as `.env`, and judges a patch sent through the shell
+(`apply_patch <<'EOF'`) the same way; the allowlist allows a patch only when every file it
+names is under the writable root. Starting an interactive shell or interpreter (a bare
+`bash`, `python3`, `pwsh`) is refused in either posture: Codex keeps it open and sends it
+later input through `write_stdin`, which no hook sees.
 
 **What this hook cannot see.** Codex routes only some tools through `PreToolUse`. Input
 written to a shell that is already running (`write_stdin`), code-mode cells, tool search and
-hosted web search never reach it, and a hook Codex does not trust never runs. **Status:**
+hosted web search never reach it, and a hook Codex does not trust never runs. The
+interactive-session check reads the command text, so a program it does not know, or an
+option value that looks like a script, can still leave a session open. On Windows the hook
+expects PowerShell as Codex's shell; under `cmd` or a bash shell it refuses every call.
+**Status:**
 offline tests in this repository's CI, including the gate started through PowerShell and a
 POSIX shell exactly as Codex starts it; not yet run inside a live Codex session.
 
