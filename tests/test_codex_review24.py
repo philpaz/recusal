@@ -46,7 +46,7 @@ def dots(request, monkeypatch):
     [
         "rm -rf ~; codex -c" + " " * 100_000 + "x",
         "rm -rf ~; codex" + " -n" * 33_000 + " x",
-        "*** Begin Patch\n" + "*** Update File: a\n" * 20_000,
+        "*** Begin Patch\n" + "*** Update File: a\n" * 60_000,
     ],
     ids=["config-blanks", "name-ref-options", "patch-lines"],
 )
