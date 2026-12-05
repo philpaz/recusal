@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "customer_support_agent.py"
 
 
-def test_support_policy_allows_active_customer_and_refuses_wrong_customer():
+def test_support_policy_defers_active_customer_and_refuses_wrong_customer():
     policy = make_support_policy()
 
     assert (
