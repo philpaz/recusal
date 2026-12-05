@@ -137,12 +137,13 @@ def test_globstar_reaches_dot_folders_where_a_star_does(project, monkeypatch):
 
 
 def test_globstar_reads_folders_three_deep(project, monkeypatch):
-    # a nested repository's hook, three folders down, named by no word in the line
+    # a nested repository's hook, three folders down, named by no word in the line: bash's
+    # `**` walks into `.git` only with `dotglob` (round nineteen), and PowerShell's is a `*`
     monkeypatch.setattr(deny_list, "_DOT_NAMES_MATCH", True)
     hooks = project / "src" / ".git" / "hooks"
     hooks.mkdir(parents=True)
     (hooks / "post-merge").write_text("")
-    assert _refused("rm -f src/../**/post-merge")
+    assert _refused("shopt -s globstar dotglob; rm -f src/../**/post-merge")
 
 
 # --- 4: what a shell computes inside a word ----------------------------------------------

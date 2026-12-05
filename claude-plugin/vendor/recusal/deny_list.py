@@ -602,6 +602,7 @@ _COMPUTED_IN_WORD = re.compile(
 )
 
 
+@lru_cache(maxsize=64)
 def _wide_words(cmd: str) -> str:
     """``cmd`` with its braces expanded (`.c{o,q}d?x`) and each thing a shell computes inside
     a word read as ``*``: a wider pattern, so it can only add the names it matches."""
@@ -670,6 +671,7 @@ _WORD_REST = re.compile(r"[^\s'\"|;&<>]*")
 _SCOPED_VARIABLE = re.compile(r"\$(?:(?:\w{1,64}:)?\w{1,256}|[@*#?$!0-9-])")
 
 
+@lru_cache(maxsize=64)
 def _computed_spans(cmd: str, at_start: str = "*") -> str:
     """``cmd`` with each `$(...)`, `${...}`, backtick span and `$name` (`$env:name`, `$@`
     too) read as ``*`` where a shell computes it inside a word: after a name character or
