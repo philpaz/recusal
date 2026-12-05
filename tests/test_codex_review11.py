@@ -48,6 +48,8 @@ def test_a_caret_leaves_mains_readings_whole(command):
         "echo x > .co^dex\\hooks.json",
         "Remove-Item .cl^aude\\settings.json",
         "git branch ^-D feature",
+        "r^m -rf /tmp/x",  # the verb itself, which only the caret reading names
+        "cmd /c co^dex --disable hooks exec hi",
     ],
 )
 def test_a_caret_is_still_read_beside_them(command):
@@ -102,7 +104,7 @@ def test_wildcards_over_many_project_files_pass(tmp_path, monkeypatch):
     for folder in ("tests", "src"):
         (tmp_path / folder).mkdir()
         for i in range(150):
-            (tmp_path / folder / f"module_number_{i}.py").write_text("x")
+            (tmp_path / folder / f"module_number_{i}_with_a_longer_name.py").write_text("x")
     assert _passes("grep -n TODO tests/*.py src/*.py")
 
 
@@ -155,6 +157,10 @@ def test_apply_patch_reads_its_other_keys_as_main_did(extra):
 
 def test_apply_patch_alone_judges_only_its_files():
     assert deny_list_policy()("apply_patch", {"command": PATCH}) == []
+    # a patch whose text names a protected path, in a file it may write: its text is not a
+    # shell command and not a path the call writes
+    notes = PATCH.replace("+hello", "+see .claude/settings.json; rm -rf build")
+    assert deny_list_policy()("apply_patch", {"command": notes}) == []
     bad = PATCH.replace("notes.txt", ".claude/settings.json")
     assert deny_list_policy()("apply_patch", {"command": bad})
 
