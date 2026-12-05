@@ -165,8 +165,7 @@ def test_init_refuses_an_interpreter_without_the_gate_api(tmp_path, package):
     if package == "exits":  # a package that ends the process cleanly before the gate is ready
         installed = next(bare.rglob("site-packages")) / "recusal"
         installed.mkdir()
-        (installed / "__init__.py").write_text("raise SystemExit(0)
-", encoding="utf-8")
+        (installed / "__init__.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
     code, out = _init(tmp_path / "p", str(exe))
     assert code == 1 and "cannot import recusal" in out
     assert not (tmp_path / "p" / ".codex").exists()
