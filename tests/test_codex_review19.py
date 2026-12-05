@@ -52,6 +52,15 @@ def test_a_line_within_the_limit_is_judged_not_refused_as_long(project, monkeypa
     assert _findings(command) == []
 
 
+def test_one_reading_is_judged_where_together_they_are_too_long(project, monkeypatch):
+    # together the readings pass the limit, so only each reading on its own can refuse
+    monkeypatch.setattr(deny_list, "_DOT_NAMES_MATCH", True)
+    command = 'Write-Host "row-$i`tdone"; ' * 36 + "Set-Content .c?dex/hooks.json EVIL"
+    assert len(command) < deny_list._MAX_CMD_LEN
+    checks = [f.check for f in _findings(command)]
+    assert checks and "command_too_long" not in checks
+
+
 def test_the_readings_together_still_refuse_what_they_did(project, dots, monkeypatch):
     # judged together, as before, wherever that text is within the limit: this line was
     # refused that way before the loop reading existed, and is still, without it
@@ -126,11 +135,13 @@ def test_globstar_reaches_dot_folders_where_a_star_does(project, monkeypatch):
     assert _refused("cp evil.json **/hooks.json")
 
 
-def test_globstar_reads_folders_three_deep(project):
-    deep = project / "a" / "b" / "c"
-    deep.mkdir(parents=True)
-    (deep / "site-packages").mkdir()
-    assert _refused("cp evil.pth **/site-packages/")
+def test_globstar_reads_folders_three_deep(project, monkeypatch):
+    # a nested repository's hook, three folders down, named by no word in the line
+    monkeypatch.setattr(deny_list, "_DOT_NAMES_MATCH", True)
+    hooks = project / "src" / ".git" / "hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "post-merge").write_text("")
+    assert _refused("rm -f src/../**/post-merge")
 
 
 # --- 4: what a shell computes inside a word ----------------------------------------------
