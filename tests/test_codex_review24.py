@@ -46,14 +46,15 @@ def dots(request, monkeypatch):
     [
         "rm -rf ~; codex -c" + " " * 100_000 + "x",
         "rm -rf ~; codex" + " -n" * 33_000 + " x",
+        "*** Begin Patch\n" + "*** Update File: a\n" * 20_000,
     ],
-    ids=["config-blanks", "name-ref-options"],
+    ids=["config-blanks", "name-ref-options", "patch-lines"],
 )
 @pytest.mark.parametrize("tool", ["mcp__sh__run", "Bash"])
 def test_a_value_too_long_to_judge_is_refused_at_once(project, line, tool):
     started = time.monotonic()
     assert "command_too_long" in _checks(line, tool)
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 3
 
 
 # --- 2: bash's own answers ----------------------------------------------------------------
