@@ -1,6 +1,8 @@
 """Review round seven of the Codex hook: each case is a finding the review showed, or the
 ordinary work that must keep passing beside it."""
 
+import time
+
 import pytest
 
 from recusal._sessions import ansi_c, starts_interactive
@@ -265,3 +267,25 @@ def test_a_pager_named_again_is_refused(command):
 )
 def test_a_pager_turned_off_passes(command):
     assert starts_interactive(command) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "[a]" * 5000 + " = py",
+        "[a][]" * 3000 + "$x",
+        "$x" + "[0]" * 5000 + " = py",
+        "$h" + ".k" * 8000 + " =",
+        "GIT_PAGER=" * 3000,
+        "$'" + "\\x" * 8000 + "'",
+    ],
+)
+def test_the_new_readings_stay_quick_on_a_long_line(command):
+    started = time.perf_counter()
+    starts_interactive(command)
+    deny_list_policy()("Bash", {"command": command[:4000]})
+    assert time.perf_counter() - started < 2
+
+
+def test_a_typed_array_cast_is_read():
+    assert starts_interactive("[int[]]$a = py -3.12")
