@@ -36,31 +36,9 @@ The complete runnable loop is in [`examples/customer_support_agent.py`](../examp
 
 ## 3. Compose the gate
 
-The example creates one policy by combining the two existing checks:
+The runnable file's `make_support_policy()` function creates one policy by calling the existing `make_subject_guard()` and `make_egress_allowlist()` helpers. It concatenates the findings from both checks so one decision covers both record updates and email destinations.
 
-~~~python
-def support_policy(tool_name, tool_input):
-    return (
-        subject_guard(tool_name, tool_input)
-        + egress_guard(tool_name, tool_input)
-    )
-~~~
-
-The subject guard examines calls named `update_record` and checks their `id` against the active customer. The egress guard examines `send_email` and checks its literal `to` address against the configured domains.
-
-The example then calls Recusal before dispatching a tool:
-
-~~~python
-decision, reason = decide(tool_name, tool_input, support_policy)
-if decision != "defer":
-    # Refuse the call and return the reason to the agent.
-    return None
-
-# The host's own permission checks still decide whether to execute.
-return execute_tool(tool_name, tool_input)
-~~~
-
-A clean Recusal result is **defer**, not an authorization grant. The small demo host chooses to run the call after Recusal defers. A real application must still enforce its own user, role, and business permissions.
+The `run_tool()` function calls Recusal before dispatching a tool. A refusal stops the call and prints the reason. When Recusal returns **defer**, the sample host proceeds; this is a teaching choice, not a permission grant. A real application must also perform its own user, role, and business authorization checks.
 
 ## 4. What the agent sees
 
