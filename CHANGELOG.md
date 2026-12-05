@@ -35,11 +35,31 @@ adapter is a separate distribution on PyPI under its own version and tag.
   terminal, Codex sends later input to it through `write_stdin`, which no hook sees.
 - **`site-packages/`, `dist-packages/` and `pyvenv.cfg` are protected paths by default**, in
   both hosts: a `.pth` file there runs before the gate. Codex's folder is protected as well,
-  by its path or written as `$CODEX_HOME`, and the Codex deny-list gate protects the folders of
-  the interpreter running it.
+  by its path or written as `$CODEX_HOME`, and the Codex deny-list gate protects the virtual
+  environment running it.
+- **The Codex hook refuses a call that can write when it runs inside a protected folder**
+  (`.codex`, `.claude`, `.git`, `site-packages`, `dist-packages`, the recusal package, Codex's
+  folder, the gate's virtual environment), in both postures: Codex lets the model choose each
+  command's working folder, and there a bare `hooks.json` names a control file. A Codex app
+  worktree under Codex's folder is a project like any other.
+- **The deny-list reads PowerShell's aliases** (`ri`, `erase`, `ni`, `sc`, `ac`, `clc`, `mi`,
+  `cpi`, `rni`, `sl`, `Set-Location`, `Push-Location`), **Windows short names** (`CODEX~1`,
+  `SITE-P~1`) and **wildcards that match a protected folder**, and refuses `perl -i`, `sponge`,
+  and `git stash`, `clean`, `restore` and `checkout` on a control folder. Codex's profile
+  files (`<name>.config.toml`) and `.zshenv` are protected paths.
+- **`recusal init --host codex` refuses a project hook in a linked git worktree**, where Codex
+  reads project hooks from the root checkout, and leaves a `hooks.json` written in serde's array
+  form for its author to edit. `recusal doctor --host codex` reports such a worktree, reads the
+  older feature name `codex_hooks`, the profile `config.toml` selects and each profile file,
+  and ignores hook state in a project `config.toml`, as Codex does.
+- **`hooks.json` is read as Codex reads it, tested against 1,105 recorded cases**
+  (`tests/fixtures/codex_hooks_file_oracle.json`): Codex's own serde types at `rust-v0.174.0`,
+  built with the serde and serde_json versions and features its CLI uses
+  (`tools/codex_serde_oracle`, which regenerates the fixture byte for byte).
 - **The deny-list refuses moving or removing `.codex`**, like `.claude` and `.git`, and a shell
-  command that starts a Codex with its hooks off (`--disable hooks`, `features.hooks=false`,
-  `--dangerously-bypass-hook-trust`).
+  command that starts a Codex with its hooks off (`--disable hooks`, `features.hooks=false` or
+  `codex_hooks=false`, `--ignore-user-config`, a `projects` override,
+  `--dangerously-bypass-hook-trust`, or another `CODEX_HOME`).
 - **`update_plan`, `view_image` and `request_user_input`** (Codex tools that write nothing) are
   read-only tools.
 

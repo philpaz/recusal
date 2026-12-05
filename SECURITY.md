@@ -61,8 +61,19 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   false` in a Codex `config.toml` turns every hook off, which is why the deny-list protects
   `codex/config.toml`, `codex/requirements.toml`, `codex/managed_config.toml` and
   `.codex/hooks`, and Codex's folder written as `$CODEX_HOME`; it also refuses a shell command
-  that starts a Codex with its hooks off (`--disable hooks`, `features.hooks=false`,
-  `--dangerously-bypass-hook-trust`). A team that must not depend on each person's trust step can pin the hook in
+  that starts a Codex with its hooks off (`--disable hooks`, `features.hooks=false` or its
+  older name `codex_hooks`, `--ignore-user-config`, a `projects` override,
+  `--dangerously-bypass-hook-trust`, or another `CODEX_HOME`). It reads PowerShell's aliases,
+  Windows short names (`CODEX~1`) and wildcards that match a protected folder, but it reads
+  text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
+  can still reach a protected path. Codex lets the model choose a command's working folder,
+  so the hook refuses, in either posture, a call that can write when it runs inside `.codex`,
+  `.claude`, `.git`, `site-packages`, `dist-packages`, the recusal package, Codex's folder or
+  the gate's virtual environment, where a bare file name is a control file. A project hook
+  applies to a Codex started in that project; a Codex the agent starts in another folder
+  (`codex -C`) loads that folder's hooks, so register with `--scope user` to cover it. In a
+  linked git worktree Codex reads project hooks from the root checkout, so `init` refuses a
+  project hook there and `doctor` reports one. A team that must not depend on each person's trust step can pin the hook in
   Codex's managed `requirements.toml`. When several hooks run, Codex keeps any one hook's
   refusal, but takes a changed input from whichever hook finishes last; Recusal never changes
   the input, and never sees another hook's change, so a pass covers the input Recusal read,
@@ -70,13 +81,17 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   starts isolated (`-I`), yet a `.pth` file in its interpreter's own `site-packages` still runs
   first, and one that exits 0 turns every refusal into a pass; the deny-list refuses writes
   into `site-packages/`, `dist-packages/` and `pyvenv.cfg`, and the gate it scaffolds also
-  refuses writes to the folders of the interpreter running it; an interpreter outside the
+  refuses writes to the virtual environment running it; an interpreter outside the
   project keeps them out of reach entirely (`init` and `doctor` warn otherwise). A `pip
   install` run by the agent can still add one. On Windows the registered command is PowerShell; under a `cmd` or
   bash session shell it is a syntax error, and every call is refused. `recusal doctor --host
-  codex` reads files only, checks `hooks.json` the way Codex parses it and the `config.toml`
-  settings that switch hooks off (Python 3.11 and later), and cannot see whether Codex trusts
-  the hook or read a managed `requirements.toml` (`allow_managed_hooks_only`).
+  codex` reads files only, checks `hooks.json` the way Codex parses it (tested against 1,105
+  cases recorded from Codex's own reader) and the `config.toml` settings that switch hooks
+  off (Python 3.11 and later): the Codex folder's `config.toml` and the profile it selects,
+  each `<name>.config.toml` profile file, and the project's `.codex/config.toml`, where Codex
+  ignores hook state. It cannot see whether Codex trusts the hook, and does not read a managed
+  `requirements.toml` (`allow_managed_hooks_only`), a system `config.toml`, or a
+  `.codex/config.toml` in a folder between the project and the repository root.
 - **PreToolUse governs tool calls, not every way content enters context.** A direct
   prompt-time `@file` reference can load a file without a `Read` tool event, so it never
   reaches this hook; govern those paths with Claude Code permission rules or separate
