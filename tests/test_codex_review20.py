@@ -171,6 +171,18 @@ def test_more_case_switches_are_read(project, monkeypatch, command):
     assert _refused(command), command
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "shopt -s dot$(:)glob; cp evil.json *codex/hooks.json",
+        "shopt -s dot${x}glob; cp evil.json *codex/hooks.json",
+    ],
+)
+def test_a_dot_switch_through_a_substitution_is_read(project, monkeypatch, command):
+    monkeypatch.setattr(deny_list, "_DOT_NAMES_MATCH", False)
+    assert _refused(command), command
+
+
 # --- ordinary lines pass ------------------------------------------------------------------
 
 
