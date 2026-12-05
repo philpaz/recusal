@@ -55,7 +55,7 @@ def test_a_line_within_the_limit_is_judged_not_refused_as_long(project, monkeypa
 def test_one_reading_is_judged_where_together_they_are_too_long(project, monkeypatch):
     # together the readings pass the limit, so only each reading on its own can refuse
     monkeypatch.setattr(deny_list, "_DOT_NAMES_MATCH", True)
-    command = 'Write-Host "row-$i`tdone"; ' * 36 + "Set-Content .c?dex/hooks.json EVIL"
+    command = 'Write-Host "row-$i`tdone"; ' * 100 + "Set-Content .c`odex/hook?.json EVIL"
     assert len(command) < deny_list._MAX_CMD_LEN
     checks = [f.check for f in _findings(command)]
     assert checks and "command_too_long" not in checks
