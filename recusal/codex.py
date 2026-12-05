@@ -176,6 +176,14 @@ def run_codex_hook(
     stdin = stdin if stdin is not None else sys.stdin
     stdout = stdout if stdout is not None else sys.stdout
     stderr = stderr if stderr is not None else sys.stderr
+    for stream, own in (
+        (stdout, own_stdin and stdout is sys.stdout),
+        (stderr, stderr is sys.stderr),
+    ):
+        if own and hasattr(stream, "reconfigure"):
+            # Codex reads hook output as UTF-8; Windows would write it in its own code page,
+            # and a path with a letter outside ASCII would reach the model garbled
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     _reset_control_identity(policy)
 
     tool_name: Optional[str] = None
