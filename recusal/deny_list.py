@@ -617,52 +617,80 @@ def _wide_words(cmd: str) -> str:
 
 #: cmd's `for [/d] %x in (set) do body` and bash's `for x in set; do body; done`
 _CMD_FOR = re.compile(
-    r"(?i)\bfor\s+(?:/\w{1,8}\s+(?:\"[^\"\n]{0,256}\"\s+)?){0,4}(%%?\w)\s+in\s*\(([^()\n]{0,1024})\)"
+    r"(?i)\bfor\s+(?:/\w{1,8}\s+(?:\"[^\"\n]{0,256}\"\s+|(?!%%?\w\s+in\b)[^\s\"]{1,256}\s+)?){0,4}"
+    r"(%%?\w)\s+in\s*\(([^()\n]{0,4096})\)"
     r"\s*do\s+([^\n]{0,4096})"
 )
 _SH_FOR = re.compile(
-    r"\bfor\s+(\w{1,64})\s+in\s+([^;\n]{0,1024});\s*do\s+([^\n]{0,4096}?)(?:;\s*done\b|$)"
+    r"\bfor\s+(\w{1,64})\s+in\s+([^;\n]{0,4096});\s*do\s+([^\n]{0,4096}?)(?:;\s*done\b|$)"
 )
 #: bash's loop over lines or with a `{ ...; }` body: `for x in set` then `;` or a newline,
 #: then `do ... done` or `{ ... }` across lines
 _SH_FOR_LINES = re.compile(
-    r"\bfor\s+(\w{1,64})\s+in\s+([^;\n]{0,1024})(?:;|\n)\s*(?:do\b(.{0,4096}?)(?:;|\n)\s*done\b"
+    r"\bfor\s+(\w{1,64})\s+in\s+([^;\n]{0,4096})(?:;|\n)\s*(?:do\b(.{0,4096}?)(?:;|\n)\s*done\b"
     r"|\{(.{0,4096}?)\})",
     re.DOTALL,
 )
-#: the most items of one loop read
+#: the most copies of a line its loops are read into, all its loops together (a loop of 300
+#: items, or two nested loops of 20, is refused rather than read in part)
 _LOOP_ITEMS = 256
+#: loops inside loops read, at most
+_LOOP_DEPTH = 4
+#: cmd's `/r` and the folder it walks, when one is named (`for /r .. %f in ...`)
+_CMD_FOR_ROOT = re.compile(r"(?i)\bfor\s+(?:/\w{1,8}\s+)*?/r\s+(?!%%?\w\s+in\b)(\S{1,256})\s")
 
 
-def _loop_words(cmd: str) -> str:
-    """``cmd`` with each `for` loop's body read once for each item of its set, the loop's
-    variable replaced by that item, one item to a line (`for /d %d in (.c?dex) do copy x
-    %d\\hooks.json` reads as `copy x .c?dex\\hooks.json`): cmd's `%d`, its `%~d` and
-    `%~nxd` forms, a set split where cmd splits it (blanks, `,`, `;`, `=`) and `/r`'s walk
-    as `**/`; bash's `$d`, `${d}` and `${d...}`, and bodies over lines or in braces."""
+def _loop_words(cmd: str, deadline: float = float("inf")) -> List[str]:
+    """``cmd`` once for each item of each `for` loop's set, the whole loop replaced by its
+    body with the loop's variable replaced by that item, the rest of the line kept beside
+    it (`for /d %d in (.c?dex y) do cd %d & copy x hooks.json` reads as `cd .c?dex & copy x
+    hooks.json` and `cd y & copy x hooks.json`); loops inside a body read in turn: cmd's
+    `%d`, its `%~d` and `%~nxd` forms, a set split where cmd splits it (blanks, `,`, `;`,
+    `=`) and `/r`'s walk as `**/` below the folder it names; bash's `$d`, `${d}` and
+    `${d...}`, and bodies over lines or in braces. Raises :class:`_TooManyNames` past
+    ``_LOOP_ITEMS`` copies or ``deadline``; ``[cmd]`` when it holds no loop."""
 
-    def cmd_body(m: "re.Match[str]") -> str:
-        var, body = m.group(1), m.group(3)
-        items = [i for i in re.split(r"[\s,;=]+", m.group(2)) if i]
-        if re.match(r"(?i)\bfor\s+/r\b", m.group(0)):
-            items = [i if i.startswith(("*", "/", "\\")) else "**/" + i for i in items]
-        spelled = re.compile(re.escape(var[:-1]) + r"(?:~[a-zA-Z$:]{0,16})?" + re.escape(var[-1]))
-        bodies = [spelled.sub(lambda _: item, body) for item in items[:_LOOP_ITEMS]]
-        return "\n".join(bodies) or m.group(0)
+    def first_loop(s: str) -> Optional[Tuple[int, int, List[str], "re.Pattern[str]", str]]:
+        found: List[Tuple[int, int, List[str], "re.Pattern[str]", str]] = []
+        m = _CMD_FOR.search(s)
+        if m:
+            var, body = m.group(1), m.group(3)
+            items = [i for i in re.split(r"[\s,;=]+", m.group(2)) if i]
+            if re.match(r"(?i)\bfor\s+(?:/\w{1,8}\s+)*?/r\b", m.group(0)):
+                root = _CMD_FOR_ROOT.match(m.group(0))
+                under = root.group(1).rstrip("\\/") + "/" if root else ""
+                items = [
+                    under + (i if i.startswith(("*", "/", "\\")) else "**/" + i) for i in items
+                ]
+            spelled = re.compile(
+                re.escape(var[:-1]) + r"(?:~[a-zA-Z$:]{0,16})?" + re.escape(var[-1])
+            )
+            found.append((m.start(), m.end(), items, spelled, body))
+        for pattern in (_SH_FOR, _SH_FOR_LINES):
+            m = pattern.search(s)
+            if m:
+                var = m.group(1)
+                body = m.group(3) if m.group(3) is not None else (m.group(4) or "")
+                spelled = re.compile(r"\$\{" + var + r"(?:[^{}]{0,64})?\}|\$" + var + r"\b")
+                found.append((m.start(), m.end(), m.group(2).split(), spelled, body))
+        return min(found, key=lambda f: f[0]) if found else None
 
-    def sh_bodies(var: str, items: List[str], body: str) -> str:
-        spelled = re.compile(r"\$\{" + var + r"(?:[^{}]{0,64})?\}|\$" + var + r"\b")
-        return "\n".join(spelled.sub(lambda _: item, body) for item in items[:_LOOP_ITEMS])
-
-    def sh_body(m: "re.Match[str]") -> str:
-        return sh_bodies(m.group(1), m.group(2).split(), m.group(3)) or m.group(0)
-
-    def sh_lines(m: "re.Match[str]") -> str:
-        body = m.group(3) if m.group(3) is not None else m.group(4)
-        return sh_bodies(m.group(1), m.group(2).split(), body) or m.group(0)
-
-    read = _SH_FOR.sub(sh_body, _CMD_FOR.sub(cmd_body, cmd))
-    return _SH_FOR_LINES.sub(sh_lines, read)
+    out: Dict[str, None] = {}
+    todo = [(cmd, 0)]
+    made = 0
+    while todo:
+        s, depth = todo.pop(0)
+        loop = first_loop(s) if depth < _LOOP_DEPTH else None
+        if loop is None or not loop[2]:
+            out[s] = None
+            continue
+        start, end, items, spelled, body = loop
+        made += len(items)
+        if made > _LOOP_ITEMS or time.monotonic() > deadline:
+            raise _TooManyNames
+        for item in items:
+            todo.append((s[:start] + spelled.sub(lambda _: item, body) + s[end:], depth + 1))
+    return list(out)
 
 
 #: the rest of a word after a computed piece, to the next blank, quote or operator
@@ -1849,9 +1877,18 @@ def deny_list_policy(
             _wide_words(_computed_spans(loose)),
             _wide_words(_computed_spans(joined, "")),
             _wide_words(_computed_spans(loose, "")),
-            _loop_words(joined),
-            _loop_words(loose),
         )
+        try:
+            # each copy of the line a loop makes is judged whole, wildcard or not
+            copies = [
+                c
+                for c in dict.fromkeys(
+                    _loop_words(joined, line["budget"][3]) + _loop_words(loose, line["budget"][3])
+                )
+                if c not in (command, joined, loose)
+            ]
+        except _TooManyNames:
+            return None
         for other in dict.fromkeys(others):
             if other == command:
                 continue
@@ -1860,6 +1897,11 @@ def deny_list_policy(
                 return None
             if other_longer != other:
                 readings.append(other_longer)
+        for copy in copies:
+            copy_longer = _long_names(copy, matters, line)
+            if copy_longer is None:
+                return None
+            readings.append(copy_longer)
         return readings
 
     def too_many_names(command: str) -> Any:
@@ -1931,16 +1973,11 @@ def deny_list_policy(
         if readings is None:
             return [too_many_names(command)]
         out: List[Any] = []
-        for n, longer in enumerate(readings):
+        for longer in readings:
             if longer == command:
                 continue
-            lines = longer.split("\n")
-            if n and len(longer) > _MAX_CMD_LEN and all(len(x) <= _MAX_CMD_LEN for x in lines):
-                # a reading this gate made longer (a loop read once per item, one to a line)
-                # is judged a line at a time; the line as written keeps its own limit
-                for one in lines:
-                    out.extend(analyze_command(one, protected, protected_pkgs))
-                continue
+            # judged whole: a reading past the limit is refused as long, never cut into
+            # lines that lose what one line does to the next (`cd .c?dex` then a write)
             out.extend(analyze_command(longer, protected, protected_pkgs))
         together = "\n".join(readings)
         if len(readings) > 1 and len(together) <= _MAX_CMD_LEN:

@@ -194,6 +194,61 @@ def test_a_dot_switch_through_a_substitution_is_read(project, monkeypatch, comma
     assert _refused(command), command
 
 
+# --- round twenty: loops read as whole copies of the line ---------------------------------
+
+
+def test_nested_loops_past_the_cap_are_refused_quickly(project, dots):
+    import time
+
+    items = " ".join(str(i) for i in range(256))
+    command = (
+        f"for %a in ({items}) do for f in {items}; do for g in 0 1 2 3; {{ echo $g .g?t; }}; done"
+    )
+    started = time.monotonic()
+    assert _checks(command) == ["too_many_names"]
+    assert time.monotonic() - started < 5
+
+
+def test_loops_within_the_cap_are_read(project, dots):
+    assert _refused("for a in x y; do for b in .c?dex z; do cp evil.json $b/hooks.json; done; done")
+
+
+def test_a_loop_of_more_items_than_the_cap_is_refused_not_read_in_part(project, dots):
+    items = " ".join(f"x{i}" for i in range(deny_list._LOOP_ITEMS)) + " .c?dex"
+    assert _checks(f"for f in {items}; do cp evil.json $f/hooks.json; done") == ["too_many_names"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # the folder a loop enters, then a write after it: one copy of the line holds both
+        "for d in .c?dex y; do cd $d; : "
+        + " ".join(f"w{i}" for i in range(600))
+        + "; done; echo {} > hooks.json",
+        "for d in .codex y; do cd $d; done; echo {} > hooks.json",
+    ],
+)
+def test_what_a_loop_does_to_the_rest_of_the_line_is_read(project, dots, command):
+    assert len(command) < deny_list._MAX_CMD_LEN
+    assert _refused(command), command
+
+
+def test_a_reading_past_the_limit_is_refused_whole(project, dots):
+    # quotes joined and a computed piece read as a wildcard: never judged a line at a time
+    filler = ": " + "w " * 2040
+    command = "x=o; cd .c${x}dex\n" + filler[: 4096 - 40] + "\necho {} > hooks.json"
+    assert len(command) <= deny_list._MAX_CMD_LEN
+    assert _refused(command)
+
+
+@pytest.mark.parametrize("root", [".", "..", r".\\"])
+def test_cmds_recursive_loop_from_a_named_folder_is_read(project, monkeypatch, root):
+    monkeypatch.setattr(deny_list, "_DOT_NAMES_MATCH", True)
+    if root == "..":
+        monkeypatch.chdir(project / "src")
+    assert _refused(f"for /r {root} %f in (hooks.json) do copy /y evil.json %f")
+
+
 # --- ordinary lines pass ------------------------------------------------------------------
 
 

@@ -289,6 +289,22 @@ def test_a_repeat_install_accepts_the_same_launcher_in_another_case(tmp_path, py
     assert _failed(other) == set()
 
 
+def test_a_launcher_without_its_call_operator_is_not_the_same(tmp_path):
+    # PowerShell cannot run a quoted path without `&`: that registration never starts the gate
+    from recusal.codex import _same_launcher
+
+    py, gate = tmp_path / "python.exe", tmp_path / "recusal_gate.py"
+    py.write_text("")
+    gate.write_text("")
+    expected = f"& '{py}' -I -u '{gate}'"
+    assert _same_launcher(expected, expected, True)
+    assert not _same_launcher(f"'{py}' -I -u '{gate}'", expected, True)
+    assert not _same_launcher(f"& '{py}' -u -I '{gate}'", expected, True)
+    if os.name == "nt":
+        other = str(py).swapcase()[:1] + str(py)[1:]
+        assert _same_launcher(f"& '{other}' -I -u '{gate}'", expected, True)
+
+
 def test_doctor_passes_a_fresh_install(tmp_path, python):
     assert _init(tmp_path, python)[0] == 0
     assert _failed(tmp_path) == set()

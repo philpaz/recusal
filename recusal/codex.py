@@ -1217,15 +1217,27 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
 def _same_launcher(found: Any, expected: str, windows: bool) -> bool:
     """Whether a registered command is the launcher ``init`` writes. On Windows the
     interpreter and the gate are the same files in any case of their path (`c:\\` for
-    `C:\\`); the options between them must be exactly the ones written."""
+    `C:\\`); everything else, the `&` that makes PowerShell run it included, must be
+    exactly as written."""
     if not isinstance(found, str):
         return False
     if found == expected or not windows:
         return found == expected
     a, b = _powershell_words(found), _powershell_words(expected)
-    if not a or not b or len(a) != len(b) or a[1:-1] != b[1:-1]:
+    if not a or not b or len(a) != len(b) or len(b) < 2:
         return False
-    return _same_file(a[0], b[0]) and _same_file(a[-1], b[-1])
+
+    def quoted(path: str) -> str:
+        return "'" + path.replace("'", "''") + "'"
+
+    head, tail = quoted(b[0]), quoted(b[-1])
+    at, end = expected.find(head), expected.rfind(tail)
+    if at < 0 or end < at + len(head):
+        return False
+    # the written line with only its two paths spelled as the registration spells them
+    respelled = expected[:at] + quoted(a[0]) + expected[at + len(head) : end] + quoted(a[-1])
+    respelled += expected[end + len(tail) :]
+    return respelled == found and _same_file(a[0], b[0]) and _same_file(a[-1], b[-1])
 
 
 def _registration_problems(pairs: List[Tuple[Any, dict]], gate: str) -> List[Finding]:

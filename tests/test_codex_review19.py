@@ -64,7 +64,7 @@ def test_one_reading_is_judged_where_together_they_are_too_long(project, monkeyp
 def test_the_readings_together_still_refuse_what_they_did(project, dots, monkeypatch):
     # judged together, as before, wherever that text is within the limit: this line was
     # refused that way before the loop reading existed, and is still, without it
-    monkeypatch.setattr(deny_list, "_loop_words", lambda command: command)
+    monkeypatch.setattr(deny_list, "_loop_words", lambda command, deadline=0: [command])
     assert _refused(r"for /d %d in (.c^?dex) do copy /y evil.json %d\hooks.json")
 
 
@@ -84,10 +84,10 @@ def test_a_loop_body_is_read_for_each_item(project, dots, command):
 
 def test_the_loop_reading_reads_each_shape():
     loop = deny_list._loop_words
-    # one item to a line (round nineteen), so a long loop is judged a line at a time
-    assert loop(r"for /d %d in (a b) do copy x %d\h") == "copy x a\\h\ncopy x b\\h"
-    assert loop("for d in a b; do cp x $d/h; done") == "cp x a/h\ncp x b/h"
-    assert loop("git status; ls -la") == "git status; ls -la"
+    # one whole copy of the line to an item (round twenty), the rest of the line kept
+    assert loop(r"for /d %d in (a b) do copy x %d\h") == ["copy x a\\h", "copy x b\\h"]
+    assert loop("for d in a b; do cp x $d/h; done; ls") == ["cp x a/h; ls", "cp x b/h; ls"]
+    assert loop("git status; ls -la") == ["git status; ls -la"]
 
 
 def test_a_line_past_the_limit_is_still_refused_as_long(project):
