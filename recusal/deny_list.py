@@ -1531,16 +1531,13 @@ def deny_list_policy(
         if longer is None:
             return None
         readings = [longer]
-        for other in dict.fromkeys(
-            (command.replace('"', "").replace("'", ""), _loose_words(command))
-        ):
-            if other == command:
-                continue
-            other_longer = _long_names(other, matters)
-            if other_longer is None:
+        loose = _loose_words(command)
+        if loose != command:
+            loose_longer = _long_names(loose, matters)
+            if loose_longer is None:
                 return None
-            if other_longer != other:
-                readings.append(other_longer)
+            if loose_longer != loose:
+                readings.append(loose_longer)
         return "\n".join(readings)
 
     def too_many_names(command: str) -> Any:
