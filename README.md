@@ -153,6 +153,7 @@ means a runnable example with its own tests in this repository's CI.
 | Runtime | Status | Where |
 |---|---|---|
 | Claude Code, including MCP tools | Tested | [`PreToolUse` hook](#claude-code-drop-in-pretooluse-hook), [MCP](#mcp-tools-the-same-gate) |
+| Codex CLI, `PreToolUse` hook | Coming | [`recusal init --host codex`](#codex-cli-pretooluse-hook), offline tests in CI; not yet run in a live Codex session |
 | MCP servers: pin approved tools, detect drift | Tested | [`examples/mcp_governance.py`](https://github.com/philpaz/recusal/blob/main/examples/mcp_governance.py) |
 | Claude Messages API, manual loop | Tested | [`examples/claude_refusal.py`](https://github.com/philpaz/recusal/blob/main/examples/claude_refusal.py) |
 | LangGraph `ToolNode`, sync and async | Tested | [`examples/langgraph_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/langgraph_gate.py) |
@@ -461,6 +462,46 @@ on Windows; the POSIX form above is for macOS/Linux and Windows-with-Git-Bash. F
 the pair, and `recusal doctor` validates the registered launcher against the host.
 
 </details>
+
+### Codex CLI, `PreToolUse` hook
+
+Codex CLI runs a `PreToolUse` hook before a shell command, a file edit (`apply_patch`), an
+MCP tool call or a sub-agent starts. **One command:**
+
+```bash
+python -m recusal init --host codex
+```
+
+scaffolds `.codex/hooks/recusal_gate.py` (the same deny-list starter; `--posture allowlist`
+for default-deny) and registers it in `.codex/hooks.json` for every tool, with
+`"onFailure": "block"`, merging with an existing file. `--scope user` registers it in your
+Codex folder (`CODEX_HOME`, else `~/.codex`) for every project instead. The hook names the
+interpreter and the gate by absolute path and starts Python with `-E`, so no `PYTHONPATH`
+reaches it; `init` refuses an interpreter that cannot import recusal that way.
+
+**Codex runs a new hook only after you trust it.** Start `codex` in the project and approve
+the hook when Codex asks you to review hooks (and trust the folder, for a project hook).
+Until then the hook does not run, and `codex exec` does not ask. `python -m recusal doctor
+--host codex` checks the registration; it reads files only, and cannot see whether Codex
+trusts the hook.
+
+How a refusal reaches Codex, read from Codex's source at `rust-v0.174.0`: a refusal is
+written three ways at once, the `permissionDecision: "deny"` JSON on stdout, the reason on
+stderr, and exit code `2`; Codex honors either of the first two. A clean call writes nothing
+and exits `0`, so Codex's own approvals and sandbox apply as before; Recusal never answers
+`allow`. A gate that cannot start refuses by itself, and `"onFailure": "block"` makes Codex
+refuse a call when the gate crashes or times out.
+
+A file edit is judged by the files it names: the deny-list refuses a patch that adds,
+changes, deletes or moves onto a protected path (`.codex/hooks`, Codex's `config.toml`,
+`.claude/settings`, `.git/hooks`, `recusal/`) or writes a secret file such as `.env`; the
+allowlist allows a patch only when every file it names is under the writable root.
+
+**What this hook cannot see.** Codex routes only some tools through `PreToolUse`. Input
+written to a shell that is already running (`write_stdin`), code-mode cells, tool search and
+hosted web search never reach it, and a hook Codex does not trust never runs. **Status:**
+offline tests in this repository's CI, including the gate started through PowerShell and a
+POSIX shell exactly as Codex starts it; not yet run inside a live Codex session.
 
 ## Write the policy: two postures, one principle
 

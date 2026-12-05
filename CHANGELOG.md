@@ -17,6 +17,17 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `audited_tool` also puts each decision on an audit log. The gate it is built on is the work of
   [@Varma0604](https://github.com/Varma0604) (Mouli Varma Sagi), in
   [#311](https://github.com/philpaz/recusal/pull/311). Thank you!
+- **A Codex CLI `PreToolUse` hook** (`recusal.codex`, [#290](https://github.com/philpaz/recusal/issues/290)).
+  `recusal init --host codex` scaffolds `.codex/hooks/recusal_gate.py` and registers it in
+  `.codex/hooks.json` for every tool with `"onFailure": "block"`; `--scope user` registers it
+  for every project. A refusal is the deny JSON on stdout, the reason on stderr and exit code
+  2; a clean call writes nothing. `recusal doctor --host codex` checks the registration and
+  reads files only. Codex runs the hook only after you trust it.
+- **The deny-list and the allowlist read Codex file edits.** An `apply_patch` is judged by the
+  files it names, never as a shell command. `.codex/hooks`, `codex/config.toml`,
+  `codex/requirements.toml` and `codex/managed_config.toml` are protected paths by default, and
+  `spawn_agent` is treated like `agent`.
+- **The audit surface `codex.pretooluse`** is reserved for the Codex hook: `decide()` refuses it.
 
 ### Changed
 
