@@ -267,7 +267,9 @@ _CONTROL_DIR_OP = re.compile(
     # excluded so `foo.recusal`/`recusal.egg-info` don't match, `-` so `recusal-docs` doesn't.
     # `ren .codex. x` renames `.codex`: Windows drops a name's trailing dots
     # a `.pth` copied into `site-packages` runs before the gate, with or without a `/`
-    r"[^|&;]{0,256}(?<![\w.])(?:\.(?:claude|git|codex)|recusal|site-packages|dist-packages)"
+    # (fish runs every file in `fish/conf.d` at start, as Codex's login shell does)
+    r"[^|&;]{0,256}(?<![\w.])(?:\.(?:claude|git|codex)|recusal|site-packages|dist-packages"
+    r"|fish[\\/]conf\.d)"
     r"\.*(?![\w.-])"
 )
 

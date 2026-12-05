@@ -78,6 +78,20 @@ def test_a_wildcard_keeps_its_trailing_slash(tmp_path, monkeypatch):
         "cp evil.pth .venv/Lib/site*/",
     ):
         assert _refused(command), command
+    # the slash itself, where only a name with it is protected
+    assert deny_list._bounded_glob(".venv/Lib/site*/", [100]) == [".venv/Lib/site-packages/"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp evil.fish ~/.config/fish/conf.d",
+        "Copy-Item evil.fish $HOME\\.config\\fish\\conf.d",
+        "mv evil.fish .config/fish/conf.d",
+    ],
+)
+def test_a_copy_into_fishs_start_folder_without_its_slash_is_refused(command):
+    assert _refused(command), command
 
 
 @pytest.mark.parametrize(
@@ -224,6 +238,8 @@ def test_naming_apply_patch_is_a_read(command):
         "cd .codex && apply_patch < ../fix.patch",
         "cd .codex; apply_patch < ../fix.patch",
         "if true; then cd .codex; apply_patch < x; fi",
+        "if cd .codex; then apply_patch < x; fi",
+        "for f in a; do cd .codex && apply_patch < $f; done",
     ],
 )
 def test_running_apply_patch_in_a_control_folder_is_refused(command):
