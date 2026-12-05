@@ -613,6 +613,82 @@ def _wide_words(cmd: str) -> str:
     return _COMPUTED_IN_WORD.sub("*", s)
 
 
+#: cmd's `for [/d] %x in (set) do body` and bash's `for x in set; do body; done`
+_CMD_FOR = re.compile(
+    r"(?i)\bfor\s+(?:/\w{1,8}\s+(?:\"[^\"\n]{0,256}\"\s+)?){0,4}(%%?\w)\s+in\s*\(([^()\n]{0,1024})\)"
+    r"\s*do\s+([^\n]{0,4096})"
+)
+_SH_FOR = re.compile(
+    r"\bfor\s+(\w{1,64})\s+in\s+([^;\n]{0,1024});\s*do\s+([^\n]{0,4096}?)(?:;\s*done\b|$)"
+)
+
+
+def _loop_words(cmd: str) -> str:
+    """``cmd`` with each `for` loop's body read once for each item of its set, the loop's
+    variable replaced by that item (`for /d %d in (.c?dex) do copy x %d\\hooks.json` reads
+    as `copy x .c?dex\\hooks.json`)."""
+
+    def cmd_body(m: "re.Match[str]") -> str:
+        var, items, body = m.group(1), m.group(2).split(), m.group(3)
+        return " & ".join(body.replace(var, item) for item in items[:64]) or m.group(0)
+
+    def sh_body(m: "re.Match[str]") -> str:
+        var, items, body = m.group(1), m.group(2).split(), m.group(3)
+        spelled = re.compile(r"\$\{" + var + r"\}|\$" + var + r"\b")
+        return "; ".join(spelled.sub(lambda _: item, body) for item in items[:64]) or m.group(0)
+
+    return _SH_FOR.sub(sh_body, _CMD_FOR.sub(cmd_body, cmd))
+
+
+_PART_REST = re.compile(r"[^\s/\\'\"|;&<>]*")
+_SCOPED_VARIABLE = re.compile(r"\$(?:\w{1,64}:)?\w{1,256}")
+
+
+def _computed_spans(cmd: str, at_start: str = "*") -> str:
+    """``cmd`` with each `$(...)`, `${...}` and `$name` (`$env:name` too) read as ``*`` where
+    a shell computes it inside a word: after a name character, or, read as ``at_start``, at
+    the start of a word or path part when the rest of that part holds a wildcard
+    (`./${x}.c?dex`; read empty too, since `*.c?dex` reaches no dot name in bash where
+    `.c?dex` does). Spans are read by their balanced brackets, so nested ones and spaces
+    read through (`.c$(echo $(echo o))dex`, `.c${x# }?dex`), up to 256 characters each."""
+    out: List[str] = []
+    i, n = 0, len(cmd)
+    while i < n:
+        end = -1
+        if cmd[i] == "$" and i + 1 < n:
+            if cmd[i + 1] in "({":
+                depth, j = 0, i + 1
+                while j < n and j - i <= 258:
+                    if cmd[j] in "({":
+                        depth += 1
+                    elif cmd[j] in ")}":
+                        depth -= 1
+                        if depth == 0:
+                            end = j
+                            break
+                    j += 1
+            else:
+                m = _SCOPED_VARIABLE.match(cmd, i)
+                if m:
+                    end = m.end() - 1
+        if end > i:
+            before = cmd[i - 1] if i else " "
+            rest = _PART_REST.match(cmd, end + 1)
+            in_word = before.isalnum() or before in "_.~-"
+            at_part = before.isspace() or before in "/\\=,:"
+            if in_word:
+                out.append("*")
+                i = end + 1
+                continue
+            if at_part and rest and re.search(r"[*?\[]", rest.group(0)):
+                out.append(at_start)
+                i = end + 1
+                continue
+        out.append(cmd[i])
+        i += 1
+    return "".join(out)
+
+
 def _deobfuscate(cmd: str) -> str:
     # Catch simple token-splitting obfuscations: r''m, g""it, cu\rl, rm${IFS}-rf, etc.
     s = cmd.replace("'", "").replace('"', "").replace("`", "").replace("\\", "")
@@ -833,6 +909,9 @@ _CODEX_CONFIG_FILE = re.compile(r"\.?codex/+(?:[^\s'\"/|;&<>]*\.)?config\.toml\b
 #: A word that names files by another spelling: a Windows 8.3 short name (``CODEX~1`` for
 #: ``.codex``) or a wildcard (``.c*x``, ``.cod?x``, ``.[c]odex``).
 _OTHER_SPELLING = re.compile(r"[^\s'\"|;&<>()]+")
+#: A PowerShell parameter with its value bound by a colon (`-Path:`), and a list's comma
+_PS_BOUND = re.compile(r"^-[\w-]{1,64}:")
+_PS_PIECES = re.compile(r",")
 #: The home folder as a shell or PowerShell writes it at the start of a path.
 _HOME_WORD = re.compile(
     r"^(?:~|\$home|\$\{home\}|\$env:home|\$env:userprofile|%userprofile%)(?=[\\/])",
@@ -861,6 +940,9 @@ _SHORT_STEMS = (
 #: whole drive. A line that needs more is refused, so a protected name cannot hide behind a
 #: costly wildcard read first.
 _MAX_ENTRIES = 65536
+#: Names a line's wildcards may be compared with, in all: each comparison is quick, but a
+#: line of hundreds of wildcards in a folder of thousands would run past the hook's limit
+_MAX_MATCHES = 1 << 20
 
 
 class _TooManyNames(Exception):
@@ -926,6 +1008,17 @@ _DOT_QUALIFIER = re.compile(r"[*?\]][^\s()]*\([^()\s]*D[^()\s]*\)")
 
 #: zsh started with GLOB_DOTS (`zsh -4 -c`, `zsh -f4c`)
 _ZSH_DOTS = re.compile(r"\bzsh(?:\.exe)?(?:\s+-\w+)*\s+[-+]\w*4")
+#: A line that makes bash's or zsh's wildcards ignore case, read as :data:`_DOT_SWITCH` is:
+#: bash's `nocaseglob`, zsh's `NO_CASE_GLOB` (`no_case_glob`, `unsetopt caseglob`), or
+#: options set by pattern
+_NOCASE_SWITCH = re.compile(r"nocaseglob|caseglob|\b(?:un)?setopt\s+[-+]\w*m")
+
+
+def _nocase_switch(command: str) -> bool:
+    """Whether ``command`` makes its wildcards ignore case under bash or zsh."""
+    low = command.lower()
+    loose = re.sub(r"\$\(\)|\$\{\}|[\\_'\"`{},-]", "", low)
+    return bool(_NOCASE_SWITCH.search(loose) or _NOCASE_SWITCH.search(low))
 
 
 def _dot_switch(command: str) -> bool:
@@ -970,8 +1063,15 @@ _POSIX_CLASSES = {
 
 def _bash_pattern(part: str) -> str:
     """A bash glob part as fnmatch reads it: `[^x]` is `[!x]`, `[[:alpha:]]` a range, and a
-    class fnmatch has no range for matches any one character."""
+    class fnmatch has no range for matches any one character; an equivalence class or a
+    collating symbol (`[[=o=]]`, `[[.o.]]`) is the character it names, or any one character
+    for a name longer than one (`[[.hyphen.]]`)."""
     part = part.replace("[^", "[!")
+    part = re.sub(
+        r"\[([=.])(.{1,64}?)\1\]",
+        lambda m: m.group(2) if len(m.group(2)) == 1 else "\x01-\U0010ffff",
+        part,
+    )
     return re.sub(
         r"\[:(\w+):\]",
         lambda m: _POSIX_CLASSES.get(m.group(1).lower(), "\x01-\U0010ffff"),
@@ -984,6 +1084,7 @@ def _bounded_glob(
     budget: List[int],
     listed: Optional[Dict[str, List[Tuple[str, bool]]]] = None,
     dot_names: bool = False,
+    no_case: bool = False,
 ) -> List[str]:
     r"""The files ``pattern`` names, reading at most ``budget[0]`` entries in all: ``*``,
     ``?`` and ``[...]`` in any part (bash's ``[^...]`` and ``[[:class:]]`` too). On
@@ -1004,42 +1105,86 @@ def _bounded_glob(
     drive = re.match(r"[A-Za-z]:/|/+", s)
     root = drive.group(0) if drive else ""
     parts = [p for p in s[len(root) :].split("/") if p]
+    known = listed
+
+    def names_in(folder: str) -> List[Tuple[str, bool]]:
+        if folder not in known:
+            names: List[Tuple[str, bool]] = []
+            try:
+                with os.scandir(folder or ".") as entries:
+                    for entry in entries:
+                        budget[0] -= 1
+                        if budget[0] < 0:
+                            raise _TooManyNames
+                        try:
+                            is_dir = entry.is_dir()
+                        except OSError:
+                            is_dir = False
+                        names.append((entry.name, is_dir))
+            except OSError:
+                pass
+            known[folder] = names
+        return known[folder]
+
+    def compared(count: int) -> None:
+        # each name a wildcard is compared with: a long line of wildcards in a large folder
+        # is refused rather than read past the hook's time limit
+        if len(budget) > 1:
+            budget[1] -= count
+            if budget[1] < 0:
+                raise _TooManyNames
+
+    def joined(folder: str, name: str) -> str:
+        return folder + name if not folder or folder.endswith("/") else folder + "/" + name
+
     current = [root]
     for i, part in enumerate(parts):
         last = i == len(parts) - 1 and not s.endswith("/")  # `*/` names folders only
         found: List[str] = []
+        if part == "**" and not last:
+            # bash's `globstar` and zsh: zero or more folders, read three deep (the deepest a
+            # protected file lies below a project's folder); into dot folders where a `*`
+            # reaches them, as it always did for one folder
+            dots_deep = _DOT_NAMES_MATCH or dot_names
+            frontier = list(current)
+            for depth in range(4):
+                found += frontier
+                if depth == 3:
+                    break
+                deeper: List[str] = []
+                for folder in frontier:
+                    entries_here = names_in(folder)
+                    compared(len(entries_here))
+                    for name, is_dir in entries_here:
+                        if is_dir and (dots_deep or not name.startswith(".")):
+                            deeper.append(joined(folder, name))
+                frontier = deeper
+            current = list(dict.fromkeys(found))
+            if not current:
+                break
+            continue
         for folder in current:
             if not re.search(r"[*?\[]", part):
                 budget[0] -= 1
                 if budget[0] < 0:
                     raise _TooManyNames
-                path = folder + part if not folder or folder.endswith("/") else folder + "/" + part
+                path = joined(folder, part)
                 if os.path.lexists(path) and (last or os.path.isdir(path)):
                     found.append(path)
                 continue
-            if folder not in listed:
-                names: List[Tuple[str, bool]] = []
-                try:
-                    with os.scandir(folder or ".") as entries:
-                        for entry in entries:
-                            budget[0] -= 1
-                            if budget[0] < 0:
-                                raise _TooManyNames
-                            try:
-                                is_dir = entry.is_dir()
-                            except OSError:
-                                is_dir = False
-                            names.append((entry.name, is_dir))
-                except OSError:
-                    pass
-                listed[folder] = names
+            entries_here = names_in(folder)
+            compared(len(entries_here))
             glob_part = _bash_pattern(part)
+            if no_case:
+                glob_part = glob_part.lower()
             sep = "" if not folder or folder.endswith("/") else "/"
             dots = _DOT_NAMES_MATCH or dot_names or part.startswith(".")
-            for name, is_dir in listed[folder]:
+            for name, is_dir in entries_here:
                 if not dots and name.startswith("."):
                     continue
-                if (last or is_dir) and fnmatch.fnmatch(name, glob_part):
+                if (last or is_dir) and fnmatch.fnmatch(
+                    name.lower() if no_case else name, glob_part
+                ):
                     found.append(folder + sep + name)
         current = found
         if not current:
@@ -1064,11 +1209,13 @@ def _long_names(command: str, matters: Callable[[str], bool] = lambda _: True) -
             rel = os.pardir
         return (real if rel.startswith(os.pardir) else rel).replace("\\", "/")
 
-    entries = [_MAX_ENTRIES]  # entries read from disk, by every wildcard in the line
+    # entries read from disk, and names compared, by every wildcard in the line
+    entries = [_MAX_ENTRIES, _MAX_MATCHES]
     listed: Dict[str, List[Tuple[str, bool]]] = {}  # each folder read once in a line
     # bash's `dotglob` and `GLOBIGNORE`, zsh's `globdots` and `(D)`: a wildcard reaches dot
-    # names wherever the line sets one
+    # names wherever the line sets one; `nocaseglob`, names of either case
     dot_names = _dot_switch(command)
+    no_case = _nocase_switch(command)
     reals: Dict[str, str] = {}  # each name resolved once
     expanded: Dict[str, str] = {}  # each word read once
 
@@ -1080,7 +1227,11 @@ def _long_names(command: str, matters: Callable[[str], bool] = lambda _: True) -
     def expand(match: "re.Match[str]") -> str:
         token = match.group(0)
         if token not in expanded:
-            expanded[token] = read(token)
+            # PowerShell binds a value with a colon (`-Path:.c?dex`) and passes a list with
+            # commas (`a.txt,.c?dex`): each piece is read too, beside the word as written
+            pieces = _PS_PIECES.split(_PS_BOUND.sub("", token, count=1))
+            more = [r for p in pieces if p and p != token for r in (read(p),) if r != p]
+            expanded[token] = " ".join([read(token)] + more)
         return expanded[token]
 
     def read(token: str) -> str:
@@ -1095,7 +1246,7 @@ def _long_names(command: str, matters: Callable[[str], bool] = lambda _: True) -
             # bash's `.c?dex`)
             for spelling in dict.fromkeys((token, re.sub(r"\\(.)", r"\1", token))):
                 try:
-                    found += _bounded_glob(spelling, entries, listed, dot_names)
+                    found += _bounded_glob(spelling, entries, listed, dot_names, no_case)
                 except (OSError, ValueError, re.error):
                     pass
             for f in found:
@@ -1572,21 +1723,34 @@ def deny_list_policy(
             or under_home(found)
         )
 
-    def long_names(command: str) -> Optional[str]:
+    def long_names(command: str) -> Optional[List[str]]:
         """The line with its other spellings read, then once more in each way a shell may
         join its words, each beside the others and never in their place: quotes joined
         (`.c*x"/hooks.json"`); loosely, with the escapes :func:`_loose_words` names gone
         (`?c`odex`, `.c$'o'?ex`); and widely, braces expanded and what a shell computes inside
-        a word read as a wildcard (:func:`_wide_words`). None past a budget."""
+        a word read as a wildcard (:func:`_wide_words`). Each reading is judged on its own, so
+        the length limit is the line's, never the sum of its readings. None past a budget."""
         if len(command) > _MAX_CMD_LEN:
-            return command  # refused as too long to judge; no reading is spent on it
+            return [command]  # refused as too long to judge; no reading is spent on it
         longer = _long_names(command, matters)
         if longer is None:
             return None
         readings = [longer]
         joined = command.replace('"', "").replace("'", "")
         loose = _loose_words(command)
-        for other in dict.fromkeys((joined, loose, _wide_words(joined), _wide_words(loose))):
+        others = (
+            joined,
+            loose,
+            _wide_words(joined),
+            _wide_words(loose),
+            _wide_words(_computed_spans(joined)),
+            _wide_words(_computed_spans(loose)),
+            _wide_words(_computed_spans(joined, "")),
+            _wide_words(_computed_spans(loose, "")),
+            _loop_words(joined),
+            _loop_words(loose),
+        )
+        for other in dict.fromkeys(others):
             if other == command:
                 continue
             other_longer = _long_names(other, matters)
@@ -1594,15 +1758,16 @@ def deny_list_policy(
                 return None
             if other_longer != other:
                 readings.append(other_longer)
-        return "\n".join(readings)
+        return readings
 
     def too_many_names(command: str) -> Any:
         return Finding.fail(
             "too_many_names",
             severity="CRITICAL",
             message=f"refusing a command whose wildcards name more than {_MAX_ENTRIES} files "
-            "and folders, or lie under a device path the gate does not read as a drive: the "
-            "gate reads what they match before it judges a call",
+            f"and folders, would be compared with more than {_MAX_MATCHES} names, or lie under "
+            "a device path the gate does not read as a drive: the gate reads what they match "
+            "before it judges a call",
             command=command[:120],
         )
 
@@ -1655,6 +1820,25 @@ def deny_list_policy(
         # a secret file, or a name that a symlink lands on a protected path
         return write_findings(path, "delete" if operation == "delete" else "write to")
 
+    def reading_findings(command: str) -> List[Any]:
+        """The findings of the line's other readings: each judged on its own, so the length
+        limit is the line's, and all of them together too, as they were before, wherever
+        that text is itself within the limit (never a refusal for their summed length)."""
+        readings = long_names(command)
+        if readings is None:
+            return [too_many_names(command)]
+        out: List[Any] = []
+        for longer in readings:
+            if longer != command:
+                out.extend(analyze_command(longer, protected, protected_pkgs))
+        together = "\n".join(readings)
+        if len(readings) > 1 and len(together) <= _MAX_CMD_LEN:
+            out.extend(analyze_command(together, protected, protected_pkgs))
+        unique: Dict[str, Any] = {}
+        for f in out:
+            unique.setdefault(repr(f), f)
+        return list(unique.values())
+
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
         findings: List[Any] = []
         tl = tool_name.lower()
@@ -1669,11 +1853,7 @@ def deny_list_policy(
         if tool_name == "Bash":
             command = str(tool_input.get("command", ""))
             findings.extend(analyze_command(command, protected, protected_pkgs))
-            longer = long_names(command)
-            if longer is None:
-                findings.append(too_many_names(command))
-            elif longer != command:
-                findings.extend(analyze_command(longer, protected, protected_pkgs))
+            findings.extend(reading_findings(command))
             findings.extend(shell_patch_findings(command))
             findings.extend(codex_off_findings(command))
         else:
@@ -1682,11 +1862,7 @@ def deny_list_policy(
             # are found case-insensitively and at any nesting depth, and argv arrays are joined.
             for val in _iter_command_values(tool_input, cmd_keys):
                 findings.extend(analyze_command(val, protected, protected_pkgs))
-                longer = long_names(val)
-                if longer is None:
-                    findings.append(too_many_names(val))
-                elif longer != val:
-                    findings.extend(analyze_command(longer, protected, protected_pkgs))
+                findings.extend(reading_findings(val))
                 findings.extend(shell_patch_findings(val))
                 findings.extend(codex_off_findings(val))
 
