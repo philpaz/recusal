@@ -23,12 +23,17 @@ adapter is a separate distribution on PyPI under its own version and tag.
   for every project. A refusal is the deny JSON on stdout, the reason on stderr and exit code
   2; a clean call writes nothing. `recusal doctor --host codex` checks the registration and
   reads files only. Codex runs the hook only after you trust it.
-- **The deny-list and the allowlist read Codex file edits.** An `apply_patch`, or a patch sent
+- **The deny-list and the allowlist read Codex file edits** in the Codex gate, which builds
+  them with `patch_tool=True` (and the deny-list with `CODEX_READ_ONLY_TOOLS`); the defaults
+  read a tool named `apply_patch`, `view_image`, `spawn_agent`, `update_plan` or
+  `request_user_input` as before. An `apply_patch`, or a patch sent
   through the shell as `apply_patch <<'EOF'` (which Codex applies as a patch), is judged by the
   files it names, in each form Codex or Windows can land it on (`..` joined, trailing dots
   dropped), never as a shell command; deleting a secret file through a patch is refused too. `.codex/hooks`, `codex/config.toml`,
   `codex/requirements.toml` and `codex/managed_config.toml` are protected paths by default, and
-  `spawn_agent` is treated like `agent`.
+  in the Codex gate `spawn_agent` is treated like `agent`. A patch applied in a control
+  folder, after `cd`, `pushd`, `Set-Location`, `sl` or `Push-Location`, is refused however
+  the patch reaches it.
 - **The audit surface `codex.pretooluse`** is reserved for the Codex hook: `decide()` refuses it.
 - **The Codex hook refuses starting an interactive shell or interpreter** (a bare `bash`,
   `python3 -`, `pwsh`, `ssh host`, `tmux`, `docker exec -it`): when the call asks for a
@@ -46,7 +51,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
 - **The deny-list reads PowerShell's aliases** (`ri`, `erase`, `ni`, `sc`, `ac`, `clc`, `mi`,
   `cpi`, `rni`, `sl`, `Set-Location`, `Push-Location`), **Windows short names** (`CODEX~1`,
   `SITE-P~1`) and **wildcards that match a protected folder** (after `~`, `$HOME` or
-  `$env:USERPROFILE` too; a line whose wildcards would read more than 16,384 files and
+  `$env:USERPROFILE` too; a line whose wildcards would read more than 65,536 files and
   folders is refused), each read beside the line as written, never in its place, and
   refuses `perl -i`, `sponge`,
   and `git stash`, `clean`, `restore` and `checkout` on a control folder, also when the

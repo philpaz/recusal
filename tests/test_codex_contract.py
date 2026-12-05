@@ -784,7 +784,7 @@ def test_the_allowlist_lets_a_patch_inside_its_root_through(tmp_path, monkeypatc
     root = tmp_path / "workspace"
     (root / "sub").mkdir(parents=True)
     monkeypatch.chdir(root)
-    policy = allowlist_policy(writable_root=str(root))
+    policy = allowlist_policy(writable_root=str(root), patch_tool=True)
     patch = (
         f"{BEGIN}\n*** Add File: sub/a.txt\n+a\n*** Delete File: b.txt\n"
         f"*** Update File: c.txt\n{MOVE}sub/../d.txt\n@@\n-a\n+b\n{END}"

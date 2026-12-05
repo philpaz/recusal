@@ -152,17 +152,20 @@ def test_a_plain_wildcard_skips_dot_names_as_glob_does(tmp_path, monkeypatch):
     ],
 )
 def test_apply_patch_reads_its_other_keys_as_main_did(extra):
-    assert deny_list_policy()("apply_patch", {"command": PATCH, **extra}), extra
+    for policy in (deny_list_policy(), deny_list_policy(patch_tool=True)):
+        assert policy("apply_patch", {"command": PATCH, **extra}), extra
 
 
 def test_apply_patch_alone_judges_only_its_files():
-    assert deny_list_policy()("apply_patch", {"command": PATCH}) == []
+    # as the Codex gate builds its policy (patch_tool=True): the text is a patch
+    codex = deny_list_policy(patch_tool=True)
+    assert codex("apply_patch", {"command": PATCH}) == []
     # a patch whose text names a protected path, in a file it may write: its text is not a
     # shell command and not a path the call writes
     notes = PATCH.replace("+hello", "+see .claude/settings.json; rm -rf build")
-    assert deny_list_policy()("apply_patch", {"command": notes}) == []
+    assert codex("apply_patch", {"command": notes}) == []
     bad = PATCH.replace("notes.txt", ".claude/settings.json")
-    assert deny_list_policy()("apply_patch", {"command": bad})
+    assert codex("apply_patch", {"command": bad})
 
 
 # --- 4: a trailing dot -------------------------------------------------------------------

@@ -69,14 +69,17 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   (`setx`, the user's environment, `launchctl setenv`). It reads PowerShell's aliases,
   Windows short names (`CODEX~1`), `.` and `..` folders, NTFS stream names, cmd.exe's `^`
   escape, bash's `$'...'` and brace expansion, and wildcards that match a protected folder
-  (after `~` or `$HOME` too; a line whose wildcards would read more than 16,384 files and
+  (after `~` or `$HOME` too; a line whose wildcards would read more than 65,536 files and
   folders is refused, so a protected name cannot hide behind a costly read), each
   beside the line as written, never in its place, and protects the files a shell runs first (`.zshenv`,
   `.bash_profile`, `~/.profile`, `.zprofile`, `.bashrc`, `.zshrc`, `/etc/profile.d/`,
   fish's `config.fish`, the PowerShell profiles by path or as `$PROFILE`, cmd.exe's
   `AutoRun`): Codex runs each command in a login shell
   by default and its shell snapshot reads `.bashrc` and `.zshrc`, so a line written there
-  reaches every later command and every later Codex. It reads
+  reaches every later command and every later Codex. A startup file named without its
+  folder is not recognized when the folder is the working one: `cd && echo x >> .profile`,
+  or `config.fish` and `profile.ps1` written from inside their configuration folder (the
+  `.bashrc` and `.zshrc` names are recognized anywhere). It reads
   text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
   can still reach a protected path. Codex lets the model choose a command's working folder,
   so the hook refuses, in either posture, a call that can write when it runs inside `.codex`,

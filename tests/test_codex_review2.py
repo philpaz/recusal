@@ -112,7 +112,11 @@ def test_no_tool_may_rewrite_a_virtual_environment_s_interpreter(path):
     ],
 )
 def test_codex_tools_that_write_nothing_may_name_a_protected_path(tool, tool_input):
-    assert deny_list_policy()(tool, tool_input) == []
+    # as the Codex gate builds its policy; the default keeps main's list
+    from recusal.deny_list import CODEX_READ_ONLY_TOOLS
+
+    policy = deny_list_policy(read_only_tools=CODEX_READ_ONLY_TOOLS, patch_tool=True)
+    assert policy(tool, tool_input) == []
 
 
 # --- the gate protects the interpreter that runs it ---------------------------------------

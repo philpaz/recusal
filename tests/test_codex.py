@@ -430,7 +430,11 @@ def test_codex_settings_are_protected_paths():
 
 
 def test_a_sub_agent_prompt_naming_a_protected_path_is_not_a_write():
-    assert deny_list_policy()("spawn_agent", {"message": "explain .codex/hooks.json"}) == []
+    # as the Codex gate builds its policy; the default keeps main's list (test_codex_review12)
+    from recusal.deny_list import CODEX_READ_ONLY_TOOLS
+
+    policy = deny_list_policy(read_only_tools=CODEX_READ_ONLY_TOOLS, patch_tool=True)
+    assert policy("spawn_agent", {"message": "explain .codex/hooks.json"}) == []
 
 
 @pytest.mark.skipif(shutil.which("powershell") is None, reason="needs Windows PowerShell")

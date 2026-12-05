@@ -471,13 +471,19 @@ def gate_source(posture: str = "deny-list", writable_root: Optional[str] = None)
     if posture == "deny-list":
         imports = (
             "    from recusal.codex import gate_protected_paths, run_codex_hook\n"
-            "    from recusal.deny_list import DEFAULT_PROTECTED_PATHS, deny_list_policy\n"
+            "    from recusal.deny_list import (\n"
+            "        CODEX_READ_ONLY_TOOLS,\n"
+            "        DEFAULT_PROTECTED_PATHS,\n"
+            "        deny_list_policy,\n"
+            "    )\n"
         )
         # the interpreter running the gate, and its environment, are protected paths too:
         # a changed pyvenv.cfg or a replaced python.exe changes what the gate is
         policy = (
             "deny_list_policy(\n"
-            "        protected_paths=DEFAULT_PROTECTED_PATHS + gate_protected_paths(__file__)\n"
+            "        protected_paths=DEFAULT_PROTECTED_PATHS + gate_protected_paths(__file__),\n"
+            "        read_only_tools=CODEX_READ_ONLY_TOOLS,\n"
+            "        patch_tool=True,\n"
             "    )"
         )
         return _GATE_TEMPLATE.format(imports=imports.rstrip("\n"), policy=policy)
@@ -490,7 +496,7 @@ def gate_source(posture: str = "deny-list", writable_root: Optional[str] = None)
         )
         return _GATE_TEMPLATE.format(
             imports=imports.rstrip("\n"),
-            policy=f"allowlist_policy(writable_root={writable_root!r})",
+            policy=f"allowlist_policy(writable_root={writable_root!r}, patch_tool=True)",
         )
     raise ValueError(f"unknown posture: {posture!r}")
 

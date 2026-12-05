@@ -226,6 +226,8 @@ _SELF_PROTECT_VERB = re.compile(
     r"|\b(?:groovy|elixir)\s+-\w*e\b"
     r"|\[?io\.file\]?::\w{0,64}(write|append)"
     r"|\breg(?:\.exe)?\s+(?:add|import|copy|restore|load)\b"
+    # Codex puts `apply_patch` on PATH; after a `cd` it patches the folder it is in
+    r"|\bapply_?patch\b"
     r"|>>?"
 )
 
@@ -532,13 +534,14 @@ DEFAULT_READ_ONLY_TOOLS: FrozenSet[str] = frozenset(
         "todowrite",
         "task",
         "agent",
-        "spawn_agent",  # Codex CLI's sub-agent tool, the same case as "agent"
-        # Codex CLI tools that write nothing: a plan's text, an image shown to the model,
-        # a question to the person
-        "update_plan",
-        "view_image",
-        "request_user_input",
     }
+)
+#: :data:`DEFAULT_READ_ONLY_TOOLS` and the Codex CLI tools that write nothing: its sub-agent
+#: tool (the same case as ``agent``), a plan's text, an image shown to the model, a question
+#: to the person. The Codex gate passes these; the default list stays main's, so a host
+#: whose tool shares one of these names is read as before.
+CODEX_READ_ONLY_TOOLS: FrozenSet[str] = DEFAULT_READ_ONLY_TOOLS | frozenset(
+    {"spawn_agent", "update_plan", "view_image", "request_user_input"}
 )
 _WRITE_TOOLS: Tuple[str, ...] = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 
@@ -560,7 +563,7 @@ def _deobfuscate(cmd: str) -> str:
 
 
 #: A folder name a `..` may take back: name characters only, no blank, quote or operator.
-_PATH_NAME = re.compile(r"[\w.~+@%!-]+")
+_PATH_NAME = re.compile(r"[\w.~+@%! -]+")
 _NTFS_STREAM = re.compile(r":(?:\$i30)?:\$(?:index_allocation|data)\b", re.IGNORECASE)
 
 
@@ -644,11 +647,15 @@ def _codex_path_forms(path: str) -> List[str]:
 #: or ``cd DIR && apply_patch``: codex-rs/apply-patch/src/invocation.rs)
 _SHELL_PATCH = re.compile(r"\bapply_?patch\b|\*\*\*\s*begin patch", re.IGNORECASE)
 #: Every ``cd DIR`` in a command: a patch after it names paths under DIR
-_CD = re.compile(r"(?:^|[;&|(\s])(?:cd|pushd)\s+(['\"]?)([^\s;&|'\")]+)\1")
+_CD = re.compile(
+    r"(?:^|[;&|(\s])(?:cd|pushd|chdir|set-location|sl|push-location)"
+    r"\s+(?:-(?:literal)?path\s+)?(['\"]?)([^\s;&|'\")]+)\1",
+    re.IGNORECASE,
+)
 #: A shell command that turns off Codex's hooks for a Codex it starts: ``--disable hooks``,
 #: ``features disable hooks``, ``-c features.hooks=false``, or the trust bypass
 #: (codex-rs/cli/src/main.rs)
-_CODEX_PROGRAM = re.compile(r"\bcodex(?:\.exe|\.cmd|\.ps1)?\b", re.IGNORECASE)
+_CODEX_PROGRAM = re.compile(r"(?<![\w.-])codex(?:\.exe|\.cmd|\.ps1)?\b(?![\\/])", re.IGNORECASE)
 #: Each simple command of a shell line: what one program reads as its options.
 _SIMPLE_COMMANDS = re.compile(r"[^|;&\n]+")
 _CODEX_HOOKS_OFF_OPTION = re.compile(
@@ -780,8 +787,8 @@ def _home_folder() -> str:
 _SPELLED_OTHERWISE = re.compile(r"~\d|[*?\[]")
 #: Longer words are left as written: no path Windows or a shell resolves is this long.
 _MAX_WORD = 4096
-#: The most such words read from disk in one command. Past it the rest stay as written,
-#: so the bound shows as a limit, not a pass: the text rules still read every word.
+#: The most such words read from disk in one command. A line with more is refused, so a
+#: protected name cannot hide behind many cheap words.
 _MAX_WORDS = 256
 #: The short names Windows gives the protected folders, read when the name cannot be
 #: resolved on disk (a variable before it, or a folder not made yet).
@@ -793,22 +800,55 @@ _SHORT_STEMS = (
     (re.compile(r"(?i)(?<![^\\/])dist-p~\d+(?![^\\/])"), "dist-packages"),
     (re.compile(r"(?i)(?<![^\\/])recusa~\d+(?![^\\/])"), "recusal"),
 )
-#: The most files one wildcard word is read as.
-_MAX_MATCHES = 64
 #: Entries a line's wildcards may read from disk, in all: `ls C:/*/*/*/*` would walk the
 #: whole drive. A line that needs more is refused, so a protected name cannot hide behind a
 #: costly wildcard read first.
-_MAX_ENTRIES = 16384
+_MAX_ENTRIES = 65536
 
 
 class _TooManyNames(Exception):
     pass
 
 
+#: A network path (`\\host\share`, `//host/share`): the gate reads no disk there, so a
+#: command never makes it reach a host the command's own sandbox would not. A local path
+#: written long (`\\?\C:\...`, `\\.\C:\...`) is not one.
+_NETWORK_PATH = re.compile(r"[\\/]{2}(?![?.][\\/])")
+_LONG_PREFIX = re.compile(r"[\\/]{2}[?.][\\/]")
+#: bash's character classes, as fnmatch reads a range
+_POSIX_CLASSES = {
+    "alpha": "a-zA-Z",
+    "upper": "A-Z",
+    "lower": "a-z",
+    "digit": "0-9",
+    "alnum": "a-zA-Z0-9",
+    "xdigit": "0-9a-fA-F",
+    "punct": "!-/:-@[-`{-~",
+    "space": " \t\n\r\f\v",
+    "blank": " \t",
+    "word": "a-zA-Z0-9_",
+}
+
+
+def _bash_pattern(part: str) -> str:
+    """A bash glob part as fnmatch reads it: `[^x]` is `[!x]`, `[[:alpha:]]` a range, and a
+    class fnmatch has no range for matches any one character."""
+    part = part.replace("[^", "[!")
+    return re.sub(
+        r"\[:(\w+):\]",
+        lambda m: _POSIX_CLASSES.get(m.group(1).lower(), "\x01-\U0010ffff"),
+        part,
+    )
+
+
 def _bounded_glob(pattern: str, budget: List[int]) -> List[str]:
     """What ``glob.glob(pattern)`` gives, reading at most ``budget[0]`` entries in all:
-    ``*``, ``?`` and ``[...]`` in any part; a part not starting with ``.`` skips dot names,
-    as glob does. Raises :class:`_TooManyNames` when the budget runs out."""
+    ``*``, ``?`` and ``[...]`` in any part (bash's ``[^...]`` and ``[[:class:]]`` too); a
+    part not starting with ``.`` skips dot names, as glob does. Raises
+    :class:`_TooManyNames` when the budget runs out. A network path reads nothing."""
+    pattern = _LONG_PREFIX.sub("", pattern, count=1) if _LONG_PREFIX.match(pattern) else pattern
+    if _NETWORK_PATH.match(pattern):
+        return []
     s = pattern.replace("\\", "/")
     drive = re.match(r"[A-Za-z]:/|/+", s)
     root = drive.group(0) if drive else ""
@@ -837,7 +877,7 @@ def _bounded_glob(pattern: str, budget: List[int]) -> List[str]:
                         raise _TooManyNames
                     if entry.name.startswith(".") and not part.startswith("."):
                         continue
-                    if not fnmatch.fnmatch(entry.name, part):
+                    if not fnmatch.fnmatch(entry.name, _bash_pattern(part)):
                         continue
                     try:
                         if not last and not entry.is_dir():
@@ -875,7 +915,7 @@ def _long_names(command: str, matters: Callable[[str], bool] = lambda _: True) -
         if len(token) > _MAX_WORD or not _SPELLED_OTHERWISE.search(token):
             return token
         if budget[0] <= 0:
-            return token
+            raise _TooManyNames
         budget[0] -= 1
         words: List[str] = []
         if re.search(r"[*?\[]", token):
@@ -887,16 +927,17 @@ def _long_names(command: str, matters: Callable[[str], bool] = lambda _: True) -
             for f in found:
                 real = os.path.realpath(f)
                 if matters(real) or matters(f):
-                    words.append(shown(real))
-                    if len(words) >= _MAX_MATCHES:
-                        break
-        if re.search(r"~\d", token):
+                    # the name as found and where it leads: a link named `.codex` is
+                    # `.codex` whatever folder it points at
+                    words += dict.fromkeys((shown(real), f.replace("\\", "/")))
+        if re.search(r"~\d", token) and not _NETWORK_PATH.match(token):
             try:
                 real = os.path.realpath(token)
                 if os.path.exists(os.path.dirname(real) or real):
                     words.append(shown(real))
             except (OSError, ValueError):
                 pass
+        if re.search(r"~\d", token):
             guessed = token
             for rx, name in _SHORT_STEMS:
                 guessed = rx.sub(name, guessed)
@@ -912,6 +953,9 @@ def _long_names(command: str, matters: Callable[[str], bool] = lambda _: True) -
         return None
 
 
+_CD_WORDS = ("cd", "pushd", "chdir", "set-location", "sl", "push-location")
+
+
 def _cd_targets(command: str) -> List[str]:
     """Every directory a command ``cd``s or ``pushd``s into, read as the shell reads its
     words, so a quoted name with a space in it is one directory (Codex runs a patch after
@@ -922,8 +966,11 @@ def _cd_targets(command: str) -> List[str]:
             words = shlex.split(part, posix=True)
         except ValueError:
             continue
-        if len(words) >= 2 and words[0] in ("cd", "pushd"):
-            found.append(words[1])
+        if len(words) >= 2 and words[0].lower() in _CD_WORDS:
+            target = words[1]
+            if target.lower() in ("-path", "-literalpath") and len(words) >= 3:
+                target = words[2]
+            found.append(target)
     return found
 
 
@@ -1186,6 +1233,7 @@ def deny_list_policy(
     secret_suffixes: Sequence[str] = DEFAULT_SECRET_SUFFIXES,
     command_keys: Iterable[str] = DEFAULT_COMMAND_KEYS,
     read_only_tools: Iterable[str] = DEFAULT_READ_ONLY_TOOLS,
+    patch_tool: bool = False,
 ) -> Policy:
     """Build the reference deny-list :data:`Policy`: refuse destructive shell, writes to
     secret files, and self-disabling edits of the gate's control paths, then defer the rest.
@@ -1209,6 +1257,9 @@ def deny_list_policy(
     - ``secret_basenames`` / ``secret_suffixes``: files a write tool may not create/overwrite.
     - ``command_keys``: keys under which a non-Bash tool's shell command is found and analyzed.
     - ``read_only_tools``: tools exempt from the generic kill-switch guard (they only read).
+    - ``patch_tool``: an ``apply_patch`` call is a Codex CLI patch, so its ``command`` is
+      judged by the files the patch names and never as a shell command (the Codex gate sets
+      it). Off, the call's ``command`` is also read as any tool's is, as before.
 
     Plug the result into :func:`recusal.claude_code.run_pretooluse_hook`. A clean call
     *defers* to the host's normal permission flow; this policy only ever adds refusals.
@@ -1300,10 +1351,20 @@ def deny_list_policy(
         """A Codex ``apply_patch``: the files it names are judged, never its text as a shell
         command. Every named file is checked as a protected path, and every file it adds,
         updates, deletes or moves onto as a secret file, in every form it can land on."""
+        text = tool_input.get("command")
         try:
-            touched = patch_files(tool_input.get("command"))
+            touched = patch_files(text)
         except ValueError as exc:
             return [Finding.fail("patch_unreadable", severity="CRITICAL", message=str(exc))]
+        if not any(line.strip() == "*** Begin Patch" for line in str(text).split("\n")):
+            # Codex reads a patch from its `*** Begin Patch` line; anything else is not one
+            return [
+                Finding.fail(
+                    "patch_unreadable",
+                    severity="CRITICAL",
+                    message="apply_patch input has no `*** Begin Patch` line",
+                )
+            ]
         return touched_findings(touched, [""])
 
     def shell_patch_findings(command: str) -> List[Any]:
@@ -1330,7 +1391,16 @@ def deny_list_policy(
         )
 
     def long_names(command: str) -> Optional[str]:
-        return _long_names(command, matters)
+        """The line with its other spellings read, and once more with its quotes joined
+        (`.c*x"/hooks.json"` is the word `.c*x/hooks.json`); None past a budget."""
+        longer = _long_names(command, matters)
+        joined = command.replace('"', "").replace("'", "")
+        if longer is None or joined == command:
+            return longer
+        joined_longer = _long_names(joined, matters)
+        if joined_longer is None:
+            return None
+        return longer if joined_longer == joined else longer + "\n" + joined_longer
 
     def too_many_names(command: str) -> Any:
         return Finding.fail(
@@ -1395,10 +1465,11 @@ def deny_list_policy(
         tl = tool_name.lower()
 
         if tool_name == "apply_patch":
-            # the patch's files are judged, never its text as a shell command; every other
-            # key is read as any tool's is
+            # the patch's files are judged; for Codex's own tool never its text as a shell
+            # command, and every other key is read as any tool's is
             findings.extend(patch_findings(tool_input))
-            tool_input = {k: v for k, v in tool_input.items() if k != "command"}
+            if patch_tool:
+                tool_input = {k: v for k, v in tool_input.items() if k != "command"}
 
         if tool_name == "Bash":
             command = str(tool_input.get("command", ""))

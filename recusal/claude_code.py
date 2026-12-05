@@ -460,6 +460,7 @@ def allowlist_policy(
     read_only_tools: Iterable[str] = DEFAULT_READ_ONLY_TOOLS,
     writable_root: Optional[str] = None,
     allow: Optional[Dict[str, Callable[[dict], bool]]] = None,
+    patch_tool: bool = False,
 ) -> Policy:
     """Build a default-deny :data:`Policy`: refuse every call not affirmatively vetted.
 
@@ -469,8 +470,9 @@ def allowlist_policy(
       Bare interpreters (``python script.py``) are refused: the script is a program the
       gate cannot vet, the exact bypass that defeats a deny-list.
     - Write tools (Write/Edit/MultiEdit/NotebookEdit) are allowed only under
-      ``writable_root``; with no root named, all writes are refused. A Codex CLI
-      ``apply_patch`` is allowed only when every file it names is under the root. ``writable_root`` is
+      ``writable_root``; with no root named, all writes are refused. With ``patch_tool``
+      (the Codex gate sets it), a Codex CLI ``apply_patch`` is allowed only when every file
+      it names is under the root; without it, ``apply_patch`` is unlisted. ``writable_root`` is
       resolved against the process working directory, so prefer an **absolute** path -- a
       relative root like ``./workspace`` shifts if the hook is ever launched from a different
       CWD (it fails toward refusal, never toward a wider root, but absolute is unambiguous).
@@ -528,7 +530,7 @@ def allowlist_policy(
             if path and _under_root(os.path.abspath(writable_root), path):
                 return []
             return refuse(f"path {path!r} is outside the writable root")
-        if tool_name == "apply_patch":
+        if tool_name == "apply_patch" and patch_tool:
             # Codex CLI's file edit: every file the patch names, deleted ones included, must
             # be under the writable root
             if writable_root is None:
