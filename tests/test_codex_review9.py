@@ -6,7 +6,7 @@ import time
 import pytest
 
 from recusal._sessions import starts_interactive
-from recusal.deny_list import deny_list_policy
+from recusal.deny_list import _HOME_SETTER, deny_list_policy
 
 
 def _refused(command):
@@ -50,10 +50,13 @@ def test_home_named_in_text_in_a_codex_line_passes(command):
 
 
 def test_the_nameref_setter_reads_a_long_option_quickly():
-    command = "declare -" + "n" * 4000 + " r=HOME; codex"
+    # a line of flags that never names HOME: a split of the flags tried at every place
+    # (`-[a-z]*n[a-z]*`) is quadratic here, about 0.25 s; the reading is linear
+    text = "declare -" + "n" * 4080 + " r=HOMEX"
     started = time.perf_counter()
-    _refused(command[:4090])
-    assert time.perf_counter() - started < 1
+    for _ in range(3):
+        assert not _HOME_SETTER.search(text)
+    assert time.perf_counter() - started < 0.1
 
 
 # --- F6: Codex's folder in its other spellings ------------------------------------------------
