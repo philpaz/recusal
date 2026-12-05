@@ -479,13 +479,15 @@ Codex folder (`CODEX_HOME`, else `~/.codex`) for every project instead. The hook
 interpreter and the gate by absolute path and starts Python isolated (`-I`), so no
 `PYTHONPATH` and no user site folder reaches it; `init` refuses an interpreter that cannot
 import recusal that way, refuses to add to a `hooks.json` that Codex would not load, and warns
-when the interpreter is inside the project, where the agent can write.
+when the interpreter is inside the project, where the agent can write. The deny-list gate also
+refuses writes to the folders of the interpreter running it (its environment, `pyvenv.cfg`, the
+executable's folder).
 
 **Codex runs a new hook only after you trust it.** Start `codex` in the project and approve
 the hook when Codex asks you to review hooks (and trust the folder, for a project hook).
 Until then the hook does not run, and `codex exec` does not ask. `python -m recusal doctor
---host codex` checks the registration; it reads files only, and cannot see whether Codex
-trusts the hook.
+--host codex` checks the registration and the `config.toml` settings that switch hooks off
+(on Python 3.11 and later); it reads files only, and cannot see whether Codex trusts the hook.
 
 How a refusal reaches Codex, read from Codex's source at `rust-v0.174.0`: a refusal is
 written three ways at once, the `permissionDecision: "deny"` JSON on stdout, the reason on
@@ -496,12 +498,16 @@ refuse a call when the gate crashes or times out.
 
 A file edit is judged by the files it names: the deny-list refuses a patch that adds,
 changes, deletes or moves onto a protected path (`.codex/hooks`, Codex's `config.toml`,
-`.claude/settings`, `.git/hooks`, `recusal/`, `site-packages/`, a custom `CODEX_HOME`) or
-writes or deletes a secret file such as `.env`, and judges a patch sent through the shell
-(`apply_patch <<'EOF'`) the same way; the allowlist allows a patch only when every file it
-names is under the writable root. Starting an interactive shell or interpreter (a bare
-`bash`, `python3`, `pwsh`) is refused in either posture: Codex keeps it open and sends it
-later input through `write_stdin`, which no hook sees.
+`.claude/settings`, `.git/hooks`, `recusal/`, `site-packages/`, `pyvenv.cfg`, Codex's folder
+whether named by its path or as `$CODEX_HOME`) or writes or deletes a secret file such as
+`.env`, and judges a patch sent through the shell (`apply_patch <<'EOF'`, also after a `cd`)
+the same way; the allowlist allows a patch only when every file it names is under the
+writable root. The deny-list also refuses starting a Codex with its hooks off (`--disable
+hooks`, `features.hooks=false`, the hook-trust bypass). Starting an interactive shell or
+interpreter (a bare `bash`, `python3 -`, `pwsh`, `tmux`, `docker exec -it`) is refused in
+either posture: when the call asks for a terminal, Codex keeps the program open and sends it
+later input through `write_stdin`, which no hook sees, and the hook is not told whether a
+terminal was asked for.
 
 **What this hook cannot see.** Codex routes only some tools through `PreToolUse`. Input
 written to a shell that is already running (`write_stdin`), code-mode cells, tool search and

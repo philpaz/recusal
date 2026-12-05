@@ -51,26 +51,32 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   sent through the shell as `apply_patch <<'EOF'`), MCP tools and `spawn_agent` reach it.
   Input written to a shell that is already running (`write_stdin`), code-mode cells, tool
   search and hosted web search do not. Whatever is typed into a running shell therefore runs
-  unchecked, so the Codex hook refuses starting an interactive shell or interpreter (a bare
-  `bash`, `python3`, `pwsh`, `ssh host`, `sudo -i`); the check reads the command's text, and a
+  unchecked. Codex keeps a program open for later input only when the call asks for a
+  terminal, and the hook is not told whether it did, so the Codex hook refuses starting an
+  interactive shell or interpreter either way (a bare `bash`, `python3 -`, `pwsh`, `ssh host`,
+  `sudo -i`, `tmux`, `docker exec -it`); the check reads the command's text, and a
   program it does not know, or an option value it reads as a script, can still leave a
   session open. Codex runs a hook only after it is trusted in its hooks
   review, so an untrusted gate never runs, and `codex exec` does not ask; `features.hooks =
   false` in a Codex `config.toml` turns every hook off, which is why the deny-list protects
   `codex/config.toml`, `codex/requirements.toml`, `codex/managed_config.toml` and
-  `.codex/hooks`. A team that must not depend on each person's trust step can pin the hook in
+  `.codex/hooks`, and Codex's folder written as `$CODEX_HOME`; it also refuses a shell command
+  that starts a Codex with its hooks off (`--disable hooks`, `features.hooks=false`,
+  `--dangerously-bypass-hook-trust`). A team that must not depend on each person's trust step can pin the hook in
   Codex's managed `requirements.toml`. When several hooks run, Codex keeps any one hook's
   refusal, but takes a changed input from whichever hook finishes last; Recusal never changes
   the input, and never sees another hook's change, so a pass covers the input Recusal read,
   not one another hook rewrote. Register no hook that rewrites input beside it. The gate
   starts isolated (`-I`), yet a `.pth` file in its interpreter's own `site-packages` still runs
   first, and one that exits 0 turns every refusal into a pass; the deny-list refuses writes
-  into `site-packages/` and `dist-packages/`, and an interpreter outside the project keeps
-  them out of reach entirely (`init` and `doctor` warn otherwise). A `pip install` run by the
-  agent can still add one. On Windows the registered command is PowerShell; under a `cmd` or
+  into `site-packages/`, `dist-packages/` and `pyvenv.cfg`, and the gate it scaffolds also
+  refuses writes to the folders of the interpreter running it; an interpreter outside the
+  project keeps them out of reach entirely (`init` and `doctor` warn otherwise). A `pip
+  install` run by the agent can still add one. On Windows the registered command is PowerShell; under a `cmd` or
   bash session shell it is a syntax error, and every call is refused. `recusal doctor --host
-  codex` reads files only, checks `hooks.json` the way Codex parses it, and cannot see whether
-  Codex trusts the hook.
+  codex` reads files only, checks `hooks.json` the way Codex parses it and the `config.toml`
+  settings that switch hooks off (Python 3.11 and later), and cannot see whether Codex trusts
+  the hook or read a managed `requirements.toml` (`allow_managed_hooks_only`).
 - **PreToolUse governs tool calls, not every way content enters context.** A direct
   prompt-time `@file` reference can load a file without a `Read` tool event, so it never
   reaches this hook; govern those paths with Claude Code permission rules or separate

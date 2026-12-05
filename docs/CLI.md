@@ -130,7 +130,7 @@ the gate refuses.
 |---|---|
 | `--dir DIR` | The project directory to inspect. Default: the current directory. |
 | `--json` | Writes the result as JSON instead of text. |
-| `--host {claude-code,codex}` | Which agent's registration to check. With `codex` it reads `.codex/hooks.json` and the gate: the handler must cover every tool, run synchronously and carry `"onFailure": "block"`, and the interpreter it names must exist. Whether Codex trusts the hook cannot be read from outside Codex and is reported as not checked. |
+| `--host {claude-code,codex}` | Which agent's registration to check. With `codex` it reads `.codex/hooks.json` and the gate: the handler must cover every tool, run synchronously and carry `"onFailure": "block"`, and the interpreter it names must exist. On Python 3.11 and later it also reads Codex's `config.toml` for `[features] hooks = false` and for the hook switched off in `[hooks.state]`. Whether Codex trusts the hook cannot be read from outside Codex and is reported as not checked. |
 | `--scope {project,user}` | Codex only: check the project's `.codex` folder (the default) or your Codex folder. |
 
 ## `demo`

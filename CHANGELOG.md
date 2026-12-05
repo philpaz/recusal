@@ -31,10 +31,17 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `spawn_agent` is treated like `agent`.
 - **The audit surface `codex.pretooluse`** is reserved for the Codex hook: `decide()` refuses it.
 - **The Codex hook refuses starting an interactive shell or interpreter** (a bare `bash`,
-  `python3`, `pwsh`, `ssh host`): Codex sends later input to it through `write_stdin`, which
-  no hook sees.
-- **`site-packages/` and `dist-packages/` are protected paths by default**, in both hosts: a
-  `.pth` file there runs before the gate. A custom `CODEX_HOME` folder is protected as well.
+  `python3 -`, `pwsh`, `ssh host`, `tmux`, `docker exec -it`): when the call asks for a
+  terminal, Codex sends later input to it through `write_stdin`, which no hook sees.
+- **`site-packages/`, `dist-packages/` and `pyvenv.cfg` are protected paths by default**, in
+  both hosts: a `.pth` file there runs before the gate. Codex's folder is protected as well,
+  by its path or written as `$CODEX_HOME`, and the Codex deny-list gate protects the folders of
+  the interpreter running it.
+- **The deny-list refuses moving or removing `.codex`**, like `.claude` and `.git`, and a shell
+  command that starts a Codex with its hooks off (`--disable hooks`, `features.hooks=false`,
+  `--dangerously-bypass-hook-trust`).
+- **`update_plan`, `view_image` and `request_user_input`** (Codex tools that write nothing) are
+  read-only tools.
 
 ### Changed
 
