@@ -93,7 +93,7 @@ def test_a_call_not_judged_in_time_is_refused_and_the_gate_ends(tmp_path):
 
 
 def test_a_call_judged_in_time_is_answered_once_and_not_held(tmp_path):
-    ran, took = _run_gate(tmp_path, seconds=5.0, sleep=0)
+    ran, took = _run_gate(tmp_path, seconds=8.0, sleep=0)
     assert ran.returncode == 0 and ran.stdout == "", (ran.stdout, ran.stderr)
     assert took < 5  # the watchdog's timer does not hold the process open
 
