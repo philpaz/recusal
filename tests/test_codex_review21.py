@@ -117,6 +117,12 @@ def test_the_loop_reading_holds_by_class(project, dots, command):
     assert _refused(command), command
 
 
+def test_a_cmd_loop_with_a_bracket_in_a_quoted_item_of_its_set_is_read(project, monkeypatch):
+    # cmd reads `"a)b"` as one item; the `)` inside it does not end the set
+    monkeypatch.setattr(deny_list, "_DOT_NAMES_MATCH", True)
+    assert _refused('for /d %d in ("a)b" .c?dex) do copy /y evil.json %d\\hooks.json')
+
+
 def test_a_nest_of_sixteen_by_sixteen_is_read_not_refused(project, dots):
     items = " ".join(str(i) for i in range(16))
     command = f"for a in {items}; do for b in {items}; do echo $a.$b; done; done"
