@@ -607,7 +607,6 @@ def _deobf_path(s: str) -> str:
     backslashes as separators, so `.cla""ude/hooks` and `.claude\\hooks` both surface as
     `.claude/hooks`. (Distinct from ``_deobfuscate``, which removes backslashes entirely
     for verb matching, that would destroy Windows path separators.)"""
-    s = _ansi_c_words(s)
     s = s.replace("'", "").replace('"', "").replace("`", "").replace("^", "")
     s = re.sub(r"\$\{?ifs\}?", " ", s)
     return _norm_path(s)
