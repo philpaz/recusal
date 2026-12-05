@@ -99,6 +99,9 @@ def test_ordinary_paths_with_dot_dot_pass(command):
         "set --export CODEX_HOME /tmp/x",
         "read CODEX_HOME <<< /tmp/x",
         "printf -v CODEX_HOME /tmp/x",
+        "export CODEX_HOME=/tmp/x",
+        "$env:CODEX_HOME = 'C:\\t'",
+        "[Environment]::SetEnvironmentVariable('CODEX_HOME', 'C:\\t', 'User')",
     ],
 )
 def test_codex_home_set_in_more_spellings_is_refused(command):

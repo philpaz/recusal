@@ -538,7 +538,7 @@ def _norm_path(s: str) -> str:
         # folder name of its own word (`tee .codex/hooks.json /..` and `> .codex/hooks.json;/..`
         # keep `hooks.json`: a blank or a shell operator ends the word)
         last = raws[-1] if raws else ""
-        if raw == ".." and last.strip(".") and _PATH_NAME.fullmatch(last):
+        if raw == ".." and _PATH_NAME.fullmatch(last):
             parts.pop()
             raws.pop()
             continue
