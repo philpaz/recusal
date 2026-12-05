@@ -669,14 +669,19 @@ _CLASS_TESTS: Dict[str, Callable[[str], bool]] = {
 _PARAMETER_CHARS = 1024
 
 
-def _bracket(pattern: str, i: int) -> Tuple[Optional[Callable[[str], bool]], int]:
+def _bracket(
+    pattern: str, i: int, replacing: bool = False
+) -> Tuple[Optional[Callable[[str], bool]], int]:
     """bash's `[...]` starting at ``pattern[i]``: the test it makes of one letter and the
-    index after its `]`, or (None, i) where no `]` closes it (the `[` is then a letter)."""
+    index after its `]`, or (None, i) where no `]` closes it. Raises :class:`_TooManyNames`,
+    refusing the line, where bash 5.2 reads the set in ways no one rule gives: `[!]...` in a
+    replacing form (`${f/[!]x]/Y}` matches nowhere, `${f/[!]x]*/Y}` everywhere), and a `[`
+    in the set other than a named class (`[=c=]`, `[.c.]`, a range to a `[`)."""
     j = i + 1
     negate = j < len(pattern) and pattern[j] in "!^"
     j += negate
-    if negate and pattern[j : j + 1] == "]":
-        return None, i  # bash 5.2 reads `[!]...` as letters, never a bracket
+    if negate and replacing and pattern[j : j + 1] == "]":
+        raise _TooManyNames
     tests: List[Callable[[str], bool]] = []
     first = True
     while j < len(pattern):
@@ -691,12 +696,11 @@ def _bracket(pattern: str, i: int) -> Tuple[Optional[Callable[[str], bool]], int
             return test, j + 1
         first = False
         cls = re.match(r"\[([:=.])(.+?)\1\]", pattern[j:])
-        if cls:
-            kind, name = cls.groups()
-            if kind == ":":
-                tests.append(_CLASS_TESTS.get(name, lambda ch: False))
-            else:
-                tests.append(lambda ch, name=name: ch == name)
+        if c == "[" and not (cls and cls.group(1) == ":" and cls.group(2) in _CLASS_TESTS):
+            # (`[[=b=]]\ac]`, `[]-[.b.]]`): refused rather than read one way
+            raise _TooManyNames
+        if cls:  # a named class, the only `[` a set may hold here
+            tests.append(_CLASS_TESTS[cls.group(2)])
             j += cls.end()
             continue
         if c == "\\" and j + 1 < len(pattern):
@@ -704,6 +708,8 @@ def _bracket(pattern: str, i: int) -> Tuple[Optional[Callable[[str], bool]], int
             c = pattern[j]
         if j + 2 < len(pattern) and pattern[j + 1] == "-" and pattern[j + 2] != "]":
             hi = pattern[j + 2]
+            if hi == "[":
+                raise _TooManyNames  # a range to a `[`: see above
             if hi == "\\" and j + 3 < len(pattern):
                 hi = pattern[j + 3]
                 j += 1
@@ -715,9 +721,10 @@ def _bracket(pattern: str, i: int) -> Tuple[Optional[Callable[[str], bool]], int
     return None, i
 
 
-def _glob_tokens(pattern: str) -> List[Optional[Callable[[str], bool]]]:
+def _glob_tokens(pattern: str, replacing: bool = False) -> List[Optional[Callable[[str], bool]]]:
     """A bash pattern (`*`, `?`, `[...]` with its classes, a backslash escape) as a list of
-    letter tests, None for a `*` (runs of `*` read as one)."""
+    letter tests, None for a `*` (runs of `*` read as one); ``replacing`` for a `${f/x/y}`
+    pattern (see :func:`_bracket`)."""
     out: List[Optional[Callable[[str], bool]]] = []
     i = 0
     while i < len(pattern):
@@ -730,10 +737,11 @@ def _glob_tokens(pattern: str) -> List[Optional[Callable[[str], bool]]]:
             out.append(lambda ch: True)
             i += 1
         elif c == "[":
-            test, after = _bracket(pattern, i)
+            test, after = _bracket(pattern, i, replacing)
             if test is None:
-                out.append(lambda ch: ch == "[")
-                i += 1
+                # a `[` no `]` closes: bash 5.2 reads it differently from form to form
+                # (`${f/%[*/}` keeps `[bc`), so the line is refused rather than read one way
+                raise _TooManyNames
             else:
                 out.append(test)
                 i = after
@@ -773,6 +781,15 @@ def _glob_ends(
     return ends
 
 
+def _bash_case(ch: str, up: bool) -> str:
+    """One letter in the other case as bash does it, a letter for a letter (`İ` lowers to
+    `i`, `ß` stays `ß`), where Python may give two."""
+    changed = ch.upper() if up else ch.lower()
+    if len(changed) == 1:
+        return changed
+    return changed[0] if not up and changed[0].isascii() else ch
+
+
 def _bash_replacement(rep: str, matched: str) -> str:
     """bash 5.2's replacement word: `&` the text matched, a backslash the next letter as it is."""
     out, i = [], 0
@@ -809,10 +826,17 @@ def _bash_parameter(value: str, op: str, deadline: float = float("inf")) -> str:
         if not cuts:
             return value
         return value[: len(value) - (min(cuts) if kind == "%" else max(cuts))]
-    m = re.fullmatch(r"(//|/#|/%|/)((?:\\.|[^\\/])*\\?)(?:/(.*))?", op, re.DOTALL)
+    # after `//` a pattern may start with `/` (`${f////x}` puts `x` for each `/`)
+    m = re.fullmatch(r"(//)(/?(?:\\.|[^\\/])*\\?)(?:/(.*))?", op, re.DOTALL) or re.fullmatch(
+        r"(/#|/%|/)((?:\\.|[^\\/])*\\?)(?:/(.*))?", op, re.DOTALL
+    )
     if m:
         kind, pat, rep = m.group(1), m.group(2), m.group(3) or ""
-        tokens = _glob_tokens(pat)
+        if pat.startswith("*") and re.search(r"\\.\Z", pat):
+            # `*...\*`: bash 5.2 matches it only where the match runs to the value's end
+            # (`${f//*\*/x}` keeps `C_*!![`), a rule of its own; the line is refused
+            raise _TooManyNames
+        tokens = _glob_tokens(pat, replacing=True)
         if kind == "/#":
             ends = _glob_ends(tokens, value)
             if not ends:
@@ -852,15 +876,16 @@ def _bash_parameter(value: str, op: str, deadline: float = float("inf")) -> str:
         def changed(ch: str) -> str:
             if pat and 1 not in _glob_ends(tokens, ch):
                 return ch
-            return ch.upper() if kind[0] == "^" else ch.lower() if kind[0] == "," else ch.swapcase()
+            up = kind[0] == "^" or (kind[0] == "~" and not ch.isupper())
+            return _bash_case(ch, up)
 
         if len(kind) == 2:
             return "".join(changed(ch) for ch in value)
         return changed(value[:1]) + value[1:] if value else value
     if op in ("@U", "@L"):
-        return value.upper() if op == "@U" else value.lower()
+        return "".join(_bash_case(ch, op == "@U") for ch in value)
     if op == "@u":
-        return value[:1].upper() + value[1:]
+        return _bash_case(value[:1], True) + value[1:] if value else value
     if op == "@Q":
         return "'" + value.replace("'", "'\\''") + "'"
     m = re.fullmatch(r"(:?)([-=?+])(.*)", op, re.DOTALL)
@@ -2122,6 +2147,8 @@ def deny_list_policy(
     def shell_patch_findings(command: str) -> List[Any]:
         """A shell command Codex would apply as a patch: the same judgement as ``apply_patch``,
         with each path also read under every directory the command ``cd``s into."""
+        if len(command) > _MAX_CMD_LEN:
+            return []  # refused as too long to judge; no reading is spent on it
         if not _SHELL_PATCH.search(command):
             return []
         dirs = [""] + _cd_targets(command)
@@ -2222,13 +2249,16 @@ def deny_list_policy(
             f"and folders, would be compared with more than {_MAX_MATCHES} names, resolve more "
             f"than {_MAX_RESOLVED}, take more than {_READ_SECONDS:g} seconds to read or "
             f"{_JUDGE_SECONDS:g} to read and judge, make more than {_LOOP_ITEMS} copies of the "
-            "line from its loops, or lie under a device path the gate does not read as a "
-            "drive: the gate reads what they match before it judges a call",
+            "line from its loops, hold a `${f/[!]...}` pattern bash reads two ways, or lie "
+            "under a device path the gate does not read as a drive: the gate reads what they "
+            "match before it judges a call",
             command=command[:120],
         )
 
     def codex_off_findings(command: str) -> List[Any]:
         """A Codex started with its hooks off runs every call it makes unchecked."""
+        if len(command) > _MAX_CMD_LEN:
+            return []  # refused as too long to judge; no reading is spent on it
         if not _codex_hooks_off(command):
             return []
         return [

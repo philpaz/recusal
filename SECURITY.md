@@ -73,13 +73,14 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   folders, or compare more than 1,048,576 names, is refused, as is one that would resolve
   more than 65,536 names, or whose loops would make more than 256 copies of one of its
   readings or a copy longer than 4,096 characters, and so is a call once its reading from
-  disk passes 15 seconds or its reading and judging pass 30, all its commands together,
-  and on Codex the gate process, when it reads the call itself and fails closed (as the gate `init`
-  writes does), refuses a call whose policy and audit record have not finished in 45
+  disk passes 15 seconds or its reading and judging pass 30, all its commands together, and
+  on Codex the gate process, when it reads the call itself and fails closed, as the gate
+  `init` writes does, refuses a call whose policy and audit record have not finished in 45
   seconds and ends, inside Codex's 60-second hook limit; it acts between the interpreter's
-  steps, so a single long call into C code (a regex match, a read from a hung disk) delays
-  it until that call returns, and the deny-list's readings keep each such call short,
-  so a protected name cannot hide behind a costly
+  steps, so one long call into C code (a regex match, a read from a hung disk) delays it
+  until that call returns, and the deny-list keeps each such call short (a value over 4,096
+  characters is refused before any reading of it), so a protected name cannot hide behind a
+  costly
   read (on a slow disk an ordinary line over a large tree can reach the 15 seconds and be
   refused), and so is one
   under a device path the gate does not read as a drive, such as `\\?\GLOBALROOT\`; a
@@ -223,12 +224,13 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   milliseconds, and the deny-list's reading of a call is bounded (65,536 entries read,
   1,048,576 names compared and 65,536 names resolved for each line, 256 copies of a reading
   made from its loops, and 15 seconds from disk and 30 seconds reading and judging for the
-  call; past any of them the call is refused); on Codex the gate process, when it reads the call itself and fails closed (as the gate `init`
-  writes does), refuses a call whose policy and audit record have not finished in 45
-  seconds and ends, inside Codex's 60-second hook limit; it acts between the interpreter's
-  steps, so a single long call into C code (a regex match, a read from a hung disk) delays
-  it until that call returns, and the deny-list's readings keep each such call short; a custom
-  policy that can stall is a policy that can be bypassed, and a
+  call; past any of them the call is refused); on Codex the gate process, when it reads the
+  call itself and fails closed, as the gate `init` writes does, refuses a call whose policy
+  and audit record have not finished in 45 seconds and ends, inside Codex's 60-second hook
+  limit; it acts between the interpreter's steps, so one long call into C code (a regex
+  match, a read from a hung disk) delays it until that call returns, and the deny-list keeps
+  each such call short (a value over 4,096 characters is refused before any reading of it);
+  a custom policy that can stall is a policy that can be bypassed, and a
   native deny rule is the layer for anything that must hold even then. (An Agent SDK
   callback hook that exceeds its timeout blocks the call; that is a different hook family.)
 - **One validation that remains open.** It needs an environment this project's maintainer

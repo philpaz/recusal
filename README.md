@@ -415,12 +415,14 @@ shipped policies adjudicate most calls in milliseconds; a line whose wildcards t
 reads from disk is bounded, across all its readings together, by 65,536 entries read,
 1,048,576 names compared and 65,536 names resolved, a line past any of them is refused
 rather than read, and a call is refused once its reading from disk passes 15 seconds or its
-reading and judging pass 30, all the commands it carries together. On Codex, the gate process, when it reads the call itself and fails closed (as the gate `init`
-writes does), refuses a call whose policy and audit record have not finished in 45
-seconds and ends, inside Codex's 60-second hook limit; it acts between the interpreter's
-steps, so a single long call into C code (a regex match, a read from a hung disk) delays
-it until that call returns, and the deny-list's readings keep each such call short. Keep custom policies fast and bounded, and
-keep a native deny rule for anything that must hold even if the gate stalls.
+reading and judging pass 30, all the commands it carries together. On Codex, the gate
+process, when it reads the call itself and fails closed, as the gate `init` writes does,
+refuses a call whose policy and audit record have not finished in 45 seconds and ends,
+inside Codex's 60-second hook limit; it acts between the interpreter's steps, so one long
+call into C code (a regex match, a read from a hung disk) delays it until that call returns,
+and the deny-list keeps each such call short (a value over 4,096 characters is refused
+before any reading of it). Keep custom policies fast and bounded, and keep a native deny
+rule for anything that must hold even if the gate stalls.
 
 Verifying what you installed is a first-class step, not an afterthought:
 [`docs/VERIFY.md`](https://github.com/philpaz/recusal/blob/main/docs/VERIFY.md) shows how to check the build provenance, the
@@ -546,10 +548,13 @@ loop replaced by its body with that item in it and the rest of the line kept (cm
 with `%d` and `%~d`, its set split on blanks, `,`, `;` and `=`, and `/r` read as `**` below
 the folder it names; bash's `for` and `select` with `do ... done` or `{ ...; }`, on one line
 or several, a body ended by `;`, `&` or a newline and not by one inside quotes, read as
-that shell reads quotes; bash 5.2's `${f%x}`, `${f#x}`, `${f/x/y}` (`&` the text
-matched), case, `@U`, `@L`, slices and defaults worked out on the item, a pattern
-matched without backtracking and a replacing form on an item over 1,024 characters
-refused; loops inside loops and one after another, a loop over nothing with its body read
+that shell reads quotes; bash 5.2's `${f%x}`, `${f#x}`, `${f/x/y}` (`&` the text matched),
+case, `@U`, `@L`, slices and defaults worked out on the item as written, a pattern matched
+without backtracking, and the line refused where a `${f/x/y}` would run on an item over
+1,024 characters or its pattern is one bash 5.2 reads in ways no one rule gives (`[!]...` in
+a replacing form, a set holding `[=c=]`, `[.c.]` or a range to `[`, a `[` no `]` closes, a
+replacing `*...\*`); loops inside loops and one after another, a loop over nothing with its
+body read
 once; each copy also with what a shell computes in it read as a wildcard), and a line is
 refused where its loops would make more than 256 such copies of the line as written, of it
 with its quotes joined, or of its loose reading, or a copy longer than 4,096 characters;
@@ -557,7 +562,9 @@ each reading is judged on its own, so the 4,096-character limit is the line's ow
 shell computes in other ways, such as a PowerShell pipeline's `$_`, PowerShell's
 `foreach`, zsh's `for x (...)` and its loops without `do`, a `{ ...; }` body holding a `}`
 of its own, `while read`, a loop over `"$@"` or a variable copied from the loop's, is not
-read; on Windows `*` is read as PowerShell reads it, reaching dot folders, so a bash line
+read; a loop's item that is a wildcard is worked out as written, not as the names bash would
+match it to first (`for f in .c?dex; do cp x ${f/\?/X}/hooks.json; done` is not refused); on
+Windows `*` is read as PowerShell reads it, reaching dot folders, so a bash line
 such as `(cd */ && npm install)` is refused there where the line as written alone would
 pass),
 and refuses starting a Codex with
