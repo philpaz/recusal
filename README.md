@@ -413,7 +413,7 @@ registration that sets `"onFailure": "block"`, as `init` and the plugin do, bloc
 instead; an older registration or an older Claude Code keeps the fail-open outcome. Recusal's
 shipped policies adjudicate most calls in milliseconds; a line whose wildcards the deny-list
 reads from disk is bounded, across all its readings together, by 65,536 entries read,
-1,048,576 names compared, 65,536 names resolved and 15 seconds, and a line past any of them is
+1,048,576 names compared, 65,536 names resolved and 15 seconds reading from disk, and a line past any of them is
 refused rather than read. Keep custom policies fast and bounded, and keep a native deny rule
 for anything that must hold even if the gate stalls.
 
@@ -536,12 +536,14 @@ with PowerShell's backtick and `` `u{...} ``, cmd's `^`, fish's `\xHH` and `\uXX
 variable (bash's `$@` and `$*` too), a command's output, a backtick span, bash's extglob or
 zsh's pattern inside a word read as a wildcard (read by balanced brackets, up to 256
 characters each; at the start of a word, a path part or a redirect's target only when the
-rest of that word holds a wildcard), and again with each loop's body read for each item of
-its set, up to 256 items, one to a line (cmd's `for` with `%d` and `%~d`, its set split on
-blanks, `,`, `;` and `=`, and `/r` read as `**`; bash's `for x in ...; do ... done` and
-`{ ...; }` bodies, on one line or several); each reading is judged on its own, so the
-4,096-character limit is the line's own; what a shell computes in other ways, such as a
-PowerShell pipeline's `$_`, `while read`, a loop over `"$@"` or a variable copied from the
+rest of that word holds a wildcard), and again once for each item of each loop's set, the
+loop replaced by its body with that item in it and the rest of the line kept (cmd's `for`
+with `%d` and `%~d`, its set split on blanks, `,`, `;` and `=`, and `/r` read as `**` below
+the folder it names; bash's `for x in ...; do ... done` and `{ ...; }` bodies, on one line
+or several; loops inside loops too), and a line whose loops would make more than 256 such
+copies is refused; each reading is judged on its own, so the 4,096-character limit is the
+line's own; what a shell computes in other ways, such as a PowerShell pipeline's `$_`,
+PowerShell's `foreach`, `while read`, a loop over `"$@"` or a variable copied from the
 loop's, is not read),
 and refuses starting a Codex with
 its hooks off (`--disable hooks`, `codex_hooks=false`, `--ignore-user-config`, the hook-trust

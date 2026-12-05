@@ -657,11 +657,13 @@ def _loop_words(cmd: str, deadline: float = float("inf")) -> List[str]:
             var, body = m.group(1), m.group(3)
             items = [i for i in re.split(r"[\s,;=]+", m.group(2)) if i]
             if re.match(r"(?i)\bfor\s+(?:/\w{1,8}\s+)*?/r\b", m.group(0)):
+                # cmd matches each item in every folder of the walk: `**/` below the root
                 root = _CMD_FOR_ROOT.match(m.group(0))
-                under = root.group(1).rstrip("\\/") + "/" if root else ""
-                items = [
-                    under + (i if i.startswith(("*", "/", "\\")) else "**/" + i) for i in items
-                ]
+                named = root.group(1) if root else ""
+                if named.lower() in ("%cd%", "%__cd__%"):
+                    named = "."
+                under = named.rstrip("\\/") + "/" if named else ""
+                items = [i if re.match(r"[\\/]|\w:", i) else under + "**/" + i for i in items]
             spelled = re.compile(
                 re.escape(var[:-1]) + r"(?:~[a-zA-Z$:]{0,16})?" + re.escape(var[-1])
             )

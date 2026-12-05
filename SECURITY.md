@@ -71,9 +71,10 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   escape, bash's `$'...'` and brace expansion, and wildcards that match a protected folder
   (after `~` or `$HOME` too; a line whose wildcards would read more than 65,536 files and
   folders, or compare more than 1,048,576 names, is refused, as is one that would resolve
-  more than 65,536 names or take more than 15 seconds, all its readings together, so a
-  protected name cannot hide behind a costly read and no line's reading runs to Codex's
-  60-second hook limit, and so is one
+  more than 65,536 names or take more than 15 seconds reading from disk, all its readings
+  together, or whose loops would make more than 256 copies of it, so a protected name
+  cannot hide behind a costly read (on a slow disk an ordinary line over a large tree can
+  reach the 15 seconds and be refused), and so is one
   under a device path the gate does not read as a drive, such as `\\?\GLOBALROOT\`; a
   wildcard under a network path is not read), each
   beside the line as written, never in its place, and protects the files a shell runs first (`.zshenv`,

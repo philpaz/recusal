@@ -53,7 +53,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `SITE-P~1`) and **wildcards that match a protected folder** (after `~`, `$HOME` or
   `$env:USERPROFILE` too; a line whose wildcards would read more than 65,536 files and
   folders, or compare more than 1,048,576 names, is refused, as is one that would resolve
-  more than 65,536 names or take more than 15 seconds, all its readings together, and so is
+  more than 65,536 names or take more than 15 seconds reading from disk, all its readings together, and so is
   one under a device path the gate does not read as a drive;
   a volume's own name, `\\?\Volume{...}\`, is read as the drive Windows mounts it at, or
   refused where it has none; a wildcard under a network path is not read; on Linux and
@@ -69,12 +69,14 @@ adapter is a separate distribution on PyPI under its own version and tag.
   expanded and a variable (`$@` and `$*` too), a command's output, a backtick span, bash's
   extglob or zsh's pattern inside a word read as a wildcard (by balanced brackets, up to 256
   characters each; at the start of a word, a path part or a redirect's target only when the
-  rest of that word holds a wildcard), and again with each loop's body read for each item of
-  its set, up to 256 items, one to a line (cmd's `for` with `%d` and `%~d`, its set split on
-  blanks, `,`, `;` and `=`, and `/r` read as `**`; bash's `for` with `do ... done` or
-  `{ ...; }`, on one line or several); what a shell computes in other ways, such as a
-  PowerShell pipeline's `$_`, `while read`, a loop over `"$@"` or a variable copied from the
-  loop's, is not read), each read beside the
+  rest of that word holds a wildcard), and again once for each item of each loop's set, the
+  loop replaced by its body with that item in it and the rest of the line kept (cmd's `for`
+  with `%d` and `%~d`, its set split on blanks, `,`, `;` and `=`, and `/r` read as `**`
+  below the folder it names; bash's `for` with `do ... done` or `{ ...; }`, on one line or
+  several; loops inside loops too), and a line whose loops would make more than 256 such
+  copies is refused; what a shell computes in other ways, such as a PowerShell pipeline's
+  `$_`, PowerShell's `foreach`, `while read`, a loop over `"$@"` or a variable copied from
+  the loop's, is not read), each read beside the
   line as written, never in its place and judged on its own, so the 4,096-character limit
   is the line's own, and
   refuses `perl -i`, `sponge`,

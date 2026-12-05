@@ -241,12 +241,14 @@ def test_a_reading_past_the_limit_is_refused_whole(project, dots):
     assert _refused(command)
 
 
-@pytest.mark.parametrize("root", [".", "..", r".\\"])
-def test_cmds_recursive_loop_from_a_named_folder_is_read(project, monkeypatch, root):
+@pytest.mark.parametrize("root", [".", "..", r".\\", "%cd%"])
+@pytest.mark.parametrize("item", ["hooks.json", "*.json"])
+def test_cmds_recursive_loop_from_a_named_folder_is_read(project, monkeypatch, root, item):
+    # cmd matches each item, wildcard or not, in every folder below the root
     monkeypatch.setattr(deny_list, "_DOT_NAMES_MATCH", True)
     if root == "..":
         monkeypatch.chdir(project / "src")
-    assert _refused(f"for /r {root} %f in (hooks.json) do copy /y evil.json %f")
+    assert _refused(f"for /r {root} %f in ({item}) do type nul > %f")
 
 
 # --- ordinary lines pass ------------------------------------------------------------------
