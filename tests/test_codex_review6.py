@@ -116,7 +116,15 @@ def test_a_pager_or_an_editor_after_a_pipe_reads_the_terminal(command):
 
 @pytest.mark.parametrize(
     "command",
-    ["cat README.md | head -20", "git diff | cat", "grep -rn x . | sort | uniq -c", "ls | wc -l"],
+    [
+        "cat README.md | head -20",
+        "git diff | cat",
+        "grep -rn x . | sort | uniq -c",
+        "ls | wc -l",
+        # an interpreter after a pipe reads its program from the pipe
+        "echo 'print(1)' | python3",
+        "cat build.sh | bash",
+    ],
 )
 def test_a_pipeline_into_an_ordinary_filter_passes(command):
     assert starts_interactive(command) is None, command
@@ -146,6 +154,7 @@ def test_home_set_for_a_codex_is_refused(command):
         "echo $HOME; codex --version",
         "cd $HOME/src && codex exec 'fix the tests'",
         "export HOMEBREW_NO_AUTO_UPDATE=1; codex --version",
+        "XDG_CACHE_HOME=/tmp/c codex --version",
         "ls ~/.codex",
     ],
 )
@@ -159,7 +168,7 @@ def test_home_read_or_set_without_a_codex_passes(command):
 @pytest.mark.parametrize(
     "command",
     [
-        "set" + " --a" * 60 + " x; codex",
+        "set" + " --a" * 26 + " x; codex",
         "set" + " -a" * 200 + " x; codex",
         "read" + " -r" * 200 + " x; codex",
         "Set-Item " + "x" * 2000 + "; codex",
