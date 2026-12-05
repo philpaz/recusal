@@ -83,9 +83,11 @@ def test_a_pattern_bash_reads_another_way_is_refused(op):
         deny_list._bash_parameter("abc", op)
 
 
-def test_a_range_where_the_line_names_globasciiranges_is_refused():
+def test_a_range_the_locale_may_read_another_way_is_refused():
+    # where `globasciiranges` may be off, `B` is in `[a-c]` by the locale, not by code
     with pytest.raises(deny_list._TooManyNames):
-        deny_list._bash_parameter("abc", "//[a-c]/x", ascii_ranges=False)
+        deny_list._bash_parameter("aBc", "//[a-c]/x", ascii_ranges=False)
+    assert deny_list._bash_parameter("abc", "//[a-c]/x", ascii_ranges=False) == "xxx"
     assert deny_list._bash_parameter("abc", "//b/x", ascii_ranges=False) == "axc"
 
 

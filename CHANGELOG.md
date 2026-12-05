@@ -82,15 +82,18 @@ adapter is a separate distribution on PyPI under its own version and tag.
   below the folder it names; bash's `for` and `select` with `do ... done` or `{ ...; }`, on
   one line or several, a body ended by `;`, `&` or a newline and not by one inside quotes,
   read as that shell reads quotes; bash 5.2's `${f%x}`, `${f#x}`, `${f/x/y}` (`&` the text
-  matched), case, `@U`, `@L`, slices and defaults worked out on the item as written, its
-  quotes gone, with `nocasematch` read and a quoted part of a pattern matched as its
-  letters, a pattern matched without backtracking, and the line refused where a `${f/x/y}`
-  would run on an item over 1,024 characters or its pattern is one bash 5.2 reads in ways no
-  one rule gives (`[!]...` or a `[` no `]` closes in a replacing form, `[=c=]` or `[.c.]` in
-  a set, a range to `[` or past ASCII, any range where the line names `globasciiranges`, an
-  `extglob` part, a replacing `*...\*`); loops inside loops and one after another, a loop
-  over nothing with its
-  body read once; each copy also with what a shell computes in it read as a wildcard), and
+  matched), case, `@U`, `@L`, slices and defaults worked out on the item, the loop's items
+  split and unquoted as bash does it (`'...'`, `"..."`, `$'...'`, `$"..."` and backslashes;
+  an item naming an expansion as written), each replacing form both as bash matches by
+  default and with `nocasematch` (which the line may set in any spelling, or the shell's
+  startup files), a quoted part of a pattern matched as its letters, a pattern matched
+  without backtracking, and the line refused where a `${f/x/y}` would run on an item over
+  1,024 characters or its pattern is one bash 5.2 reads in ways no one rule gives (`[!]...`
+  or a `[` no `]` closes in a replacing form, `[=c=]` or `[.c.]` in a set, a range to `[` or
+  past ASCII, a range tested on a letter past U+00FF, a range the locale's order answers
+  differently on a line that may run `shopt`, an `extglob` part, a replacing `*...\*`);
+  loops inside loops and one after another, a loop over nothing with its body read once;
+  each copy also with what a shell computes in it read as a wildcard), and
   a line is refused where its loops would make more than 256 such copies of the line as
   written, of it with its quotes joined, or of its loose reading, or a copy longer than
   4,096 characters; what a shell computes in other ways, such as a PowerShell pipeline's
