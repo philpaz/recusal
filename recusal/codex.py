@@ -317,9 +317,12 @@ _GATE_SECONDS = 45.0
 
 class _Watchdog:
     """Refuses the call and ends the gate process when it has not answered in
-    ``_GATE_SECONDS``. Exactly one answer is written: the gate's own, or this one. The call
-    refused this way is not recorded on an audit log: the policy that would have decided it
-    has not finished."""
+    ``_GATE_SECONDS``, the policy and the audit record together. Exactly one answer is
+    written: the gate's own, or this one. The call refused this way is not recorded on an
+    audit log, unless its record was being written at that moment and was finished, with the
+    policy's decision. It runs between the interpreter's steps: one long call into C code (a
+    regex match, a read from disk) delays it until that call returns, so the readings keep
+    each such call short."""
 
     def __init__(self, stdout: Any, stderr: Any) -> None:
         self.stdout, self.stderr = stdout, stderr
@@ -437,8 +440,8 @@ def _run_codex_hook(
             decision, reason = "defer", f"malformed PreToolUse event ignored: {detail}"
             input_sha256, event_ids = None, {}
 
-    if watchdog is not None:
-        watchdog.claim()  # the policy has decided: the gate's own answer stands
+    # the watchdog stands down only once the record is written: an audit lock held by another
+    # process cannot keep the call waiting past the gate's time
     if audit is not None:
         decision, reason = _record(
             audit,
@@ -455,6 +458,8 @@ def _run_codex_hook(
             fail_closed=fail_closed,
             safe_errors=safe_errors,
         )
+    if watchdog is not None:
+        watchdog.claim()  # the policy has decided and the record is written: this answer stands
 
     if decision != "deny":
         return 0

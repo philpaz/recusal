@@ -649,81 +649,240 @@ def _blank(pattern: "re.Pattern[str]", s: str) -> str:
     return pattern.sub(lambda q: q.group(0)[0] + "_" * (len(q.group(0)) - 2) + q.group(0)[-1], s)
 
 
-def _glob_regex(pattern: str, lazy: bool = False) -> str:
-    """A bash pattern (`*`, `?`, `[...]`, a backslash escape) as a regex; ``lazy`` reads `*`
-    as the shortest it can match."""
-    out, i = [], 0
+#: bash's character classes inside `[...]`
+_CLASS_TESTS: Dict[str, Callable[[str], bool]] = {
+    "alpha": str.isalpha,
+    "digit": lambda c: c in "0123456789",
+    "alnum": str.isalnum,
+    "upper": str.isupper,
+    "lower": str.islower,
+    "space": str.isspace,
+    "blank": lambda c: c in " \t",
+    "punct": lambda c: c.isprintable() and not c.isalnum() and not c.isspace(),
+    "xdigit": lambda c: c in "0123456789abcdefABCDEF",
+    "print": str.isprintable,
+    "graph": lambda c: c.isprintable() and not c.isspace(),
+    "cntrl": lambda c: ord(c) < 32 or ord(c) == 127,
+    "word": lambda c: c.isalnum() or c == "_",
+}
+#: the longest value a replacing `${f/x/y}` is worked out on; a longer one is refused
+_PARAMETER_CHARS = 1024
+
+
+def _bracket(pattern: str, i: int) -> Tuple[Optional[Callable[[str], bool]], int]:
+    """bash's `[...]` starting at ``pattern[i]``: the test it makes of one letter and the
+    index after its `]`, or (None, i) where no `]` closes it (the `[` is then a letter)."""
+    j = i + 1
+    negate = j < len(pattern) and pattern[j] in "!^"
+    j += negate
+    if negate and pattern[j : j + 1] == "]":
+        return None, i  # bash 5.2 reads `[!]...` as letters, never a bracket
+    tests: List[Callable[[str], bool]] = []
+    first = True
+    while j < len(pattern):
+        c = pattern[j]
+        if c == "]" and not first:
+
+            def test(
+                ch: str, tests: List[Callable[[str], bool]] = tests, negate: bool = negate
+            ) -> bool:
+                return any(t(ch) for t in tests) != negate
+
+            return test, j + 1
+        first = False
+        cls = re.match(r"\[([:=.])(.+?)\1\]", pattern[j:])
+        if cls:
+            kind, name = cls.groups()
+            if kind == ":":
+                tests.append(_CLASS_TESTS.get(name, lambda ch: False))
+            else:
+                tests.append(lambda ch, name=name: ch == name)
+            j += cls.end()
+            continue
+        if c == "\\" and j + 1 < len(pattern):
+            j += 1
+            c = pattern[j]
+        if j + 2 < len(pattern) and pattern[j + 1] == "-" and pattern[j + 2] != "]":
+            hi = pattern[j + 2]
+            if hi == "\\" and j + 3 < len(pattern):
+                hi = pattern[j + 3]
+                j += 1
+            tests.append(lambda ch, lo=c, hi=hi: lo <= ch <= hi)
+            j += 3
+            continue
+        tests.append(lambda ch, c=c: ch == c)
+        j += 1
+    return None, i
+
+
+def _glob_tokens(pattern: str) -> List[Optional[Callable[[str], bool]]]:
+    """A bash pattern (`*`, `?`, `[...]` with its classes, a backslash escape) as a list of
+    letter tests, None for a `*` (runs of `*` read as one)."""
+    out: List[Optional[Callable[[str], bool]]] = []
+    i = 0
     while i < len(pattern):
         c = pattern[i]
         if c == "*":
-            out.append(".*?" if lazy else ".*")
-        elif c == "?":
-            out.append(".")
-        elif c == "\\" and i + 1 < len(pattern):
+            if not out or out[-1] is not None:
+                out.append(None)
             i += 1
-            out.append(re.escape(pattern[i]))
+        elif c == "?":
+            out.append(lambda ch: True)
+            i += 1
         elif c == "[":
-            end = pattern.find("]", i + 2)
-            if end < 0:
-                out.append(re.escape(c))
+            test, after = _bracket(pattern, i)
+            if test is None:
+                out.append(lambda ch: ch == "[")
+                i += 1
             else:
-                inner = pattern[i + 1 : end]
-                inner = "^" + inner[1:] if inner[:1] in "!^" and inner else inner
-                out.append("[" + inner.replace("\\", "\\\\") + "]")
-                i = end
+                out.append(test)
+                i = after
         else:
-            out.append(re.escape(c))
+            if c == "\\" and i + 1 < len(pattern):
+                i += 1
+                c = pattern[i]
+            out.append(lambda ch, c=c: ch == c)
+            i += 1
+    return out
+
+
+def _glob_ends(
+    tokens: List[Optional[Callable[[str], bool]]], value: str, start: int = 0
+) -> List[int]:
+    """Every ``end`` such that ``value[start:end]`` matches ``tokens`` whole, in one pass over
+    ``value`` with every place in the pattern held at once (no backtracking, so the time is
+    the value's length times the pattern's, whatever its stars)."""
+    stars = sum(1 << k for k, t in enumerate(tokens) if t is None)
+    final = 1 << len(tokens)
+    accepts: Dict[str, int] = {}
+
+    def accept(ch: str) -> int:
+        if ch not in accepts:
+            accepts[ch] = sum(1 << k for k, t in enumerate(tokens) if t is not None and t(ch))
+        return accepts[ch]
+
+    state = 1 | ((1 & stars) << 1)
+    ends = [start] if state & final else []
+    for j in range(start, len(value)):
+        state = ((state & accept(value[j])) << 1) | (state & stars)
+        state |= (state & stars) << 1
+        if not state:
+            break
+        if state & final:
+            ends.append(j + 1)
+    return ends
+
+
+def _bash_replacement(rep: str, matched: str) -> str:
+    """bash 5.2's replacement word: `&` the text matched, a backslash the next letter as it is."""
+    out, i = [], 0
+    while i < len(rep):
+        c = rep[i]
+        if c == "\\" and i + 1 < len(rep):
+            i += 1
+            out.append(rep[i])
+        else:
+            out.append(matched if c == "&" else c)
         i += 1
     return "".join(out)
 
 
-def _bash_parameter(value: str, op: str) -> str:
+def _bash_parameter(value: str, op: str, deadline: float = float("inf")) -> str:
     """bash's `${f<op>}` worked out for ``f`` = ``value``: `#` and `##` (shortest and longest
-    prefix off), `%` and `%%` (suffix off), `/x/y`, `//x/y`, `/#x/y` and `/%x/y` (replace),
-    `^`, `^^`, `,` and `,,` (case), `:n` and `:n:m` (a slice), and the default forms (`:-x`,
-    `-x`, `:=x`, `:?x` read the value, `:+x` and `+x` the word). Any other: the value."""
-    try:
-        m = re.fullmatch(r"(##?|%%?)(.*)", op, re.DOTALL)
-        if m:
-            kind, pat = m.groups()
-            if kind[0] == "#":
-                # `#` the shortest prefix (the pattern's `*` lazy), `##` the longest
-                cut = re.fullmatch(
-                    r"(?s)(?:" + _glob_regex(pat, lazy=kind == "#") + r")(.*)", value
-                )
-                return cut.group(1) if cut else value
-            # `%` the shortest suffix (the longest head before it), `%%` the longest
-            head = r"(?s)(.*)" if kind == "%" else r"(?s)(.*?)"
-            cut = re.fullmatch(head + r"(?:" + _glob_regex(pat) + r")", value)
-            return cut.group(1) if cut else value
-        m = re.fullmatch(r"(//|/#|/%|/)([^/]*)(?:/(.*))?", op, re.DOTALL)
-        if m:
-            kind, pat, rep = m.group(1), m.group(2), m.group(3) or ""
-            if not pat:
+    prefix off), `%` and `%%` (suffix off), `/x/y`, `//x/y`, `/#x/y` and `/%x/y` (replace, the
+    pattern ended by a `/` not escaped, `&` in the replacement the text matched), `^`, `^^`,
+    `,`, `,,`, `~` and `~~` with or without a pattern, `@U`, `@u`, `@L` and `@Q`, `:n` and
+    `:n:m` (a slice; `: -n` and `:(-n)` from the end), and the default forms (`:-x`, `-x`,
+    `:=x`, `:?x` read the value, `:+x` and `+x` the word). Any other: the value. A pattern is
+    matched without backtracking; a replacing form on a value past ``_PARAMETER_CHARS``, or
+    past ``deadline``, raises :class:`_TooManyNames`."""
+    m = re.fullmatch(r"(##?|%%?)(.*)", op, re.DOTALL)
+    if m:
+        kind, pat = m.groups()
+        if kind[0] == "#":
+            ends = _glob_ends(_glob_tokens(pat), value)
+            if not ends:
                 return value
-            rx = _glob_regex(pat)
-            if kind == "/#":
-                return re.sub(r"(?s)\A(?:" + rx + ")", lambda _: rep, value, count=1)
-            if kind == "/%":
-                return re.sub(r"(?s)(?:" + rx + r")\Z", lambda _: rep, value, count=1)
-            return re.sub(r"(?s)" + rx, lambda _: rep, value, count=0 if kind == "//" else 1)
-        if op in ("^^", ",,"):
-            return value.upper() if op == "^^" else value.lower()
-        if op in ("^", ","):
-            return (value[:1].upper() if op == "^" else value[:1].lower()) + value[1:]
-        m = re.fullmatch(r":\s*(-?\d{1,6})(?::\s*(-?\d{1,6}))?", op)
-        if m:
-            start = int(m.group(1))
-            part = value[start:] if start >= 0 else value[len(value) + start :]
-            if m.group(2) is None:
-                return part
-            length = int(m.group(2))
-            return part[:length] if length >= 0 else part[: len(part) + length]
-        m = re.fullmatch(r":?([-=?+])(.*)", op, re.DOTALL)
-        if m:
-            return m.group(2) if m.group(1) == "+" else value
-    except re.error:
-        pass
+            return value[(min(ends) if kind == "#" else max(ends)) :]
+        # a suffix is a prefix of the value read backwards, matched by the pattern backwards
+        cuts = _glob_ends(_glob_tokens(pat)[::-1], value[::-1])
+        if not cuts:
+            return value
+        return value[: len(value) - (min(cuts) if kind == "%" else max(cuts))]
+    m = re.fullmatch(r"(//|/#|/%|/)((?:\\.|[^\\/])*\\?)(?:/(.*))?", op, re.DOTALL)
+    if m:
+        kind, pat, rep = m.group(1), m.group(2), m.group(3) or ""
+        tokens = _glob_tokens(pat)
+        if kind == "/#":
+            ends = _glob_ends(tokens, value)
+            if not ends:
+                return value
+            return _bash_replacement(rep, value[: max(ends)]) + value[max(ends) :]
+        if kind == "/%":
+            cuts = _glob_ends(tokens[::-1], value[::-1])
+            if not cuts:
+                return value
+            at = len(value) - max(cuts)
+            return value[:at] + _bash_replacement(rep, value[at:])
+        if not pat:
+            return value
+        if len(value) > _PARAMETER_CHARS:
+            raise _TooManyNames
+        if not value:
+            return _bash_replacement(rep, "") if _glob_ends(tokens, "") else value
+        out, i = [], 0
+        while i < len(value):
+            if time.monotonic() > deadline:
+                raise _TooManyNames
+            ends = _glob_ends(tokens, value, i)
+            if ends and max(ends) > i:
+                out.append(_bash_replacement(rep, value[i : max(ends)]))
+                i = max(ends)
+                if kind == "/":
+                    return "".join(out) + value[i:]
+            else:
+                out.append(value[i])
+                i += 1
+        return "".join(out)
+    m = re.fullmatch(r"(\^\^|\^|,,|,|~~|~)(.*)", op, re.DOTALL)
+    if m:
+        kind, pat = m.groups()
+        tokens = _glob_tokens(pat)
+
+        def changed(ch: str) -> str:
+            if pat and 1 not in _glob_ends(tokens, ch):
+                return ch
+            return ch.upper() if kind[0] == "^" else ch.lower() if kind[0] == "," else ch.swapcase()
+
+        if len(kind) == 2:
+            return "".join(changed(ch) for ch in value)
+        return changed(value[:1]) + value[1:] if value else value
+    if op in ("@U", "@L"):
+        return value.upper() if op == "@U" else value.lower()
+    if op == "@u":
+        return value[:1].upper() + value[1:]
+    if op == "@Q":
+        return "'" + value.replace("'", "'\\''") + "'"
+    m = re.fullmatch(r"(:?)([-=?+])(.*)", op, re.DOTALL)
+    if m:
+        # with a colon an empty value counts as unset: `:-x` gives the word, `:+x` nothing
+        unset = bool(m.group(1)) and not value
+        if m.group(2) == "+":
+            return "" if unset else m.group(3)
+        return m.group(3) if unset else value
+    number = r"\s*\(?\s*(-?\d{1,6})\s*\)?\s*"
+    m = re.fullmatch(":" + number + "(?::" + number + ")?", op)
+    if m:
+        start = int(m.group(1))
+        if start < 0:
+            start += len(value)
+            if start < 0:
+                return ""
+        part = value[start:]
+        if m.group(2) is None:
+            return part
+        length = int(m.group(2))
+        return part[:length] if length >= 0 else part[: max(len(part) + length, 0)]
     return value
 
 
@@ -787,7 +946,9 @@ def _loop_words(
         # bash's `${f%x}`, `${f/x/y}` and the rest worked out on the item; cmd's `%~d` and
         # a plain `$f` are the item itself
         return spelled.sub(
-            lambda m: _bash_parameter(item, m.group(1)) if m.groups() and m.group(1) else item,
+            lambda m: (
+                _bash_parameter(item, m.group(1), deadline) if m.groups() and m.group(1) else item
+            ),
             body,
         )
 
