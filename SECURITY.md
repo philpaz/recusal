@@ -87,7 +87,7 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   project keeps them out of reach entirely (`init` and `doctor` warn otherwise). A `pip
   install` run by the agent can still add one. On Windows the registered command is PowerShell; under a `cmd` or
   bash session shell it is a syntax error, and every call is refused. `recusal doctor --host
-  codex` reads files only, checks `hooks.json` the way Codex parses it (tested against 1,105
+  codex` reads files only, checks `hooks.json` the way Codex parses it (tested against 1,269
   cases recorded from Codex's own reader) and the `config.toml` settings that switch hooks
   off (Python 3.11 and later): the Codex folder's `config.toml` and the profile it selects,
   each `<name>.config.toml` profile file, and the project's `.codex/config.toml`, where Codex

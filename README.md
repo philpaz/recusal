@@ -480,7 +480,7 @@ interpreter and the gate by absolute path and starts Python isolated (`-I`), so 
 `PYTHONPATH` and no user site folder reaches it; `init` refuses an interpreter that cannot
 import recusal that way, refuses to add to a `hooks.json` that Codex would not load, and warns
 when the interpreter is inside the project, where the agent can write. Which `hooks.json` files
-Codex loads is tested against 1,105 cases recorded from Codex's own reader
+Codex loads is tested against 1,269 cases recorded from Codex's own reader
 (`tools/codex_serde_oracle`). In a linked git worktree `init` refuses a project hook, since
 Codex reads project hooks from the root checkout there. The deny-list gate also refuses writes
 to the virtual environment running it, when it runs in one.
@@ -525,8 +525,10 @@ terminal was asked for.
 **What this hook cannot see.** Codex routes only some tools through `PreToolUse`. Input
 written to a shell that is already running (`write_stdin`), code-mode cells, tool search and
 hosted web search never reach it, and a hook Codex does not trust never runs. The
-interactive-session check reads the command text, so a program it does not know, or an
-option value that looks like a script, can still leave a session open. The deny-list reads
+interactive-session check reads the command text, as bash reads it and as PowerShell
+reads it, and refuses a line longer than 32,768 characters or nested more than six levels
+deep rather than pass it unread; a program it does not know, an option value that looks like
+a script, or a shell construct it does not model can still leave a session open. The deny-list reads
 text too: a name built at run time, or a tool that unpacks files (`git apply`, `tar`,
 `unzip`), can still reach a protected path. A project hook does not cover a Codex the agent
 starts in another folder (`codex -C`); `--scope user` does. On Windows the hook

@@ -76,9 +76,9 @@ _FORK_BOMB = re.compile(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&")
 _CHMOD_MODE_CLAUSE = r"[ugoa]*[+=-][rwxst]*"
 _CHMOD_WORLD = re.compile(
     r"\bchmod\b"
-    r"(?=[^|&;\n]{0,256}\s(?:-[a-z]*r[a-z]*|--recursive)(?=\s|$))"
+    r"(?=[^|&;\n]{0,256}\s(?:-[a-z]*r[a-z]*|--recursive)(?=[\s;&|)]|$))"
     r"(?=[^|&;\n]{0,256}\s(?:[0-7]?777|(?:" + _CHMOD_MODE_CLAUSE + r",)*"
-    r"[ugoa]*[ao][ugoa]*[+=][rwxst]*w[rwxst]*(?:," + _CHMOD_MODE_CLAUSE + r")*)(?=\s|$))"
+    r"[ugoa]*[ao][ugoa]*[+=][rwxst]*w[rwxst]*(?:," + _CHMOD_MODE_CLAUSE + r")*)(?=[\s;&|)]|$))"
 )
 _GIT_FORCE_REFSPEC = re.compile(r"\bgit\s+push\b.*\s\+\S")  # force-push via +refspec
 # A force flag ANYWHERE in a git push (the literal markers above only see it right after
@@ -86,7 +86,7 @@ _GIT_FORCE_REFSPEC = re.compile(r"\bgit\s+push\b.*\s\+\S")  # force-push via +re
 # (`-uf`), and git global options before the verb (`git -C . push -f`). Scoped to one
 # command segment, so a later `| grep -f` or `; rm -f` is not read as a push flag.
 _GIT_FORCE_FLAG = re.compile(
-    r"\bgit\b[^|&;\n]*?\bpush\b[^|&;\n]*?\s(?:--force\S*|-[a-z]*f[a-z]*)(?=\s|$)"
+    r"\bgit\b[^|&;\n]*?\bpush\b[^|&;\n]*?\s(?:--force\S*|-[a-z]*f[a-z]*)(?=[\s;&|)]|$)"
 )
 # curl/wget piped or process-substituted into ANY interpreter (not just sh/bash).
 _PIPE_TO_SHELL = re.compile(r"(curl|wget)\b.*(\|\s*" + _INTERP + r"\b|<\(\s*(curl|wget))")
@@ -125,16 +125,16 @@ _GIT = (
 # The git subcommands that throw away working-tree changes, each matched after _GIT.
 _GIT_WORKTREE_LOSS = (
     r"clean\b[^|&;]{0,256}-[a-z]{0,8}f",  # clean -f / -fd / -fdx (untracked loss)
-    r"checkout\b[^|&;]{0,256}\s--(\s|$)",  # checkout -- (discard working tree)
+    r"checkout\b[^|&;]{0,256}\s--(?=[\s;&|)]|$)",  # checkout -- (discard working tree)
     # checkout -f / --force (discard local changes on the way to a branch), and checkout of
     # the `.` / `./path` pathspec, which overwrites those files without a `--`
-    r"checkout\b[^|&;]{0,256}?\s(?:--force|-[a-z]*f[a-z]*)(?=\s|$)",
-    r"checkout\b[^|&;]{0,256}?\s\.(?:/\S{0,256})?(?=\s|$)",
-    r"switch\b[^|&;]{0,256}?\s(?:--force|--discard-changes|-[a-z]*f[a-z]*)(?=\s|$)",
+    r"checkout\b[^|&;]{0,256}?\s(?:--force|-[a-z]*f[a-z]*)(?=[\s;&|)]|$)",
+    r"checkout\b[^|&;]{0,256}?\s\.(?:/\S{0,256})?(?=[\s;&|)]|$)",
+    r"switch\b[^|&;]{0,256}?\s(?:--force|--discard-changes|-[a-z]*f[a-z]*)(?=[\s;&|)]|$)",
     r"restore(?![\w-])",  # restore (discard/overwrite tree); not git-restore-mtime
     # worktree remove --force deletes a worktree WITH its uncommitted changes (without
     # --force git refuses a dirty worktree, so the plain form is not refused)
-    r"worktree\s+remove\b[^|&;]{0,256}?\s(?:--force|-[a-z]*f[a-z]*)(?=\s|$)",
+    r"worktree\s+remove\b[^|&;]{0,256}?\s(?:--force|-[a-z]*f[a-z]*)(?=[\s;&|)]|$)",
     r"stash\s+(?:drop|clear)(?![\w-])",  # discards saved working-tree changes
 )
 # The git subcommands that delete branches, tags, remote refs or the history that recovers
@@ -144,16 +144,16 @@ _GIT_REF_LOSS = (
     # branch delete WITH force (-d -f, -df, --delete --force); the plain `branch -d` defers,
     # since git itself refuses to delete an unmerged branch. -D / -M / -C are case-sensitive
     # and are matched on the original case by _GIT_BRANCH_FORCE below.
-    r"branch\b(?=[^|&;\n]{0,256}?\s(?:--delete|-[a-z]*d[a-z]*)(?=\s|$))"
-    r"(?=[^|&;\n]{0,256}?\s(?:--force|-[a-z]*f[a-z]*)(?=\s|$))",
-    r"tag\b[^|&;\n]{0,256}?\s(?:-d|--delete)(?=\s|$)",  # tag delete (no unmerged check)
+    r"branch\b(?=[^|&;\n]{0,256}?\s(?:--delete|-[a-z]*d[a-z]*)(?=[\s;&|)]|$))"
+    r"(?=[^|&;\n]{0,256}?\s(?:--force|-[a-z]*f[a-z]*)(?=[\s;&|)]|$))",
+    r"tag\b[^|&;\n]{0,256}?\s(?:-d|--delete)(?=[\s;&|)]|$)",  # tag delete (no unmerged check)
     # remote ref deletion: push --delete / -d, a `:ref` refspec, --mirror and --prune (both
     # delete remote refs that are not local); a bare `:` (push matching refs) defers
-    r"push\b[^|&;\n]{0,256}?\s(?:--delete|-d|--mirror|--prune|:[^\s:]\S{0,256})(?=\s|$)",
+    r"push\b[^|&;\n]{0,256}?\s(?:--delete|-d|--mirror|--prune|:[^\s:]\S{0,256})(?=[\s;&|)]|$)",
     r"reflog\s+(?:expire|delete)(?![\w-])",  # the history that recovers a lost commit
-    r"gc\b[^|&;\n]{0,256}?\s--prune=(?:now|all)(?=\s|$)",  # prune unreachable objects now
+    r"gc\b[^|&;\n]{0,256}?\s--prune=(?:now|all)(?=[\s;&|)]|$)",  # prune unreachable objects now
     r"prune(?![\w-])",  # git prune (not prune-packed); `remote prune` / `fetch --prune` defer
-    r"update-ref\b[^|&;\n]{0,256}?\s-d(?=\s|$)",  # delete any ref by name
+    r"update-ref\b[^|&;\n]{0,256}?\s-d(?=[\s;&|)]|$)",  # delete any ref by name
 )
 _GIT_HISTORY_LOSS = re.compile("|".join(_GIT + verb for verb in _GIT_REF_LOSS))
 # branch -D (delete), -M (rename over an existing branch) and -C (copy over one) force what
@@ -164,7 +164,7 @@ _GIT_HISTORY_LOSS = re.compile("|".join(_GIT + verb for verb in _GIT_REF_LOSS))
 _GIT_BRANCH_SHORT = "acdfilmqrtuvCDM"
 _GIT_BRANCH_FORCE = re.compile(
     r"(?i:" + _GIT + r"branch\b)[^|&;\n]{0,256}?\s"
-    r"-[" + _GIT_BRANCH_SHORT + r"]{0,8}[DMC][" + _GIT_BRANCH_SHORT + r"]{0,8}(?=\s|$)"
+    r"-[" + _GIT_BRANCH_SHORT + r"]{0,8}[DMC][" + _GIT_BRANCH_SHORT + r"]{0,8}(?=[\s;&|)]|$)"
 )
 # Destructive commands beyond `rm`: POSIX (shred, find -delete / -exec rm, truncate -s 0,
 # unlink), git working-tree loss (clean -f, checkout -- / -f / ., switch -f /
@@ -514,6 +514,8 @@ def _deobfuscate(cmd: str) -> str:
     return re.sub(r"\$\{?ifs\}?", " ", s, flags=re.I)
 
 
+#: A folder name a `..` may take back: name characters only, no blank, quote or operator.
+_PATH_NAME = re.compile(r"[\w.~+@%!-]+")
 _NTFS_STREAM = re.compile(r":(?:\$i30)?:\$(?:index_allocation|data)\b", re.IGNORECASE)
 
 
@@ -532,10 +534,11 @@ def _norm_path(s: str) -> str:
     parts: List[str] = []
     raws: List[str] = []
     for raw in s.split("/"):
-        # `.codex/src/../hooks.json` is `.codex/hooks.json`; a `..` takes back only a folder
-        # of its own word (`tee .codex/hooks.json /..` keeps `hooks.json`)
+        # `.codex/src/../hooks.json` is `.codex/hooks.json`; a `..` takes back only a plain
+        # folder name of its own word (`tee .codex/hooks.json /..` and `> .codex/hooks.json;/..`
+        # keep `hooks.json`: a blank or a shell operator ends the word)
         last = raws[-1] if raws else ""
-        if raw == ".." and last.strip(".") and not any(c.isspace() for c in last):
+        if raw == ".." and last.strip(".") and _PATH_NAME.fullmatch(last):
             parts.pop()
             raws.pop()
             continue
@@ -604,20 +607,40 @@ _CODEX_HOME_SET = re.compile(
     r"(?:"
     # CODEX_HOME=, export, set, env "CODEX_HOME=...", $env:CODEX_HOME =
     r"(?<![\w$])codex_home\s*=(?!=)"
+    r"|\$\{env:codex_home\}\s*=(?!=)"
     # Set-Item env:CODEX_HOME, New-Item -Path Env:\CODEX_HOME
-    r"|\b(?:set-item|si|new-item|ni)\b[^|;&\n]{0,64}(?<![\w$])env:[\\/]?codex_home\b"
+    r"|\b(?:set-item|si|new-item|ni|set-content|sc|add-content|ac)\b[^|;&\n]{0,64}"
+    r"(?<![\w$])env:[\\/]?codex_home\b"
     r"|setenvironmentvariable\s*\(\s*['\"]codex_home\b"
     # setx, fish's set -x, csh's setenv
-    r"|\b(?:setx|set\s+-[a-z]+|setenv)\s+codex_home\b"
+    r"|\b(?:setx|set(?:\s+-{1,2}[a-z-]+)+|setenv|read(?:\s+-\w+)*|printf\s+-v)\s+codex_home\b"
     r")",
     re.IGNORECASE,
 )
 
 
+#: ``CODEX_HOME`` read for its value: ``$CODEX_HOME``, ``${CODEX_HOME}``, ``%CODEX_HOME%``,
+#: ``$env:CODEX_HOME``, ``${env:CODEX_HOME}``.
+_CODEX_HOME_READ = re.compile(r"(?:\$\{?|%|\$\{?env:)$", re.IGNORECASE)
+_CODEX_HOME_NAME = re.compile(r"(?<!\w)codex_home(?!\w)", re.IGNORECASE)
+
+
+def _names_codex_home(command: str) -> bool:
+    """A command that runs Codex and names ``CODEX_HOME`` other than to read its value: a
+    shell sets a variable many ways (``read``, ``printf -v``, ``declare``, ``typeset``), and
+    each needs the bare name."""
+    if not _CODEX_PROGRAM.search(command):
+        return False
+    return any(
+        not _CODEX_HOME_READ.search(command[max(0, m.start() - 6) : m.start()])
+        for m in _CODEX_HOME_NAME.finditer(command)
+    )
+
+
 def _codex_hooks_off(command: str) -> bool:
     """A command that starts a Codex with its hooks off or untrusted, or points Codex at
     another folder. Each simple command is read once, so a long line stays linear."""
-    if _CODEX_HOME_SET.search(command):
+    if _CODEX_HOME_SET.search(command) or _names_codex_home(command):
         return True
     return any(
         _CODEX_PROGRAM.search(part.group(0)) and _CODEX_HOOKS_OFF_OPTION.search(part.group(0))

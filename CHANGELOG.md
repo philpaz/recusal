@@ -53,15 +53,19 @@ adapter is a separate distribution on PyPI under its own version and tag.
 - **The interactive-session check reads the command line with its quoting**: a shell started
   inside a command substitution (`$(bash)`, backticks, `<(bash)`) or after a separator in
   quotes (`bash -c "true; bash"`) is found, while quoted text, comments, here-strings and the
-  body of a quoted heredoc are not read as commands. A command nested more than six levels
-  deep is refused rather than passed. `git commit -am`, short version options (`node -v`,
-  `python -VV`) pass; `python -m pdb` is a prompt.
+  body of a quoted heredoc are not read as commands. The line is read as bash reads it
+  (assignments, arithmetic, `$'...'`, heredoc end words in parts quoted, `case` arms,
+  functions) and as PowerShell reads it (a backtick escapes, `<# #>` is a comment, `@' '@` is
+  text), and either finding counts. Standard input under its other names (`/dev/./stdin`,
+  `/proc/self/fd/0`, `<(cat)`) is the session's. A command nested more than six levels deep,
+  or longer than 32,768 characters, is refused rather than passed. `git commit -am`, short
+  version options (`node -v`, `python -VV`) pass; `python -m pdb` is a prompt.
 - **`recusal init --host codex` refuses a project hook in a linked git worktree**, where Codex
   reads project hooks from the root checkout, and leaves a `hooks.json` written in serde's array
   form for its author to edit. `recusal doctor --host codex` reports such a worktree, reads the
   older feature name `codex_hooks`, the profile `config.toml` selects and each profile file,
   and ignores hook state in a project `config.toml`, as Codex does.
-- **`hooks.json` is read as Codex reads it, tested against 1,105 recorded cases**
+- **`hooks.json` is read as Codex reads it, tested against 1,269 recorded cases**
   (`tests/fixtures/codex_hooks_file_oracle.json`): Codex's own serde types at `rust-v0.174.0`,
   built with the serde and serde_json versions and features its CLI uses
   (`tools/codex_serde_oracle`, which regenerates the fixture byte for byte).
@@ -89,6 +93,12 @@ adapter is a separate distribution on PyPI under its own version and tag.
   is refused does not change.
 
 ### Fixed
+
+- **The deny-list's git rules read a shell operator as the end of an option.** `git push
+  origin -f;ls`, `git checkout .&&ls` and `git gc --prune=now;ls`, with no space before the
+  operator, were passed: each rule ended its option at a blank or the end of the line only.
+  A test now holds every command the deny-list refuses to the same ruling with an operator
+  after it (`tests/test_codex_review5.py`).
 
 - **`recusal-langgraph` 0.3.1 and `recusal-google-adk` 0.2.5: a refusal no longer repeats a long
   tool name the model made up.** A call to a tool the application does not have was refused, and

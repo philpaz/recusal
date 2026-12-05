@@ -55,7 +55,7 @@ from ._adjudicate import (
     _reset_control_identity,
 )
 from ._sessions import _MAX_DEPTH as _MAX_COMMAND_DEPTH
-from ._sessions import TOO_DEEP, starts_interactive
+from ._sessions import TOO_DEEP, TOO_LONG, starts_interactive
 from .evidence import Finding, compute_verdict
 
 if TYPE_CHECKING:
@@ -225,6 +225,13 @@ def _guard_finding(tool_name: str, tool_input: dict, cwd: str) -> Optional[Findi
                 "gate's own control files; run it from the project folder and name the path",
             )
     program = starts_interactive(tool_input.get("command")) if tool_name == "Bash" else None
+    if program == TOO_LONG:
+        return Finding.fail(
+            "codex_interactive_session",
+            severity="CRITICAL",
+            message="refusing a command longer than the hook reads for a program left open "
+            "for later input; write a script file and run it",
+        )
     if program == TOO_DEEP:
         return Finding.fail(
             "codex_interactive_session",

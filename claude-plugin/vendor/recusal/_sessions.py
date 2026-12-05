@@ -15,6 +15,7 @@ leave alone the commands an agent runs all day (``python script.py``, ``bash -c 
 ``python3 - <<'EOF'``, ``psql -f x.sql``, ``ssh host ls``, ``docker run -i img echo hi``).
 """
 
+import posixpath
 import re
 import shlex
 from typing import Dict, FrozenSet, List, Optional, Tuple
@@ -293,10 +294,17 @@ def _family(name: str) -> Optional[str]:
 
 #: Characters with a meaning to the shell, kept as text when quoted: each is read as a
 #: private stand-in until the words are split, so `bash -c "true; bash"` stays one command.
-_SPECIAL = ";&|<>()\n#`$"
+_SPECIAL = ";&|<>()\n#`$'\""
 _MASK = {c: chr(0xE000 + i) for i, c in enumerate(_SPECIAL)}
 _UNMASK = {v: k for k, v in _MASK.items()}
-_HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)(\\?)([A-Za-z_][\w.-]*)\2")
+#: A word that is the end word of a heredoc: read up to a blank or an operator.
+_WORD_END = frozenset(" \t\n;&|<>()")
+#: The words of ``case`` that change how ``|`` and ``)`` are read.
+_CASE_WORD = re.compile(r"(case|in|esac)(?=[\s;&|()]|$)")
+#: The longest command line read; a longer one is refused as unread.
+_MAX_LENGTH = 32768
+#: What a command too long to read is reported as.
+TOO_LONG = "a command too long to read"
 
 
 def _masked(text: str) -> str:
@@ -340,12 +348,9 @@ def _substitutions(body: str) -> List[str]:
         c = body[i]
         if c == "\\":
             i += 2
-        elif body.startswith("$((", i):
-            end = _close(body, i + 3)
-            i = (_close(body, end + 1) if end < n else end) + 1
         elif body.startswith("$(", i):
             end = _close(body, i + 2)
-            found.append(body[i + 2 : end])
+            found.append(body[i + 2 : end])  # `$((1+2))` gives `(1+2)`, which runs nothing
             i = end + 1
         elif c == "`":
             end = body.find("`", i + 1)
@@ -357,19 +362,50 @@ def _substitutions(body: str) -> List[str]:
     return found
 
 
-def _lex(command: str) -> Tuple[str, List[str]]:
+def _heredoc_word(command: str, start: int) -> Tuple[str, bool, int]:
+    """The end word of a heredoc whose word starts at ``start``, as bash reads it: quotes and
+    backslashes removed (``E"O"F`` and ``E\\OF`` end at ``EOF``), whether any part was quoted
+    (then the body does not expand), and where the word ends."""
+    word: List[str] = []
+    quoted = False
+    i, n = start, len(command)
+    while i < n and command[i] not in _WORD_END:
+        c = command[i]
+        if c in "'\"":
+            end = command.find(c, i + 1)
+            end = n if end < 0 else end
+            word.append(command[i + 1 : end])
+            quoted = True
+            i = end + 1
+        elif c == "\\" and i + 1 < n:
+            word.append(command[i + 1])
+            quoted = True
+            i += 2
+        else:
+            word.append(c)
+            i += 1
+    return "".join(word), quoted, i
+
+
+def _lex(command: str, dialect: str = "sh") -> Tuple[str, List[str]]:
     """The command as the shell splits it, and the commands it runs inside it.
 
     Quoted text and substitutions are kept as text (their special characters stood in for),
     a comment and a heredoc's body are left out, and the body of each command substitution
     (``$(...)``, backticks) and process substitution (``<(...)``, ``>(...)``) is returned to
     be read in its turn: each starts with the session's input. A heredoc whose end word is
-    not quoted expands its substitutions too."""
+    not quoted expands its substitutions too. ``dialect`` is ``sh`` (bash and its kin) or
+    ``pwsh`` (PowerShell: a backtick escapes, ``<# #>`` is a comment, ``@' '@`` a string);
+    what one of them cannot parse runs nothing in it, so each reading may keep the other's
+    rules where they do not conflict."""
+    pwsh = dialect == "pwsh"
+    escape = "`" if pwsh else "\\"
     out: List[str] = []
     bodies: List[str] = []
     pending: List[Tuple[str, bool, bool]] = []
     quote = ""
     word_start = True
+    case = ""  # "", "subject", "pattern" or "body": where in a `case` the reading is
     i, n = 0, len(command)
     while i < n:
         c = command[i]
@@ -378,30 +414,28 @@ def _lex(command: str) -> Tuple[str, List[str]]:
             quote = "" if c == "'" else quote
             i += 1
             continue
-        if c == "\\" and i + 1 < n:
+        if c == escape and i + 1 < n:
             if command[i + 1] == "\n":
                 i += 2  # a line continued
                 continue
-            out.append(c + _MASK.get(command[i + 1], command[i + 1]))
+            escaped = _MASK.get(command[i + 1], command[i + 1])
+            # PowerShell drops its backtick; bash's backslash is kept, as a Windows path's
+            out.append(escaped if pwsh else "\\" + escaped)
             i += 2
             word_start = False
             continue
-        if command.startswith("$((", i):
-            end = _close(command, i + 3)
-            end = _close(command, end + 1) if end < n else end
-            out.append(_masked(command[i : end + 1]))
-            i = end + 1
-            continue
         if command.startswith("$(", i) or (
-            not quote and c in "<>" and command.startswith("(", i + 1)
+            not quote and not pwsh and c in "<>" and command.startswith("(", i + 1)
         ):
+            # `$((1+2))` is read as `$(` with the body `(1+2)`, which runs nothing, and bash's
+            # own `$((cmd) )` runs `cmd`
             end = _close(command, i + 2)
             bodies.append(command[i + 2 : end])
             out.append(_masked(command[i : end + 1]))
             i = end + 1
             word_start = False
             continue
-        if c == "`":
+        if not pwsh and c == "`":
             end = command.find("`", i + 1)
             end = n if end < 0 else end
             bodies.append(command[i + 1 : end])
@@ -414,6 +448,42 @@ def _lex(command: str) -> Tuple[str, List[str]]:
             quote = "" if c == '"' else quote
             i += 1
             continue
+        if not pwsh and command.startswith("$'", i):
+            j = i + 2  # bash's $'...': a backslash escapes, `\'` included
+            while j < n and command[j] != "'":
+                j += 2 if command[j] == "\\" else 1
+            out.append(_masked(command[i : j + 1]))
+            i = j + 1
+            word_start = False
+            continue
+        if not pwsh and command.startswith("$[", i):
+            end = command.find("]", i)  # bash's old arithmetic: `$[1<<y]`
+            end = n - 1 if end < 0 else end
+            out.append(_masked(command[i : end + 1]))
+            i = end + 1
+            word_start = False
+            continue
+        if not pwsh and word_start and command.startswith("((", i):
+            # an arithmetic command, or a subshell in a subshell: its text read as a command
+            # (`(( x = 1 <<y ))` runs nothing; `((bash) )` runs bash)
+            end = _close(command, i + 1)
+            bodies.append(command[i + 1 : end])
+            out.append(_masked(command[i : end + 1]))
+            i = end + 1
+            word_start = False
+            continue
+        if pwsh and command.startswith("<#", i):
+            end = command.find("#>", i + 2)
+            i = n if end < 0 else end + 2  # a block comment
+            continue
+        if pwsh and c == "@" and command[i + 1 : i + 2] in ("'", '"'):
+            close = "\n" + command[i + 1] + "@"
+            end = command.find(close, i + 2)
+            end = n if end < 0 else end + len(close)
+            out.append(_masked(command[i:end]))  # a here-string: text
+            i = end
+            word_start = False
+            continue
         if c in "'\"":
             quote = c
             out.append(c)
@@ -424,17 +494,51 @@ def _lex(command: str) -> Tuple[str, List[str]]:
             end = command.find("\n", i)
             i = n if end < 0 else end  # a comment, to the end of its line
             continue
+        if not pwsh and word_start:
+            match = _CASE_WORD.match(command, i)
+            if match:
+                word = match.group(1)
+                if word == "case":
+                    case = "subject"
+                elif word == "in" and case == "subject":
+                    case = "pattern"
+                elif word == "esac":
+                    case = ""
+                out.append(word)
+                i = match.end()
+                word_start = False
+                continue
+        if case == "pattern" and c in "|()":
+            out.append(_MASK[c])
+            i += 1
+            if c == ")":
+                out.append(";")  # the pattern ends; the arm's commands follow
+                case = "body"
+                word_start = True
+            continue
+        if case == "body" and command.startswith((";;", ";&"), i):
+            out.append(";")
+            i += 3 if command.startswith(";;&", i) else 2
+            case = "pattern"
+            word_start = True
+            continue
         if command.startswith("<<<", i):
             out.append("<<<")
             i += 3
             continue
-        match = _HEREDOC.match(command, i) if command.startswith("<<", i) else None
-        if match:
-            dash, quoted, escaped, word = match.groups()
-            pending.append((word, dash == "-", not (quoted or escaped)))
-            out.append(match.group(0))
-            i = match.end()
-            continue
+        if command.startswith("<<", i):
+            j = i + 2
+            dash = command[j : j + 1] == "-"
+            j += dash
+            while j < n and command[j] in " \t":
+                j += 1
+            word, quoted, end = _heredoc_word(command, j)
+            if word:
+                pending.append((word, dash, not quoted))
+                out.append("<<" + _masked(word))
+                i = end
+                word_start = False
+                continue
         if c == "\n" and pending:
             out.append(c)
             i += 1
@@ -483,7 +587,9 @@ _PARTS = re.compile(r"&&|\|\||[;\n]|(?<![<>&])&(?![>&])")
 _STAGES = re.compile(r"(?<!>)\|&?")
 
 
-def starts_interactive(command: object, _depth: int = 0) -> Optional[str]:
+def starts_interactive(
+    command: object, _depth: int = 0, _dialect: Optional[str] = None
+) -> Optional[str]:
     """The program ``command`` leaves running for input, or None.
 
     Each part of the command (split on ``;``, ``&&``, ``||``, ``&`` and new lines) is read.
@@ -491,14 +597,26 @@ def starts_interactive(command: object, _depth: int = 0) -> Optional[str]:
     programs before it only pass input along (``cat | bash``). A stage whose input is a file,
     a heredoc or a string (``bash -s < setup.sh``, ``python3 - <<'EOF'``) reads that and ends.
     A known shell, interpreter, prompt, editor, pager, multiplexer or remote shell counts when
-    it is given no script or command, or is told to stay interactive."""
+    it is given no script or command, or is told to stay interactive. The line is read as
+    bash reads it and as PowerShell reads it, and either finding counts. A command too long or
+    nested too deeply to read is reported as such, never passed."""
     if not isinstance(command, str):
         return None
     if _depth > _MAX_DEPTH:
         return TOO_DEEP  # not read, so not passed
-    text, bodies = _lex(command)
+    if len(command) > _MAX_LENGTH:
+        return TOO_LONG
+    for dialect in (_dialect,) if _dialect else ("sh", "pwsh"):
+        found = _read_line(command, _depth, dialect)
+        if found is not None:
+            return found
+    return None
+
+
+def _read_line(command: str, depth: int, dialect: str) -> Optional[str]:
+    text, bodies = _lex(command, dialect)
     for body in bodies:  # $(bash), `bash`, <(bash): each reads the session's input
-        found = starts_interactive(body, _depth + 1)
+        found = starts_interactive(body, depth + 1, dialect)
         if found is not None:
             return found
     for part in _PARTS.split(text):
@@ -508,7 +626,7 @@ def starts_interactive(command: object, _depth: int = 0) -> Optional[str]:
             words = [_unmask(w) for w in masked]
             if own_input:
                 break  # it reads its own input, and the stages after it read its output
-            program = _interactive_words(words, _depth)
+            program = _interactive_words(words, depth)
             if program is not None:
                 return program
             if not _passes_input(words) or index == len(stages) - 1:
@@ -517,11 +635,24 @@ def starts_interactive(command: object, _depth: int = 0) -> Optional[str]:
 
 
 def _ungroup(words: List[str]) -> List[str]:
-    """The command without the shell grammar around it."""
-    while words and words[0] in _GRAMMAR:
-        words = words[1:]
-    while words and words[-1] in _GRAMMAR_END:
-        words = words[:-1]
+    """The command without the shell grammar around it: ``if``, ``do``, ``{``, a function's
+    name and parentheses (``f() { bash; }`` reads ``bash``), the brackets of a subshell."""
+    start, end = 0, len(words)
+    while True:
+        before = start
+        while start < end and words[start] in _GRAMMAR:
+            start += 1
+        if start < end and words[start] == "function":
+            start += 2  # function f {
+        elif start < end and words[start].endswith("()") and len(words[start]) > 2:
+            start += 1  # f() {
+        elif start + 2 < end and words[start + 1 : start + 3] == ["(", ")"]:
+            start += 3  # f ( ) {
+        if start == before:
+            break
+    while end > start and words[end - 1] in _GRAMMAR_END:
+        end -= 1
+    words = words[start:end]
     if words:
         words = [words[0].lstrip("({")] + words[1:]
         last = words[-1]
@@ -530,6 +661,24 @@ def _ungroup(words: List[str]) -> List[str]:
         words = words[:-1] + [last]
         words = [w for w in words if w]
     return words
+
+
+#: ``/proc/self/fd/0`` and its kin: the reading process's own input.
+_PROC_INPUT = re.compile(r"/proc/(?:self|thread-self|\$\$|\$bashpid|\d+)/fd/0")
+
+
+def _is_session_input(word: str) -> bool:
+    """A file name that is the session's input: the terminal, standard input by any of its
+    names (``/dev/stdin``, ``/dev/./stdin``, ``/proc/self/fd/0``), or a process substitution
+    that passes it along (``<(cat)``)."""
+    low = word.lower()
+    if low.startswith("<(") and len(low) > 2:
+        body = word[2:-1] if word.endswith(")") else word[2:]
+        return _passes_input(_words(body))
+    if low.startswith("/"):
+        low = posixpath.normpath(low)
+        low = "/" + low.lstrip("/")
+    return low in _SESSION_INPUT or bool(_PROC_INPUT.fullmatch(low))
 
 
 def _redirections(words: List[str]) -> Tuple[List[str], bool]:
@@ -554,10 +703,8 @@ def _redirections(words: List[str]) -> Tuple[List[str], bool]:
         if op.startswith("<") and fd in ("", "0"):
             if op in ("<<", "<<-", "<<<"):
                 own_input = True
-            elif op == "<&":
-                own_input = target.lower() not in _SESSION_INPUT
             else:
-                own_input = target.lower() not in _SESSION_INPUT
+                own_input = not _is_session_input(_unmask(target))
     return out, own_input
 
 
@@ -573,12 +720,18 @@ def _passes_input(words: List[str]) -> bool:
     return all(w.startswith("-") or w == "-" for w in words[1:])
 
 
+#: A variable set for the one command after it: ``HOME=/tmp bash``, ``X+=y``.
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+
+
 def _interactive_words(words: List[str], depth: int) -> Optional[str]:
+    if depth > _MAX_DEPTH:
+        return TOO_DEEP  # ssh h ssh h ...: not read, so not passed
     assigned = set()
     while words:
         head, rest = words[0], words[1:]
         name = _name(head)
-        if "=" in head and not head.startswith("-") and name == head.lower():
+        if _ASSIGNMENT.match(head):
             assigned.add(head.split("=", 1)[0].upper())
             words = rest  # VAR=value before the program
             continue
@@ -621,9 +774,9 @@ def _interactive_words(words: List[str], depth: int) -> Optional[str]:
         if name in ("source", ".", "eval"):
             if name == "eval":
                 return starts_interactive(" ".join(rest), depth + 1)
-            return name if rest[:1] and rest[0].lower() in _SESSION_INPUT | {"-"} else None
+            return name if rest[:1] and (rest[0] == "-" or _is_session_input(rest[0])) else None
         if name in ("awk", "gawk", "mawk", "nawk", "sed", "gsed") and any(
-            rest[k] == "-f" and rest[k + 1].lower() in _SESSION_INPUT for k in range(len(rest) - 1)
+            rest[k] == "-f" and _is_session_input(rest[k + 1]) for k in range(len(rest) - 1)
         ):
             return name  # its program is the session's input
         if name == "docker-compose":
@@ -770,7 +923,7 @@ def _program(name: str, rest: List[str], depth: int) -> Optional[str]:
             i += 1
         else:
             i += 2 if option in values else 1
-    if plain and (plain[0] == "-" or plain[0].lower() in _SESSION_INPUT):
+    if plain and (plain[0] == "-" or _is_session_input(plain[0])):
         return name  # `bash -`, `python3 /dev/stdin`: the script is the input
     if name == "ssh" and len(plain) > 1:
         return _interactive_words(plain[1:], depth + 1)  # the remote command, read the same way
