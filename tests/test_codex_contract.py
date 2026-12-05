@@ -609,10 +609,13 @@ def test_a_patch_that_deletes_a_secret_file_is_refused(path):
 
 
 def test_a_patch_codex_rejects_needs_no_refusal_but_unreadable_input_is_refused():
-    policy = deny_list_policy()
+    # as the Codex gates build their policies (patch_tool=True); the defaults read another
+    # host's tool of this name as main did (test_codex_review13)
+    policy = deny_list_policy(patch_tool=True)
+    allow = allowlist_policy(writable_root=os.getcwd(), patch_tool=True)
     for bad in (None, 5, ["*** Begin Patch"], {"patch": "x"}, b"*** Begin Patch"):
         assert policy("apply_patch", {"command": bad}), bad
-        assert allowlist_policy(writable_root=os.getcwd())("apply_patch", {"command": bad})
+        assert allow("apply_patch", {"command": bad})
     assert policy("apply_patch", {}), "a patch event without its text"
 
 

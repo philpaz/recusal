@@ -131,13 +131,15 @@ def test_the_docs_name_the_wildcard_budget_the_code_uses(doc):
     assert f"more than {deny_list._MAX_ENTRIES:,} files and folders is refused" in text
 
 
-def test_a_plain_wildcard_skips_dot_names_as_glob_does(tmp_path, monkeypatch):
+def test_a_plain_wildcard_matches_dot_names_as_powershell_does(tmp_path, monkeypatch):
+    # round 13: PowerShell's `?codex` and `*` reach `.codex`, where bash's glob would not
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".claude").mkdir()
     (tmp_path / "a.txt").write_text("x")
-    assert deny_list._bounded_glob("*", [100]) == ["a.txt"]
+    assert sorted(deny_list._bounded_glob("*", [100])) == [".claude", "a.txt"]
     assert deny_list._bounded_glob(".*", [100]) == [".claude"]
     assert deny_list._bounded_glob("*/x", [100]) == []
+    assert deny_list._bounded_glob("*/", [100]) == [".claude/"]
 
 
 # --- 3: apply_patch's other keys --------------------------------------------------------

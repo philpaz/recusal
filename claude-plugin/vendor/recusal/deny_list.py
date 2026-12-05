@@ -45,7 +45,7 @@ import posixpath
 import re
 import shlex
 from functools import lru_cache
-from typing import Any, Callable, FrozenSet, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
 from ._sessions import ANSI_C_WORD, ansi_c
 from .codex import patch_files
@@ -226,8 +226,9 @@ _SELF_PROTECT_VERB = re.compile(
     r"|\b(?:groovy|elixir)\s+-\w*e\b"
     r"|\[?io\.file\]?::\w{0,64}(write|append)"
     r"|\breg(?:\.exe)?\s+(?:add|import|copy|restore|load)\b"
-    # Codex puts `apply_patch` on PATH; after a `cd` it patches the folder it is in
-    r"|\bapply_?patch\b"
+    # Codex puts `apply_patch` on PATH; after a `cd` it patches the folder it is in. Only
+    # where it is the command: `grep apply_patch codex.py` reads
+    r"|(?:^|[;&|({\n]|\bthen\b|\bdo\b)\s*apply_?patch\b"
     r"|>>?"
 )
 
@@ -257,6 +258,7 @@ _GIT_HOOK_REDIRECT = re.compile(r"\bgit\s+config\b[^|&;]{0,256}core\.hookspath\b
 # .claude/.git for any Claude Code adopter.
 _CONTROL_DIR_OP = re.compile(
     r"\b(mv|move|ren|rename|cp|copy|xcopy|robocopy|rm|rmdir|rd|del|remove-item|ln|mklink"
+    r"|install"
     r"|ri|erase|move-item|mi|copy-item|cpi|rename-item|rni"
     # git commands that take a folder's files away or put others back
     r"|git\s+(?:stash|clean|restore|checkout))\b"
@@ -264,7 +266,9 @@ _CONTROL_DIR_OP = re.compile(
     # (`mv ./recusal x`, `mv .claude/ x`) no longer exempts the control-dir token; `.` stays
     # excluded so `foo.recusal`/`recusal.egg-info` don't match, `-` so `recusal-docs` doesn't.
     # `ren .codex. x` renames `.codex`: Windows drops a name's trailing dots
-    r"[^|&;]{0,256}(?<![\w.])(?:\.(?:claude|git|codex)|recusal)\.*(?![\w.-])"
+    # a `.pth` copied into `site-packages` runs before the gate, with or without a `/`
+    r"[^|&;]{0,256}(?<![\w.])(?:\.(?:claude|git|codex)|recusal|site-packages|dist-packages)"
+    r"\.*(?![\w.-])"
 )
 
 # `cd .claude && rm settings.json` splits the protected path across the `&&`: the
@@ -276,7 +280,8 @@ _CONTROL_DIR_OP = re.compile(
 # edit. A read after `cd` (`cd .claude && cat settings.json`) carries no write verb and
 # still defers. Fully computed paths (command substitution) remain the deny-list ceiling.
 _CD_INTO_CONTROL = re.compile(
-    r"\b(?:cd|pushd|chdir|set-location|sl|push-location)\s+(?:-(?:literal)?path\s+)?"
+    # options first: `cd -P`, `cd --`, `Set-Location -PassThru`, `-Path`, `-LiteralPath`
+    r"\b(?:cd|pushd|chdir|set-location|sl|push-location)\s+(?:-[^\s;&|]{0,64}\s+){0,8}"
     r"[\"']?(?:~|\$home|\$\{home\}|\$env:userprofile)?\.?/?"
     r"(?:\.(?:claude|git|codex)|recusal)(?![\w.-])"
     r"|(?:^|[\s;&|(])\w+=[\"']?(?:~|\$home|\$\{home\})?\.?/?(?:\.(?:claude|git|codex)|recusal)"
@@ -649,7 +654,7 @@ _SHELL_PATCH = re.compile(r"\bapply_?patch\b|\*\*\*\s*begin patch", re.IGNORECAS
 #: Every ``cd DIR`` in a command: a patch after it names paths under DIR
 _CD = re.compile(
     r"(?:^|[;&|(\s])(?:cd|pushd|chdir|set-location|sl|push-location)"
-    r"\s+(?:-(?:literal)?path\s+)?(['\"]?)([^\s;&|'\")]+)\1",
+    r"\s+(?:-[^\s;&|]{0,64}\s+){0,8}(['\"]?)([^\s;&|'\")-][^\s;&|'\")]*)\1",
     re.IGNORECASE,
 )
 #: A shell command that turns off Codex's hooks for a Codex it starts: ``--disable hooks``,
@@ -662,6 +667,8 @@ _CODEX_HOOKS_OFF_OPTION = re.compile(
     r"(?:"
     # the feature is `hooks`, with `codex_hooks` its legacy key (features/src/legacy.rs)
     r"--disable[\s=]+['\"]?(?:codex_)?hooks\b"
+    # PowerShell's argument array: `@('--disable','hooks')`, `-ArgumentList '--disable','hooks'`
+    r"|--disable['\"]?\s*,\s*['\"]?(?:codex_)?hooks\b"
     r"|\bfeatures\s+disable\s+['\"]?(?:codex_)?hooks\b"
     r"|(?<![\w-])(?:codex_)?hooks['\"]?\s*=\s*['\"]?false\b"
     # one hook switched off from the command line (hooks/src/config_rules.rs)
@@ -787,9 +794,6 @@ def _home_folder() -> str:
 _SPELLED_OTHERWISE = re.compile(r"~\d|[*?\[]")
 #: Longer words are left as written: no path Windows or a shell resolves is this long.
 _MAX_WORD = 4096
-#: The most such words read from disk in one command. A line with more is refused, so a
-#: protected name cannot hide behind many cheap words.
-_MAX_WORDS = 256
 #: The short names Windows gives the protected folders, read when the name cannot be
 #: resolved on disk (a variable before it, or a folder not made yet).
 _SHORT_STEMS = (
@@ -810,10 +814,10 @@ class _TooManyNames(Exception):
     pass
 
 
-#: A network path (`\\host\share`, `//host/share`): the gate reads no disk there, so a
-#: command never makes it reach a host the command's own sandbox would not. A local path
-#: written long (`\\?\C:\...`, `\\.\C:\...`) is not one.
-_NETWORK_PATH = re.compile(r"[\\/]{2}(?![?.][\\/])")
+#: A network path (`\\host\share`, `//host/share`, `\\?\UNC\host\share`): the gate reads
+#: no disk there, so a command never makes it reach a host the command's own sandbox would
+#: not. A local path written long (`\\?\C:\...`, `\\.\C:\...`) is not one.
+_NETWORK_PATH = re.compile(r"[\\/]{2}(?:[?.][\\/]unc[\\/]|(?![?.][\\/]))", re.IGNORECASE)
 _LONG_PREFIX = re.compile(r"[\\/]{2}[?.][\\/]")
 #: bash's character classes, as fnmatch reads a range
 _POSIX_CLASSES = {
@@ -841,21 +845,26 @@ def _bash_pattern(part: str) -> str:
     )
 
 
-def _bounded_glob(pattern: str, budget: List[int]) -> List[str]:
-    """What ``glob.glob(pattern)`` gives, reading at most ``budget[0]`` entries in all:
-    ``*``, ``?`` and ``[...]`` in any part (bash's ``[^...]`` and ``[[:class:]]`` too); a
-    part not starting with ``.`` skips dot names, as glob does. Raises
-    :class:`_TooManyNames` when the budget runs out. A network path reads nothing."""
-    pattern = _LONG_PREFIX.sub("", pattern, count=1) if _LONG_PREFIX.match(pattern) else pattern
+def _bounded_glob(
+    pattern: str, budget: List[int], listed: Optional[Dict[str, List[Tuple[str, bool]]]] = None
+) -> List[str]:
+    """The files ``pattern`` names, reading at most ``budget[0]`` entries in all: ``*``,
+    ``?`` and ``[...]`` in any part (bash's ``[^...]`` and ``[[:class:]]`` too). Dot names
+    match as well: PowerShell's ``?codex`` is ``.codex``, where bash's glob would skip it, so
+    a match bash would not make can only add a reading. A trailing ``/`` is kept. Each
+    folder is read once per ``listed``. Raises :class:`_TooManyNames` when the budget runs
+    out. A network path reads nothing."""
     if _NETWORK_PATH.match(pattern):
         return []
+    pattern = _LONG_PREFIX.sub("", pattern, count=1) if _LONG_PREFIX.match(pattern) else pattern
+    listed = {} if listed is None else listed
     s = pattern.replace("\\", "/")
     drive = re.match(r"[A-Za-z]:/|/+", s)
     root = drive.group(0) if drive else ""
     parts = [p for p in s[len(root) :].split("/") if p]
     current = [root]
     for i, part in enumerate(parts):
-        last = i == len(parts) - 1
+        last = i == len(parts) - 1 and not s.endswith("/")  # `*/` names folders only
         found: List[str] = []
         for folder in current:
             if not re.search(r"[*?\[]", part):
@@ -866,29 +875,32 @@ def _bounded_glob(pattern: str, budget: List[int]) -> List[str]:
                 if os.path.lexists(path) and (last or os.path.isdir(path)):
                     found.append(path)
                 continue
-            try:
-                entries = os.scandir(folder or ".")
-            except OSError:
-                continue
-            with entries:
-                for entry in entries:
-                    budget[0] -= 1
-                    if budget[0] < 0:
-                        raise _TooManyNames
-                    if entry.name.startswith(".") and not part.startswith("."):
-                        continue
-                    if not fnmatch.fnmatch(entry.name, _bash_pattern(part)):
-                        continue
-                    try:
-                        if not last and not entry.is_dir():
-                            continue
-                    except OSError:
-                        continue
-                    sep = "" if not folder or folder.endswith("/") else "/"
-                    found.append(folder + sep + entry.name)
+            if folder not in listed:
+                names: List[Tuple[str, bool]] = []
+                try:
+                    with os.scandir(folder or ".") as entries:
+                        for entry in entries:
+                            budget[0] -= 1
+                            if budget[0] < 0:
+                                raise _TooManyNames
+                            try:
+                                is_dir = entry.is_dir()
+                            except OSError:
+                                is_dir = False
+                            names.append((entry.name, is_dir))
+                except OSError:
+                    pass
+                listed[folder] = names
+            glob_part = _bash_pattern(part)
+            sep = "" if not folder or folder.endswith("/") else "/"
+            for name, is_dir in listed[folder]:
+                if (last or is_dir) and fnmatch.fnmatch(name, glob_part):
+                    found.append(folder + sep + name)
         current = found
         if not current:
             break
+    if s.endswith("/") and parts:
+        current = [c + "/" for c in current]
     return current
 
 
@@ -907,21 +919,18 @@ def _long_names(command: str, matters: Callable[[str], bool] = lambda _: True) -
             rel = os.pardir
         return (real if rel.startswith(os.pardir) else rel).replace("\\", "/")
 
-    budget = [_MAX_WORDS]  # words read from disk, so a long command stays fast
     entries = [_MAX_ENTRIES]  # entries read from disk, by every wildcard in the line
+    listed: Dict[str, List[Tuple[str, bool]]] = {}  # each folder read once in a line
 
     def expand(match: "re.Match[str]") -> str:
         token = match.group(0)
         if len(token) > _MAX_WORD or not _SPELLED_OTHERWISE.search(token):
             return token
-        if budget[0] <= 0:
-            raise _TooManyNames
-        budget[0] -= 1
         words: List[str] = []
         if re.search(r"[*?\[]", token):
             token = _HOME_WORD.sub(lambda _: _home_folder(), token, count=1)
             try:
-                found = _bounded_glob(token, entries)
+                found = _bounded_glob(token, entries, listed)
             except (OSError, ValueError, re.error):
                 found = []
             for f in found:
@@ -967,10 +976,8 @@ def _cd_targets(command: str) -> List[str]:
         except ValueError:
             continue
         if len(words) >= 2 and words[0].lower() in _CD_WORDS:
-            target = words[1]
-            if target.lower() in ("-path", "-literalpath") and len(words) >= 3:
-                target = words[2]
-            found.append(target)
+            # the first word that is not an option (`cd -P x`, `Set-Location -PassThru x`)
+            found += [w for w in words[1:] if not w.startswith("-")][:1]
     return found
 
 
@@ -1352,11 +1359,15 @@ def deny_list_policy(
         command. Every named file is checked as a protected path, and every file it adds,
         updates, deletes or moves onto as a secret file, in every form it can land on."""
         text = tool_input.get("command")
+        if not patch_tool and not isinstance(text, str):
+            return []  # another host's tool of this name: read as any tool's, as main did
         try:
             touched = patch_files(text)
         except ValueError as exc:
             return [Finding.fail("patch_unreadable", severity="CRITICAL", message=str(exc))]
-        if not any(line.strip() == "*** Begin Patch" for line in str(text).split("\n")):
+        if patch_tool and not any(
+            line.strip() == "*** Begin Patch" for line in str(text).split("\n")
+        ):
             # Codex reads a patch from its `*** Begin Patch` line; anything else is not one
             return [
                 Finding.fail(

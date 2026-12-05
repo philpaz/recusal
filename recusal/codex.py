@@ -491,12 +491,16 @@ def gate_source(posture: str = "deny-list", writable_root: Optional[str] = None)
         if not writable_root or not os.path.isabs(writable_root):
             raise ValueError("the Codex allowlist needs an absolute writable root")
         imports = (
-            "    from recusal.claude_code import allowlist_policy\n"
+            "    from recusal.claude_code import CODEX_ALLOWLIST_READ_ONLY_TOOLS, allowlist_policy\n"
             "    from recusal.codex import run_codex_hook\n"
         )
         return _GATE_TEMPLATE.format(
             imports=imports.rstrip("\n"),
-            policy=f"allowlist_policy(writable_root={writable_root!r}, patch_tool=True)",
+            policy=(
+                f"allowlist_policy(\n        writable_root={writable_root!r},\n"
+                "        read_only_tools=CODEX_ALLOWLIST_READ_ONLY_TOOLS,\n"
+                "        patch_tool=True,\n    )"
+            ),
         )
     raise ValueError(f"unknown posture: {posture!r}")
 

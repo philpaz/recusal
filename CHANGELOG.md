@@ -102,8 +102,9 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `--dangerously-bypass-hook-trust`, or another `CODEX_HOME`, or `HOME` on Linux and
   macOS, set for the Codex the same line starts), and `CODEX_HOME` saved for later sessions
   (`setx`, the user's environment, `launchctl setenv`).
-- **`update_plan`, `view_image` and `request_user_input`** (Codex tools that write nothing) are
-  read-only tools.
+- **`update_plan`, `view_image`, `request_user_input` and `spawn_agent`** (Codex tools that
+  write nothing) are read-only in both Codex gates (`CODEX_READ_ONLY_TOOLS`,
+  `CODEX_ALLOWLIST_READ_ONLY_TOOLS`); the default lists are unchanged.
 
 ### Changed
 

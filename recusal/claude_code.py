@@ -345,6 +345,12 @@ def run_pretooluse_hook(
 
 # Tools that only read; they defer regardless of arguments.
 DEFAULT_READ_ONLY_TOOLS: FrozenSet[str] = frozenset({"Read", "Grep", "Glob"})
+#: :data:`DEFAULT_READ_ONLY_TOOLS` and the Codex CLI tools that write nothing (its sub-agent
+#: tool, a plan's text, an image shown to the model, a question to the person): the Codex
+#: allowlist gate passes these.
+CODEX_ALLOWLIST_READ_ONLY_TOOLS: FrozenSet[str] = DEFAULT_READ_ONLY_TOOLS | frozenset(
+    {"spawn_agent", "update_plan", "view_image", "request_user_input"}
+)
 
 # First binaries safe *regardless of their arguments* -- read/inspect tools with no flag
 # that spawns a process, imports code, or writes a file. Mutating tools (git, sed, find, rm)
