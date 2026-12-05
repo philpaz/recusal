@@ -605,7 +605,7 @@ def _wide_words(cmd: str) -> str:
     """``cmd`` with its braces expanded (`.c{o,q}d?x`) and each thing a shell computes inside
     a word read as ``*``: a wider pattern, so it can only add the names it matches."""
     s = cmd
-    for _ in range(4):
+    for _ in range(4 if "{" in s else 0):  # `_BRACES` scans each start: only with a `{`
         expanded = _BRACES.sub(_brace_words, s)
         if expanded == s:
             break
@@ -1578,6 +1578,8 @@ def deny_list_policy(
         (`.c*x"/hooks.json"`); loosely, with the escapes :func:`_loose_words` names gone
         (`?c`odex`, `.c$'o'?ex`); and widely, braces expanded and what a shell computes inside
         a word read as a wildcard (:func:`_wide_words`). None past a budget."""
+        if len(command) > _MAX_CMD_LEN:
+            return command  # refused as too long to judge; no reading is spent on it
         longer = _long_names(command, matters)
         if longer is None:
             return None
