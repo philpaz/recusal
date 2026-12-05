@@ -69,7 +69,9 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   (`setx`, the user's environment, `launchctl setenv`). It reads PowerShell's aliases,
   Windows short names (`CODEX~1`), `.` and `..` folders, NTFS stream names, cmd.exe's `^`
   escape, bash's `$'...'` and brace expansion, and wildcards that match a protected folder
-  (after `~` or `$HOME` too), and protects the files a shell runs first (`.zshenv`,
+  (after `~` or `$HOME` too; a line whose wildcards would read more than 16,384 files and
+  folders is refused, so a protected name cannot hide behind a costly read), each
+  beside the line as written, never in its place, and protects the files a shell runs first (`.zshenv`,
   `.bash_profile`, `~/.profile`, `.zprofile`, `.bashrc`, `.zshrc`, `/etc/profile.d/`,
   fish's `config.fish`, the PowerShell profiles by path or as `$PROFILE`, cmd.exe's
   `AutoRun`): Codex runs each command in a login shell

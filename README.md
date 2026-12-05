@@ -512,7 +512,8 @@ longer patch as an `apply_patch` call); the allowlist allows a patch only when e
 writable root. The deny-list reads PowerShell's aliases (`ri`, `ni`, `sc`, `sl`), Windows short
 names (`CODEX~1`), a path written with `.` or `..` folders, NTFS stream names
 (`.codex::$INDEX_ALLOCATION`), cmd.exe's `^` escape, bash's `$'...'` and brace expansion,
-and wildcards that match a protected folder (after `~` or `$HOME` too), and refuses starting a Codex with
+and wildcards that match a protected folder (after `~` or `$HOME` too; a line whose
+wildcards would read more than 16,384 files and folders is refused), and refuses starting a Codex with
 its hooks off (`--disable hooks`, `codex_hooks=false`, `--ignore-user-config`, the hook-trust
 bypass, another `CODEX_HOME`, or `HOME` on Linux and macOS, set for the Codex the same line
 starts), or saving `CODEX_HOME` for later sessions (`setx`, the user's environment,

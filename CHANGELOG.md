@@ -46,8 +46,12 @@ adapter is a separate distribution on PyPI under its own version and tag.
 - **The deny-list reads PowerShell's aliases** (`ri`, `erase`, `ni`, `sc`, `ac`, `clc`, `mi`,
   `cpi`, `rni`, `sl`, `Set-Location`, `Push-Location`), **Windows short names** (`CODEX~1`,
   `SITE-P~1`) and **wildcards that match a protected folder** (after `~`, `$HOME` or
-  `$env:USERPROFILE` too), and refuses `perl -i`, `sponge`,
-  and `git stash`, `clean`, `restore` and `checkout` on a control folder. Codex's profile
+  `$env:USERPROFILE` too; a line whose wildcards would read more than 16,384 files and
+  folders is refused), each read beside the line as written, never in its place, and
+  refuses `perl -i`, `sponge`,
+  and `git stash`, `clean`, `restore` and `checkout` on a control folder, also when the
+  folder is written with trailing dots (`ren .git. x`), which Windows drops. An
+  `apply_patch` call's other keys are read as any tool's are. Codex's profile
   files (`<name>.config.toml`), `.zshenv` and the files a login shell runs first
   (`.bash_profile`, `.bash_login`, `~/.profile`, `.zprofile`, `.zlogin`, `/etc/profile` and
   `/etc/profile.d/`), `.bashrc`, `/etc/bash.bashrc`, `.zshrc`, `/etc/zsh/zshrc`, `.kshrc`,

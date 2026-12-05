@@ -39,13 +39,13 @@ deny-list ceiling, use allowlist mode for those.
 Pure logic, standard library only.
 """
 
-import glob
+import fnmatch
 import os
 import posixpath
 import re
 import shlex
 from functools import lru_cache
-from typing import Any, Callable, FrozenSet, Iterable, List, Sequence, Tuple
+from typing import Any, Callable, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
 from ._sessions import ANSI_C_WORD, ansi_c
 from .codex import patch_files
@@ -261,7 +261,8 @@ _CONTROL_DIR_OP = re.compile(
     # `/` is excluded from neither look-around, so a leading `./`/`../` or a trailing `/`
     # (`mv ./recusal x`, `mv .claude/ x`) no longer exempts the control-dir token; `.` stays
     # excluded so `foo.recusal`/`recusal.egg-info` don't match, `-` so `recusal-docs` doesn't.
-    r"[^|&;]{0,256}(?<![\w.])(?:\.(?:claude|git|codex)|recusal)(?![\w.-])"
+    # `ren .codex. x` renames `.codex`: Windows drops a name's trailing dots
+    r"[^|&;]{0,256}(?<![\w.])(?:\.(?:claude|git|codex)|recusal)\.*(?![\w.-])"
 )
 
 # `cd .claude && rm settings.json` splits the protected path across the `&&`: the
@@ -554,7 +555,6 @@ def _ansi_c_words(cmd: str) -> str:
 def _deobfuscate(cmd: str) -> str:
     # Catch simple token-splitting obfuscations: r''m, g""it, cu\rl, rm${IFS}-rf, etc.
     s = cmd.replace("'", "").replace('"', "").replace("`", "").replace("\\", "")
-    s = s.replace("^", "")  # cmd.exe's escape: `.co^dex` is `.codex`
     # $IFS / ${IFS} word-splitting -> space (any case: the original-case reading uses it too)
     return re.sub(r"\$\{?ifs\}?", " ", s, flags=re.I)
 
@@ -618,7 +618,7 @@ def _deobf_path(s: str) -> str:
     backslashes as separators, so `.cla""ude/hooks` and `.claude\\hooks` both surface as
     `.claude/hooks`. (Distinct from ``_deobfuscate``, which removes backslashes entirely
     for verb matching, that would destroy Windows path separators.)"""
-    s = s.replace("'", "").replace('"', "").replace("`", "").replace("^", "")
+    s = s.replace("'", "").replace('"', "").replace("`", "")
     s = re.sub(r"\$\{?ifs\}?", " ", s)
     return _norm_path(s)
 
@@ -740,6 +740,8 @@ def _codex_hooks_off(command: str) -> bool:
     if "$'" in command:
         decoded = _ansi_c_words(command)
         readings |= {decoded, _deobfuscate(decoded)}
+    if "^" in command:  # cmd.exe's escape
+        readings |= {r.replace("^", "") for r in readings}
     return any(_codex_off_reading(r) for r in readings)
 
 
@@ -793,14 +795,70 @@ _SHORT_STEMS = (
 )
 #: The most files one wildcard word is read as.
 _MAX_MATCHES = 64
+#: Entries a line's wildcards may read from disk, in all: `ls C:/*/*/*/*` would walk the
+#: whole drive. A line that needs more is refused, so a protected name cannot hide behind a
+#: costly wildcard read first.
+_MAX_ENTRIES = 16384
 
 
-def _long_names(command: str) -> str:
-    """``command`` with each word that names files by another spelling replaced by the
-    files it names, relative to the working folder when they lie inside it: an 8.3 short
-    name resolved on disk (``Remove-Item CODEX~1\\hooks.json`` is ``.codex/hooks.json``),
-    else the short names of the protected folders read by their pattern; a wildcard by the
-    files it matches now. Unchanged when there is none."""
+class _TooManyNames(Exception):
+    pass
+
+
+def _bounded_glob(pattern: str, budget: List[int]) -> List[str]:
+    """What ``glob.glob(pattern)`` gives, reading at most ``budget[0]`` entries in all:
+    ``*``, ``?`` and ``[...]`` in any part; a part not starting with ``.`` skips dot names,
+    as glob does. Raises :class:`_TooManyNames` when the budget runs out."""
+    s = pattern.replace("\\", "/")
+    drive = re.match(r"[A-Za-z]:/|/+", s)
+    root = drive.group(0) if drive else ""
+    parts = [p for p in s[len(root) :].split("/") if p]
+    current = [root]
+    for i, part in enumerate(parts):
+        last = i == len(parts) - 1
+        found: List[str] = []
+        for folder in current:
+            if not re.search(r"[*?\[]", part):
+                budget[0] -= 1
+                if budget[0] < 0:
+                    raise _TooManyNames
+                path = folder + part if not folder or folder.endswith("/") else folder + "/" + part
+                if os.path.lexists(path) and (last or os.path.isdir(path)):
+                    found.append(path)
+                continue
+            try:
+                entries = os.scandir(folder or ".")
+            except OSError:
+                continue
+            with entries:
+                for entry in entries:
+                    budget[0] -= 1
+                    if budget[0] < 0:
+                        raise _TooManyNames
+                    if entry.name.startswith(".") and not part.startswith("."):
+                        continue
+                    if not fnmatch.fnmatch(entry.name, part):
+                        continue
+                    try:
+                        if not last and not entry.is_dir():
+                            continue
+                    except OSError:
+                        continue
+                    sep = "" if not folder or folder.endswith("/") else "/"
+                    found.append(folder + sep + entry.name)
+        current = found
+        if not current:
+            break
+    return current
+
+
+def _long_names(command: str, matters: Callable[[str], bool] = lambda _: True) -> Optional[str]:
+    """``command`` with each word that names files by another spelling followed by the
+    files it names that ``matters`` keeps, relative to the working folder when they lie
+    inside it: an 8.3 short name resolved on disk (``Remove-Item CODEX~1\\hooks.json`` is
+    ``.codex/hooks.json``), else the short names of the protected folders read by their
+    pattern; a wildcard by the files it matches now. Unchanged when there is none. None when
+    the wildcards would read more than ``_MAX_ENTRIES`` entries from disk."""
 
     def shown(real: str) -> str:
         try:
@@ -810,6 +868,7 @@ def _long_names(command: str) -> str:
         return (real if rel.startswith(os.pardir) else rel).replace("\\", "/")
 
     budget = [_MAX_WORDS]  # words read from disk, so a long command stays fast
+    entries = [_MAX_ENTRIES]  # entries read from disk, by every wildcard in the line
 
     def expand(match: "re.Match[str]") -> str:
         token = match.group(0)
@@ -822,11 +881,15 @@ def _long_names(command: str) -> str:
         if re.search(r"[*?\[]", token):
             token = _HOME_WORD.sub(lambda _: _home_folder(), token, count=1)
             try:
-                found = glob.glob(token, recursive=False)[:_MAX_MATCHES]
-                found += glob.glob(token.replace("\\", "/"), recursive=False)[:_MAX_MATCHES]
+                found = _bounded_glob(token, entries)
             except (OSError, ValueError, re.error):
                 found = []
-            words += [shown(os.path.realpath(f)) for f in found]
+            for f in found:
+                real = os.path.realpath(f)
+                if matters(real) or matters(f):
+                    words.append(shown(real))
+                    if len(words) >= _MAX_MATCHES:
+                        break
         if re.search(r"~\d", token):
             try:
                 real = os.path.realpath(token)
@@ -839,9 +902,14 @@ def _long_names(command: str) -> str:
                 guessed = rx.sub(name, guessed)
             if guessed != token:
                 words.append(guessed.replace("\\", "/"))
-        return " ".join([token] + words)
+        # the names first, where the word stood (`cd .c*x` reads as `cd .codex`); the line as
+        # written is read on its own already
+        return " ".join(words + [token])
 
-    return _OTHER_SPELLING.sub(expand, command)
+    try:
+        return _OTHER_SPELLING.sub(expand, command)
+    except _TooManyNames:
+        return None
 
 
 def _cd_targets(command: str) -> List[str]:
@@ -990,6 +1058,9 @@ def analyze_command(
         path_variants += (_norm_path(decoded), _deobf_path(decoded), _norm_path(decoded_deobf))
     if "{" in cmd:  # bash's brace expansion: `~/.bash{rc,_x}` names `~/.bashrc`
         path_variants += (_norm_path(_BRACES.sub(_brace_words, cmd_deobf)),)
+    if "^" in cmd:  # cmd.exe's escape: `.co^dex` is `.codex`, `.git^.` is `.git.`
+        variants += tuple(v.replace("^", "") for v in variants if "^" in v)
+        path_variants += tuple(p.replace("^", "") for p in path_variants if "^" in p)
 
     markers = [m for m in _DESTRUCTIVE if any(m in v for v in variants)]
     if any(_rm_recursive(v) for v in variants):
@@ -1013,7 +1084,13 @@ def analyze_command(
     # the original case, for the case-sensitive branch flags (-D vs -d)
     cased = re.sub(r"\s+", " ", raw).strip()
     if _search_any(_GIT_HISTORY_LOSS, variants) or _search_any(
-        _GIT_BRANCH_FORCE, (cased, _deobfuscate(cased), _deobfuscate(_ansi_c_words(cased)))
+        _GIT_BRANCH_FORCE,
+        (
+            cased,
+            _deobfuscate(cased),
+            _deobfuscate(_ansi_c_words(cased)),
+            _deobfuscate(cased).replace("^", ""),
+        ),
     ):
         markers.append("git history loss")
     if markers:
@@ -1237,6 +1314,33 @@ def deny_list_policy(
         dirs = [""] + _cd_targets(command)
         return touched_findings(patch_files(command), dirs)
 
+    names = frozenset(part for seg in protected for part in seg.split("/") if part)
+
+    def matters(found: str) -> bool:
+        """A file a wildcard or a short name reached that the line's readings must see: one on
+        a protected path, or one named like a part of one (`.codex`, `hooks`)."""
+        low = found.lower()
+        folded = _one_folder(low)
+        last = folded.rstrip("/").rsplit("/", 1)[-1]
+        return (
+            last in names
+            or any(seg in folded for seg in protected)
+            or bool(_CODEX_CONFIG_FILE.search(folded.rstrip("/")))
+            or under_home(found)
+        )
+
+    def long_names(command: str) -> Optional[str]:
+        return _long_names(command, matters)
+
+    def too_many_names(command: str) -> Any:
+        return Finding.fail(
+            "too_many_names",
+            severity="CRITICAL",
+            message=f"refusing a command whose wildcards name more than {_MAX_ENTRIES} files "
+            "and folders: the gate reads that many before it judges a call",
+            command=command[:120],
+        )
+
     def codex_off_findings(command: str) -> List[Any]:
         """A Codex started with its hooks off runs every call it makes unchecked."""
         if not _codex_hooks_off(command):
@@ -1291,13 +1395,18 @@ def deny_list_policy(
         tl = tool_name.lower()
 
         if tool_name == "apply_patch":
-            return patch_findings(tool_input)
+            # the patch's files are judged, never its text as a shell command; every other
+            # key is read as any tool's is
+            findings.extend(patch_findings(tool_input))
+            tool_input = {k: v for k, v in tool_input.items() if k != "command"}
 
         if tool_name == "Bash":
             command = str(tool_input.get("command", ""))
             findings.extend(analyze_command(command, protected, protected_pkgs))
-            longer = _long_names(command)
-            if longer != command:
+            longer = long_names(command)
+            if longer is None:
+                findings.append(too_many_names(command))
+            elif longer != command:
                 findings.extend(analyze_command(longer, protected, protected_pkgs))
             findings.extend(shell_patch_findings(command))
             findings.extend(codex_off_findings(command))
@@ -1307,8 +1416,10 @@ def deny_list_policy(
             # are found case-insensitively and at any nesting depth, and argv arrays are joined.
             for val in _iter_command_values(tool_input, cmd_keys):
                 findings.extend(analyze_command(val, protected, protected_pkgs))
-                longer = _long_names(val)
-                if longer != val:
+                longer = long_names(val)
+                if longer is None:
+                    findings.append(too_many_names(val))
+                elif longer != val:
                     findings.extend(analyze_command(longer, protected, protected_pkgs))
                 findings.extend(shell_patch_findings(val))
                 findings.extend(codex_off_findings(val))
