@@ -213,6 +213,15 @@ def test_loops_within_the_cap_are_read(project, dots):
     assert _refused("for a in x y; do for b in .c?dex z; do cp evil.json $b/hooks.json; done; done")
 
 
+def test_a_loop_of_items_within_the_cap_are_read(project, dots):
+    # 200 items: every copy read, none refused for the cap
+    items = " ".join(f"x{i}" for i in range(199)) + " .c?dex"
+    assert "too_many_names" not in _checks(f"for f in {items}; do cp evil.json $f/hooks.json; done")
+    assert _refused(f"for f in {items}; do cp evil.json $f/hooks.json; done")
+    plain = " ".join(f"x{i}" for i in range(200))
+    assert _findings(f"for f in {plain}; do echo $f; done") == []
+
+
 def test_a_loop_of_more_items_than_the_cap_is_refused_not_read_in_part(project, dots):
     items = " ".join(f"x{i}" for i in range(deny_list._LOOP_ITEMS)) + " .c?dex"
     assert _checks(f"for f in {items}; do cp evil.json $f/hooks.json; done") == ["too_many_names"]
