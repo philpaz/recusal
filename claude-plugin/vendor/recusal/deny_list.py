@@ -284,7 +284,10 @@ _CONTROL_DIR_OP = re.compile(
 _CD_INTO_CONTROL = re.compile(
     # any word of it: after options (`cd -P`, `Set-Location -PassThru`), as an option's
     # value (`-Path:.codex`), or after an option's value (`Push-Location -StackName s .codex`)
-    r"\b(?:cd|pushd|chdir|set-location|sl|push-location)\b[^;&|\n]{0,256}?(?<=[\s:])"
+    # main's rule, as main wrote it
+    r"\b(?:cd|pushd)\s+[\"']?\.?/?(?:\.(?:claude|git)|recusal)(?![\w.-])"
+    # not inside another word: `grep -sL` is no `sl`
+    r"|(?<![\w-])(?:cd|pushd|chdir|set-location|sl|push-location)\b[^;&|\n]{0,256}?(?<=[\s:])"
     r"[\"']?(?:~|\$home|\$\{home\}|\$env:userprofile)?\.?/?"
     r"(?:\.(?:claude|git|codex)|recusal)(?![\w.-])"
     r"|(?:^|[\s;&|(])\w+=[\"']?(?:~|\$home|\$\{home\})?\.?/?(?:\.(?:claude|git|codex)|recusal)"
@@ -819,18 +822,57 @@ class _TooManyNames(Exception):
 
 #: A network path (`\\host\share`, `//host/share`, `\\?\UNC\host\share`): the gate reads
 #: no disk there, so a command never makes it reach a host the command's own sandbox would
-#: not. A local path written long (`\\?\C:\...`, `\\.\C:\...`) is not one.
+#: not. A local path written long (`\\?\C:\...`, `\\.\C:\...`, `\??\C:\...`) is not one.
 _NETWORK_PATH = re.compile(r"[\\/]{2}(?![?.][\\/])")
-_LONG_PREFIX = re.compile(r"[\\/]{2}[?.][\\/]")
+_LONG_PREFIX = re.compile(r"[\\/](?:[\\/][?.]|\?\?)[\\/]")
+#: A volume by its own name (`mountvol` lists them): the drive it is mounted at is read
+_VOLUME = re.compile(r"[\\/](?:[\\/][?.]|\?\?)[\\/](volume\{[0-9a-f-]{36}\})[\\/]?", re.IGNORECASE)
+
+
+class _UnreadPath(Exception):
+    """A wildcard under a device path the gate does not resolve to a drive."""
+
+
+def _volume_drive(name: str) -> Optional[str]:
+    """The drive (``C:\\``) a volume named ``Volume{...}`` is mounted at, else None."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(1024)
+        size = ctypes.c_ulong(0)
+        kernel32 = getattr(ctypes, "windll").kernel32  # Windows only
+        ok = kernel32.GetVolumePathNamesForVolumeNameW(
+            "\\\\?\\" + name + "\\", buffer, len(buffer), ctypes.byref(size)
+        )
+    except (OSError, AttributeError, ValueError):
+        return None
+    drive = buffer.value if ok else ""
+    return drive if re.match(r"[A-Za-z]:\\$", drive) else None
+
+
+def _local_spelling(path: str) -> str:
+    """``path`` with a volume's own name read as its drive."""
+    m = _VOLUME.match(path)
+    if not m:
+        return path
+    drive = _volume_drive(m.group(1))
+    return drive + path[m.end() :] if drive else path
 
 
 #: Whether a wildcard reaches dot names: PowerShell's does, bash's and zsh's do not
 _DOT_NAMES_MATCH = os.name == "nt"
+#: A line that makes bash's or zsh's wildcards reach dot names
+_DOT_SWITCH = re.compile(
+    r"\bdotglob\b|\bglobignore\b|\bglob_?dots\b|\([^()\s]{0,16}D[^()\s]{0,16}\)", re.IGNORECASE
+)
 
 
 def _reaches_network(path: str) -> bool:
-    """Whether reading ``path`` could reach another host: a network path, or a path written
-    long that does not go on to a drive letter (`\\?\\\host`, `\\.\GLOBALROOT\...`)."""
+    r"""Whether reading ``path`` could reach another host: a network path, or a path written
+    long that does not go on to a drive letter (`\\?\\\host`, `\\.\GLOBALROOT\...`,
+    `\??\UNC\host`)."""
     if _NETWORK_PATH.match(path):
         return True
     if _LONG_PREFIX.match(path):
@@ -865,16 +907,23 @@ def _bash_pattern(part: str) -> str:
 
 
 def _bounded_glob(
-    pattern: str, budget: List[int], listed: Optional[Dict[str, List[Tuple[str, bool]]]] = None
+    pattern: str,
+    budget: List[int],
+    listed: Optional[Dict[str, List[Tuple[str, bool]]]] = None,
+    dot_names: bool = False,
 ) -> List[str]:
-    """The files ``pattern`` names, reading at most ``budget[0]`` entries in all: ``*``,
+    r"""The files ``pattern`` names, reading at most ``budget[0]`` entries in all: ``*``,
     ``?`` and ``[...]`` in any part (bash's ``[^...]`` and ``[[:class:]]`` too). On
     Windows dot names match as well: PowerShell, Codex's shell there, reads ``?codex`` as
     ``.codex``, where bash's glob would skip it. Elsewhere a part not starting with ``.``
     skips them, as bash and zsh do. A trailing ``/`` is kept. Each
     folder is read once per ``listed``. Raises :class:`_TooManyNames` when the budget runs
-    out. A network path reads nothing."""
+    out. A network path reads nothing; under another device path the gate does not resolve
+    to a drive (`\\?\GLOBALROOT\...`), raises :class:`_UnreadPath`."""
+    pattern = _local_spelling(pattern)
     if _reaches_network(pattern):
+        if _LONG_PREFIX.match(pattern) and not re.match(r"unc[\\/]", pattern[4:], re.IGNORECASE):
+            raise _UnreadPath
         return []
     pattern = _LONG_PREFIX.sub("", pattern, count=1) if _LONG_PREFIX.match(pattern) else pattern
     listed = {} if listed is None else listed
@@ -913,7 +962,7 @@ def _bounded_glob(
                 listed[folder] = names
             glob_part = _bash_pattern(part)
             sep = "" if not folder or folder.endswith("/") else "/"
-            dots = _DOT_NAMES_MATCH or part.startswith(".")
+            dots = _DOT_NAMES_MATCH or dot_names or part.startswith(".")
             for name, is_dir in listed[folder]:
                 if not dots and name.startswith("."):
                     continue
@@ -944,6 +993,9 @@ def _long_names(command: str, matters: Callable[[str], bool] = lambda _: True) -
 
     entries = [_MAX_ENTRIES]  # entries read from disk, by every wildcard in the line
     listed: Dict[str, List[Tuple[str, bool]]] = {}  # each folder read once in a line
+    # bash's `dotglob` and `GLOBIGNORE`, zsh's `globdots` and `(D)`: a wildcard reaches dot
+    # names wherever the line sets one
+    dot_names = bool(_DOT_SWITCH.search(command))
     reals: Dict[str, str] = {}  # each name resolved once
     expanded: Dict[str, str] = {}  # each word read once
 
@@ -964,19 +1016,24 @@ def _long_names(command: str, matters: Callable[[str], bool] = lambda _: True) -
         words: List[str] = []
         if re.search(r"[*?\[]", token):
             token = _HOME_WORD.sub(lambda _: _home_folder(), token, count=1)
-            try:
-                found = _bounded_glob(token, entries, listed)
-            except (OSError, ValueError, re.error):
-                found = []
+            found = []
+            # `\` a folder's separator (Windows) and, beside it, an escape (`.\c?dex` is
+            # bash's `.c?dex`)
+            for spelling in dict.fromkeys((token, re.sub(r"\\(.)", r"\1", token))):
+                try:
+                    found += _bounded_glob(spelling, entries, listed, dot_names)
+                except (OSError, ValueError, re.error):
+                    pass
             for f in found:
                 real = realpath(f)
                 if matters(real) or matters(f):
                     # the name as found and where it leads: a link named `.codex` is
                     # `.codex` whatever folder it points at
                     words += dict.fromkeys((shown(real), f.replace("\\", "/")))
-        if re.search(r"~\d", token) and not _reaches_network(token):
+        local = _local_spelling(token)
+        if re.search(r"~\d", token) and not _reaches_network(local):
             try:
-                real = os.path.realpath(token)
+                real = os.path.realpath(local)
                 if os.path.exists(os.path.dirname(real) or real):
                     words.append(shown(real))
             except (OSError, ValueError):
@@ -993,7 +1050,7 @@ def _long_names(command: str, matters: Callable[[str], bool] = lambda _: True) -
 
     try:
         return _OTHER_SPELLING.sub(expand, command)
-    except _TooManyNames:
+    except (_TooManyNames, _UnreadPath):
         return None
 
 
@@ -1458,7 +1515,8 @@ def deny_list_policy(
             "too_many_names",
             severity="CRITICAL",
             message=f"refusing a command whose wildcards name more than {_MAX_ENTRIES} files "
-            "and folders: the gate reads that many before it judges a call",
+            "and folders, or lie under a device path the gate does not read as a drive: the "
+            "gate reads what they match before it judges a call",
             command=command[:120],
         )
 

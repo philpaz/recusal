@@ -52,7 +52,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `cpi`, `rni`, `sl`, `Set-Location`, `Push-Location`), **Windows short names** (`CODEX~1`,
   `SITE-P~1`) and **wildcards that match a protected folder** (after `~`, `$HOME` or
   `$env:USERPROFILE` too; a line whose wildcards would read more than 65,536 files and
-  folders is refused), each read beside the line as written, never in its place, and
+  folders is refused, and so is one under a device path the gate does not read as a drive;
+  a volume's own name, `\\?\Volume{...}\`, is read as its drive; on Linux and macOS a
+  wildcard reaches dot names where the line sets `dotglob`, `GLOBIGNORE`, `globdots` or
+  `(D)`, as bash and zsh do), each read beside the line as written, never in its place, and
   refuses `perl -i`, `sponge`,
   and `git stash`, `clean`, `restore` and `checkout` on a control folder, also when the
   folder is written with trailing dots (`ren .git. x`), which Windows drops. An
