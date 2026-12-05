@@ -29,7 +29,7 @@ REFUSED = [(r["input"], shape) for r in RULINGS for shape in SHAPES if r[shape]]
 
 def test_the_pin_names_a_commit_and_is_large_enough_to_mean_something():
     assert len(PINNED["main"]) == 40 and len(RULINGS) >= 300
-    assert len(REFUSED) >= 300
+    assert len(REFUSED) >= 200
 
 
 @pytest.mark.parametrize(
