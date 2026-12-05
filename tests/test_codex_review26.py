@@ -97,6 +97,9 @@ def test_nocasematch_folds_as_bash_folds(value, op, expected):
         "shopt -u globasciiranges; for f in .codexB; do echo x > ${f%[[:digit:]a-c]}/hooks.json; done",
         "shopt -u globasciiranges; for f in .codexB; do echo x > ${f%[]a-c]}/hooks.json; done",
         "shopt -u globascii${x}ranges; for f in .codexB; do echo x > ${f%[a-c]}/hooks.json; done",
+        # `shopt` itself spelled with an expansion that bash works out to nothing
+        "sh${x}opt -u globasciiranges; for f in .codexB; do echo x > ${f%[a-c]}/hooks.json; done",
+        "sh$(:)opt -u globasciiranges; for f in .codexB; do echo x > ${f%[a-c]}/hooks.json; done",
     ],
 )
 def test_a_range_bash_reads_by_the_locale_is_refused(project, dots, command):
