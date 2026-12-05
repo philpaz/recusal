@@ -251,6 +251,7 @@ def test_a_command_nested_past_the_depth_read_is_refused_not_passed():
 @pytest.mark.parametrize(
     "command",
     ["$(" * 20000, "`" * 50000, "<<E\n" * 20000, "cat <<E\n" + "$(" * 20000, "(" * 50000],
+    ids=["substitutions", "backticks", "heredocs", "nested-heredoc", "parentheses"],
 )
 def test_the_reading_stays_quick_on_long_text(command):
     import time

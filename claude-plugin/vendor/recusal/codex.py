@@ -580,21 +580,25 @@ def linked_worktree_hooks_folder(project_dir: str) -> Optional[str]:
     return os.path.join(root, os.path.relpath(project, folder), ".codex")
 
 
-#: Imports recusal the way the gate will: the same flags, from no particular folder.
-_PROBE = "import sys; sys.version_info >= (3, 9) or sys.exit(1); import recusal.codex"
-
-
-def _interpreter_ok(python: str) -> bool:
+def _interpreter_ok(python: str, source: str) -> bool:
+    """Initialize the generated policy in isolation, without running a project gate."""
     import subprocess
     import tempfile
 
-    version = _interpreter_version(python)
-    if version is None:
-        return False
     with tempfile.TemporaryDirectory() as empty:
+        gate = os.path.join(empty, GATE_FILENAME)
+        with open(gate, "w", encoding="utf-8") as fh:
+            fh.write(source)
         try:
             ran = subprocess.run(
-                [python, *interpreter_flags(version), "-c", _PROBE],
+                [
+                    python,
+                    *interpreter_flags(),
+                    "-c",
+                    "import runpy, sys; sys.version_info >= (3, 9) or sys.exit(1); "
+                    "runpy.run_path(sys.argv[1]); print('gate ready')",
+                    gate,
+                ],
                 cwd=empty,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -602,24 +606,7 @@ def _interpreter_ok(python: str) -> bool:
             )
         except (OSError, subprocess.SubprocessError):
             return False
-    return ran.returncode == 0
-
-
-def _interpreter_version(python: str) -> Optional[Tuple[int, int]]:
-    import subprocess
-
-    try:
-        ran = subprocess.run(
-            [python, "-I", "-c", "import sys; print('%d %d' % sys.version_info[:2])"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        major, minor = ran.stdout.split()
-        return int(major), int(minor)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
+    return ran.returncode == 0 and ran.stdout.splitlines()[-1:] == [b"gate ready"]
 
 
 _U64_MAX = 2**64 - 1
@@ -982,18 +969,25 @@ def _same_file(a: str, b: str) -> bool:
 
 def _command_words(handler: dict, *, windows: bool) -> Optional[List[str]]:
     """The words of the command Codex runs for ``handler`` on this system: on Windows
-    ``commandWindows`` when there is one (PowerShell, ``& 'a' -I 'b'``), else ``command``
-    (a POSIX shell). None when the text cannot be read as plain words."""
-    text = handler.get("commandWindows") if windows else None
-    if isinstance(text, str):
-        return _powershell_words(text)
-    command = handler.get("command")
+    Use the Windows override when present. Read PowerShell words on Windows and POSIX
+    shell words elsewhere. None when the text cannot be read as plain words."""
+    command = _host_command(handler, windows=windows)
     if not isinstance(command, str):
         return None
+    if windows:
+        return _powershell_words(command)
     try:
         return shlex.split(command)
     except ValueError:
         return None
+
+
+def _host_command(handler: dict, *, windows: bool) -> Any:
+    if windows:
+        override = handler.get("commandWindows", handler.get("command_windows"))
+        if override is not None:
+            return override
+    return handler.get("command")
 
 
 def _powershell_words(text: str) -> Optional[List[str]]:
@@ -1068,21 +1062,23 @@ def init(
         root = writable_root or "workspace"
         writable_root = os.path.abspath(os.path.join(os.path.abspath(project_dir), root))
 
-    version = _interpreter_version(python)
-    if version is None or not _interpreter_ok(python):
+    source = gate_source(posture, writable_root)
+    if not _interpreter_ok(python, source):
         out.write(
-            f"REFUSING: {python} cannot import recusal as the gate would run it (-I: no "
+            f"REFUSING: {python} cannot import recusal or initialize the {posture} gate (-I: no "
             "PYTHONPATH, no user site folder). Install recusal into that interpreter, or pass "
             "--python.\n"
         )
         return 1
 
-    existing = ""
-    if os.path.exists(hooks_path):
-        with open(hooks_path, encoding="utf-8") as fh:
-            existing = fh.read()
     try:
-        hooks_file = load_hooks_file(existing) if existing.strip() else {}
+        try:
+            with open(hooks_path, encoding="utf-8") as fh:
+                existing = fh.read()
+        except FileNotFoundError:
+            existing, hooks_file = "", {}
+        else:
+            hooks_file = load_hooks_file(existing)
         problems = hooks_file_errors(hooks_file)
     except (ValueError, RecursionError) as exc:
         hooks_file, problems = None, [str(exc)]
@@ -1101,19 +1097,28 @@ def init(
         return 1
     assert isinstance(hooks_file, dict)
     groups = hooks_file.setdefault("hooks", {}).setdefault("PreToolUse", [])
+    pairs = _gate_handlers(hooks_file, gate)
+    problems = [f.message for f in _registration_problems(pairs, gate)]
+    if problems:
+        out.write(
+            f"REFUSING: fix the existing gate registration in {hooks_path}: "
+            + "; ".join(problems)
+            + "\n"
+        )
+        return 1
 
     if os.path.exists(gate):
         out.write(f"gate exists, left untouched: {gate}\n")
     else:
         os.makedirs(os.path.dirname(gate), exist_ok=True)
-        _atomic_write(gate, gate_source(posture, writable_root), expected="")
+        _atomic_write(gate, source, expected="")
         out.write(f"wrote {gate}  (posture: {posture})\n")
 
     assert isinstance(hooks_file, dict)
-    if _gate_handlers(hooks_file, gate):
+    if pairs:
         out.write(f"{hooks_path} already registers the gate, no change\n")
     else:
-        groups.append({"matcher": "*", "hooks": [hook_entry(python, gate, version)]})
+        groups.append({"matcher": "*", "hooks": [hook_entry(python, gate)]})
         _atomic_write(hooks_path, json.dumps(hooks_file, indent=2) + "\n", expected=existing)
         out.write(f"registered the gate in {hooks_path}\n")
 
@@ -1127,7 +1132,7 @@ def init(
         + ". Until then the hook does not run, and `codex exec` does not ask.\n"
         "Check it with: python -m recusal doctor --host codex"
         + (" --scope user" if scope == "user" else "")
-        + "\n"
+        + "\nHook contract tested with Codex CLI 0.174.0. Version 0.147.0 ignores onFailure.\n"
     )
     return 0
 
@@ -1182,7 +1187,57 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
             )
         )
         return findings
+    registration_problems = _registration_problems(pairs, gate)
+    if registration_problems:
+        findings.extend(registration_problems)
+    else:
+        findings.append(
+            Finding.ok("codex_registration", message=f"{len(pairs)} handler(s) in {hooks_path}")
+        )
+
+    # Only inspect the interpreter path. The project's configuration supplies it.
+    for _, handler in pairs:
+        python = _python_of(handler, windows=os.name == "nt")
+        if python and _inside(python, project_dir):
+            findings.append(
+                Finding.fail("codex_interpreter", severity="WARNING", message=_INSIDE_PROJECT)
+            )
+    findings.extend(_config_findings(project_dir, scope, hooks_path))
+    findings.append(
+        Finding.ok(
+            "codex_trust",
+            severity="WARNING",
+            message="not checked here: Codex runs the hook only after you trust it (and, for a "
+            "project, the folder); start `codex` and review hooks if it has not asked",
+        )
+    )
+    return findings
+
+
+def _registration_problems(pairs: List[Tuple[Any, dict]], gate: str) -> List[Finding]:
+    findings: List[Finding] = []
     for matcher, handler in pairs:
+        windows = os.name == "nt"
+        python = _python_of(handler, windows=windows)
+        if python is None or not os.path.isabs(python) or not os.path.isfile(python):
+            findings.append(
+                Finding.fail(
+                    "codex_interpreter",
+                    severity="CRITICAL",
+                    message=f"the interpreter the hook starts on this system is not a file: "
+                    f"{python!r}",
+                )
+            )
+        else:
+            expected = hook_commands(python, gate)["commandWindows" if windows else "command"]
+            if _host_command(handler, windows=windows) != expected:
+                findings.append(
+                    Finding.fail(
+                        "codex_launcher",
+                        severity="ERROR",
+                        message="cannot verify this custom launcher; expected the isolated gate command generated by init",
+                    )
+                )
         if handler.get("type", "command") != "command" or handler.get("async") is True:
             findings.append(
                 Finding.fail(
@@ -1209,37 +1264,6 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
                     "lets the call through",
                 )
             )
-    findings.append(
-        Finding.ok("codex_registration", message=f"{len(pairs)} handler(s) in {hooks_path}")
-    )
-
-    # read, never run: running the interpreter or the gate a project names would execute that
-    # project's code without the trust step Codex itself asks for
-    windows = os.name == "nt"
-    for _, handler in pairs:
-        python = _python_of(handler, windows=windows)
-        if python is None or not os.path.isabs(python) or not os.path.isfile(python):
-            findings.append(
-                Finding.fail(
-                    "codex_interpreter",
-                    severity="CRITICAL",
-                    message=f"the interpreter the hook starts on this system is not a file: "
-                    f"{python!r}",
-                )
-            )
-        elif _inside(python, project_dir):
-            findings.append(
-                Finding.fail("codex_interpreter", severity="WARNING", message=_INSIDE_PROJECT)
-            )
-    findings.extend(_config_findings(project_dir, scope, hooks_path))
-    findings.append(
-        Finding.ok(
-            "codex_trust",
-            severity="WARNING",
-            message="not checked here: Codex runs the hook only after you trust it (and, for a "
-            "project, the folder); start `codex` and review hooks if it has not asked",
-        )
-    )
     return findings
 
 

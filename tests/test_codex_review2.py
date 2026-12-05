@@ -122,7 +122,11 @@ def test_codex_tools_that_write_nothing_may_name_a_protected_path(tool, tool_inp
 # --- the gate protects the interpreter that runs it ---------------------------------------
 
 
-def test_the_gate_protects_its_own_interpreter(tmp_path):
+def test_the_gate_protects_its_own_interpreter(tmp_path, monkeypatch):
+    prefix_dir = tmp_path / "gate-venv"
+    prefix_dir.mkdir()
+    (prefix_dir / "pyvenv.cfg").touch()
+    monkeypatch.setattr(sys, "prefix", str(prefix_dir))
     project = tmp_path / "proj"
     gate = project / ".codex" / "hooks" / codex.GATE_FILENAME
     paths = codex.gate_protected_paths(str(gate))

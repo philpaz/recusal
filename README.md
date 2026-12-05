@@ -478,12 +478,16 @@ for default-deny) and registers it in `.codex/hooks.json` for every tool, with
 Codex folder (`CODEX_HOME`, else `~/.codex`) for every project instead. The hook names the
 interpreter and the gate by absolute path and starts Python isolated (`-I`), so no
 `PYTHONPATH` and no user site folder reaches it; `init` refuses an interpreter that cannot
-import recusal that way, refuses to add to a `hooks.json` that Codex would not load, and warns
+initialize the selected starter policy that way, refuses to add to a `hooks.json` that Codex would not load, and warns
 when the interpreter is inside the project, where the agent can write. Which `hooks.json` files
 Codex loads is tested against 1,269 cases recorded from Codex's own reader
 (`tools/codex_serde_oracle`). In a linked git worktree `init` refuses a project hook, since
 Codex reads project hooks from the root checkout there. The deny-list gate also refuses writes
 to the virtual environment running it, when it runs in one.
+
+**Check the host version with `codex --version`.** The tested hook contract is 0.174.0.
+Codex CLI 0.147.0 ignores `onFailure`, so a gate startup failure or timeout lacks the
+configured blocking guarantee. [Codex 0.147.0 hook schema](https://github.com/openai/codex/blob/rust-v0.147.0/codex-rs/config/src/hook_config.rs)
 
 **Codex runs a new hook only after you trust it.** Start `codex` in the project and approve
 the hook when Codex asks you to review hooks (and trust the folder, for a project hook).

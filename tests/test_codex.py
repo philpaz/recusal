@@ -113,7 +113,15 @@ def test_init_keeps_every_other_hook_and_the_description(tmp_path, python):
 
 @pytest.mark.parametrize(
     "text",
-    ["{not json", "[]", '{"hooks": []}', '{"hooks": {"PreToolUse": {}}}', '{"extra": 1}'],
+    [
+        "",
+        " \n",
+        "{not json",
+        "[]",
+        '{"hooks": []}',
+        '{"hooks": {"PreToolUse": {}}}',
+        '{"extra": 1}',
+    ],
 )
 def test_init_refuses_a_hooks_file_codex_would_not_read(tmp_path, python, text):
     folder = tmp_path / ".codex"
@@ -134,10 +142,26 @@ def test_init_never_overwrites_a_gate(tmp_path, python):
     assert gate.read_text(encoding="utf-8") == "# my policy\n"
 
 
-def test_init_refuses_an_interpreter_that_cannot_import_recusal(tmp_path):
+def test_init_preserves_a_hooks_file_with_invalid_utf8(tmp_path, python):
+    folder = tmp_path / ".codex"
+    folder.mkdir()
+    path = folder / "hooks.json"
+    path.write_bytes(b"\xff")
+    code, out = _init(tmp_path, python)
+    assert code == 1 and "REFUSING" in out
+    assert path.read_bytes() == b"\xff" and not (folder / "hooks").exists()
+
+
+@pytest.mark.parametrize("package", ["missing", "incompatible"])
+def test_init_refuses_an_interpreter_without_the_gate_api(tmp_path, package):
     bare = tmp_path / "bare"
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(bare)], check=True)
     exe = bare / ("Scripts/python.exe" if WINDOWS else "bin/python")
+    if package == "incompatible":
+        installed = next(bare.rglob("site-packages")) / "recusal"
+        installed.mkdir()
+        (installed / "__init__.py").touch()
+        (installed / "codex.py").touch()
     code, out = _init(tmp_path / "p", str(exe))
     assert code == 1 and "cannot import recusal" in out
     assert not (tmp_path / "p" / ".codex").exists()
@@ -269,6 +293,12 @@ def test_doctor_reports_no_install(tmp_path):
         (lambda h, g: g.update({"matcher": "Bash"}), "codex_matcher"),
         (
             lambda h, g: h.update(
+                {k: h[k].replace(" -I ", " ") for k in ("command", "commandWindows")}
+            ),
+            "codex_launcher",
+        ),
+        (
+            lambda h, g: h.update(
                 {
                     "command": "'/nowhere/python' -E " + h["command"].split(" -I ", 1)[1],
                     "commandWindows": "& 'C:\\nowhere\\python.exe' -E "
@@ -288,6 +318,10 @@ def test_doctor_names_a_registration_that_lets_calls_through(tmp_path, python, c
     change(handler, group)  # each change still names the gate
     path.write_text(json.dumps(hooks), encoding="utf-8")
     assert check in _failed(tmp_path)
+    before = path.read_bytes()
+    code, out = _init(tmp_path, python)
+    assert code == 1 and "existing gate registration" in out
+    assert path.read_bytes() == before
 
 
 def test_doctor_runs_nothing_the_project_names(tmp_path, python):
@@ -309,6 +343,7 @@ def test_doctor_runs_nothing_the_project_names(tmp_path, python):
             r"C:\a b\it's\python.exe",
         ),
         ({"commandWindows": r"C:\py.exe g"}, True, r"C:\py.exe"),
+        ({"command_windows": r"C:\py.exe g", "command": "unused"}, True, r"C:\py.exe"),
         ({"commandWindows": "& 'unterminated"}, True, None),
         ({"command": "'/a b/python' -E g"}, False, "/a b/python"),
         ({"command": "'unterminated"}, False, None),

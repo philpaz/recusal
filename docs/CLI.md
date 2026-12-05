@@ -17,6 +17,11 @@ python -m recusal [--version] {init,verdict,audit,mcp,doctor,demo} ...
 Scaffolds a Claude Code PreToolUse gate (`.claude/hooks` and `settings.json`), or with
 `--host codex` a Codex CLI one (`.codex/hooks` and `hooks.json`).
 
+Codex setup verifies that the chosen interpreter can initialize the selected starter policy.
+On a repeat install, it checks the existing registration's launcher, interpreter path,
+matcher, synchronous execution and failure behavior. A custom launcher needs manual review.
+The hook contract is tested with Codex CLI 0.174.0. Codex CLI 0.147.0 ignores `onFailure`.
+
 | Flag | What it does |
 |---|---|
 | `--dir DIR` | The project directory to scaffold into. Default: the current directory. |
