@@ -40,6 +40,7 @@ and the first interactive ``codex`` session in the project asks to review the ne
 
 import json
 import os
+import re
 import shlex
 import sys
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Tuple
@@ -151,6 +152,89 @@ def _read_event(stdin: Any, own_stdin: bool) -> dict:
     return event
 
 
+#: Folder names whose contents control the gate, Codex or git: a call run from inside one
+#: names its files without the folder, so no policy reading the call's text can see them.
+_CONTROL_FOLDERS = frozenset({".codex", ".claude", ".git", "site-packages", "dist-packages"})
+
+
+def protected_cwd(cwd: str) -> Optional[str]:
+    """Why a call run in ``cwd`` would reach the gate's own control files by a bare name, or
+    None. Codex lets the model choose each command's working folder and reports it as the
+    event's ``cwd`` (``core/src/tools/handlers/unified_exec.rs`` ``workdir``), so ``rm
+    hooks.json`` run in ``.codex`` names no protected path at all. Read on the resolved
+    folder (8.3 short names and links expanded): a control folder (``.codex``, ``.claude``,
+    ``.git``, ``site-packages``, ``dist-packages``), the recusal package, Codex's own folder,
+    or the virtual environment running the gate."""
+    try:
+        real = os.path.realpath(cwd)
+    except (OSError, ValueError):
+        return f"its working folder {cwd!r} cannot be resolved"
+    home = os.path.realpath(codex_home())
+    worktrees = os.path.join(home, "worktrees")
+    # the Codex app keeps each task's checkout in CODEX_HOME/worktrees: a project, read
+    # from its own folder down
+    inside = real
+    if _within(real, worktrees) and real != worktrees:
+        rest = os.path.relpath(real, worktrees).split(os.sep)
+        inside = os.sep.join(rest[1:])
+        home = ""
+    parts = [p.lower() for p in re.split(r"[\\/]+", inside) if p]
+    for part in parts:
+        if part.rstrip(". ") in _CONTROL_FOLDERS:
+            return f"it runs inside `{part}`"
+    folder = real
+    while True:
+        # a folder named recusal is the package (the deny-list protects `recusal/` the same
+        # way), unless it is a project's own top folder: a checkout of recusal itself
+        if os.path.basename(folder).lower() == "recusal" and not any(
+            os.path.exists(os.path.join(folder, top)) for top in (".git", "pyproject.toml")
+        ):
+            return "it runs inside the recusal package the gate imports"
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            break
+        folder = parent
+    venv = sys.prefix if os.path.isfile(os.path.join(sys.prefix, "pyvenv.cfg")) else None
+    for name, root in (("Codex's own folder", home), ("the gate's Python", venv)):
+        if root and _within(real, os.path.realpath(root)):
+            return f"it runs inside {name}"
+    return None
+
+
+def _within(path: str, root: str) -> bool:
+    path, root = os.path.normcase(path), os.path.normcase(root)
+    if os.path.dirname(root) == root:  # a filesystem root holds everything
+        return False
+    return path == root or path.startswith(root.rstrip("\\/") + os.sep)
+
+
+def _guard_finding(tool_name: str, tool_input: dict, cwd: str) -> Optional[Finding]:
+    """A refusal the hook makes before any policy, in every posture: a call that changes
+    something, run from inside a protected folder; or a command that starts an interactive
+    session, which Codex then feeds through ``write_stdin``, which no hook sees."""
+    from .deny_list import DEFAULT_READ_ONLY_TOOLS
+
+    if tool_name.lower() not in {t.lower() for t in DEFAULT_READ_ONLY_TOOLS}:
+        where = protected_cwd(cwd)
+        if where is not None:
+            return Finding.fail(
+                "codex_protected_cwd",
+                severity="CRITICAL",
+                message=f"refusing `{tool_name}`: {where}, where a bare file name reaches the "
+                "gate's own control files; run it from the project folder and name the path",
+            )
+    program = starts_interactive(tool_input.get("command")) if tool_name == "Bash" else None
+    if program is not None:
+        return Finding.fail(
+            "codex_interactive_session",
+            severity="CRITICAL",
+            message=f"refusing to start an interactive `{program}`: Codex sends "
+            "later input to it through write_stdin, which no hook sees; pass the "
+            "program its script or command instead",
+        )
+    return None
+
+
 def run_codex_hook(
     policy: Policy,
     *,
@@ -213,23 +297,11 @@ def run_codex_hook(
             input_sha256, refused = _bind_input(
                 tool_input, fail_closed=fail_closed, safe_errors=safe_errors
             )
-        program = starts_interactive(tool_input.get("command")) if tool_name == "Bash" else None
+        guard = _guard_finding(tool_name, tool_input, event["cwd"])
         if refused is not None:
             decision, reason, verdict = refused
-        elif program is not None:
-            # Codex keeps the session open for write_stdin, which no hook sees: every later
-            # line typed into it would run unchecked
-            verdict = compute_verdict(
-                [
-                    Finding.fail(
-                        "codex_interactive_session",
-                        severity="CRITICAL",
-                        message=f"refusing to start an interactive `{program}`: Codex sends "
-                        "later input to it through write_stdin, which no hook sees; pass the "
-                        "program its script or command instead",
-                    )
-                ]
-            )
+        elif guard is not None:
+            verdict = compute_verdict([guard])
             decision = "deny"
             reason = (
                 f"Recusal refused `{tool_name}` [{verdict.decision.value}]: {verdict.reasons()}"
@@ -409,19 +481,23 @@ def gate_source(posture: str = "deny-list", writable_root: Optional[str] = None)
 
 
 def gate_protected_paths(gate_file: str) -> Tuple[str, ...]:
-    """The folders of the interpreter running the gate, as deny-list protected paths: its
-    environment (``sys.prefix``), the installation it was made from, and the folder of the
-    executable, each absolute, and also relative to the project when it lies inside it
-    (``.venv/``), since a command names it that way. The project is the folder above
-    ``.codex``, where ``init`` puts the gate. A filesystem root is never added."""
+    """The virtual environment running the gate, as a deny-list protected path: absolute,
+    and also relative to the project when it lies inside it (``.venv/``), since a command
+    names it that way. It holds the interpreter, ``pyvenv.cfg`` and the ``site-packages``
+    the gate imports from. The project is the folder above ``.codex``, where ``init`` puts
+    the gate. An interpreter that is not a virtual environment adds nothing: its folder is
+    a system one (``/usr``), where a path like ``/usr/bin/env`` is ordinary work, and its
+    ``site-packages`` is protected by name already. A filesystem root is never added."""
     from .deny_list import _norm_path
 
     gate_dir = os.path.dirname(os.path.abspath(gate_file))
     project = os.path.dirname(os.path.dirname(gate_dir))
     found: List[str] = []
-    for folder in (sys.prefix, sys.base_prefix, os.path.dirname(sys.executable)):
+    for folder in (sys.prefix,):
         full = os.path.abspath(folder)
         if not folder or os.path.dirname(full) == full:
+            continue
+        if not os.path.isfile(os.path.join(full, "pyvenv.cfg")):
             continue
         found.append(_norm_path(full.lower()).rstrip("/") + "/")
         try:
@@ -445,6 +521,38 @@ def config_folder(project_dir: str, scope: str) -> str:
     if scope == "user":
         return os.path.abspath(codex_home())
     raise ValueError(f"unknown scope: {scope!r}")
+
+
+def linked_worktree_hooks_folder(project_dir: str) -> Optional[str]:
+    """For a project inside a linked git worktree, the ``.codex`` folder Codex reads its
+    hooks from instead: the same place in the root checkout (``config/src/loader/mod.rs``
+    ``root_checkout_hooks_folder_for_dir``). None for a regular checkout or no git at all."""
+    project = os.path.abspath(project_dir)
+    folder = project
+    while True:
+        dot_git = os.path.join(folder, ".git")
+        if os.path.isdir(dot_git):
+            return None
+        if os.path.isfile(dot_git):
+            break
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return None
+        folder = parent
+    try:
+        with open(dot_git, encoding="utf-8") as fh:
+            line = fh.read().strip()
+        if not line.startswith("gitdir:"):
+            return None
+        git_dir = os.path.join(folder, line[len("gitdir:") :].strip())
+        with open(os.path.join(git_dir, "commondir"), encoding="utf-8") as fh:
+            common = os.path.normpath(os.path.join(git_dir, fh.read().strip()))
+    except OSError:
+        return None
+    if os.path.basename(common) != ".git":
+        return None  # a bare repository: no root checkout to read
+    root = os.path.dirname(common)
+    return os.path.join(root, os.path.relpath(project, folder), ".codex")
 
 
 #: Imports recusal the way the gate will: the same flags, from no particular folder.
@@ -811,6 +919,15 @@ def init(
 
     out = stdout if stdout is not None else sys.stdout
     python = os.path.abspath(python or sys.executable)
+    elsewhere = linked_worktree_hooks_folder(project_dir) if scope == "project" else None
+    if elsewhere is not None:
+        # a hook written here would never run: Codex reads this worktree's hooks there
+        out.write(
+            f"REFUSING: this is a linked git worktree, and Codex reads its project hooks from "
+            f"{os.path.normpath(elsewhere)} in the root checkout. Run this in the root checkout, "
+            "or use --scope user.\n"
+        )
+        return 1
     folder = config_folder(project_dir, scope)
     gate = os.path.join(folder, "hooks", GATE_FILENAME)
     hooks_path = os.path.join(folder, "hooks.json")
@@ -884,6 +1001,16 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
     folder = config_folder(project_dir, scope)
     gate = os.path.join(folder, "hooks", GATE_FILENAME)
     hooks_path = os.path.join(folder, "hooks.json")
+    elsewhere = linked_worktree_hooks_folder(project_dir) if scope == "project" else None
+    if elsewhere is not None:
+        findings.append(
+            Finding.fail(
+                "codex_worktree",
+                severity="CRITICAL",
+                message=f"this is a linked git worktree: Codex reads its project hooks from "
+                f"{os.path.normpath(elsewhere)} in the root checkout, not {folder}",
+            )
+        )
     if not os.path.isfile(gate):
         findings.append(
             Finding.fail("codex_gate", severity="CRITICAL", message=f"no gate at {gate}")
@@ -992,11 +1119,50 @@ def _config_findings(project_dir: str, scope: str, hooks_path: str) -> List[Find
                 message="Codex's config.toml not checked: reading it needs Python 3.11 or later",
             )
         ]
-    files = [os.path.join(codex_home(), "config.toml")]
+    home = codex_home()
+    base = os.path.join(home, "config.toml")
+    # (path, is a user layer, applies always): the base user file always; a profile file
+    # (`<name>.config.toml`, profile-v2) only for a Codex started with `--profile <name>`;
+    # the project's own file always, but a project layer cannot write hook state
+    # (hooks/src/config_rules.rs)
+    files: List[Tuple[str, bool, bool]] = [(base, True, True)]
+    try:
+        names = sorted(os.listdir(home))
+    except OSError:
+        names = []
+    files += [
+        (os.path.join(home, n), True, False)
+        for n in names
+        if n.lower().endswith(".config.toml") and n.lower() != "config.toml"
+    ]
     if scope == "project":
-        files.append(os.path.join(os.path.abspath(project_dir), ".codex", "config.toml"))
+        files.append(
+            (os.path.join(os.path.abspath(project_dir), ".codex", "config.toml"), False, True)
+        )
     findings: List[Finding] = []
-    for path in files:
+
+    def off(path: str, always: bool, what: str) -> None:
+        if always:
+            findings.append(
+                Finding.fail("codex_config", severity="CRITICAL", message=f"{path} {what}")
+            )
+        else:
+            findings.append(
+                Finding.fail(
+                    "codex_config",
+                    severity="WARNING",
+                    message=f"{path} {what}, for a Codex started with that profile",
+                )
+            )
+
+    def hooks_off(table: Any) -> bool:
+        features = table.get("features") if isinstance(table, dict) else None
+        # `codex_hooks` is the feature's legacy key (features/src/legacy.rs)
+        return isinstance(features, dict) and any(
+            features.get(k) is False for k in ("hooks", "codex_hooks")
+        )
+
+    for path, user_layer, always in files:
         if not os.path.isfile(path):
             continue
         try:
@@ -1007,18 +1173,21 @@ def _config_findings(project_dir: str, scope: str, hooks_path: str) -> List[Find
                 Finding.fail("codex_config", severity="WARNING", message=f"{path}: {exc}")
             )
             continue
-        features = data.get("features")
-        if isinstance(features, dict) and features.get("hooks") is False:
-            findings.append(
-                Finding.fail(
-                    "codex_config",
-                    severity="CRITICAL",
-                    message=f"{path} sets [features] hooks = false: Codex runs no hook",
+        if hooks_off(data):
+            off(path, always, "turns hooks off ([features] hooks = false): Codex runs no hook")
+        profiles = data.get("profiles") if user_layer else None
+        selected = data.get("profile")
+        for name, table in (profiles if isinstance(profiles, dict) else {}).items():
+            if hooks_off(table):
+                off(
+                    path,
+                    always and name == selected,
+                    f"turns hooks off in [profiles.{name}]"
+                    + (", the profile it selects" if name == selected else ""),
                 )
-            )
-        hooks = data.get("hooks")
+        hooks = data.get("hooks") if user_layer else None
         state = hooks.get("state") if isinstance(hooks, dict) else None
-        for key, value in (state or {}).items():
+        for key, value in (state if isinstance(state, dict) else {}).items():
             source, _, rest = str(key).partition(":pre_tool_use:")
             if (
                 rest
@@ -1026,13 +1195,10 @@ def _config_findings(project_dir: str, scope: str, hooks_path: str) -> List[Find
                 and value.get("enabled") is False
                 and _same_file(source, hooks_path)
             ):
-                findings.append(
-                    Finding.fail(
-                        "codex_config",
-                        severity="CRITICAL",
-                        message=f"{path} switches off a PreToolUse hook of {hooks_path} "
-                        f"(enabled = false for {key!r})",
-                    )
+                off(
+                    path,
+                    always,
+                    f"switches off a PreToolUse hook of {hooks_path} (enabled = false for {key!r})",
                 )
     if not findings:
         findings.append(Finding.ok("codex_config", message="no setting turns the hook off"))

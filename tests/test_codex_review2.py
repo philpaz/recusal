@@ -135,16 +135,27 @@ def test_the_gate_protects_its_own_interpreter(tmp_path):
 def test_an_interpreter_inside_the_project_is_protected_by_its_relative_name(tmp_path, monkeypatch):
     project = tmp_path / "proj"
     venv = project / ".venv"
+    venv.mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
     monkeypatch.setattr(sys, "prefix", str(venv))
-    monkeypatch.setattr(sys, "base_prefix", str(venv))
     monkeypatch.setattr(sys, "executable", str(venv / "bin" / "python"))
     paths = codex.gate_protected_paths(str(project / ".codex" / "hooks" / codex.GATE_FILENAME))
-    assert ".venv/" in paths and ".venv/bin/" in paths
+    assert ".venv/" in paths
     from recusal.deny_list import DEFAULT_PROTECTED_PATHS
 
     policy = deny_list_policy(protected_paths=DEFAULT_PROTECTED_PATHS + paths)
     assert policy("Bash", {"command": "cp evil .venv/bin/python"})
     assert policy("Bash", {"command": "ls .venv/bin"}) == []
+
+
+def test_a_system_python_protects_no_system_folder(monkeypatch, tmp_path):
+    system = tmp_path / "usr"
+    (system / "bin").mkdir(parents=True)
+    monkeypatch.setattr(sys, "prefix", str(system))
+    monkeypatch.setattr(sys, "base_prefix", str(system))
+    monkeypatch.setattr(sys, "executable", str(system / "bin" / "python3"))
+    gate = tmp_path / "p" / ".codex" / "hooks" / codex.GATE_FILENAME
+    assert codex.gate_protected_paths(str(gate)) == ()
 
 
 def test_a_root_prefix_is_never_protected_as_a_whole(monkeypatch, tmp_path):

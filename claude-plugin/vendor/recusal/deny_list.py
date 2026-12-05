@@ -39,6 +39,7 @@ deny-list ceiling, use allowlist mode for those.
 Pure logic, standard library only.
 """
 
+import glob
 import os
 import posixpath
 import re
@@ -198,7 +199,12 @@ _SECRET_PATH_IN_CMD = re.compile(
 _SELF_PROTECT_VERB = re.compile(
     r"\b(rm|unlink|shred|truncate|mv|move|cp|copy|xcopy|robocopy|ren|rename|tee|dd"
     r"|install|uninstall|rsync|ln|mklink|set-content|add-content|clear-content|out-file|new-item"
-    r"|set-itemproperty|remove-item|del|rd|rmdir|chmod|chown|chattr|attrib|takeown|icacls)\b"
+    r"|set-itemproperty|remove-item|del|rd|rmdir|chmod|chown|chattr|attrib|takeown|icacls"
+    # PowerShell's long names and built-in aliases for the same verbs: Remove-Item is `ri`,
+    # `erase`; New-Item `ni`; Set-Content `sc`; Add-Content `ac`; Clear-Content `clc`;
+    # Move-Item `mi`, `move`; Copy-Item `cpi`, `copy`; Rename-Item `rni`, `ren`
+    r"|ri|erase|ni|sc|ac|clc|move-item|mi|copy-item|cpi|rename-item|rni|set-acl|sponge)\b"
+    r"|\bperl\b[^|;&\n]{0,256}\s-\w*i"  # perl -i, -pi: edits the named files in place
     r"|\bsed\s+-\w*i"  # sed -i (in-place write); sed -n / print-to-stdout is a read
     # Inline interpreter code (`... -c`/`-e`/`eval`) can open(...,'w') a protected file.
     # Generalized past the bare `python -c` form: `py` (the Windows launcher), a dotted
@@ -235,7 +241,10 @@ _GIT_HOOK_REDIRECT = re.compile(r"\bgit\s+config\b[^|&;]{0,256}core\.hookspath\b
 # override `protected_paths` for the substring checks, and these still cover the universal
 # .claude/.git for any Claude Code adopter.
 _CONTROL_DIR_OP = re.compile(
-    r"\b(mv|move|ren|rename|cp|copy|xcopy|robocopy|rm|rmdir|rd|del|remove-item|ln|mklink)\b"
+    r"\b(mv|move|ren|rename|cp|copy|xcopy|robocopy|rm|rmdir|rd|del|remove-item|ln|mklink"
+    r"|ri|erase|move-item|mi|copy-item|cpi|rename-item|rni"
+    # git commands that take a folder's files away or put others back
+    r"|git\s+(?:stash|clean|restore|checkout))\b"
     # `/` is excluded from neither look-around, so a leading `./`/`../` or a trailing `/`
     # (`mv ./recusal x`, `mv .claude/ x`) no longer exempts the control-dir token; `.` stays
     # excluded so `foo.recusal`/`recusal.egg-info` don't match, `-` so `recusal-docs` doesn't.
@@ -251,7 +260,8 @@ _CONTROL_DIR_OP = re.compile(
 # edit. A read after `cd` (`cd .claude && cat settings.json`) carries no write verb and
 # still defers. Fully computed paths (command substitution) remain the deny-list ceiling.
 _CD_INTO_CONTROL = re.compile(
-    r"\b(?:cd|pushd)\s+[\"']?(?:~|\$home|\$\{home\}|\$env:userprofile)?\.?/?"
+    r"\b(?:cd|pushd|chdir|set-location|sl|push-location)\s+(?:-(?:literal)?path\s+)?"
+    r"[\"']?(?:~|\$home|\$\{home\}|\$env:userprofile)?\.?/?"
     r"(?:\.(?:claude|git|codex)|recusal)(?![\w.-])"
     r"|(?:^|[\s;&|(])\w+=[\"']?(?:~|\$home|\$\{home\})?\.?/?(?:\.(?:claude|git|codex)|recusal)"
     r"(?![\w.-])"
@@ -444,6 +454,7 @@ DEFAULT_PROTECTED_PATHS: Tuple[str, ...] = DEFAULT_SELF_PROTECT + (
     "site-packages/",
     "dist-packages/",
     "pyvenv.cfg",  # names the interpreter a virtual environment starts
+    "zshenv",  # zsh runs ~/.zshenv (and /etc/zshenv) before every `zsh -c`, the gate too
 )
 # The distribution the gate imports, protected at the package-manager layer: uninstalling,
 # reinstalling, or shadowing it changes the enforcement code without any protected path
@@ -542,15 +553,114 @@ _CD = re.compile(r"(?:^|[;&|(\s])(?:cd|pushd)\s+(['\"]?)([^\s;&|'\")]+)\1")
 #: A shell command that turns off Codex's hooks for a Codex it starts: ``--disable hooks``,
 #: ``features disable hooks``, ``-c features.hooks=false``, or the trust bypass
 #: (codex-rs/cli/src/main.rs)
-_CODEX_HOOKS_OFF = re.compile(
-    r"\bcodex(?:\.exe|\.cmd|\.ps1)?\b[^|;&\n]*(?:"
-    r"--disable[\s=]+['\"]?hooks\b"
-    r"|\bfeatures\s+disable\s+['\"]?hooks\b"
-    r"|\bhooks['\"]?\s*=\s*['\"]?false\b"
+_CODEX_PROGRAM = re.compile(r"\bcodex(?:\.exe|\.cmd|\.ps1)?\b", re.IGNORECASE)
+#: Each simple command of a shell line: what one program reads as its options.
+_SIMPLE_COMMANDS = re.compile(r"[^|;&\n]+")
+_CODEX_HOOKS_OFF_OPTION = re.compile(
+    r"(?:"
+    # the feature is `hooks`, with `codex_hooks` its legacy key (features/src/legacy.rs)
+    r"--disable[\s=]+['\"]?(?:codex_)?hooks\b"
+    r"|\bfeatures\s+disable\s+['\"]?(?:codex_)?hooks\b"
+    r"|(?<![\w-])(?:codex_)?hooks['\"]?\s*=\s*['\"]?false\b"
+    # one hook switched off from the command line (hooks/src/config_rules.rs)
+    r"|\bhooks\.state\b"
+    # no user config: no record that the hook is trusted, so none runs (exec/src/cli.rs)
+    r"|--ignore-user-config\b"
+    # the project marked untrusted, so Codex loads none of its hooks (config/src/loader)
+    r"|(?:-c|--config)[\s=]+['\"]?projects\b"
     r"|--dangerously-bypass-hook-trust\b"
     r")",
     re.IGNORECASE,
 )
+#: A Codex pointed at another folder of its own, where no gate is registered.
+_CODEX_HOME_SET = re.compile(
+    r"(?:^|[\s;&|(])(?:export\s+|set\s+)?codex_home\s*=|\$env:codex_home\s*=", re.IGNORECASE
+)
+
+
+def _codex_hooks_off(command: str) -> bool:
+    """A command that starts a Codex with its hooks off or untrusted, or points Codex at
+    another folder. Each simple command is read once, so a long line stays linear."""
+    if _CODEX_HOME_SET.search(command):
+        return True
+    return any(
+        _CODEX_PROGRAM.search(part.group(0)) and _CODEX_HOOKS_OFF_OPTION.search(part.group(0))
+        for part in _SIMPLE_COMMANDS.finditer(command)
+    )
+
+
+#: Codex's config files, a profile's included: ``config.toml`` and ``<name>.config.toml``
+#: in Codex's folder are each a user layer that can switch hooks off (config/src/loader).
+_CODEX_CONFIG_FILE = re.compile(r"\.?codex/+(?:[^\s'\"/|;&<>]*\.)?config\.toml\b", re.IGNORECASE)
+#: A word that names files by another spelling: a Windows 8.3 short name (``CODEX~1`` for
+#: ``.codex``) or a wildcard (``.c*x``, ``.cod?x``, ``.[c]odex``).
+_OTHER_SPELLING = re.compile(r"[^\s'\"|;&<>()]+")
+_SPELLED_OTHERWISE = re.compile(r"~\d|[*?\[]")
+#: Longer words are left as written: no path Windows or a shell resolves is this long.
+_MAX_WORD = 4096
+#: The most such words read from disk in one command. Past it the rest stay as written,
+#: so the bound shows as a limit, not a pass: the text rules still read every word.
+_MAX_WORDS = 256
+#: The short names Windows gives the protected folders, read when the name cannot be
+#: resolved on disk (a variable before it, or a folder not made yet).
+_SHORT_STEMS = (
+    (re.compile(r"(?i)(?<![^\\/])codex~\d+(?![^\\/])"), ".codex"),
+    (re.compile(r"(?i)(?<![^\\/])claude~\d+(?![^\\/])"), ".claude"),
+    (re.compile(r"(?i)(?<![^\\/])git~\d+(?![^\\/])"), ".git"),
+    (re.compile(r"(?i)(?<![^\\/])site-p~\d+(?![^\\/])"), "site-packages"),
+    (re.compile(r"(?i)(?<![^\\/])dist-p~\d+(?![^\\/])"), "dist-packages"),
+    (re.compile(r"(?i)(?<![^\\/])recusa~\d+(?![^\\/])"), "recusal"),
+)
+#: The most files one wildcard word is read as.
+_MAX_MATCHES = 64
+
+
+def _long_names(command: str) -> str:
+    """``command`` with each word that names files by another spelling replaced by the
+    files it names, relative to the working folder when they lie inside it: an 8.3 short
+    name resolved on disk (``Remove-Item CODEX~1\\hooks.json`` is ``.codex/hooks.json``),
+    else the short names of the protected folders read by their pattern; a wildcard by the
+    files it matches now. Unchanged when there is none."""
+
+    def shown(real: str) -> str:
+        try:
+            rel = os.path.relpath(real, os.getcwd())
+        except ValueError:  # another drive
+            rel = os.pardir
+        return (real if rel.startswith(os.pardir) else rel).replace("\\", "/")
+
+    budget = [_MAX_WORDS]  # words read from disk, so a long command stays fast
+
+    def expand(match: "re.Match[str]") -> str:
+        token = match.group(0)
+        if len(token) > _MAX_WORD or not _SPELLED_OTHERWISE.search(token):
+            return token
+        if budget[0] <= 0:
+            return token
+        budget[0] -= 1
+        words: List[str] = []
+        if re.search(r"[*?\[]", token):
+            try:
+                found = glob.glob(token, recursive=False)[:_MAX_MATCHES]
+                found += glob.glob(token.replace("\\", "/"), recursive=False)[:_MAX_MATCHES]
+            except (OSError, ValueError, re.error):
+                found = []
+            words += [shown(os.path.realpath(f)) for f in found]
+        if re.search(r"~\d", token):
+            try:
+                real = os.path.realpath(token)
+                if os.path.exists(os.path.dirname(real) or real):
+                    words.append(shown(real))
+            except (OSError, ValueError):
+                pass
+            guessed = token
+            for rx, name in _SHORT_STEMS:
+                guessed = rx.sub(name, guessed)
+            if guessed != token:
+                words.append(guessed.replace("\\", "/"))
+        return " ".join([token] + words)
+
+    return _OTHER_SPELLING.sub(expand, command)
 
 
 def _cd_targets(command: str) -> List[str]:
@@ -780,9 +890,11 @@ def analyze_command(
                 command=raw,
             )
         )
-    targets_protected = any(
-        seg in pv for pv in path_variants for seg in protected_paths
-    ) or _search_any(_CD_INTO_CONTROL, variants)
+    targets_protected = (
+        any(seg in pv for pv in path_variants for seg in protected_paths)
+        or _search_any(_CD_INTO_CONTROL, variants)
+        or _search_any(_CODEX_CONFIG_FILE, path_variants)
+    )
     if _search_any(_SELF_PROTECT_VERB, variants) and targets_protected:
         findings.append(
             Finding.fail(
@@ -884,6 +996,15 @@ def deny_list_policy(
                     path=path,
                 )
             ]
+        if _CODEX_CONFIG_FILE.search(_norm_path(low_path)):
+            return [
+                Finding.fail(
+                    "self_protection",
+                    severity="CRITICAL",
+                    message=f"refusing to {verb.split()[0]} a Codex config file: {path}",
+                    path=path,
+                )
+            ]
         if not any(
             seg in _norm_path(low_path) or seg in _deobf_path(low_path) for seg in protected
         ) and _resolves_into_protected(path, protected):
@@ -923,7 +1044,7 @@ def deny_list_policy(
 
     def codex_off_findings(command: str) -> List[Any]:
         """A Codex started with its hooks off runs every call it makes unchecked."""
-        if not _CODEX_HOOKS_OFF.search(command):
+        if not _codex_hooks_off(command):
             return []
         return [
             Finding.fail(
@@ -952,8 +1073,10 @@ def deny_list_policy(
     def path_findings(operation: str, path: str, written: str) -> List[Any]:
         """One form of one patch path. ``written`` is the path as the patch names it."""
         low = path.lower()
-        if under_home(path) or any(
-            seg in _norm_path(low) or seg in _deobf_path(low) for seg in protected
+        if (
+            under_home(path)
+            or any(seg in _norm_path(low) or seg in _deobf_path(low) for seg in protected)
+            or _CODEX_CONFIG_FILE.search(_norm_path(low))
         ):
             return [
                 Finding.fail(
@@ -978,6 +1101,9 @@ def deny_list_policy(
         if tool_name == "Bash":
             command = str(tool_input.get("command", ""))
             findings.extend(analyze_command(command, protected, protected_pkgs))
+            longer = _long_names(command)
+            if longer != command:
+                findings.extend(analyze_command(longer, protected, protected_pkgs))
             findings.extend(shell_patch_findings(command))
             findings.extend(codex_off_findings(command))
         else:
@@ -986,6 +1112,9 @@ def deny_list_policy(
             # are found case-insensitively and at any nesting depth, and argv arrays are joined.
             for val in _iter_command_values(tool_input, cmd_keys):
                 findings.extend(analyze_command(val, protected, protected_pkgs))
+                longer = _long_names(val)
+                if longer != val:
+                    findings.extend(analyze_command(longer, protected, protected_pkgs))
                 findings.extend(shell_patch_findings(val))
                 findings.extend(codex_off_findings(val))
 
@@ -1014,8 +1143,10 @@ def deny_list_policy(
                     and stripped != ""
                     and ("/" in stripped or "\\" in stripped or not re.search(r"\s", stripped))
                 )
-                if any(seg in _norm_path(low) or seg in _deobf_path(low) for seg in protected) or (
-                    path_like and _resolves_into_protected(s, protected)
+                if (
+                    any(seg in _norm_path(low) or seg in _deobf_path(low) for seg in protected)
+                    or _CODEX_CONFIG_FILE.search(_norm_path(low))
+                    or (path_like and _resolves_into_protected(s, protected))
                 ):
                     findings.append(
                         Finding.fail(
