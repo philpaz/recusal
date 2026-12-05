@@ -53,8 +53,9 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `SITE-P~1`) and **wildcards that match a protected folder** (after `~`, `$HOME` or
   `$env:USERPROFILE` too; a line whose wildcards would read more than 65,536 files and
   folders, or compare more than 1,048,576 names, is refused, as is one that would resolve
-  more than 65,536 names or take more than 15 seconds reading from disk, all its readings together, and so is
-  one under a device path the gate does not read as a drive;
+  more than 65,536 names or take more than 15 seconds reading from disk, all its readings
+  together, or more than 30 seconds reading and judging them, and so is one under a device
+  path the gate does not read as a drive;
   a volume's own name, `\\?\Volume{...}\`, is read as the drive Windows mounts it at, or
   refused where it has none; a wildcard under a network path is not read; on Linux and
   macOS a wildcard reaches dot names where the line names `dotglob`, `GLOBIGNORE` or zsh's
@@ -72,11 +73,14 @@ adapter is a separate distribution on PyPI under its own version and tag.
   rest of that word holds a wildcard), and again once for each item of each loop's set, the
   loop replaced by its body with that item in it and the rest of the line kept (cmd's `for`
   with `%d` and `%~d`, its set split on blanks, `,`, `;` and `=`, and `/r` read as `**`
-  below the folder it names; bash's `for` with `do ... done` or `{ ...; }`, on one line or
-  several; loops inside loops too), and a line whose loops would make more than 256 such
-  copies is refused; what a shell computes in other ways, such as a PowerShell pipeline's
-  `$_`, PowerShell's `foreach`, `while read`, a loop over `"$@"` or a variable copied from
-  the loop's, is not read), each read beside the
+  below the folder it names; bash's `for` and `select` with `do ... done` or `{ ...; }`, on
+  one line or several, a body ended by `;`, `&` or a newline and never inside quotes; loops
+  inside loops and one after another, a loop over nothing with its body read once; each
+  copy also with what a shell computes in it read as a wildcard), and a line whose loops
+  would make more than 256 such copies is refused; what a shell computes in other ways,
+  such as a PowerShell pipeline's `$_`, PowerShell's `foreach`, zsh's `for x (...)` and its
+  loops without `do`, a `{ ...; }` body holding a `}` of its own, `while read`, a loop over
+  `"$@"` or a variable copied from the loop's, is not read), each read beside the
   line as written, never in its place and judged on its own, so the 4,096-character limit
   is the line's own, and
   refuses `perl -i`, `sponge`,
@@ -150,6 +154,9 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Fixed
 
+- **The deny-list's force-push check took seconds on a long run of `git push ` words.**
+  It now reads the first `push` after each `git`, which matches the same lines; a test holds
+  a 4,090-character run to under half a second.
 - **The deny-list's git rules read a shell operator as the end of an option.** `git push
   origin -f;ls`, `git checkout .&&ls` and `git gc --prune=now;ls`, with no space before the
   operator, were passed: each rule ended its option at a blank or the end of the line only.

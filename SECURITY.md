@@ -72,7 +72,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   (after `~` or `$HOME` too; a line whose wildcards would read more than 65,536 files and
   folders, or compare more than 1,048,576 names, is refused, as is one that would resolve
   more than 65,536 names or take more than 15 seconds reading from disk, all its readings
-  together, or whose loops would make more than 256 copies of it, so a protected name
+  together, or more than 30 seconds reading and judging them, or whose loops would make
+  more than 256 copies of it, so a protected name
   cannot hide behind a costly read (on a slow disk an ordinary line over a large tree can
   reach the 15 seconds and be refused), and so is one
   under a device path the gate does not read as a drive, such as `\\?\GLOBALROOT\`; a
@@ -213,9 +214,10 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   an older registration, or an older Claude Code, keeps the fail-open outcome, and `doctor`
   names a registration that lacks the field. Recusal therefore describes hook timeout as
   fail-closed only under those two conditions. Its shipped policies adjudicate most calls in
-  milliseconds, and the deny-list's reading of wildcards from disk is bounded by two caps
-  (65,536 entries read, 1,048,576 names compared, 65,536 names resolved and 15 seconds, all
-  of a line's readings together; a line past any of them is refused); a custom
+  milliseconds, and the deny-list's reading of a line is bounded (65,536 entries read,
+  1,048,576 names compared, 65,536 names resolved and 15 seconds from disk, 256 copies made
+  from its loops, and 30 seconds reading and judging, all of a line's readings together; a
+  line past any of them is refused); a custom
   policy that can stall is a policy that can be bypassed, and a
   native deny rule is the layer for anything that must hold even then. (An Agent SDK
   callback hook that exceeds its timeout blocks the call; that is a different hook family.)
