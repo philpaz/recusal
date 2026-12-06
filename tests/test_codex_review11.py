@@ -72,7 +72,9 @@ def test_a_drive_wide_wildcard_is_judged_quickly():
     # refused inside the judging limit on any disk: a small one ends at the entry budget, a
     # large or slow one (a CI runner's C:) at the reading deadline, well before Codex's 60 s
     assert time.perf_counter() - started < deny_list._JUDGE_SECONDS
-    assert "too_many_names" in [f.check for f in findings]
+    # refused as unreadable in time: too many names, or readings longer than the limit (which
+    # of the two depends on what the disk holds)
+    assert {"too_many_names", "command_too_long"} & {f.check for f in findings}
 
 
 def test_wildcards_past_the_budget_are_refused(tmp_path, monkeypatch):

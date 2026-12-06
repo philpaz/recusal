@@ -2,7 +2,7 @@
 
 This is the record of the in-depth review of each Recusal package, round by round: what
 each round found, what changed, what is still open, and where you can help. It covers
-2026-11-19 to 2026-12-03, the date of the newest change it describes.
+2026-11-19 to 2026-12-05, the date of the newest change it describes.
 
 The threat model is in two parts. The model is untrusted: everything it produces is input
 to the gate. The application's own code is trusted but ordinary: a decorator around a
@@ -700,6 +700,128 @@ decorated tool. `recusal-crewai` still carries its own copy.
   shapes exist in real code you know.
 - Read "Refused although it runs correctly" in the entry for 0.17.2 and tell us whether
   a decorator you use names or calls a decorated helper that way.
+
+## The Codex CLI hook (in `recusal`)
+
+**Where it stands.** In review, not released. The hook is a mode of the kernel's own gate
+(`recusal/codex.py`), installed with `python -m recusal init --host codex` and checked with
+`python -m recusal doctor --host codex`. It is on the pull request
+[#398](https://github.com/philpaz/recusal/pull/398) (refs
+[#290](https://github.com/philpaz/recusal/issues/290)). Codex's hook contract was read from its
+source at the release tag `rust-v0.174.0`. No live Codex session has run the hook yet, so the
+README's Works with row still says Coming. Every round below was a pass over the branch by a
+reviewer working from the code, and each fixed finding is pinned by a test in
+`tests/test_codex_review*.py`. Each fix's test was also run against the code with the fix taken
+back out, and failed.
+
+**The rounds.** Commits are on the branch `codex-hook`.
+
+- **Round one** (2026-12-04, commit `46d6a0e`). The gate now starts its interpreter with `-I`.
+  Interactive sessions, `hooks.json` read the way Codex reads it, writes into `site-packages`,
+  and `CODEX_HOME` were all fixed.
+- **Round two** (2026-12-04, commit `9b2b829`). Fixed: the `.codex` control folder, a quoted
+  `cd`, `CODEX_HOME` set by a variable, a child Codex started with hooks off, `pyvenv.cfg`, the
+  gate's own interpreter, the session reader, and the doctor reading `config.toml`.
+- **Round three** (2026-12-04, commits `f31e11c`, `2ae7a2e`).
+  - A protected working folder, PowerShell aliases and 8.3 short names, wildcards, more
+    hooks-off forms, Codex profile configs, `zshenv`, and linked worktrees.
+  - `hooks.json` is now read against Codex's own serde types.
+- **Round four** (2026-12-04, commit `09d8c27`).
+  - Paths with `.` and `..`, NTFS stream names and cmd's `^` escape.
+  - `CODEX_HOME` and project names spelled other ways, and login files.
+  - The session check reads quoting, substitutions and heredocs, and refuses what it nests too
+    deep to read.
+- **Round five** (2026-12-04, commit `0bb75f4`).
+  - A `..` after a shell operator keeps the name before it.
+  - The session check reads assignments, arithmetic, `$'...'`, heredoc words, case arms,
+    functions and PowerShell's grammar.
+- **Round six** (2026-12-04, commit `47fdb25`).
+  - The terminal under any file descriptor, and a pager after a pipe.
+  - PowerShell statement forms, and `HOME` set before a Codex.
+  - A process substitution is read, not assumed.
+- **Round seven** (2026-12-05, commit `bc85f67`).
+  - Shell startup files are protected, and Codex is recognised under its package names.
+  - ANSI-C escapes are decoded, and console names are read.
+- **Round eight** (2026-12-05, commit `25b99a0`).
+  - `$PROFILE`, cmd's AutoRun and `/etc/profile.d` are protected.
+  - A redirection writes only its target, and brace expansion is read.
+- **Round nine** (2026-12-05, commit `be2668c`). A redirection in a line naming a protected path is
+  a write again, as on `main`. `HOME` by every setter, and `CODEX_HOME` in its other spellings.
+- **Round ten** (2026-12-05, commit `19139e7`). A decoded `$'...'` and a folded `..` are read
+  beside the line as written, never in its place. `main`'s rulings are pinned for both shell
+  families.
+- **Round eleven** (2026-12-05, commit `7f31000`). cmd.exe's caret is read beside `main`'s
+  readings. Wildcards are read within a budget of entries, keeping only the names that matter.
+- **Round twelve** (2026-12-05, commit `8ace880`).
+  - `main`'s rulings are pinned by `tools/pin_main_rulings.py`.
+  - Wildcards with quotes and bash classes are read, and so is every name a wildcard reaches,
+    its link name too.
+- **Round thirteen** (2026-12-05, commit `d40dc88`).
+  - PowerShell wildcards reach dot folders, and `site-packages` and `dist-packages` are control
+    folders.
+  - A network path written long is never read.
+- **Round fourteen** (2026-12-05, commit `f6c8cbc`).
+  - `apply_patch` is a write verb wherever it is named.
+  - Every word of a change of folder is read, and dot names match as the running shell reads
+    them.
+- **Round fifteen** (2026-12-05, commit `2965af3`). The `\??\` spelling of a path, a volume by its
+  own name, and bash's and zsh's dot switches.
+- **Round sixteen** (2026-12-05, commit `f4ab11d`). A wildcard word is read again with the
+  escapes a shell drops removed.
+- **Round seventeen** (2026-12-05, commit `9bbd05c`).
+  - The quote-joined reading is kept beside the loose one.
+  - Read: bash's extglob, zsh's patterns, and the escapes of cmd, fish and PowerShell 7.
+- **Round eighteen** (2026-12-05, commit `d54a99c`).
+  - Each reading is judged on its own.
+  - Read: PowerShell's bound values and lists, `**`, bash's equivalence classes and
+    `nocaseglob`.
+  - A loop's body is read for each item.
+- **Round nineteen** (2026-12-05, commit `617e2a1`). One budget and one deadline for every reading
+  of a line. Loops are read in more forms.
+- **Round twenty** (2026-12-05, commit `df349e2`). A loop reads as one copy of the line per item,
+  capped at 256 copies and refused past the cap. Added: cmd's `for /r`.
+- **Round twenty-one** (2026-12-05, commit `a380da8`). Judging every reading is timed and refused
+  past 30 seconds. The force-push pattern no longer backtracks.
+- **Round twenty-two** (2026-12-05, commit `2cee711`). The gate process refuses a call it has not
+  judged in 45 seconds and ends, inside Codex's 60-second limit. One clock covers every command
+  value of a call.
+- **Round twenty-three** (2026-12-05, commit `dacda66`). Bash patterns are matched without
+  backtracking, and parameter forms are worked out as bash 5.2 does. The gate's time covers the
+  audit record.
+- **Round twenty-four** (2026-12-05, commit `de66081`).
+  - A value too long to judge is read no further.
+  - `${f////x}` and case conversion outside ASCII are worked out as bash does.
+  - Patterns bash 5.2 reads in ways no single rule gives are refused.
+- **Round twenty-five** (2026-12-05, commit `8055a2e`).
+  - Ranges past ASCII are refused.
+  - Read: `nocasematch`, `globasciiranges` and `extglob`.
+  - Quoted pattern parts are read as letters.
+- **Round twenty-six** (2026-12-05, commits `ca2f756`, `c6ee929`).
+  - Replacing forms are worked out both with and without `nocasematch`, folded as bash folds.
+  - Ranges on letters past U+00FF are refused.
+  - A `$'...'` string with an escaped quote is read as one quoted string.
+- **Round twenty-seven** (2026-12-05) found no blocker. Its one change is documentation, in
+  commit `ceee4af`: a `shopt` whose name is built at run time is not seen.
+- **The first run on Linux and macOS** (2026-12-05, commits `7fd765b`, `3842844`, `cbaac72`).
+  - A venv's `bin/python` is a link to an interpreter outside the project. Because the link
+    itself is in the project, the interpreter warning now reads the path as written.
+  - A name the system will not resolve (`/proc/<pid>/fd/0`) is refused by rule, not by an
+    error.
+  - The hook gives an in-process caller its working folder back.
+
+**What the hook cannot see**, as the README's Codex section states:
+- Codex channels that never reach the hook: input written to a running shell (`write_stdin`),
+  code-mode cells, tool search, hosted web search, and a hook Codex does not trust.
+- A name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`).
+- A loop item that is a wildcard is worked out as written, not as the names bash would match it
+  to first.
+- A Codex the agent starts in another folder (`codex -C`), when the hook is installed for the
+  project. `--scope user` covers it.
+
+**What it refuses that the line alone would pass.** On Windows, `*` is read as PowerShell reads
+it, reaching dot folders, so a bash line such as `(cd */ && npm install)` is refused there.
+
+Not covered yet: a live Codex session, and Codex releases other than 0.174.0.
 
 ## `recusal-crewai`
 
