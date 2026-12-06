@@ -18,7 +18,11 @@ adapter is a separate distribution on PyPI under its own version and tag.
   passed it. Each line is checked twice before it runs: as written, against a closed list of
   the forms the generator uses, and as bash reads it, so a target outside the folder is never
   written. Standard library only; `--count`, `--seed`, `--show-misses` and `--json`; the exit
-  status is 1 when there is a miss. Tested in `tests/test_bash_check.py`.
+  status is 1 when there is a miss, and 3 when no miss was counted but the run is not clean
+  (the gate raised on a line, a line timed out, bash wrote a protected path on fewer than one
+  line in five, or the gate refused every line that wrote only ordinary files), with the
+  reasons printed. The summary names the bash, the system and the seed. Tested in
+  `tests/test_bash_check.py`.
 - **A `NOTICE` file.** The repository root and each adapter now carry a `NOTICE` with the
   copyright line, and every package lists it in `license-files` beside `LICENSE`, so each wheel
   ships it in `dist-info/licenses/`. `tests/test_adapter_packages.py` pins every copy to the

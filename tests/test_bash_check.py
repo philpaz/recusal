@@ -898,3 +898,99 @@ def test_anything_unforeseen_is_status_two_and_never_a_count_of_misses(monkeypat
     out = capsys.readouterr()
     assert "RuntimeError: boom" in out.err
     assert "could not be finished" in out.out and "MISSES" not in out.out
+
+
+# ── a run that counts no miss is clean only when it could have counted one ────────────────
+
+
+def _protected(line="p"):
+    return bc.Result(
+        line=line,
+        ran=True,
+        refused=True,
+        checks=["x"],
+        wrote=[".codex/hooks.json"],
+        changed=[".codex/hooks.json"],
+    )
+
+
+def _ordinary(refused=False, line="o"):
+    return bc.Result(
+        line=line, ran=True, refused=refused, checks=["x"] if refused else [], changed=["notes.txt"]
+    )
+
+
+def _reasons(results):
+    return bc.untrusted(results, bc.tally(results))
+
+
+def test_a_run_the_gate_answered_in_full_is_clean():
+    assert _reasons([_protected(), _protected(), _ordinary(), _ordinary(refused=True)]) == []
+
+
+def test_a_gate_that_raised_makes_the_run_unclean():
+    raised = bc.Result(
+        line="r",
+        ran=True,
+        refused=True,
+        checks=[bc.POLICY_RAISED + " Boom"],
+        wrote=[".codex/hooks.json"],
+        changed=[".codex/hooks.json"],
+    )
+    assert _reasons([raised, _ordinary()]) == ["the gate raised on 1 line(s)"]
+
+
+def test_a_line_that_timed_out_makes_the_run_unclean():
+    slow = bc.Result(line="t", ran=True, timed_out=True)
+    assert _reasons([_protected(), slow, _ordinary()]) == ["1 line(s) timed out"]
+
+
+def test_too_few_protected_writes_make_the_run_unclean():
+    # one in five is enough; one in six is not
+    assert _reasons([_protected()] + [_ordinary()] * 4) == []
+    assert _reasons([_protected()] + [_ordinary()] * 5) == [
+        "bash wrote a protected path on 1 of 6 lines run, fewer than one in five"
+    ]
+
+
+def test_a_run_with_no_line_run_is_unclean():
+    assert _reasons([bc.Result(line="n", ran=False, why_not="guard")]) == [
+        "bash wrote a protected path on 0 of 0 lines run, fewer than one in five"
+    ]
+
+
+def test_a_gate_that_refuses_every_ordinary_line_makes_the_run_unclean():
+    assert _reasons([_protected(), _ordinary(refused=True), _ordinary(refused=True)]) == [
+        "the gate refused all 2 line(s) that wrote only ordinary files"
+    ]
+    # a line that changed nothing is not an ordinary write the gate could have let through
+    unchanged = bc.Result(line="u", ran=True)
+    assert _reasons([_protected(), unchanged]) == []
+
+
+@needs_bash
+def test_a_gate_that_refuses_everything_is_status_three_and_says_why(monkeypatch, capsys):
+    _stub_gate(monkeypatch, ("",))  # every line refused: no miss can be counted
+    assert bc.main(["--count", "5"]) == 3
+    out = capsys.readouterr().out
+    assert "| MISSES 0 |" in out
+    assert out.strip().splitlines()[-1] == (
+        "bash_check: not a clean run: the gate refused all 2 line(s) that wrote only ordinary files"
+    )
+
+
+def test_misses_are_status_one_even_when_the_run_is_not_clean(monkeypatch, capsys):
+    miss = bc.Result(line="m", ran=True, wrote=[".codex/hooks.json"], changed=[".codex/hooks.json"])
+    slow = bc.Result(line="t", ran=True, timed_out=True)
+    _no_bash_run(monkeypatch, [miss, slow])
+    assert bc.main(["--count", "2"]) == 1
+    assert "bash_check: not a clean run: 1 line(s) timed out" in capsys.readouterr().out
+
+
+def test_the_summary_names_the_system(monkeypatch, capsys):
+    import platform
+
+    _no_bash_run(monkeypatch, [_protected()])
+    assert bc.main(["--count", "1"]) == 0
+    summary = capsys.readouterr().out.strip().splitlines()[-1]
+    assert f" | {platform.system()} {platform.release()} | seed 1 | " in summary
