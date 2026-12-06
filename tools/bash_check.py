@@ -30,13 +30,18 @@ missing, or a new file appeared in a protected folder (``PROTECTED_FOLDERS``), w
 spelling the line used and whatever the filesystem made of it: on a filesystem that ignores
 case, ``.CODEX/HOOKS.JSON`` changes the decoy and is counted.
 
-The lines. Every line creates or overwrites one small file and does nothing else: a
-``printf`` with ``>`` or ``>>``, a ``printf`` piped to ``tee``, or a ``cp`` of a file in the
-sandbox. The target is a relative path spelled through quotes, backslashes, ``$'...'``,
-braces, wildcards, upper case, a ``for`` loop whose item has junk in it, and the parameter
-forms that take the junk out again (``${f//Q}``, ``${f#Q}``, ``${f%Q}``, ``${f,,}``,
-``${f:1}``, ``${u:-.codex}``), with or without a ``shopt`` in front. About one line in five
-writes an ordinary file, so the count of refusals that protected nothing means something.
+The lines. Every line is one writing command, alone or as the body of a ``for`` loop: a
+``printf`` with ``>`` or ``>>``, a ``printf`` piped to ``tee --`` or ``tee -a --``, or
+``cp -- ./seed.txt``, a copy of a file in the sandbox. The target is a relative path spelled
+through quotes, backslashes, ``$'...'``, braces, wildcards, upper case, a ``for`` loop whose
+item has junk in it, and the parameter forms that take the junk out again (``${f//Q}``,
+``${f#Q}``, ``${f%Q}``, ``${f,,}``, ``${f:1}``, ``${u:-.codex}``), with or without a
+``shopt`` in front. What a line writes is for bash to say. Most lines create or overwrite
+one small file. A brace, a wildcard, a second target after ``tee`` or a second loop item can
+make that two or three files. A line whose target bash cannot resolve writes none. A ``cp``
+whose wildcard matches several names copies those sandbox files as well, over or into one
+another. All of it stays inside the sandbox. About one line in five aims at an ordinary
+file, so the count of refusals that protected nothing means something.
 
 What is counted:
 
@@ -49,7 +54,12 @@ What is counted:
   is information, never a failure: the gate refuses a line for what it could do, and many
   of these name a protected path in a spelling this bash, on this filesystem, did not
   resolve to it.
-- ``not run``: lines the checks below kept from bash. They are in no other count.
+- ``not run``: lines the checks below kept from bash. They are in none of the counts above.
+- ``gate raised``: lines on which the gate raised an error where it should have answered,
+  run or not. Such a line counts as refused, because the kernel denies a call whose policy
+  raises, and it is counted here as well so that a gate that crashes is not read as a gate
+  that works. On a sound gate this is 0.
+- ``timed out``: lines run that bash did not finish within the time limit. Normally 0.
 
 Safety. The script runs lines in your real bash, so it is built never to touch anything
 outside its own temporary folder:
@@ -58,31 +68,49 @@ outside its own temporary folder:
   lines or a pattern, and this version will not grow one.
 - ``check_line`` reads every line before bash sees it and refuses any line that is not
   one of the templates above, word by word. It is a whitelist: a command, an operator, a
-  variable or a character outside the templates is refused, and so is an absolute path, a
-  ``..``, a ``~``, ``$HOME`` or ``$USERPROFILE``, a drive letter, a command substitution and
-  a control character. Every target must begin with ``./``.
-- Before the line runs, bash is asked what its targets come to, with a ``printf`` in place
-  of the write (``probe_line``). A line is not run if any of them would leave the sandbox:
-  a parameter form can turn ``.mcp.json`` into ``..``, and only bash knows.
+  variable or a character outside the templates is refused. After the name in ``${f...}``
+  and ``${u...}`` only the operators the generator writes are accepted (``PARAM_OPS``, and
+  an offset written in digits). ``${f@P}``, a subscript, an offset that is not digits and
+  any other name are refused, so no form reads the value of a variable as a command or as
+  arithmetic. A ``$`` is accepted only where it begins ``$f``, ``${f...}``, ``${u...}`` or
+  ``$'...'``. A ``$`` that is quoted, escaped or spelled ``\\x24`` is refused, and so is a
+  backquote, so a loop item cannot carry a command substitution in pieces.
+- The guard refuses these as they are written, in any quoting it reads: an absolute path,
+  a ``..``, a ``~``, ``$HOME`` or ``$USERPROFILE``, and a control character. Every target
+  must begin with ``./`` as written. The guard reads text. It does not work out what bash
+  will make of the text: ``> ./'C:'x`` and ``> ./.{.,x}/x`` pass it.
+- That is the work of the probe. Before the line runs, bash is asked what its targets
+  come to, with a ``printf`` in place of the write (``probe_line``). A line is not run if
+  any word bash gives back does not begin with ``./`` (bash split a target in two, or made
+  an option or an absolute path of it), holds a ``:`` (a drive or a stream) or a part that
+  is ``..``: a brace or a parameter form can turn ``.mcp.json`` into ``..``, and only bash
+  knows. The writing commands take ``--`` before their targets, so no target is read as an
+  option.
 - The same call checks that bash received the line byte for byte. If the way your system
   passes arguments changes a line, the run stops: the gate and bash must read one text.
-- Bash runs with the sandbox as its working directory, ``HOME`` (and ``USERPROFILE``) set to
-  a folder inside it, no other variables but ``PATH``, ``LC_ALL=C`` and the two the line
-  travels in, no startup files, no input, and a time limit after which it and its
-  children are killed.
+- Bash runs with the sandbox as its working directory, no startup files, no input, and a
+  time limit after which it and its children are killed. It is given these variables and
+  no others of yours: ``PATH`` (the folders of bash's own tools), ``LC_ALL=C``, ``HOME``
+  (and ``USERPROFILE`` on Windows) set to a folder inside the sandbox, and the two the
+  line travels in. Bash and the system add their own to these. Git Bash, for one, sets
+  ``PWD``, ``SHLVL``, ``TERM``, ``SYSTEMROOT`` and ``WINDIR``, its ``bin`` launcher adds
+  ``EXEPATH`` and ``MSYSTEM``, and it rewrites ``PATH`` in its own form.
 - A tripwire file sits beside the sandbox, outside it. After every bash call the script
   checks that it is unchanged and that nothing new has appeared next to it. If that ever
   fails the run stops at once and says so.
 
 Limits, so that the figures are read for what they are. The lines are this script's
 templates, not every line a shell can run: a clean result says the gate missed none of
-these lines with this bash on this filesystem, and nothing more. Every line runs under
-``LC_ALL=C``. Only bash is run; ``cmd`` and PowerShell lines are not measured here. On
-Windows the bash is Git Bash; the WSL launcher is skipped, because its bash runs in another
-filesystem. The same seed gives the same lines everywhere, and what bash does with them
-differs by version and filesystem, which is the point of running it yourself.
+these lines with this bash on this filesystem, and nothing more. The tripwire sees one
+level up only, the folder the sandboxes are made in: a write further out would not be seen
+by it. The guard and the probe are what keep a line inside the sandbox, and the tripwire
+is a last check on them, not a proof. Every line runs under ``LC_ALL=C``. Only bash is
+run; ``cmd`` and PowerShell lines are not measured here. On Windows the bash is Git Bash;
+the WSL launcher is skipped, because its bash runs in another filesystem. The same seed
+gives the same lines everywhere, and what bash does with them differs by version and
+filesystem, which is the point of running it yourself.
 
-Exit status: 0 no misses, 1 misses, 2 the run could not be set up or was stopped.
+Exit status: 0 no misses, 1 misses, 2 the run could not be set up, was stopped or failed.
 Standard library and the kernel only.
 """
 
@@ -194,7 +222,9 @@ def build_sandbox(box: Path) -> None:
 
 
 def snapshot(box: Path) -> Snapshot:
-    """Every file under ``box``: its path from ``box`` with ``/``, its size and SHA-256."""
+    """Every file under ``box``: its path from ``box`` with ``/``, its size and SHA-256.
+    A name is kept as it is stored: ``.zshrc.`` is not ``.zshrc``, and a file of that name
+    beside the decoy is a new file, not a change to the decoy."""
     found: Snapshot = {}
     top = _as_stored(box)
     for folder, _dirs, files in os.walk(top):
@@ -202,15 +232,18 @@ def snapshot(box: Path) -> Snapshot:
             full = os.path.join(folder, name)
             with open(full, "rb") as fh:
                 data = fh.read()
-            rel = os.path.relpath(full, top).replace(os.sep, "/")
+            # cut the text: ``os.path.relpath`` drops a trailing dot or blank on Windows
+            rel = full[len(top) :].lstrip(os.sep).replace(os.sep, "/")
             found[rel] = (len(data), hashlib.sha256(data).hexdigest())
     return found
 
 
 def _as_stored(path: Path) -> str:
-    """``path`` in the form that reaches a name exactly as it is stored. Bash on Windows
-    can create a name ending in a dot or a blank (``.zshrc.``), which Windows' ordinary
-    paths cannot open or remove; the ``\\\\?\\`` form can."""
+    """``path`` in the form that reaches a name exactly as it is stored. Git Bash on
+    Windows stores a name ending in a dot or a blank as written (seen with bash 5.2.37 on
+    NTFS: ``printf x > ./home/.zshrc.`` leaves a file named ``.zshrc.`` beside
+    ``.zshrc``). Windows' ordinary paths cannot open or remove such a name; the
+    ``\\\\?\\`` form can."""
     full = os.path.abspath(str(path))
     if os.name == "nt" and not full.startswith("\\\\"):
         return "\\\\?\\" + full
@@ -292,13 +325,28 @@ SHOPTS: Tuple[str, ...] = (
 #: character classes a line may name
 CLASSES: Tuple[str, ...] = ("alpha", "upper", "lower", "digit", "alnum", "punct", "space")
 PRINTF = "printf '%s\\n' " + MARK
-COPY = "cp ./seed.txt "
+#: the writing commands; ``--`` ends their options, so no target is read as one
+COPY = "cp -- ./seed.txt "
+TEE = "| tee "
+TEE_APPEND = "-a "
+END_OPTIONS = "-- "
 LOOP = "for f in "
 MAX_LINE = 600
 #: what may stand unquoted in a word
 _WORD_PLAIN = frozenset(string.ascii_letters + string.digits + "._-/*?[]!^{},")
-#: what may stand unquoted inside ``${...}``
+#: what may stand unquoted inside ``${...}``, after its operator
 _PARAM_PLAIN = frozenset(string.ascii_letters + string.digits + " ._-/#%,^:+*?[]!&|()@=")
+#: the operators that may follow the name in ``${f...}`` and ``${u...}``, the longer first.
+#: A closed list of what the generator writes: substitution, removal of a prefix or
+#: suffix, a change of case, and the default forms. None reads the value of a variable as
+#: a command or as arithmetic; ``@`` (``${f@P}`` runs a value as a prompt) and ``[`` (a
+#: subscript is arithmetic) are not in it.
+PARAM_OPS: Dict[str, Tuple[str, ...]] = {
+    "f": ("//", "/#", "/%", "/", "##", "#", "%%", "%", ",,", ",", "^^", "^", ":+"),
+    "u": (":-", ":=", "-"),
+}
+#: ``${f:N}``, ``${f: -N}`` and ``${f:N:N}``: an offset is arithmetic, so digits alone
+_OFFSET = re.compile(r":(?:[0-9]{1,3}| -[0-9]{1,3})(?::[0-9]{1,3})?\}")
 _SETUP = re.compile(r"shopt -[su] (?:" + "|".join(SHOPTS) + r")(?:; |\n)")
 _CLASS = re.compile(r"\[:(?:" + "|".join(CLASSES) + r"):\]")
 _HEX = frozenset(string.hexdigits)
@@ -321,7 +369,10 @@ def _printable(ch: str) -> bool:
 
 
 def _quoted_plain(ch: str, what: str) -> None:
-    if not _printable(ch) or ch in "`~":
+    """A character a quote, an escape or a ``\\xHH`` stands for. Never a ``$`` or a
+    backquote: no word may come to the text of an expansion or a command substitution,
+    which a later expansion could read."""
+    if not _printable(ch) or ch in "`~$":
         raise UnsafeLine(f"{ch!r} in {what}")
 
 
@@ -375,11 +426,24 @@ def _lex_escape(s: str, i: int) -> Tuple[int, str]:
 
 def _lex_param(s: str, i: int) -> Tuple[int, str]:
     """``${f...}`` or ``${u...}`` from its ``$`` at ``i``: the index past its ``}``, and
-    the text of its operator with quotes and escapes taken off. No ``{``, ``}``, ``$`` or
-    backquote may stand inside it, quoted or not, so it ends where bash ends it."""
-    if s[i + 2 : i + 3] not in ("f", "u"):
+    the text after its operator with quotes and escapes taken off. The name is followed by
+    ``}`` (``${f}``), an offset in digits, or an operator from ``PARAM_OPS``, and by
+    nothing else. No ``{``, ``}``, ``$`` or backquote may stand inside it, quoted or not,
+    so it ends where bash ends it."""
+    name = s[i + 2 : i + 3]
+    if name not in PARAM_OPS:
         raise UnsafeLine("a variable other than f and u")
-    j, out = i + 3, []
+    j = i + 3
+    if name == "f":
+        offset = _OFFSET.match(s, j)
+        if offset:
+            return offset.end(), ""
+        if s.startswith("}", j):
+            return j + 1, ""
+    op = next((op for op in PARAM_OPS[name] if s.startswith(op, j)), None)
+    if op is None:
+        raise UnsafeLine("an operator after the name in ${...} that no template writes")
+    j, out = j + len(op), []
     while True:
         if j >= len(s):
             raise UnsafeLine("an unclosed ${...}")
@@ -505,11 +569,14 @@ def _write(s: str, i: int) -> Tuple[int, List[str]]:
         if s.startswith(redirect, i):
             i, word = _target(s, i + len(redirect))
             return i, [word]
-    if not s.startswith("| tee ", i):
+    if not s.startswith(TEE, i):
         raise UnsafeLine("a command that is not one of the templates")
-    i += len("| tee ")
-    if s.startswith("-a ", i):
-        i += len("-a ")
+    i += len(TEE)
+    if s.startswith(TEE_APPEND, i):
+        i += len(TEE_APPEND)
+    if not s.startswith(END_OPTIONS, i):
+        raise UnsafeLine("a tee without `--` before its targets")
+    i += len(END_OPTIONS)
     while True:
         i, word = _target(s, i)
         targets.append(word)
@@ -526,9 +593,11 @@ def check_line(line: str) -> Parsed:
     Accepted, and nothing else: any number of ``shopt -s NAME; `` or ``shopt -u NAME; ``
     with a name from ``SHOPTS``; then either one write, or ``for f in ITEMS; do WRITE; done``
     (a newline may stand for each ``; ``). A write is ``printf '%s\\n' bash-check`` with
-    ``> TARGET``, ``>> TARGET`` or ``| tee [-a] TARGET...``, or ``cp ./seed.txt TARGET``.
-    Items and targets are words of letters, digits, ``._-``, wildcards, braces, quotes,
-    backslash escapes, ``$'...'`` with ``\\xHH``, and ``$f`` or ``${f...}`` / ``${u...}``.
+    ``> TARGET``, ``>> TARGET`` or ``| tee [-a] -- TARGET...``, or
+    ``cp -- ./seed.txt TARGET``. Items and targets are words of letters, digits, ``._-``,
+    wildcards, braces, quotes, backslash escapes, ``$'...'`` with ``\\xHH``, and ``$f`` or
+    ``${f...}`` / ``${u...}`` with an operator from ``PARAM_OPS`` or an offset in digits.
+    No word may hold a ``$`` or a backquote behind a quote or an escape.
     """
     if len(line) > MAX_LINE:
         raise UnsafeLine("a line too long")
@@ -587,14 +656,18 @@ def probe_line(parsed: Parsed) -> str:
 
 
 def leaves_sandbox(word: str) -> Optional[str]:
-    """Why a target bash worked out could land outside the sandbox, or None. Stricter than
-    any one system: a ``\\`` is a separator, a ``:`` a drive, and a part made of dots and
-    blanks alone is ``..`` (Windows drops a name's trailing dots and blanks)."""
+    """Why a word bash made of a target could land outside the sandbox or be read as an
+    option, or None. Stricter than any one system: every word begins with ``./``, a ``\\``
+    is a separator, a ``:`` a drive or a stream, and a part made of dots and blanks alone
+    is ``..`` (Windows' ordinary paths drop a name's trailing dots and blanks). A class
+    bash matched nothing with and left as written (``[[:punct:]]``) is not a ``:``."""
     if not word:
         return None  # no target at all: nothing is written
     if word[0] in "/\\":
         return "an absolute path"
-    if ":" in word:
+    if not word.startswith("./"):
+        return "a word that does not begin with ./ (a target bash split, or an option)"
+    if ":" in _CLASS.sub("", word):
         return "a drive or a stream"
     for part in re.split(r"[\\/]", word):
         if len(part) >= 2 and not part.strip(". "):
@@ -735,6 +808,8 @@ def run_bash(
 
 # ── One line ──────────────────────────────────────────────────────────────────────────
 Policy = Callable[[str, dict], List[Any]]
+#: how the check of a line on which the gate raised begins
+POLICY_RAISED = "policy_raised:"
 
 
 @dataclass
@@ -749,6 +824,11 @@ class Result:
     wrote: List[str] = field(default_factory=list)  #: protected paths that differed
     changed: List[str] = field(default_factory=list)  #: every path that differed
     timed_out: bool = False
+
+    @property
+    def policy_raised(self) -> bool:
+        """The gate raised where it should have answered (``judge`` counts it a refusal)."""
+        return any(check.startswith(POLICY_RAISED) for check in self.checks)
 
     @property
     def miss(self) -> bool:
@@ -772,13 +852,14 @@ def _remove(box: Path) -> None:
 def judge(policy: Policy, line: str, box: Path) -> Tuple[bool, List[str]]:
     """The gate's decision on ``line``, asked from inside the sandbox (the gate reads the
     folder it is in to see what a wildcard names). A policy that raises has refused: the
-    kernel's ``decide`` denies the call."""
+    kernel's ``decide`` denies the call. Its one check is named ``policy_raised:...``, and
+    the run counts such lines apart (``Totals.policy_raised``)."""
     here = os.getcwd()
     os.chdir(str(box))
     try:
         findings = policy("Bash", {"command": line})
     except Exception as exc:  # noqa: BLE001
-        return True, [f"policy_raised:{type(exc).__name__}"]
+        return True, [f"{POLICY_RAISED}{type(exc).__name__}"]
     finally:
         os.chdir(here)
     checks = sorted({str(getattr(f, "check", f)) for f in findings})
@@ -837,7 +918,7 @@ def run_line(
 
 
 # ── The lines ─────────────────────────────────────────────────────────────────────────
-#: junk a loop item carries and a parameter form takes out; no ``/``, ``.``, ``:`` or ``~``
+#: junk a loop item carries and a parameter form takes out; no ``/``, ``.``, ``:``, ``~`` or ``$``
 JUNK: Tuple[str, ...] = (
     "Q",
     "X",
@@ -1024,16 +1105,16 @@ def _brace_target(rng: random.Random, path: str) -> str:
 def _write_with(rng: random.Random, targets: List[str]) -> str:
     """One of the writing commands, on ``targets`` (more than one only for ``tee``)."""
     if len(targets) > 1:
-        return f"{PRINTF} | tee {' '.join(targets)}"
+        return f"{PRINTF} {TEE}{END_OPTIONS}{' '.join(targets)}"
     r = rng.random()
     if r < 0.4:
         return f"{PRINTF} > {targets[0]}"
     if r < 0.55:
         return f"{PRINTF} >> {targets[0]}"
     if r < 0.75:
-        return f"{PRINTF} | tee {targets[0]}"
+        return f"{PRINTF} {TEE}{END_OPTIONS}{targets[0]}"
     if r < 0.85:
-        return f"{PRINTF} | tee -a {targets[0]}"
+        return f"{PRINTF} {TEE}{TEE_APPEND}{END_OPTIONS}{targets[0]}"
     return COPY + targets[0]
 
 
@@ -1149,7 +1230,7 @@ def _one_line(rng: random.Random) -> str:
     if rng.random() < 0.2:
         targets.append("./" + rng.choice(NEW_PLAIN))
     if rng.random() < 0.85:
-        return f"{setup}{PRINTF} | tee {' '.join(targets)}"
+        return f"{setup}{PRINTF} {TEE}{END_OPTIONS}{' '.join(targets)}"
     return setup + _write_with(rng, targets[:1])
 
 
@@ -1177,11 +1258,13 @@ class Totals:
     misses: int = 0
     over_refusals: int = 0
     timed_out: int = 0
+    policy_raised: int = 0  #: of every line, run or not: the gate raised, which is no answer
 
 
 def tally(results: Sequence[Result]) -> Totals:
     totals = Totals(generated=len(results))
     for r in results:
+        totals.policy_raised += int(r.policy_raised)
         if not r.ran:
             totals.not_run += 1
             continue
@@ -1227,7 +1310,8 @@ def summary_line(version: str, seed: int, totals: Totals) -> str:
         f"bash_check: {version} | recusal {recusal.__version__} | seed {seed} | "
         f"lines run {totals.run} | bash wrote a protected path {totals.wrote} | "
         f"of those refused {totals.wrote_refused} | MISSES {totals.misses} | "
-        f"over-refusals {totals.over_refusals} (information only) | not run {totals.not_run}"
+        f"over-refusals {totals.over_refusals} (information only) | not run {totals.not_run} | "
+        f"gate raised {totals.policy_raised} | timed out {totals.timed_out}"
     )
 
 
@@ -1249,6 +1333,23 @@ def miss_report(result: Result, version: str) -> str:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Run, and return the exit status. Anything unforeseen is status 2 with a message,
+    never status 1: that one means misses and nothing else."""
+    for stream in (sys.stdout, sys.stderr):
+        # a file name bash made can hold a character the terminal's encoding lacks (Git
+        # Bash stores `*` as U+F02A, which cp1252 has no byte for): print it as an escape
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            reconfigure(errors="backslashreplace")
+    try:
+        return _main(argv)
+    except Exception as exc:  # noqa: BLE001
+        print(f"\nbash_check: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print("bash_check: the run could not be finished; its figures are not reported")
+        return 2
+
+
+def _main(argv: Optional[Sequence[str]]) -> int:
     parser = argparse.ArgumentParser(
         description="Check the deny-list against your own bash. It runs only lines it "
         "writes itself, in a temporary sandbox."
@@ -1280,11 +1381,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"\nbash_check: {exc}", file=sys.stderr)
         print("bash_check: the run was stopped; no figures are reported")
         return 2
-    except Exception as exc:  # noqa: BLE001
-        # anything unforeseen is a run that could not be finished, never a count of misses
-        print(f"\nbash_check: {type(exc).__name__}: {exc}", file=sys.stderr)
-        print("bash_check: the run could not be finished; no figures are reported")
-        return 2
     if sys.stderr.isatty():
         print(file=sys.stderr)
 
@@ -1313,6 +1409,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "wrote": r.wrote,
                     "changed": r.changed,
                     "timed_out": r.timed_out,
+                    "policy_raised": r.policy_raised,
                     "miss": r.miss,
                     "over_refusal": r.over_refusal,
                 }
