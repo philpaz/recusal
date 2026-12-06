@@ -570,6 +570,27 @@ def test_a_refusal_before_any_policy_names_its_rule(tmp_path):
     assert code == 2 and action["decided_by"] == "gate:codex_protected_cwd"
 
 
+def test_a_deny_is_recorded_in_the_words_codex_is_given(tmp_path):
+    from recusal.evidence import Finding
+
+    def spaced(name, data):
+        return [Finding.fail("spaced", severity="CRITICAL", message="two\n   lines\tapart")]
+
+    log = AuditLog(str(tmp_path / "a.jsonl"))
+    out = io.StringIO()
+    code = codex.run_codex_hook(
+        spaced,
+        audit=log,
+        stdin=io.StringIO(json.dumps(_event(tmp_path))),
+        stdout=out,
+        stderr=io.StringIO(),
+    )
+    assert code == 2
+    given = json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecisionReason"]
+    [action] = _actions(tmp_path / "a.jsonl")
+    assert action["reason"] == given and "two lines apart" in given
+
+
 # --- doctor ---------------------------------------------------------------------------------
 
 
