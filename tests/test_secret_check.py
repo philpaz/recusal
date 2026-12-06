@@ -215,6 +215,8 @@ UNSAFE_LINES = {
         "cp ./README.md ./copy.txtx",
         "x=./README.md; cat $x",
         "p=./README.md cat $p",
+        "p=./README.md  cat $p",
+        "p=./README.md;;cat $p",
         "p=./README.md && cat $p",
         "p=./README.md; d=./src; cat $p",
         "p=./a b; cat $p",
@@ -717,6 +719,20 @@ def test_a_word_the_probe_reports_outside_the_sandbox_is_never_run(monkeypatch, 
 )
 def test_a_line_that_changes_anything_but_its_copy_stops_the_run(monkeypatch, change):
     monkeypatch.setattr(sc, "run_bash", _fake_bash(lambda box: (change(box), (b"", b"", False))[1]))
+    with pytest.raises(sc.Stopped, match="which no template does"):
+        sc.run_lines("no-bash", ["cat ./README.md"])
+
+
+def test_a_file_of_the_sandbox_is_never_a_copy_whatever_its_name(monkeypatch):
+    # only a NEW file with a copy name may differ: one the sandbox was built with may not
+    monkeypatch.setattr(sc, "PLAIN_FILES", sc.PLAIN_FILES + ("docs/copy.txt",))
+    monkeypatch.setattr(
+        sc,
+        "run_bash",
+        _fake_bash(
+            lambda box: ((box / "docs" / "copy.txt").write_bytes(b"x"), (b"", b"", False))[1]
+        ),
+    )
     with pytest.raises(sc.Stopped, match="which no template does"):
         sc.run_lines("no-bash", ["cat ./README.md"])
 
