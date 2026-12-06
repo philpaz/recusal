@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import os
+import platform
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +25,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+import recusal  # noqa: E402
 from recusal.deny_list import deny_list_policy  # noqa: E402
 from tools import bash_check as bc  # noqa: E402
 from tools import pwsh_check as pc  # noqa: E402
@@ -1044,10 +1046,6 @@ def test_the_counts_of_a_run_in_its_summary():
         _result(wrote=False, refused=True, checks=["self_protection"], timed_out=True),
     ]
     totals = pc.tally(results)
-    import platform
-
-    import recusal
-
     assert pc.summary_line("Windows PowerShell 5.1", 9, totals) == (
         f"pwsh_check: Windows PowerShell 5.1 | recusal {recusal.__version__} | "
         f"{platform.system()} {platform.release()} | seed 9 | lines run 6 | "
