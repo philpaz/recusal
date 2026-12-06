@@ -19,7 +19,7 @@ readme = "README.md"
 # LlamaIndex core itself runs on older Pythons; the gate is tested from 3.11.
 requires-python = ">=3.11"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Philip Paz", email = "recusalio@gmail.com" }]
 keywords = ["recusal", "llamaindex", "ai-agents", "agent-governance", "guardrails", "tool-use"]
 classifiers = [

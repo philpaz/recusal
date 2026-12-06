@@ -11,6 +11,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Added
 
+- **A `NOTICE` file.** The repository root and each adapter now carry a `NOTICE` with the
+  copyright line, and every package lists it in `license-files` beside `LICENSE`, so each wheel
+  ships it in `dist-info/licenses/`. `tests/test_adapter_packages.py` pins every copy to the
+  root file. The licence is unchanged: Apache-2.0.
 - **`recusal-llamaindex` 0.1.0: a gate for LlamaIndex function tools** (`adapters/llamaindex`).
   `gated_tool(tool, policy)` asks the policy before the function runs, with defaults filled in and
   values converted to their declared types, and the model reads the reason of a refusal.
@@ -177,6 +181,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
   page, with two changes beside them: `recusal-langchain` requires `recusal-langgraph` 0.3.1, and
   `recusal-llamaindex` has a clearer reason where none of the arguments' names can be shown. What
   is refused does not change.
+- **The docs describe what Recusal does, what was tested, and its known limits.** The FAQ,
+  [`docs/WHY.md`](docs/WHY.md), [`docs/REFERENCES.md`](docs/REFERENCES.md) and the README
+  say where Recusal sits and what it works with, and the comparison page `docs/LANDSCAPE.md` is
+  retired. No code or behaviour changes.
 
 ### Fixed
 
