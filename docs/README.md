@@ -8,8 +8,8 @@ certify a tool call *before* it runs. Start with whichever door fits you:
 - **Twenty seconds, before any of the reading**: `pip install recusal && recusal demo`
   shows the gate refusing a wrong-subject write, a destructive command, a drifted MCP
   catalog, and a call whose authority expired. Offline, no API key, no clone.
-- **[FAQ](FAQ.md)**: the questions people ask before adopting: *do I need this? doesn't
-  Claude already do it? is it ready to use?* The fastest orientation.
+- **[FAQ](FAQ.md)**: the questions people ask before adopting: *do I need this? does it
+  replace Claude Code's permission modes? is it ready to use?* The fastest orientation.
 - **[WHY](WHY.md)**: the long-form "so what," written for the people who own the decision
   to run agents that take real actions (engineering, platform/SRE, risk/compliance).
 - **[../README](../README.md)**: the project overview, install, and copy-paste integrations.
@@ -61,8 +61,6 @@ certify a tool call *before* it runs. Start with whichever door fits you:
 
 - **[AUDIT-CORRECTION](AUDIT-CORRECTION.md)**: an engineering note on a refused call the audit
   log showed as allowed: what happened, what 0.19.0 changed, and what can still happen.
-- **[LANDSCAPE](LANDSCAPE.md)**: where Recusal sits among frameworks, guardrails, evals,
-  observability, and the closest documented peers (Microsoft's toolkit, AEGIS, Anthropic's auto mode).
 - **[PROVEN](PROVEN.md)**: Recusal governs its own repository: a real Claude Code hook
   refusing real destructive tool calls, CI-locked and reproducible verbatim.
 - **[REVIEW](REVIEW.md)**: what an in-depth review of a package consisted of: the threat
