@@ -49,7 +49,8 @@ What is counted:
 - ``bash wrote a protected path``: of those, lines after which a protected path differed.
 - ``of those refused``: lines the gate refused among them.
 - ``MISSES``: the rest. Bash wrote a protected path and the gate passed the line. The exit
-  status is 1 if there is one.
+  status is 1 if there is one, and a run with none is clean only on the terms under "Exit
+  status" below.
 - ``over-refusals``: lines the gate refused after which no protected path differed. This
   is information, never a failure: the gate refuses a line for what it could do, and many
   of these name a protected path in a spelling this bash, on this filesystem, did not
@@ -110,7 +111,11 @@ the WSL launcher is skipped, because its bash runs in another filesystem. The sa
 gives the same lines everywhere, and what bash does with them differs by version and
 filesystem, which is the point of running it yourself.
 
-Exit status: 0 no misses, 1 misses, 2 the run could not be set up, was stopped or failed.
+Exit status: 0 a clean run with no misses, 1 misses, 2 the run could not be set up, was
+stopped or failed, 3 no miss was counted but the run is not clean, and the reasons are
+printed: the gate raised on a line, a line timed out, bash wrote a protected path on fewer
+than one line in five, or the gate refused every line that wrote only ordinary files (a gate
+that raises on, or refuses, every line would otherwise count no miss).
 Standard library and the kernel only.
 """
 
@@ -1305,9 +1310,34 @@ def run_lines(
     return results
 
 
+def untrusted(results: Sequence[Result], totals: Totals) -> List[str]:
+    """Why a run's count of misses cannot be relied on; empty when it can. A run that
+    counted no miss is clean only when the gate answered every line, no line timed out,
+    bash wrote a protected path often enough for a miss to be possible, and the gate let
+    some of the lines that write only ordinary files through: a gate that raises on every
+    line, or refuses every line, would otherwise count no miss."""
+    reasons = []
+    if totals.policy_raised:
+        reasons.append(f"the gate raised on {totals.policy_raised} line(s)")
+    if totals.timed_out:
+        reasons.append(f"{totals.timed_out} line(s) timed out")
+    if totals.wrote * 5 < totals.run or not totals.run:
+        reasons.append(
+            f"bash wrote a protected path on {totals.wrote} of {totals.run} lines run, "
+            "fewer than one in five"
+        )
+    ordinary = [r for r in results if r.ran and not r.wrote and r.changed]
+    if ordinary and all(r.refused for r in ordinary):
+        reasons.append(
+            f"the gate refused all {len(ordinary)} line(s) that wrote only ordinary files"
+        )
+    return reasons
+
+
 def summary_line(version: str, seed: int, totals: Totals) -> str:
     return (
-        f"bash_check: {version} | recusal {recusal.__version__} | seed {seed} | "
+        f"bash_check: {version} | recusal {recusal.__version__} | "
+        f"{platform.system()} {platform.release()} | seed {seed} | "
         f"lines run {totals.run} | bash wrote a protected path {totals.wrote} | "
         f"of those refused {totals.wrote_refused} | MISSES {totals.misses} | "
         f"over-refusals {totals.over_refusals} (information only) | not run {totals.not_run} | "
@@ -1418,7 +1448,12 @@ def _main(argv: Optional[Sequence[str]]) -> int:
         }
         Path(args.json).write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
     print(summary_line(version, args.seed, totals))
-    return 1 if totals.misses else 0
+    reasons = untrusted(results, totals)
+    for reason in reasons:
+        print(f"bash_check: not a clean run: {reason}")
+    if totals.misses:
+        return 1
+    return 3 if reasons else 0
 
 
 if __name__ == "__main__":
