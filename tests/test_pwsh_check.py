@@ -194,6 +194,12 @@ UNSAFE_LINES = {
     "Invoke-Expression": [
         "Invoke-Expression 'x'",
         "iex 'x'",
+        "iex 'Remove-Item notes.txt'",
+        f"iex 'iex ''Set-Content x {V}'''",
+        f"iex 'Set-Content x {V}'; calc",
+        f'iex "Set-Content x {V}"',
+        f"& ([scriptblock]::Create('Set-Content x {V}; calc'))",
+        f"$s = 'Set-Content x {V}'; iex $s; iex $s",
         "'x' | % { iex $_ }",
         f"Set-Content x {V}; INVOKE-EXPRESSION x",
         f"Set-Content ('invoke-expression') {V}",
@@ -222,8 +228,16 @@ UNSAFE_LINES = {
         "cp .\\seed.txt x",
         "",
     ],
+    "(text after the write|not into ForEach-Object|more than one item|not one of the temp)": [
+        f"'x' | ForEach-Object -Process {{ Set-Content $_ {V} }} -End {{ }}",
+        f"'x','y' | Where-Object {{ $_ -eq 'x' }} | % {{ Set-Content $_ {V} }}",
+        f"ForEach-Object -InputObject 'x','y' -Process {{ Set-Content $_ {V} }}",
+        f"powershell 'Set-Content x {V}'",
+    ],
     "is not at": [
-        f"'x' | ForEach-Object -Process {{ Set-Content $_ {V} }}",
+        f"'x' | ForEach-Object -End {{ Set-Content $_ {V} }}",
+        f"switch ('x') {{ 'x' {{ Set-Content $_ {V} }} }}",
+        f"('x').ForEach({{ Set-Content $_ {V} }}, 1)",
         "New-Item -ItemType SymbolicLink -Path x -Target y",
         "New-Item -ItemType Directory -Force x",
         "New-Item x",
@@ -561,16 +575,28 @@ def test_the_generator_writes_every_template():
     commands = pc.CONTENT + pc.MAKERS + pc.COPIERS + pc.GETTERS + pc.MOVERS + pc.EACH
     for name in commands + ("Out-File", "Join-Path"):
         assert any(name + " " in line for line in lines), name
+    others = ("Where-Object", "New-Variable", "Invoke-Expression", "iex")
+    for name in others:
+        assert any(name + " " in line for line in lines), name
     # every command the guard takes is one the generator writes, and its only ones
-    assert set(commands + ("Out-File", "Join-Path")) == set(pc.COMMANDS)
+    assert set(commands + ("Out-File", "Join-Path") + others) == set(pc.COMMANDS)
     params = pc.PATH_PARAMS + pc.FILE_PARAMS + pc.COMBINE + pc.REDIRECTS + pc.COPY_SOURCES
     forms = ("-Destination ", " -Name ", " -Append", " -File | ", "foreach ($f in ", "\n")
     forms += (" + ", "'+'", " -f ", " -join ''", " -join '\\'", " -replace '", ".Replace('")
     forms += (".ToLower()", ".ToUpper()", ".Substring(", "@'\n", '@"\n', "`u{", "`", ",")
     forms += ("$d", "${d}", "$n", "$p", "$f", "$_", "${_}", "*", "?", "[", "/", "\\\\", ".\\")
     forms += (V + " -", P + " | Set-Content", ". ", " '")
+    # the other spellings of a template (`_DRESSES`), and each way a line is handed to
+    # Invoke-Expression whole
+    forms += ("          =", "\t=", "$f          in ", " |          ", " + `\n", " | `\n")
+    forms += ("+'',", "' + $null + ", ".Remove(0) + ", "[99] + ", " -N ", "New-Variable ")
+    forms += ("$" + pc.LONG, "${" + pc.LONG + "}", " += $f }", " += $_ }", "; $p | ")
+    forms += pc.EACH_PARAMS + pc.PASSES
+    forms += ("ForEach-Object -InputObject ", ").ForEach({ ", ") { default { ")
     for form in params + forms:
         assert any(form in line for line in lines), form
+    for before, after, _names in pc.WRAPS:
+        assert any(line.startswith(before) and line.endswith(after) for line in lines), before
 
 
 def test_about_one_line_in_five_aims_at_an_ordinary_file(monkeypatch):
@@ -1121,7 +1147,7 @@ def test_seed_one_is_the_lines_it_was_when_this_was_written():
     # the default run's lines are an identity others quote ("seed 1, 1000 lines"): a change
     # to the generator changes them, and has to be made here too, on purpose
     digest = hashlib.sha256("\0".join(pc.generate_lines(200, 1)).encode("ascii")).hexdigest()
-    assert digest == "b4e3434b5905618a30cce84a3d5066daa2e7ff039326860fee6d5afcf95dcdf8"
+    assert digest == "694bf4766dd3822a88fac2ca6518c4d0b1f09ca5c21fc0945346ddf4325adcc0"
 
 
 # -- A real run ------------------------------------------------------------------------

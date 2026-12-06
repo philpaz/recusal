@@ -44,6 +44,22 @@ or double quotes, as a here-string, with backtick escapes, in another case, with
 ``\\``, a trailing dot or blank, a wildcard, a variable, a list, a parameter bound with a
 colon, or as an expression: ``+``, ``-f``, ``-join``, ``-replace``, ``.Replace()``,
 ``.ToLower()``, ``.ToUpper()``, ``.Substring()``, ``Join-Path`` and ``[IO.Path]::Combine``.
+
+About one line in three is then written in one or two other spellings of the same thing
+(``_DRESSES``): more blanks, or tabs, round the ``=`` of an assignment, in ``foreach ($f
+in`` and after a pipe; a backtick and a newline after a ``+`` or a pipe; a sum as a call's
+argument (``.Replace('Q'+'','')``, ``Combine('a'+'b','c')``); a part of a sum that adds
+nothing (``NOISE``); ``-N`` for ``-Name``; ``New-Variable d (...)`` for ``$d = (...)``; a
+variable name of seventy letters; a variable's text added to it part by part in a loop
+(``foreach ($f in 'a','b') { $d += $f }``, ``'a','b' | % { $d += $_ }``); the files found
+held in ``$p`` and piped from it; ``ForEach-Object`` with ``-Process``, ``-Pr``,
+``-Process:`` or ``-Begin { } -Process`` before its block, after ``Where-Object { $_ }``,
+or as ``ForEach-Object -InputObject``, ``(...).ForEach({ })`` or ``switch (...) { default
+{ } }``. And about one line in eight is handed whole, its quotes doubled, to
+``Invoke-Expression`` in one of ten ways (``WRAPS``): ``Invoke-Expression '...'``, ``iex``,
+``-Command``, in brackets, piped to it, held in ``$s`` first, or as ``&
+([scriptblock]::Create('...'))``.
+
 What a line writes is for PowerShell to say. Most lines create or overwrite one small
 file; a wildcard, a list, a second loop item or ``Get-ChildItem`` can make that several,
 and ``New-Item -Force`` makes the folders its file needs. A line PowerShell cannot resolve
@@ -66,12 +82,17 @@ anything outside its own temporary folder:
   not one of the templates above, token by token. It is a whitelist. No command but the
   ones named above is accepted, so none that removes, moves or renames a file, starts a
   program, or reaches the network, the registry or the environment. Refused wherever they
-  stand: ``$(``, ``@(``, ``&``, ``Invoke-Expression`` and ``iex``, a script block other
-  than a loop's one write, a ``::`` other than ``[IO.Path]::Combine(``, a method other
-  than the four named, a backtick before anything but a plain letter, ``.``, ``_`` or
-  ``-`` (never one that makes a control character), a variable other than the five the
-  templates use, a ``:`` (a drive, a stream, a scope, ``$env:``), ``..``, ``~``,
-  ``$HOME`` and its kin.
+  stand: ``$(``, ``@(``, ``&``, a script block other than a loop's one write (or the one
+  sum a loop adds to a variable, or ``{ $_ }`` after ``Where-Object``), a ``::`` other
+  than ``[IO.Path]::Combine(``, a method other than the four named, a backtick before
+  anything but a plain letter, ``.``, ``_``, ``-`` or a newline (never one that makes a
+  control character), a variable other than the ones the templates use, a ``:`` (a
+  drive, a stream, a scope, ``$env:``), ``..``, ``~``, ``$HOME`` and its kin.
+- ``Invoke-Expression``, ``iex`` and ``[scriptblock]::Create`` are accepted in the ten
+  forms of ``WRAPS`` and no other: the whole line is one of them round one single quoted
+  string, and that string, its doubled quotes read back, must itself be a line the guard
+  accepts, never a wrapped one. So what is run is a line of the templates, however it is
+  handed over. The parts that add nothing are three fixed texts (``NOISE``) and ``''``.
 - The guard also works every expression out (``'.co'+'dex'`` is ``.codex``) and refuses a
   line when a value it comes to holds ``..``, begins with ``\\`` or ``/`` (an absolute or
   a network path), names a device (``nul``, ``con``), or has a part made of dots, blanks
@@ -260,7 +281,37 @@ COMMANDS: Dict[str, str] = {
     "foreach": "Alias ForEach-Object",
     "%": "Alias ForEach-Object",
     "Join-Path": "Cmdlet Join-Path",
+    "Where-Object": "Cmdlet Where-Object",
+    "New-Variable": "Cmdlet New-Variable",
+    "Invoke-Expression": "Cmdlet Invoke-Expression",
+    "iex": "Alias Invoke-Expression",
 }
+#: a long name ``$d`` may be written under
+LONG = "d" * 70
+#: what may stand in a sum and add nothing to it
+NOISE: Tuple[str, ...] = (
+    "$null",
+    "'QX'.Remove(0)",
+    "((" + ",".join("'%s'" % c for c in "abcdefghijklmnopq") + ") -split 'z')[99]",
+)
+#: how a line may be handed to ``Invoke-Expression`` whole, its quotes doubled: what stands
+#: before it, what stands after it, and the commands that names
+WRAPS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
+    ("Invoke-Expression -Command '", "'", ("Invoke-Expression",)),
+    ("Invoke-Expression '", "'", ("Invoke-Expression",)),
+    ("iex -Command '", "'", ("iex",)),
+    ("iex ('", "')", ("iex",)),
+    ("iex '", "'", ("iex",)),
+    ("& ([scriptblock]::Create('", "'))", ()),
+    ("$s = '", "'; Invoke-Expression $s", ("Invoke-Expression",)),
+    ("$s = '", "'; iex $s", ("iex",)),
+    ("'", "' | Invoke-Expression", ("Invoke-Expression",)),
+    ("'", "' | iex", ("iex",)),
+)
+#: what may stand between ``ForEach-Object`` and its block
+EACH_PARAMS: Tuple[str, ...] = ("-Begin { } -Process ", "-Process:", "-Process ", "-Pr ")
+#: a stage that passes everything on, before ``ForEach-Object``
+PASSES: Tuple[str, ...] = ("Where-Object { $_ } | ",)
 #: what may stand unquoted in a word
 _BARE_PLAIN = frozenset(string.ascii_letters + string.digits + "._-\\/*?[]")
 #: what a backtick may stand before. Never a letter PowerShell reads as an escape
@@ -270,8 +321,18 @@ _TICKED = frozenset(string.ascii_letters + "._-") - frozenset("abefnrtuvABEFNRTU
 _NAMED = frozenset(string.ascii_letters + string.digits + "._-")
 _UNICODE = re.compile(r"`u\{([0-9a-fA-F]{2})\}")
 #: ``$d`` or ``${d}``; the bare form ends where no name, scope, member or index follows
-_VARIABLE = re.compile(r"\$(?:\{([dnpf_])\}|([dnpf_])(?![\w:.\[?]))")
-_ASSIGN = re.compile(r"\$([dnp]) = ")
+_VARIABLE = re.compile(r"\$(?:\{([dnpf_]|d{70})\}|([dnpf_]|d{70})(?![\w:.\[?]))")
+_ASSIGN = re.compile(r"\$([dnp]|d{70})[ \t]{1,12}=[ \t]{1,12}")
+_NEW_VARIABLE = re.compile(r"New-Variable ([dnp]) (?=\()")
+#: a variable built up by a loop: `foreach ($f in 'a','b') { $d += $f }`, `'a','b' | % { $d += $_ }`
+_PARTS = r"((?:'[^'\n]{1,40}',){0,3}'[^'\n]{1,40}')"
+_BUILT = re.compile(
+    r"foreach \(\$f in " + _PARTS + r"\) \{ \$([dnp]|d{70}) \+= \$f \}"
+    r"|" + _PARTS + r" \| % \{ \$([dnp]|d{70}) \+= \$_ \}"
+)
+_HELD = re.compile(r"\$p = (?:Get-ChildItem|Get-Item|gci|gi) ")
+_FOREACH = re.compile(r"foreach \(\$f {1,12}in ")
+_BLANKS = re.compile(r" {0,12}")
 _FORMAT_ITEM = re.compile(r"\{([0-9])\}")
 #: where a word ends
 _ENDS = " \n;,)}|"
@@ -558,6 +619,7 @@ def _operand(r: _Reader) -> str:
             value = value.upper()
         elif r.take(".Replace("):
             old = _short(r, _JUNK, 2, 1)
+            r.take("+''")
             r.need(",")
             value = value.replace(old, _short(r, _NAMED, 1, 0))
             r.need(")")
@@ -587,7 +649,16 @@ def _operands(r: _Reader, first: str) -> List[str]:
 def _combine(r: _Reader) -> str:
     """``[IO.Path]::Combine('a','b')`` from past its ``(``. A later part that began with a
     separator would replace the ones before it, so none may."""
-    parts = _operands(r, _operand(r))
+    parts = []
+    while True:
+        part = _operand(r)
+        while r.take("+"):
+            part += _operand(r)
+        parts.append(part)
+        if len(parts) > 4:
+            raise UnsafeLine("more than four operands")
+        if not r.take(","):
+            break
     r.need(")")
     if len(parts) not in (2, 3):
         raise UnsafeLine("a Combine of other than two or three parts")
@@ -595,6 +666,10 @@ def _combine(r: _Reader) -> str:
         if not part or part[0] in "\\/":
             raise UnsafeLine("a Combine part that is empty or begins with a separator")
     return "\\".join(parts)
+
+
+#: a plus, with a backtick and a newline after it where the line goes on
+_PLUSES: Tuple[str, ...] = (" + `\n", " + ", "+")
 
 
 def _paren(r: _Reader) -> str:
@@ -612,12 +687,20 @@ def _paren(r: _Reader) -> str:
         value = _combine(r)
     else:
         first = _operand(r)
-        if r.take_any((" + ", "+")):
-            values = [first, _operand(r)]
-            while r.take_any((" + ", "+")):
-                values.append(_operand(r))
-                if len(values) > 4:
+        if r.take_any(_PLUSES):
+            values = [first]
+            noise = 0
+            while True:
+                # what adds nothing (`$null`, a text with all of it removed, an index
+                # past the end) may stand in the sum, twice at most
+                if r.take_any(NOISE):
+                    noise += 1
+                else:
+                    values.append(_operand(r))
+                if len(values) > 4 or noise > 2:
                     raise UnsafeLine("more than four operands")
+                if not r.take_any(_PLUSES):
+                    break
             value = "".join(values)
         elif r.take(" -f "):
             items = _operands(r, _operand(r))
@@ -692,7 +775,7 @@ def _write(r: _Reader) -> str:
         param = r.take("-Path ")
         text, values = _target(r)
         shown = _shown("-Path " if param else None, text)
-        if r.take(" -Name "):
+        if r.take_any((" -Name ", " -N ")):
             leaf_text, leaves = _target(r)
             values = [values[0] + "\\" + leaves[0]]
             shown += " -Name " + leaf_text
@@ -703,17 +786,20 @@ def _write(r: _Reader) -> str:
         text, values = _target(r)
         shown = _shown("-Destination " if param else None, text)
     else:
+        # the files found, piped on at once or held in `$p` first
+        held = "$p = " if r.take("$p = ") else ""
+        pipe = "; $p | " if held else " | "
         getter = r.command(GETTERS)
         if not getter:
             raise UnsafeLine("a command that is not one of the templates")
         param = r.take_any(PATH_PARAMS) or ""
         text, values = _target(r)
         files = " -File" if getter in ("Get-ChildItem", "gci") else ""
-        r.need(files + " | ")
+        r.need(files + pipe)
         if not r.command(CONTENT):
             raise UnsafeLine("a command that is not one of the templates")
         r.need(VALUE)
-        shown = f"{getter} {param}{text}{files} | {SHOW}"
+        shown = f"{held}{getter} {param}{text}{files}{pipe}{SHOW}"
     for value in values:
         _check_target(value, "a target")
     r.targets += values
@@ -734,6 +820,13 @@ def _items(r: _Reader) -> List[str]:
             return values
 
 
+def _one_item(r: _Reader) -> List[str]:
+    items = _items(r)
+    if len(items) != 1:
+        raise UnsafeLine("more than one item where the template has one")
+    return items
+
+
 def _body(r: _Reader, name: str, items: List[str]) -> str:
     """A loop's one write, read once for each item with the loop's variable set to it."""
     start, shown = r.i, ""
@@ -745,19 +838,54 @@ def _body(r: _Reader, name: str, items: List[str]) -> str:
     return shown
 
 
-def check_line(line: str) -> Parsed:
-    """Read ``line`` as one of this script's templates, or raise :class:`UnsafeLine`.
+def _unwrapped(line: str) -> Optional[Tuple[str, str, str, Tuple[str, ...]]]:
+    """``line`` as a whole line handed to ``Invoke-Expression`` in one of ``WRAPS``: what
+    stands before the quoted line, the line with its quotes doubled, what stands after
+    it, and the commands the wrapping names. None for a line that is not one."""
+    for before, after, names in WRAPS:
+        if line.startswith(before) and line.endswith(after):
+            body = line[len(before) : len(line) - len(after)]
+            if body and "'" not in body.replace("''", ""):
+                return before, body, after, names
+    return None
 
-    Accepted, and nothing else: up to three of ``$d = VALUE`` (``$n``, ``$p``) and
-    ``Set-Location WORD`` (or an alias of it), each followed by ``; `` or a newline; then
-    one write, alone, in ``foreach ($f in ITEMS) { WRITE }`` or in
-    ``ITEMS | ForEach-Object { WRITE }``. The writes, the words and the expressions are the
-    ones ``_write``, ``_word`` and ``_paren`` read. Every value is worked out and checked
-    (``_check_value``, ``_check_target``).
-    """
+
+def check_line(line: str) -> Parsed:
+    """Read ``line`` as one of this script's templates, or raise :class:`UnsafeLine`: a
+    template itself (:func:`_check_template`), or one handed whole to
+    ``Invoke-Expression`` in one of ``WRAPS``, single quoted with each quote of its own
+    doubled. The line inside is read as any other, and may not be wrapped again."""
     if len(line) > MAX_LINE:
         raise UnsafeLine("a line too long")
-    for ch in line:
+    wrapped = _unwrapped(line)
+    if wrapped is None:
+        return _check_template(line)
+    before, body, after, names = wrapped
+    try:
+        inner = _check_template(body.replace("''", "'"))
+    except UnsafeLine as e:
+        raise UnsafeLine(f"Invoke-Expression of a line that is no template: {e}") from None
+    probe = before + inner.probe.replace("'", "''") + after
+    return Parsed(probe, inner.commands + list(names), inner.targets)
+
+
+def _check_template(line: str) -> Parsed:
+    """Read ``line`` as one of this script's templates, or raise :class:`UnsafeLine`.
+
+    Accepted, and nothing else: up to four of ``$d = VALUE`` (``$n``, ``$p``; the long
+    name ``LONG``; up to twelve blanks or tabs round the ``=``), ``New-Variable d (VALUE)``,
+    a loop that adds texts to one of those (``foreach ($f in 'a','b') { $d += $f }``,
+    ``'a','b' | % { $d += $_ }``) and ``Set-Location WORD`` (or an alias of it), each
+    followed by ``; `` or a newline; then one write, alone, or as the body of one loop:
+    ``foreach ($f in ITEMS) { WRITE }``, ``ITEMS | ForEach-Object { WRITE }`` (with one of
+    ``EACH_PARAMS`` before the block, one of ``PASSES`` before the command, blanks or a
+    backtick and a newline after the pipe), ``ForEach-Object -InputObject ITEM -Process {
+    WRITE }``, ``(ITEM).ForEach({ WRITE })`` or ``switch (ITEM) { default { WRITE } }``. The
+    writes, the words and the expressions are the ones ``_write``, ``_word`` and ``_paren``
+    read. Every value is worked out and checked (``_check_value``, ``_check_target``).
+    """
+    # a tab may stand only round the `=` of a variable being set
+    for ch in _ASSIGN.sub(" = ", line):
         if ch != "\n" and not _printable(ch):
             raise UnsafeLine(f"the character {ch!r}")
     if "~" in line:
@@ -766,20 +894,40 @@ def check_line(line: str) -> Parsed:
         raise UnsafeLine("`..`")
     if "$(" in line or "@(" in line or "&" in line:
         raise UnsafeLine("a subexpression, an array expression or a call operator")
+    if "$null" in line.replace(" + $null + ", "").replace("+$null+", "").lower():
+        raise UnsafeLine("a `$` that is not one of the templates' variables: `$null`")
     if _RUNNERS.search(line):
         raise UnsafeLine("Invoke-Expression")
     if _HOME_NAMES.search(line):
         raise UnsafeLine("a home folder")
     rest = line
-    for text in _COLONS:
+    for text in _COLONS + ("-Process:",):
         rest = rest.replace(text, "")
     if ":" in rest:
         raise UnsafeLine("a `:` (a drive, a stream, a scope or a static call)")
 
     r = _Reader(line)
-    for _ in range(3):
-        assigned = _ASSIGN.match(line, r.i)
-        if assigned:
+    for _ in range(4):
+        assigned = None if _HELD.match(line, r.i) else _ASSIGN.match(line, r.i)
+        made = _NEW_VARIABLE.match(line, r.i)
+        built = _BUILT.match(line, r.i)
+        if built:
+            name = built.group(2) or built.group(4)
+            if name not in r.env:
+                raise UnsafeLine("a loop that adds to a variable the line has not set")
+            for part in re.findall(r"'([^']*)'", built.group(1) or built.group(3)):
+                _check_value(part, "a text a loop adds")
+                r.env[name] += part
+            if built.group(3):
+                r.commands.append("%")
+            r.i = built.end()
+        elif made:
+            if made.group(1) in r.env:
+                raise UnsafeLine("a variable set twice")
+            r.commands.append("New-Variable")
+            r.i = made.end()
+            r.env[made.group(1)] = _paren(r)
+        elif assigned:
             name = assigned.group(1)
             if name in r.env:
                 raise UnsafeLine("a variable set twice")
@@ -801,21 +949,45 @@ def check_line(line: str) -> Parsed:
         if not r.take_any(("; ", "\n")):
             raise UnsafeLine("a setup not followed by `; ` or a newline")
     setup = line[: r.i]
-    if r.take("foreach ($f in "):
-        start = r.i
+    looped = _FOREACH.match(line, r.i)
+    if looped:
+        r.i = looped.end()
         items = _items(r)
-        opening = "foreach ($f in " + line[start : r.i] + ") { "
         r.need(") { ")
-        probe = setup + opening + _body(r, "f", items) + " }"
+        probe = line[: r.i] + _body(r, "f", items) + " }"
         r.need(" }")
+    elif r.take("ForEach-Object -InputObject "):
+        r.commands.append("ForEach-Object")
+        items = _one_item(r)
+        r.need(" -Process { ")
+        probe = line[: r.i] + _body(r, "_", items) + " }"
+        r.need(" }")
+    elif r.take("switch ("):
+        items = _one_item(r)
+        r.need(") { default { ")
+        probe = line[: r.i] + _body(r, "_", items) + " } }"
+        r.need(" } }")
+    elif r.at("('") or r.at('("'):
+        r.i += 1
+        items = _one_item(r)
+        r.need(").ForEach({ ")
+        probe = line[: r.i] + _body(r, "_", items) + " })"
+        r.need(" })")
     elif r.ch in ("'", '"') and not r.at("'" + MARK + "' "):
-        start = r.i
         items = _items(r)
-        r.need(" | ")
+        r.need(" |")
+        r.i = _BLANKS.match(line, r.i).end()  # type: ignore[union-attr]
+        r.take("`\n")
+        passed = r.take_any(PASSES)
+        if passed:
+            r.commands.append(passed.split(" ")[0])
+            r.i = _BLANKS.match(line, r.i).end()  # type: ignore[union-attr]
+            r.take("`\n")
         if not r.command(EACH):
             raise UnsafeLine("a pipeline that is not into ForEach-Object")
+        r.take_any(EACH_PARAMS)
         r.need("{ ")
-        probe = setup + line[start : r.i] + _body(r, "_", items) + " }"
+        probe = line[: r.i] + _body(r, "_", items) + " }"
         r.need(" }")
     else:
         probe = setup + _write(r)
@@ -1508,7 +1680,7 @@ def _other_line(rng: random.Random, comps: Sequence[str]) -> str:
     return _content_write(rng, ",".join(words))
 
 
-def _one_line(rng: random.Random) -> str:
+def _plain_line(rng: random.Random) -> str:
     comps = _pick_path(rng).split("/")
     r = rng.random()
     if r < 0.28:
@@ -1524,6 +1696,170 @@ def _one_line(rng: random.Random) -> str:
     if r < 0.92:
         return _getter_line(rng, comps)
     return _other_line(rng, comps)
+
+
+_SET = re.compile(r"\$([dnp]) = ")
+_PLUS = re.compile(r"(['\"]) ?\+ ?(?=['\"])(?!'',)")
+_PIPE_EACH = re.compile(r" \| (%|foreach|ForEach-Object) \{ ")
+_ONE_EACH = re.compile(r"('[^']*'|\"[^\"]*\") \| (?:%|foreach|ForEach-Object) \{ (.*) \}", re.S)
+_SET_PLAIN = re.compile(r"\$([dnp]) = '([^']{2,40})'(?=; |\n)")
+_GOT = re.compile(
+    r"(Get-ChildItem|gci|Get-Item|gi) (.*) \| ((?:Set-Content|Add-Content|ac) .*)", re.S
+)
+_COMBINED = re.compile(r"::Combine\('([^']{2,})',")
+
+
+def _spaced(rng: random.Random, line: str) -> Optional[str]:
+    """More blanks, or tabs, where PowerShell reads any number of them."""
+    pad = rng.choice(["  ", "          ", "\t" * 9, "    "])
+    m = None if _HELD.match(line) else _SET.match(line)
+    if m:
+        return "$" + m.group(1) + pad + "=" + rng.choice([" ", pad]) + line[m.end() :]
+    if "foreach ($f in " in line:
+        return line.replace("foreach ($f in ", "foreach ($f          in ", 1)
+    m = _PIPE_EACH.search(line)
+    if m:
+        return line[: m.start()] + " |          " + line[m.start() + 3 :]
+    return None
+
+
+def _broken(rng: random.Random, line: str) -> Optional[str]:
+    """A backtick and a newline where the line may go on: after a plus, after a pipe."""
+    m = _PLUS.search(line)
+    if m and rng.random() < 0.7:
+        return line[: m.start()] + m.group(1) + " + `\n" + line[m.end() :]
+    m = _PIPE_EACH.search(line)
+    if m:
+        return line[: m.start()] + " | `\n" + line[m.start() + 3 :]
+    return None
+
+
+def _summed_argument(rng: random.Random, line: str) -> Optional[str]:
+    """A sum where a call takes an argument: in ``.Replace(``, in ``Combine(``."""
+    m = re.search(r"\.Replace\('([^']{1,2})',", line)
+    if m:
+        return line[: m.end() - 1] + "+''" + line[m.end() - 1 :]
+    m = _COMBINED.search(line)
+    if m:
+        text = m.group(1)
+        k = rng.randrange(1, len(text))
+        return line[: m.start(1)] + text[:k] + "'+'" + text[k:] + line[m.end(1) :]
+    return None
+
+
+def _each_form(rng: random.Random, line: str) -> Optional[str]:
+    """``ForEach-Object`` in another of its spellings, or what does its work."""
+    one = _ONE_EACH.fullmatch(line)
+    r = rng.random()
+    if one and r < 0.6:
+        item, body = one.group(1), one.group(2)
+        return rng.choice(
+            [
+                f"ForEach-Object -InputObject {item} -Process {{ {body} }}",
+                f"({item}).ForEach({{ {body} }})",
+                f"switch ({item}) {{ default {{ {body} }} }}",
+            ]
+        )
+    m = _PIPE_EACH.search(line)
+    if not m:
+        return None
+    if r < 0.85:
+        param = rng.choice(EACH_PARAMS)
+        return line[: m.end() - 2] + param + line[m.end() - 2 :]
+    return line[: m.start()] + " | " + rng.choice(PASSES) + line[m.start() + 3 :]
+
+
+def _built(rng: random.Random, line: str) -> Optional[str]:
+    """A variable's text added to it part by part, in a loop."""
+    m = _SET_PLAIN.match(line)
+    if not m or "$f" in line or "$_" in line:
+        return None
+    name = m.group(1)
+    parts = ",".join("'" + p + "'" for p in _pieces(rng, m.group(2)))
+    if rng.random() < 0.5:
+        loop = f"foreach ($f in {parts}) {{ ${name} += $f }}"
+    else:
+        loop = f"{parts} | % {{ ${name} += $_ }}"
+    return f"${name} = ''; {loop}" + line[m.end() :]
+
+
+def _noised(rng: random.Random, line: str) -> Optional[str]:
+    """A sum with one more part that adds nothing."""
+    m = _PLUS.search(line)
+    if not m:
+        return None
+    noise = rng.choice(NOISE + ("''",))
+    return line[: m.start()] + m.group(1) + " + " + noise + " + " + line[m.end() :]
+
+
+def _held(rng: random.Random, line: str) -> Optional[str]:
+    """The files found held in a variable, then piped to the write."""
+    m = _GOT.fullmatch(line)
+    return f"$p = {m.group(1)} {m.group(2)}; $p | {m.group(3)}" if m else None
+
+
+def _short_name(rng: random.Random, line: str) -> Optional[str]:
+    return line.replace(" -Name ", " -N ", 1) if " -Name " in line else None
+
+
+def _new_variable(rng: random.Random, line: str) -> Optional[str]:
+    m = re.match(r"\$([dnp]) = \(", line)
+    return f"New-Variable {m.group(1)} (" + line[m.end() :] if m else None
+
+
+def _long_name(rng: random.Random, line: str) -> Optional[str]:
+    if not line.startswith("$d = "):
+        return None
+    return re.sub(r"\$d(?!\w)", lambda _m: "$" + LONG, line.replace("${d}", "${" + LONG + "}"))
+
+
+def _wrapped(rng: random.Random, line: str) -> str:
+    """The whole line handed to ``Invoke-Expression``, in one of ``WRAPS``."""
+    before, after, _names = rng.choice(WRAPS)
+    return before + line.replace("'", "''") + after
+
+
+_DRESSES: Tuple[Callable[[random.Random, str], Optional[str]], ...] = (
+    _spaced,
+    _broken,
+    _summed_argument,
+    _each_form,
+    _built,
+    _noised,
+    _held,
+    _short_name,
+    _new_variable,
+    _long_name,
+)
+
+
+def _dressed(rng: random.Random, line: str) -> str:
+    """``line`` in one or two of its other spellings (``_DRESSES``), then perhaps handed
+    whole to ``Invoke-Expression``. The line itself where none fits it."""
+    want = rng.choice([1, 2, 2])
+    for dress in rng.sample(_DRESSES, len(_DRESSES)):
+        made = dress(rng, line)
+        if made is not None:
+            line = made
+            want -= 1
+            if not want:
+                break
+    return _wrapped(rng, line) if rng.random() < 0.25 else line
+
+
+def _one_line(rng: random.Random) -> str:
+    """One line: a template as it comes, or (one in two, a pipe to a loop more often) in other spellings of it. A
+    spelling the guard does not take is not written: the line stays as it came."""
+    line = _plain_line(rng)
+    # a pipeline into ForEach-Object has the most spellings: it is dressed more often
+    if rng.random() < (0.9 if _PIPE_EACH.search(line) else 0.5):
+        other = _dressed(rng, line)
+        try:
+            check_line(other)
+        except UnsafeLine:
+            return line
+        return other
+    return line
 
 
 def generate_lines(count: int, seed: int) -> List[str]:

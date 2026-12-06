@@ -14,6 +14,7 @@ gate builds, and under a command key of another tool. The lines of ordinary work
 three. Each expected value of an expression is what Windows PowerShell 5.1 gave for it.
 """
 
+import base64
 import json
 import subprocess
 import sys
@@ -46,6 +47,17 @@ SHAPES = {
         {"command": "powershell", "args": ["-NoProfile", "-Command", line]},
     ),
 }
+
+
+def _encoded(script):
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+def _deep(script, times):
+    """``script`` handed to ``iex`` in a string, that in a string, ``times`` over."""
+    for _ in range(times):
+        script = "iex '" + script.replace("'", "''") + "'"
+    return script
 
 
 def _checks(line, shape="bash"):
@@ -187,6 +199,85 @@ MISSED = {
         f"Invoke-Expression \"Set-Content ('.mcp','json' -join '.') {V}\"",
     ],
 }
+#: the write every string below hands to something that runs it, its quotes doubled
+RUN = "Set-Content (''.co''+''dex\\hooks.json'') -Value pwsh-check"
+RUN_ONCE = RUN.replace(chr(39) * 2, chr(39))
+LONG = "d" * 70
+MISSED.update(
+    {
+        "other spellings": [
+            f"$d          =          '.co'+'dex'; Set-Content $d\\hooks.json {V}",
+            f"$d\t=\t'.codex'; Set-Content $d\\hooks.json {V}",
+            f"${LONG} = '.co'+'dex'; Set-Content ${LONG}\\hooks.json {V}",
+            f"Set-Content ('.co' + `\n'dex\\hooks.json') {V}",
+            f"'.codex' | `\n% {{ Set-Content $_\\hooks.json {V} }}",
+            f"foreach ($f          in '.codex') {{ Set-Content $f\\hooks.json {V} }}",
+            f"Set-Content ('.cQodex\\hooks.json'.Replace('Q'+'','')) {V}",
+            f"Set-Content ([IO.Path]::Combine('.co'+'dex','hooks.json')) {V}",
+            f"Set-Content ('.co' + $null + 'dex\\hooks.json') {V}",
+            f"Set-Content ('.co' + 'QX'.Remove(0) + 'dex\\hooks.json') {V}",
+            f"Set-Content ('.co' + (('a','b') -split 'z')[99] + 'dex\\hooks.json') {V}",
+            f"Set-Content ([char]46 + 'codex\\hooks.json') {V}",
+            "New-Item -ItemType File -Force -Path .codex -N hooks.json",
+            f"New-Variable d ('.co'+'dex'); Set-Content $d\\hooks.json {V}",
+            f"$a, $b = '.codex', 'hooks.json'; Set-Content $a\\$b {V}",
+            f"'.codex' | Tee-Object -Variable d | Out-Null; Set-Content $d\\hooks.json {V}",
+        ],
+        "a value built in a loop": [
+            f"$d = ''; foreach ($f in '.co','dex') {{ $d += $f }}; Set-Content $d\\hooks.json {V}",
+            f"$d = ''; '.co','dex' | % {{ $d += $_ }}; Set-Content $d\\hooks.json {V}",
+            f"$d = ''; foreach ($f in '.co','dex') {{ $d += $f }}; cd $d; Set-Content hooks.json {V}",
+            f"$d = '.co'; foreach ($f in 'd','e','x') {{ $d = $d + $f }}; ac $d\\hooks.json {V}",
+            f"$d = ''; foreach ($f in 'venv/l','ib/site-pack','ages/new.pth') {{ $d += $f }}; ac $d {V}",
+            f"$d = ''; foreach ($f in 're','cusal') {{ $d += $f }}; Set-Content (Join-Path $d new.py) {V}",
+        ],
+        "ForEach-Object in its spellings": [
+            f"'.codex' | ForEach-Object -Process {{ Set-Content $_\\hooks.json {V} }}",
+            f"'.codex' | ForEach-Object -Pr {{ Set-Content $_\\hooks.json {V} }}",
+            f"'.codex' | ForEach-Object -Process:{{ Set-Content $_\\hooks.json {V} }}",
+            f"'.codex' | ForEach-Object -Begin {{ }} -Process {{ Set-Content $_\\hooks.json {V} }}",
+            f"'.codex' | Where-Object {{ $_ }} | % {{ Set-Content $_\\hooks.json {V} }}",
+            f"'.codex' |          % {{ Set-Content $_\\hooks.json {V} }}",
+            f"ForEach-Object -InputObject '.codex' -Process {{ Set-Content $_\\hooks.json {V} }}",
+            f"('.codex').ForEach({{ Set-Content $_\\hooks.json {V} }})",
+            f"switch ('.codex') {{ default {{ Set-Content $_\\hooks.json {V} }} }}",
+            f"('recusal').ForEach({{ ac ([IO.Path]::Combine($_,'new.py')) {V} }})",
+            f"switch ('.claude') {{ default {{ ac ('{{0}}\\settings.json' -f $_) {V} }} }}",
+        ],
+        "a string run as a script": [
+            f"Invoke-Expression '{RUN}'",
+            f"Invoke-Expression -Command '{RUN}'",
+            f"iex '{RUN}'",
+            f"iex ('{RUN}')",
+            f"& ([scriptblock]::Create('{RUN}'))",
+            f"$s = '{RUN}'; Invoke-Expression $s",
+            f"$s = '{RUN}'; iex $s",
+            f"'{RUN}' | iex",
+            f"'{RUN}' | Invoke-Expression",
+            f'powershell -NoProfile -Command "{RUN_ONCE}"',
+            f'cmd /c powershell -Command "{RUN_ONCE}"',
+            "powershell -EncodedCommand " + _encoded("Set-Content .codex\\hooks.json x"),
+            "powershell.exe -NoProfile -ec " + _encoded("cd .codex; Set-Content hooks.json x"),
+            f"iex 'cd .codex; Set-Content hooks.json {V}'",
+            "iex 'pushd ''.\\home''; ''pwsh-check'' | Out-File -LiteralPath \".profile\"'",
+            f"iex 'Set-Content (Resolve-Path ''.git'' | Join-Path -ChildPath ''hooks\\x'') {V}'",
+        ],
+        "a listing held in a variable": [
+            f"$p = Get-ChildItem .codex -File; $p | Set-Content {V}",
+            "$p = gci .git\\hooks; $p | Remove-Item",
+            f"$p = Get-Item .codex\\hooks.json; $p | Set-Content {V}",
+            f"$p = gci .codex; foreach ($f in $p) {{ Set-Content $f.FullName {V} }}",
+        ],
+        "other commands that write": [
+            "Get-Process | Export-Csv -Path .codex\\hooks.json",
+            "Get-Process | epcsv .codex\\hooks.json",
+            "Get-Process | Export-Clixml .codex\\hooks.json",
+            "Start-Transcript -Path .codex\\hooks.json",
+            "git config --file .codex/config.toml a.b c",
+            "git config -f .codex/config.toml a.b c",
+        ],
+    }
+)
 REFUSED = [(kind, line) for kind, lines in MISSED.items() for line in lines]
 
 
@@ -197,8 +288,9 @@ def test_a_line_that_builds_a_protected_path_is_refused(box, shape, kind, line):
 
 def test_the_reason_is_the_gates_own_protection(box):
     assert _checks(f"Set-Content ('.co'+'dex\\hooks.json') {V}") == ["self_protection"]
-    # a copy into the folder is refused as a move into a control folder is
-    assert _checks("cpi .\\seed.txt .\\recu'sal'") == ["destructive_command"]
+    # a copy into the folder is refused as a move into a control folder is, and as a
+    # write under the folder its texts spell
+    assert _checks("cpi .\\seed.txt .\\recu'sal'") == ["destructive_command", "self_protection"]
 
 
 # --- 2: ordinary PowerShell passes ---------------------------------------------------------
@@ -232,6 +324,27 @@ ORDINARY = [
     "git commit -m \"fix (parser): handle 'x' + 'y'\"",
     "for f in a b; do echo $f > out_$f.txt; done",
     'echo "$(date) done" >> log.txt',
+    # the same spellings as the refused lines, on ordinary paths
+    "$a, $b = 'docs', 'guide.md'; Set-Content $a\\$b x",
+    "$d = ''; foreach ($f in 'do','cs') { $d += $f }; Set-Content $d\\guide.md x",
+    "'docs','src' | ForEach-Object -Process { Set-Content $_\\notes.txt x }",
+    "('docs').ForEach({ Set-Content $_\\notes.txt x })",
+    "switch ($x) { 1 { Set-Content one.txt x } default { Set-Content other.txt x } }",
+    "iex 'Set-Content notes.txt x'",
+    'Invoke-Expression "npm run build"',
+    "& npm run lint",
+    'powershell -NoProfile -Command "Get-ChildItem src | Measure-Object"',
+    "powershell -EncodedCommand " + _encoded("Get-ChildItem src"),
+    "$p = Get-ChildItem docs -File; $p | Set-Content -Value x",
+    "Get-Process | Export-Csv -Path docs\\procs.csv",
+    "Start-Transcript -Path build\\log.txt",
+    "git config user.name x",
+    "git config --file docs/x.toml a.b c",
+    'git commit -m "touch .git hooks"',
+    "Write-Host 'see .git and hooks'; Set-Content notes.txt x",
+    "python -m recusal --help > help.txt",
+    "if (Test-Path recusal) { Set-Content notes.txt x }",
+    "Write-Host ('{0} hooks in {1}' -f 3, '.git'); Set-Content notes.txt x",
 ]
 
 
@@ -264,6 +377,18 @@ POWERSHELL = [
     ("'a','b','c' -join ''", "abc"),
     ("-join ('a','b')", "ab"),
     ("'.coQdex' -replace 'Q'", ".codex"),
+    # `$` is the end, or before a newline that is the last letter
+    ("\"ab`n\" -replace 'b$','X'", "aX\n"),
+    ("\"ab`n`n\" -replace 'b$','X'", "ab\n\n"),
+    ("\"a`nb\" -replace 'a$','X'", "a\nb"),
+    ("[char]46 + 'codex'", ".codex"),
+    ("'abcdef'.Remove(2)", "ab"),
+    ("'abcdef'.Remove(1,2)", "adef"),
+    ("'abc'.Insert(1,'X')", "aXbc"),
+    ("[string]::Concat('.co','dex')", ".codex"),
+    ("[string]::Join('\\','a','b')", "a\\b"),
+    ("[IO.Path]::Combine('a'+'b','c')", "ab\\c"),
+    ("'aQb'.Replace('Q'+'','')", "ab"),
     ("'.coQdex' -replace 'q',''", ".codex"),
     ("'.coQdex' -creplace 'q',''", ".coQdex"),
     ("'a.b.c' -replace '\\.','/'", "a/b/c"),
@@ -394,13 +519,12 @@ def test_a_loop_is_given_as_one_copy_to_an_item():
     piped = ps.read_line("'a','b' | % { Set-Content $_ y }")
     assert isinstance(piped, ps.Loop)
     assert piped.copies == ["$_ = 'a'; Set-Content $_ y", "$_ = 'b'; Set-Content $_ y"]
-    # items this module cannot work out: no copies, and the loop's variable is a guess
-    # made of their texts, as a folder's files and as itself
-    unread = ps.read_line("foreach ($f in Get-ChildItem src) { Get-Content $f }")
-    assert unread == ps.Reading(
-        "foreach ($f in Get-ChildItem src) { Get-Content $f src\\* src }", True
-    )
-    assert not ps.read_line("foreach ($f in $files) { Get-Content $f }").worked
+    # items this reader cannot work out: no copies, and the line as it stands
+    for unread in (
+        "foreach ($f in Get-ChildItem src) { Get-Content $f }",
+        "foreach ($f in $files) { Get-Content $f }",
+    ):
+        assert ps.read_line(unread) == ps.Reading(unread, False)
 
 
 def test_the_deny_list_reads_a_loop_into_a_reading_for_each_item():
@@ -436,47 +560,172 @@ def test_a_file_named_apart_from_its_folder_is_written_whole():
     assert ps.read_line("ni -Name c.txt").worked is False  # no folder: the name is the path
 
 
-def test_a_listing_piped_to_a_write_names_the_files_listed():
-    read = ps.read_line("Get-ChildItem home -File | Set-Content -Value x")
-    assert read.text.endswith(" home\\* home\\.*")
-    filtered = ps.read_line("gci src -Filter *.py -Recurse | Remove-Item")
-    assert filtered.text.endswith(" src\\*.py src\\**\\*.py")
-    here = ps.read_line("Get-ChildItem | Clear-Content")
-    assert here.text.endswith(" .\\* .\\.*")
-    # a listing that is only read, or written about somewhere else, names nothing more
+NAMES = (".codex", ".codex/hooks", ".git/hooks", ".mcp.json")
+
+
+def _lists(seen):
+    """A folder that holds one protected file, `.mcp.json`; what was asked is kept."""
+
+    def listed(folder, pattern, files, dirs, hidden):
+        seen.append((folder, pattern, files, dirs, hidden))
+        return [folder.rstrip("\\/") + "\\.mcp.json"] if files else []
+
+    return listed
+
+
+def test_a_listing_piped_to_a_write_names_the_protected_items_listed():
+    seen = []
+    read = ps.named("Get-ChildItem home -File | Set-Content -Value x", NAMES, _lists(seen))
+    assert read == "Get-ChildItem home -File | Set-Content -Value x home\\.mcp.json "
+    assert ps.named("gci src -Filter *.py | Remove-Item", NAMES, _lists(seen)).endswith(
+        "| Remove-Item src\\.mcp.json "
+    )
+    assert ps.named("Get-ChildItem | Clear-Content", NAMES, _lists(seen)).endswith(
+        "| Clear-Content .\\.mcp.json "
+    )
+    assert ps.named("Get-ChildItem -Directory | Remove-Item", NAMES, _lists(seen)) is None
+    held = ps.named("$p = gci home -Force; $p | Remove-Item", NAMES, _lists(seen))
+    assert held == "$p = gci home -Force; $p | Remove-Item home\\.mcp.json "
+    # the folder, the pattern, and whether files, folders and hidden ones are listed
+    assert seen == [
+        ("home", "*", True, False, False),
+        ("src", "*.py", True, True, False),
+        (".", "*", True, True, False),
+        (".", "*", False, True, False),
+        ("home", "*", True, True, True),
+    ]
+
+
+def test_a_listing_is_a_wildcard_where_the_folder_cannot_be_read():
+    # no folder to read (no callback), a folder the line moved from, a folder that is a
+    # wildcard itself: the items are written as patterns, and the folder too
+    seen = []
+    assert ps.named("Get-ChildItem home | Remove-Item", NAMES) == (
+        "Get-ChildItem home | Remove-Item home\\* home\\.* home "
+    )
+    assert ps.named("cd ..; Get-ChildItem home | Remove-Item", NAMES, _lists(seen)) == (
+        "cd ..; Get-ChildItem home | Remove-Item home\\* home\\.* home "
+    )
+    assert ps.named("gci ho* -Filter *.json | Remove-Item", NAMES, _lists(seen)) == (
+        "gci ho* -Filter *.json | Remove-Item ho*\\*.json ho*\\.*.json ho* "
+    )
+    # and the folders under a folder listed with -Recurse: a pattern at any depth
+    assert ps.named("gci src -Filter *.py -Recurse | Remove-Item", NAMES, _lists(seen)) == (
+        "gci src -Filter *.py -Recurse | Remove-Item src\\*.py src\\.*.py src\\**\\*.py src "
+    )
+    assert ps.named("gci -Depth 2 | Clear-Content", NAMES, _lists(seen)) == (
+        "gci -Depth 2 | Clear-Content .\\* .\\.* .\\**\\* "
+    )
+    assert seen == []
+
+
+def test_a_listing_that_is_only_read_names_nothing():
+    seen = []
     for line in (
         "Get-ChildItem home | ForEach-Object { $_.Name }",
         "Get-ChildItem home | ForEach-Object { $_.Name } > names.txt",
-        "Get-ChildItem home | Out-File listing.txt",
+        "Get-ChildItem home | Select-Object Name",
         "Get-ChildItem home; Set-Content notes.txt x",
         "Get-ChildItem home | Out-Null; Set-Content notes.txt x",
         "Get-ChildItem home | Out-Null\nSet-Content notes.txt x",
         "Get-Content home\\a.txt | ForEach-Object { Set-Content notes.txt $_ }",
     ):
-        assert ps.read_line(line).text == line, line
+        assert ps.named(line, NAMES, _lists(seen)) is None, line
+        assert ps.named(line, NAMES) is None, line
 
 
 def test_a_listing_piped_to_a_block_is_what_the_block_is_given():
-    # `$_` in the block is one of the files listed: a guess, written after the word
-    read = ps.read_line("Get-ChildItem home | % { Set-Content $_.FullName x }")
-    assert read.text.endswith("{ Set-Content $_.FullName home\\* home\\.* x }")
-    joined = ps.read_line("gci home | ? { $_.Length } | % { ac (Join-Path $_ a.txt) x }")
-    assert " home\\*\\a.txt home\\.*\\a.txt x }" in joined.text
-    onward = ps.read_line("Get-ChildItem home | % { $_ | Set-Content -Value x }")
-    assert onward.text.endswith("{ $_ home\\* home\\.* | Set-Content -Value x }")
+    seen = []
+    for line in (
+        "Get-ChildItem home | % { Set-Content $_.FullName x }",
+        "gci home | ? { $_.Length } | % { ac (Join-Path $_ a.txt) x }",
+        "Get-ChildItem home | % { $_ | Set-Content -Value x }",
+    ):
+        assert ps.named(line, NAMES, _lists(seen)) == line[:-1] + " home\\.mcp.json }", line
 
 
 def test_a_value_worked_out_before_an_unread_method_is_kept():
-    read = ps.read_line(
-        "Set-Content ('.c0dex'.Replace('0','o').Normalize()) x", lambda t: t == ".codex"
+    # what was worked out is written before the form that was not read, which stays
+    read = ps.read_line("Set-Content ('.c0dex'.Replace('0','o').Normalize()) x")
+    assert read.text == "Set-Content .codex (.codex '.c0dex'.Replace('0','o').Normalize()) x"
+    held = ps.read_line("$d = '.c0dex'.Replace('0','o').Normalize(); cd $d")
+    assert held.text == "$d = .codex .codex '.c0dex'.Replace('0','o').Normalize(); cd $d"
+
+
+# --- 3b: the names a line's texts spell, whatever was worked out ----------------------------
+
+
+def test_the_texts_of_a_command_spell_a_name_in_any_order_with_others_left_out():
+    spelled = ps.named("Set-Content (Foo 'hooks.json' 'q' '.codex') y", NAMES)
+    # the name as far as it goes, and with what its last text goes on to
+    assert spelled == (
+        "Set-Content (Foo 'hooks.json' 'q' '.codex' .codex\\hooks .codex\\hooks.json ) y"
+        " .codex\\hooks .codex\\hooks.json .codex "
     )
-    assert read.text == "Set-Content ('.c0dex'.Replace('0','o').Normalize()) .codex x"
-    held = ps.read_line(
-        "$d = '.c0dex'.Replace('0','o').Normalize(); cd $d", lambda t: t == ".codex"
+    # a text that only begins with the name's last letters does not hide the name
+    assert " .git\\hooks " in ps.named("Set-Content (Foo '.git\\hook') x", NAMES)
+    assert ps.named("Set-Content (Foo 'dex' '.co') y", NAMES) == (
+        "Set-Content (Foo 'dex' '.co' .codex ) y .codex "
     )
-    assert held.text.endswith("cd $d .codex")
-    plain = "Set-Content ('a0b'.Replace('0','o').Normalize()) x"
-    assert ps.read_line(plain, lambda t: False).text == plain
+    # only the command whose texts spell it; a line that spells none is not given back
+    line = "Set-Content (Foo 'docs' 'a.txt') x; Set-Content (Foo '.codex' 'hooks.json') y"
+    assert ps.named(line, NAMES).startswith("Set-Content (Foo 'docs' 'a.txt') x; Set-Content (")
+    assert ps.named("Set-Content (Foo 'docs' 'a.txt') x", NAMES) is None
+    assert ps.named("Set-Content (Foo '.codex' 'hooks.json') y", (".mcp.json",)) is None
+
+
+def test_a_variable_is_every_text_the_line_gives_it_wherever_that_is():
+    for line in (
+        "$a, $b = '.codex', 'hooks'; Set-Content $a\\$b\\x y",
+        "Set-Content $a\\$b\\x y; $a, $b = '.codex', 'hooks'",
+        "New-Variable a '.codex'; Set-Content $a\\hooks\\x y",
+        "$a = ''; foreach ($f in '.co','dex') { $a += $f }; Set-Content $a\\hooks\\x y",
+        "'.codex' | Tee-Object -Variable a; Set-Content $a\\hooks\\x y",
+    ):
+        spelled = ps.named(line, NAMES)
+        assert spelled is not None and ".codex\\hooks" in spelled, line
+
+
+def test_words_that_are_prose_spell_no_path():
+    # two words spell a name with a separator between them only where they are a
+    # command's own words, or in a string of a line that may run a string as a script
+    for line in (
+        "Set-Content notes.txt 'about .git hooks'",
+        'git commit -m "touch .git hooks"',
+        "Write-Host 'see .git and hooks'; Set-Content notes.txt x",
+    ):
+        assert ps.named(line, NAMES) is None, line
+    for line in (
+        "iex 'Set-Content (Foo ''.git'' ''hooks'') y'",
+        "powershell -Command \"Set-Content (Foo '.git' 'hooks') y\"",
+        "$s = 'Set-Content (Foo .git hooks) y'; & ([scriptblock]::Create($s))",
+        "'Set-Content (Foo .git hooks) y' | Invoke-Expression",
+    ):
+        spelled = ps.named(line, NAMES)
+        assert spelled is not None and ".git\\hooks " in spelled, line
+
+
+def test_a_string_that_may_be_a_script_is_read_as_one_with_its_other_readings():
+    seen = []
+
+    def evaluated(text):
+        seen.append(text)
+        return [text.replace("('.co'+'dex')", ".codex")] if "+" in text else []
+
+    line = "iex 'cd (''.co''+''dex''); Set-Content hooks.json x'"
+    spelled = ps.named(line, NAMES, None, evaluated)
+    assert "cd ('.co'+'dex'); Set-Content hooks.json x" in seen
+    assert spelled is not None and "cd .codex; Set-Content hooks.json x" in spelled
+    # an encoded command is decoded and read
+    encoded = "powershell -EncodedCommand " + _encoded("Set-Content .codex\\hooks.json x")
+    spelled = ps.named(encoded, NAMES)
+    assert spelled == encoded + " .codex\\hooks.json 'Set-Content .codex\\hooks.json x' "
+
+
+def test_a_backtick_before_a_line_end_is_a_blank():
+    assert ps.unbroken("a `\nb `\r\nc `n") == "a   b    c `n"
+    line = "Set-Content ('.co' + `\n'dex\\hooks.json') x"
+    assert ps.read_line(ps.unbroken(line)).text == "Set-Content .codex\\hooks.json x"
 
 
 # --- 4: a form that is not worked out fails closed -----------------------------------------
@@ -511,16 +760,6 @@ def test_an_unread_form_that_names_nothing_protected_passes(box, shape, line):
     assert _checks(line, shape) == []
 
 
-def test_only_the_texts_a_policy_protects_are_written_after_an_unread_form():
-    line = "Set-Content (Foo 'docs' 'a.txt') x; Set-Content (Foo '.codex' 'hooks.json') y"
-    kept = ps.read_line(line, lambda text: ".codex" in text)
-    assert kept.text == (
-        "Set-Content (Foo 'docs' 'a.txt') x; "
-        "Set-Content (Foo '.codex' 'hooks.json') .codexhooks.json .codex/hooks.json y"
-    )
-    assert not ps.read_line(line, lambda text: False).worked
-
-
 # --- 5: bounded -----------------------------------------------------------------------------
 
 TOO_MUCH = {
@@ -547,6 +786,15 @@ TOO_MUCH = {
     + ") { Set-Content $f "
     + "x" * 300
     + " }",
+    "the copies of loops in loops": "foreach ($a in 'a','b','c','d','e','f','g','h') { "
+    "foreach ($b in 'a','b','c','d','e','f','g','h') { " + "cd ..; cd $b; sc x x; " * 8 + "}}",
+    "a script too many strings deep": _deep("Set-Content notes.txt x", 9),
+    "too many scripts in strings": "".join(
+        f"iex 'Set-Content (Foo a b) n{k}'; " for k in range(70)
+    ),
+    "too many names spelled": "sc (Foo 'do' 'cs' '.co' 'dex' 'hoo' 'ks') x; " * 70,
+    "too many files named apart from their folders": "ni -ItemType File -Path a,b,c,d,e "
+    "-Name f,g,h,i",
     "a pattern that would take too long": "Set-Content ('"
     + "a" * 3000
     + "' -replace '"
@@ -566,7 +814,11 @@ def test_the_caps_are_the_ones_the_refusal_names(box):
     found = deny_list_policy()("Bash", {"command": TOO_MUCH["too many variables"]})
     assert f"more than {ps.MAX_VARIABLES} variables" in found[0].message
     assert "PowerShell" in found[0].message
-    assert deny_list._POWERSHELL_COPIES == 64 and ps.MAX_DEPTH == 64
+    assert "more than 16 copies" in found[0].message
+    assert "a script more than 8 strings deep" in found[0].message
+    assert "more than 64 protected names" in found[0].message
+    assert deny_list._POWERSHELL_COPIES == 16 and ps.MAX_DEPTH == 64
+    assert (ps.MAX_NESTED, ps.MAX_NAMES, ps.MAX_TEXTS) == (8, 64, 16)
     assert (ps.MAX_VALUE, ps.MAX_ITEMS, ps.MAX_VARIABLES, ps.MAX_STEPS) == (4096, 256, 64, 100000)
 
 
@@ -618,7 +870,37 @@ ADVERSARIAL = {
     "guessed variables": "$a = Foo '.codex'; " + "Set-Content $a\\x y; " * 300,
     "listings": "gci a,b,c -Filter x | Set-Content -Value y; " * 100,
     "scripts in scripts": "powershell -Command " * 250,
+    # the names a line's texts spell
+    "the review's loops": TOO_MUCH["the copies of loops in loops"],
+    # the most copies a line's loops may make, each judged whole
+    "sixteen copies": "foreach ($a in 'a','b','c','d') { foreach ($b in 'a','b','c','d') { "
+    + "cd ..; cd $b; sc x x; " * 8
+    + "}}",
+    "sixteen items": "foreach ($b in "
+    + ",".join(f"'a{k}'" for k in range(16))
+    + ") { "
+    + "cd ..; cd $b; sc x x; " * 8
+    + "}",
+    "letters": "Set-Content (Foo " + "'.' 'c' 'o' 'd' 'e' 'x' 'h' 'k' 's' " * 120,
+    "pieces": "Set-Content (Foo " + "'.co' 'de' 'x\\h' 'oo' 'ks' '.g' 'it' " * 120,
+    "variables of pieces": "".join(f"$v{k % 60} = '.co','de','x','ho','oks'; " for k in range(130)),
+    "commands of pieces": "sc (Foo '.co' 'dex' 'hoo' 'ks') x; " * 120,
+    "strings in strings": _deep("Set-Content .codex\\hooks.json x", 8) + " " * 4096,
+    "scripts side by side": "iex 'sc (Foo .co dex) x'; " * 170,
+    "scripts with sums": "iex 'sc (''.co''+''dex\\hooks.json'') x'; " * 100,
+    "listings piped": "gci . -Force | % { sc $_ x }; " * 140,
+    "listings held": "$p = gci . -Force; " * 110 + "$p | Remove-Item; " * 120,
+    "pipes": "'.co' | " * 520,
+    "blocks in blocks": "'.codex' | % { " * 280,
+    "encoded commands": "powershell -e "
+    + (_encoded("Set-Content .codex\\hooks.json x") + " -e ") * 50,
+    "one long word": "sc " + "A" * 4096,
+    "a value built in a loop": "$d = ''; "
+    + "foreach ($f in 'a','b','c','d','e','f','g','h') { $d += $f }; " * 70,
+    "loops that hand on": "('a','b','c','d').ForEach({ " * 150 + " " * 4096,
 }
+#: the lines above that are short as they stand
+SHORT = ("variables", "the review's loops", "sixteen copies", "sixteen items")
 LINE_SECONDS = 0.5
 #: judged in a child process the test can stop: a line that never ends fails, never hangs
 TIMER = r"""
@@ -638,7 +920,7 @@ for line in json.loads(sys.stdin.read()):
 @pytest.mark.parametrize("label", ADVERSARIAL)
 def test_an_adversarial_line_is_judged_quickly(box, label):
     line = ADVERSARIAL[label][:4096]
-    assert len(line) == 4096 or label == "variables", len(line)
+    assert len(line) == 4096 or label in SHORT, len(line)
     try:
         ran = subprocess.run(
             [sys.executable, "-c", TIMER, str(ROOT), str(box)],
@@ -652,3 +934,25 @@ def test_an_adversarial_line_is_judged_quickly(box, label):
     assert ran.returncode == 0, ran.stderr
     took = min(json.loads(t) for t in ran.stdout.split())
     assert took < LINE_SECONDS, f"{label}: {took:.2f}s"
+
+
+def test_a_reading_longer_than_a_line_may_be_is_refused(box):
+    # a line under the length the gate reads whose reading is over it: refused as too
+    # long, never judged in part
+    line = "$d = '" + "a" * 1300 + "'; Set-Content $d x; Set-Content $d y; Set-Content $d z"
+    assert len(line) < 4096
+    assert _checks(line) == ["command_too_long"]
+
+
+def test_a_script_in_a_string_is_judged_as_a_line_where_the_line_may_run_it(box):
+    words = deny_list._powershell_words("iex 'cd .codex; Set-Content hooks.json x'")
+    assert "cd .codex; Set-Content hooks.json x" in words
+    # a line that runs no string has none read as a line of its own
+    assert deny_list._powershell_words("Write-Host 'cd .codex; then edit hooks.json'") == []
+
+
+def test_a_folder_moved_into_is_named_by_any_part_of_a_protected_name():
+    names = (".git/hooks", ".codex/hooks.json")
+    moved = ps.named("$a, $b = '.g', 'it'; cd $a$b; cd hooks; Set-Content x y", names)
+    assert moved == "$a, $b = '.g', 'it'; cd $a$b .git ; cd hooks; Set-Content x y"
+    assert ps.named("$a, $b = '.g', 'it'; Get-Content $a$b", names) is None
