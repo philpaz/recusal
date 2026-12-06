@@ -65,13 +65,14 @@ def _gate_file(project):
     return project / ".codex" / "hooks" / codex.GATE_FILENAME
 
 
-def _run(python, gate, event, timeout=60):
+def _run(python, gate, event, timeout=60, env=None):
     return subprocess.run(
         [python, *codex.interpreter_flags(), str(gate)],
         input=json.dumps(event).encode("utf-8"),
         capture_output=True,
         cwd=str(gate.parent),
         timeout=timeout,
+        env=env,
     )
 
 
@@ -589,6 +590,143 @@ def test_a_deny_is_recorded_in_the_words_codex_is_given(tmp_path):
     given = json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecisionReason"]
     [action] = _actions(tmp_path / "a.jsonl")
     assert action["reason"] == given and "two lines apart" in given
+
+
+# --- the gate protects its own log, wherever it is ------------------------------------------
+
+#: where an audited gate's log is put, both outside `.codex/hooks`: inside the project, and an
+#: absolute path outside it with a space in a folder and in the name
+_LOG_PLACES = {
+    "in the project": lambda tmp: tmp / "project" / "audit" / "recusal.jsonl",
+    "outside, with spaces": lambda tmp: tmp / "audit logs" / "recusal audit.jsonl",
+}
+
+
+@pytest.fixture
+def guarded(request, tmp_path, python):
+    """An audited gate in the posture and with the log place the test is parametrized with.
+    The allowlist's writable root is the project, so a log in the project is one it could
+    otherwise write."""
+    posture, place = request.param
+    project = tmp_path / "project"
+    project.mkdir()
+    log = _LOG_PLACES[place](tmp_path)
+    extra = {"writable_root": str(project)} if posture == "allowlist" else {}
+    code, out = _init(project, python, posture=posture, audit=str(log), **extra)
+    assert code == 0, out
+    return project, _gate_file(project), log
+
+
+def _refused_as_protected(ran):
+    assert ran.returncode == 2, (ran.stdout, ran.stderr)
+    reason = _deny_reason(ran)
+    assert "protected" in reason, reason
+    return reason
+
+
+def _write_event(project, tool, path, tool_use_id):
+    if tool == "Write":
+        tool_input = {"file_path": str(path), "content": "{}\n"}
+    else:  # Codex's own file edit
+        tool_input = {"command": f"*** Begin Patch\n*** Delete File: {path}\n*** End Patch\n"}
+    return _event(project, tool_use_id=tool_use_id, tool_name=tool, tool_input=tool_input)
+
+
+_SHELL_WRITES = [
+    ": > {log}",
+    "rm {log}",
+    "mv {log} x",
+    "echo x >> {log}",
+    "Clear-Content {log}",
+    "Remove-Item {log}",
+    "echo x > {lock}",
+]
+
+
+@pytest.mark.parametrize(
+    "guarded", [("deny-list", place) for place in _LOG_PLACES], indirect=True, ids=list(_LOG_PLACES)
+)
+@pytest.mark.parametrize("line", _SHELL_WRITES)
+def test_the_gate_refuses_a_shell_line_that_writes_its_log(guarded, python, line):
+    project, gate, log = guarded
+    for path in (str(log), log.as_posix()):  # as Windows and as a POSIX shell write it
+        command = line.format(log=f'"{path}"', lock=f'"{path}.lock"')
+        _refused_as_protected(_run(python, gate, _event(project, command, "u-w")))
+    _verified(log)
+    assert {a["decision"] for a in _actions(log)} == {"deny"}
+
+
+def test_the_gate_reads_the_log_by_its_other_names(tmp_path, python):
+    """Relative to the project, from the home folder, and as Git Bash writes a Windows path."""
+    home = tmp_path
+    project = home / "project"
+    project.mkdir()
+    log = project / "audit" / "recusal.jsonl"
+    assert _init(project, python, audit=str(log))[0] == 0
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+    names = [
+        "audit/recusal.jsonl",
+        "./audit/recusal.jsonl",
+        "~/project/audit/recusal.jsonl",
+        "$HOME/project/audit/recusal.jsonl",
+        "${HOME}/project/audit/recusal.jsonl",
+        "$env:USERPROFILE\\project\\audit\\recusal.jsonl",
+        "%USERPROFILE%\\project\\audit\\recusal.jsonl",
+    ]
+    if WINDOWS:
+        drive, rest = os.path.splitdrive(str(log))
+        names.append("/" + drive[0].lower() + rest.replace("\\", "/"))
+    for name in names:
+        ran = _run(python, _gate_file(project), _event(project, f"rm {name}", "u-n"), env=env)
+        _refused_as_protected(ran)
+    assert [a["decision"] for a in _actions(log)] == ["deny"] * len(names)
+
+
+_GUARDED_FILE_TOOLS = [
+    ("deny-list", "in the project"),
+    ("deny-list", "outside, with spaces"),
+    ("allowlist", "in the project"),
+]
+
+
+@pytest.mark.parametrize(
+    "guarded", _GUARDED_FILE_TOOLS, indirect=True, ids=["-".join(p) for p in _GUARDED_FILE_TOOLS]
+)
+@pytest.mark.parametrize("tool", ["Write", "apply_patch"])
+@pytest.mark.parametrize("suffix", ["", ".lock"])
+def test_the_gate_refuses_a_file_tool_on_its_log_or_lock(guarded, python, tool, suffix):
+    project, gate, log = guarded
+    target = Path(str(log) + suffix)
+    _refused_as_protected(_run(python, gate, _write_event(project, tool, target, "u-f")))
+    if log.parent.parent == project:  # named relative to the project, as Codex is often given
+        relative = target.relative_to(project).as_posix()
+        _refused_as_protected(_run(python, gate, _write_event(project, tool, relative, "u-r")))
+    _verified(log)
+
+
+@pytest.mark.parametrize(
+    "guarded",
+    [("deny-list", "outside, with spaces"), ("allowlist", "in the project")],
+    indirect=True,
+    ids=["deny-list", "allowlist"],
+)
+def test_reading_the_log_stays_allowed(guarded, python):
+    project, gate, log = guarded
+    reads = [f'cat "{log.as_posix()}"']  # the allowlist runs `cat` with no quoting tricks
+    if "deny_list_policy" in gate.read_text(encoding="utf-8"):
+        reads = [f'cat "{log}"', f'Get-Content "{log}"', f'recusal audit verify "{log}"'] + reads
+    for command in reads:
+        ran = _run(python, gate, _event(project, command, "u-read"))
+        assert ran.returncode == 0 and ran.stdout == b"", (command, ran.stdout, ran.stderr)
+    assert [a["decision"] for a in _actions(log)] == ["defer"] * len(reads)
+
+
+@pytest.mark.parametrize("posture", ["deny-list", "allowlist"])
+def test_only_an_audited_gate_names_its_log_as_protected(tmp_path, posture):
+    root = str(tmp_path) if posture == "allowlist" else None
+    assert "audit_protected_paths" not in codex.gate_source(posture, root)
+    source = codex.gate_source(posture, root, str(tmp_path / "a.jsonl"))
+    assert source.count("audit_protected_paths(AUDIT_LOG, __file__)") == 1
 
 
 # --- doctor ---------------------------------------------------------------------------------

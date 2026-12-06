@@ -519,7 +519,7 @@ refuse a call when the gate crashes or times out.
 **An audited gate.** To keep a record of every decision, install with an audit log:
 
 ```bash
-python -m recusal init --host codex --audit .codex/recusal-audit.jsonl
+python -m recusal init --host codex --audit .codex/hooks/recusal-audit.jsonl
 python -m recusal init --host codex --scope user --audit ~/recusal-codex.jsonl
 ```
 
@@ -530,7 +530,10 @@ refuses to leave in place an existing gate that does not record to that log (the
 your policy, so it is never overwritten: move it aside first). `python -m recusal doctor
 --host codex` reports whether the gate is audited, where its log is, and whether the log can
 be written, without creating it. `python -m recusal audit verify PATH` checks the log's
-hash chain.
+hash chain. The gate protects its own log wherever it is, in either posture: an agent's
+write, truncation, move or delete of the log or its `.lock` file is refused when a command
+or a file tool names it by its absolute path, from the project folder or from the home
+folder (`~`), and reading it stays allowed.
 
 Each entry is one decision, and it is the answer written to Codex. `action.decision` is
 `deny` (the deny JSON and exit `2`) or `defer` (no output and exit `0`: Codex's own

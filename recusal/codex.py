@@ -758,10 +758,14 @@ def gate_source(
     absolute path: Codex runs each call in its own directory, and the gate moves there.
     ``audit_log``, an absolute path, makes an audited gate: every decision is put on that
     :class:`recusal.audit.AuditLog`, and one that cannot be is a refusal."""
-    audit_import = "    from recusal.audit import AuditLog\n" if audit_log is not None else ""
+    audited = audit_log is not None
+    audit_import = "    from recusal.audit import AuditLog\n" if audited else ""
+    # an audited gate's own log is a protected path in either posture
+    log_name = "audit_protected_paths, " if audited else ""
     if posture == "deny-list":
         imports = (
-            audit_import + "    from recusal.codex import gate_protected_paths, run_codex_hook\n"
+            audit_import
+            + f"    from recusal.codex import {log_name}gate_protected_paths, run_codex_hook\n"
             "    from recusal.deny_list import (\n"
             "        CODEX_READ_ONLY_TOOLS,\n"
             "        DEFAULT_PROTECTED_PATHS,\n"
@@ -770,9 +774,16 @@ def gate_source(
         )
         # the interpreter running the gate, and its environment, are protected paths too:
         # a changed pyvenv.cfg or a replaced python.exe changes what the gate is
+        protected = "DEFAULT_PROTECTED_PATHS + gate_protected_paths(__file__)"
+        if audited:
+            protected = (
+                "(\n            DEFAULT_PROTECTED_PATHS\n"
+                "            + gate_protected_paths(__file__)\n"
+                "            + audit_protected_paths(AUDIT_LOG, __file__)\n        )"
+            )
         policy = (
             "deny_list_policy(\n"
-            "        protected_paths=DEFAULT_PROTECTED_PATHS + gate_protected_paths(__file__),\n"
+            f"        protected_paths={protected},\n"
             "        read_only_tools=CODEX_READ_ONLY_TOOLS,\n"
             "        patch_tool=True,\n"
             "    )"
@@ -786,14 +797,15 @@ def gate_source(
         imports = (
             audit_import
             + "    from recusal.claude_code import CODEX_ALLOWLIST_READ_ONLY_TOOLS, allowlist_policy\n"
-            "    from recusal.codex import run_codex_hook\n"
+            f"    from recusal.codex import {log_name}run_codex_hook\n"
         )
+        protect = "        protected_paths=audit_protected_paths(AUDIT_LOG, __file__),\n"
         return _GATE_TEMPLATE.format(
             imports=imports.rstrip("\n"),
             policy=(
                 f"allowlist_policy(\n        writable_root={writable_root!r},\n"
                 "        read_only_tools=CODEX_ALLOWLIST_READ_ONLY_TOOLS,\n"
-                "        patch_tool=True,\n    )"
+                f"        patch_tool=True,\n{protect if audited else ''}    )"
             ),
             **_audit_parts(audit_log),
         )
@@ -939,6 +951,50 @@ def gate_protected_paths(gate_file: str) -> Tuple[str, ...]:
         if rel != os.curdir and not rel.startswith(os.pardir):
             found.append(_one_folder(rel))
     return tuple(dict.fromkeys(found))
+
+
+def audit_protected_paths(audit_log: str, gate_file: str) -> Tuple[str, ...]:
+    """An audited gate's own log, as protected paths, wherever it is: an agent the gate
+    governs must not append to it, truncate, move or delete it, or its ``.lock`` file. Each
+    entry is a spelling of the log's path without a trailing ``/``, so the deny-list's
+    substring match also covers ``<log>.lock`` and any file named after the log. The
+    spellings: the absolute path (and the real one, when a link differs); a Windows path also
+    as Git Bash and WSL write it (``/c/...``); relative to the project (the folder above
+    ``.codex``), when the log is inside it; and under the user's home as ``~``, ``$HOME``,
+    ``$env:USERPROFILE`` and ``%USERPROFILE%`` name it. Each is lowercased with ``/``
+    separators, as a command is read, and once more with each run of blanks as one, as a
+    shell line is read. A path that names the log in none of these ways (a bare name after a
+    ``cd`` into its folder) is not seen: a deny-list reads what is written."""
+    from .deny_list import _folded_path
+
+    def form(path: str) -> List[str]:
+        low = re.sub(r"/+", "/", path.lower().replace("\\", "/"))
+        return [_folded_path(low), _folded_path(re.sub(r"\s+", " ", low))]
+
+    full = os.path.abspath(audit_log)
+    found: List[str] = []
+    for path in (full, os.path.realpath(full)):
+        found += form(path)
+        drive, rest = os.path.splitdrive(path)
+        if len(drive) == 2 and drive[1] == ":":
+            found += form("/" + drive[0] + rest)  # /c/Users/..., also inside /mnt/c/Users/...
+    project = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(gate_file))))
+    home = os.path.abspath(os.path.expanduser("~"))
+    home_names = ("~", "$home", "${home}", "$env:userprofile", "${env:userprofile}")
+    for folder, prefixes in (
+        (project, ("",)),
+        (home, tuple(name + "/" for name in home_names + ("%userprofile%",))),
+    ):
+        if os.path.dirname(folder) == folder:
+            continue  # a filesystem root: every path is under it
+        try:
+            rel = os.path.relpath(full, folder)
+        except ValueError:  # another drive
+            continue
+        if rel != os.curdir and not rel.startswith(os.pardir):
+            for prefix in prefixes:
+                found += form(prefix + rel)
+    return tuple(dict.fromkeys(entry for entry in found if entry.strip("/")))
 
 
 def codex_home() -> str:

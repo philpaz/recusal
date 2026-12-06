@@ -467,6 +467,7 @@ def allowlist_policy(
     writable_root: Optional[str] = None,
     allow: Optional[Dict[str, Callable[[dict], bool]]] = None,
     patch_tool: bool = False,
+    protected_paths: Iterable[str] = (),
 ) -> Policy:
     """Build a default-deny :data:`Policy`: refuse every call not affirmatively vetted.
 
@@ -484,6 +485,9 @@ def allowlist_policy(
       CWD (it fails toward refusal, never toward a wider root, but absolute is unambiguous).
     - ``allow`` maps a tool name to a predicate ``tool_input -> bool`` and **overrides**
       the built-in vetting for that tool (your predicate is the whole decision).
+    - ``protected_paths``: path substrings, as the deny-list's are, that no write tool or
+      patch may touch even under ``writable_root`` (the audited Codex gate names its own
+      log). Each file is read as written and as its absolute and real path.
 
     Everything else, unlisted tools, MCP tools, anything unnamed, is refused. Plug the
     result into :func:`run_pretooluse_hook`. A vetted call still *defers* to Claude Code's
@@ -492,6 +496,18 @@ def allowlist_policy(
     safe = frozenset(safe_binaries)
     readonly = frozenset(read_only_tools)
     extra = dict(allow) if allow else {}
+    protected = tuple(protected_paths)
+
+    def names_protected(path: str) -> bool:
+        if not protected or not path:
+            return False
+        from .deny_list import _names_protected
+
+        try:
+            forms = (path, os.path.abspath(path), os.path.realpath(path))
+        except (OSError, ValueError):
+            return True  # a path that cannot be resolved cannot be shown to miss them
+        return any(_names_protected(form.lower(), protected) for form in forms)
 
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
         def refuse(reason: str) -> List[Any]:
@@ -533,6 +549,8 @@ def allowlist_policy(
             if writable_root is None:
                 return refuse("no writable_root is configured, so all writes are refused")
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
+            if names_protected(path):
+                return refuse(f"path {path!r} is a protected path")
             if path and _under_root(os.path.abspath(writable_root), path):
                 return []
             return refuse(f"path {path!r} is outside the writable root")
@@ -547,6 +565,8 @@ def allowlist_policy(
                 return refuse(str(exc))
             root = os.path.abspath(writable_root)
             for _, path in touched:
+                if names_protected(path):
+                    return refuse(f"patch path {path!r} is a protected path")
                 if not path or not _under_root(root, os.path.abspath(path)):
                     return refuse(f"patch path {path!r} is outside the writable root")
             return []

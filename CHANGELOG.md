@@ -47,8 +47,12 @@ adapter is a separate distribution on PyPI under its own version and tag.
   record was already written, followed by the refusal's entry naming it (`supersedes_seq`,
   `supersedes_hash`). `recusal doctor --host codex` reports whether the gate is audited,
   where its log is, and whether it can be written, creating nothing. A gate installed
-  without `--audit` is the same, byte for byte, as before. Tested in
-  `tests/test_codex_audited.py`.
+  without `--audit` is the same, byte for byte, as before. The gate protects its own log
+  wherever it is, in either posture: a write, truncation, move or delete of the log or its
+  `.lock` file, through the shell or a file tool, is refused when it names the log by its
+  absolute path, from the project folder or from the home folder, and reading it stays
+  allowed.
+  Tested in `tests/test_codex_audited.py`.
 - **The deny-list and the allowlist read Codex file edits** in the Codex gate, which builds
   them with `patch_tool=True` (and the deny-list with `CODEX_READ_ONLY_TOOLS`); the defaults
   read a tool named `apply_patch`, `view_image`, `spawn_agent`, `update_plan` or
