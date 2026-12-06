@@ -144,7 +144,22 @@ def test_the_adapter_builds_with_the_kernels_pinned_backend(directory):
 def test_the_adapter_ships_the_repository_license(directory):
     license_file = ADAPTERS / directory / "LICENSE"
     assert license_file.read_bytes() == (ROOT / "LICENSE").read_bytes()
-    assert _project(directory)["project"]["license-files"] == ["LICENSE"]
+    assert _project(directory)["project"]["license-files"] == ["LICENSE", "NOTICE"]
+
+
+@pytest.mark.parametrize("directory", sorted(PACKAGES))
+def test_the_adapter_ships_the_repository_notice(directory):
+    """Apache-2.0 section 4(d): a redistribution carries the NOTICE, so every wheel ships it."""
+    notice_file = ADAPTERS / directory / "NOTICE"
+    assert notice_file.read_bytes() == (ROOT / "NOTICE").read_bytes()
+
+
+def test_the_kernel_ships_the_notice():
+    import tomllib
+
+    kernel = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert kernel["project"]["license-files"] == ["LICENSE", "NOTICE"]
+    assert b"Copyright 2026 Philip Paz" in (ROOT / "NOTICE").read_bytes()
 
 
 @pytest.mark.parametrize("directory", sorted(PACKAGES))
