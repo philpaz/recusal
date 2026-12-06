@@ -657,26 +657,42 @@ def test_the_gate_refuses_a_shell_line_that_writes_its_log(guarded, python, line
     assert {a["decision"] for a in _actions(log)} == {"deny"}
 
 
-def test_the_gate_reads_the_log_by_its_other_names(tmp_path, python):
-    """Relative to the project, from the home folder, and as Git Bash writes a Windows path."""
+#: a log's names that only the given spelling matches: one in the project is named from it,
+#: and one in the home folder outside the project from home, or as Git Bash writes it
+_OTHER_NAMES = {
+    "from the project": (
+        ("project", "audit", "recusal.jsonl"),
+        ["audit/recusal.jsonl", "./audit/recusal.jsonl", "audit\\recusal.jsonl"],
+    ),
+    "from home": (
+        ("logs", "recusal.jsonl"),
+        [
+            "~/logs/recusal.jsonl",
+            "$HOME/logs/recusal.jsonl",
+            "${HOME}/logs/recusal.jsonl",
+            "$env:USERPROFILE\\logs\\recusal.jsonl",
+            "${env:USERPROFILE}\\logs\\recusal.jsonl",
+            "%USERPROFILE%\\logs\\recusal.jsonl",
+        ],
+    ),
+    "as Git Bash writes it": (("logs", "recusal.jsonl"), None),
+}
+
+
+@pytest.mark.parametrize("spelling", list(_OTHER_NAMES))
+def test_the_gate_reads_the_log_by_its_other_names(tmp_path, python, spelling):
+    parts, names = _OTHER_NAMES[spelling]
     home = tmp_path
     project = home / "project"
     project.mkdir()
-    log = project / "audit" / "recusal.jsonl"
+    log = home.joinpath(*parts)
     assert _init(project, python, audit=str(log))[0] == 0
-    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
-    names = [
-        "audit/recusal.jsonl",
-        "./audit/recusal.jsonl",
-        "~/project/audit/recusal.jsonl",
-        "$HOME/project/audit/recusal.jsonl",
-        "${HOME}/project/audit/recusal.jsonl",
-        "$env:USERPROFILE\\project\\audit\\recusal.jsonl",
-        "%USERPROFILE%\\project\\audit\\recusal.jsonl",
-    ]
-    if WINDOWS:
+    if names is None:
+        if not WINDOWS:
+            pytest.skip("a drive letter is a Windows path's")
         drive, rest = os.path.splitdrive(str(log))
-        names.append("/" + drive[0].lower() + rest.replace("\\", "/"))
+        names = ["/" + drive[0].lower() + rest.replace("\\", "/")]
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     for name in names:
         ran = _run(python, _gate_file(project), _event(project, f"rm {name}", "u-n"), env=env)
         _refused_as_protected(ran)
