@@ -342,6 +342,7 @@ NESTED_OFF = [
     "env CLAUDE_CONFIG_DIR=/tmp/c claude -p hi",
     "$env:CLAUDE_CONFIG_DIR = 'C:\\x'; claude -p hi",
     "set CLAUDE_CONFIG_DIR=C:\\x && claude -p hi",
+    "CLAUDE_CONFIG_DIR=/tmp/c npx @anthropic-ai/claude-code -p hi",
     "CLAUDE_CODE_SIMPLE=1 claude -p hi",
     "CLAUDE_CODE_SAFE_MODE=1 claude -p hi",
     "HOME=/tmp/h claude -p hi",
