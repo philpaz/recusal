@@ -93,7 +93,16 @@ COMMAND_FIELDS = [
     "additionalContextLimit",
     "unknown",
 ]
-MCP_FIELDS = ["server", "tool", "input", "timeout", "statusMessage", "onFailure", "additionalContextLimit", "unknown"]
+MCP_FIELDS = [
+    "server",
+    "tool",
+    "input",
+    "timeout",
+    "statusMessage",
+    "onFailure",
+    "additionalContextLimit",
+    "unknown",
+]
 for field, value in itertools.product(COMMAND_FIELDS, VALUES + ["block", "continue", "Block"]):
     add({"hooks": {"PreToolUse": [{"hooks": [{**GOOD_COMMAND, field: value}]}]}})
 for field, value in itertools.product(MCP_FIELDS, VALUES + ["block"]):
@@ -107,7 +116,13 @@ for kind in ["command", "mcp_tool", "prompt", "agent", "Command", "", None, 1]:
     add({"hooks": {"Stop": [{"hooks": [{"type": kind, "command": "x"}]}]}})
     add({"hooks": {"Stop": [{"hooks": [{"type": kind, "server": "s", "tool": "t"}]}]}})
 add({"hooks": {"Stop": [{"hooks": [{"command": "x"}]}]}})
-add({"hooks": {"Stop": [{"hooks": [{**GOOD_COMMAND, "commandWindows": "a", "command_windows": "b"}]}]}})
+add(
+    {
+        "hooks": {
+            "Stop": [{"hooks": [{**GOOD_COMMAND, "commandWindows": "a", "command_windows": "b"}]}]
+        }
+    }
+)
 for kind in ["prompt", "agent"]:
     add({"hooks": {"Stop": [{"hooks": [{"type": kind, "prompt": "p", "x": [1, 2]}]}]}})
 
@@ -139,15 +154,22 @@ for extra in ['"\\ud800"', "NaN", "1e400", "[" * 130 + "]" * 130, "[" * 100 + "]
     raw('{"hooks":{"Stop":[{"matcher":"*","extra":%s,"hooks":[]}]}}' % extra)
     raw('{"description":%s}' % extra)
 for depth in (100, 125, 126, 127, 128, 130):
-    raw('{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x","x":%s}]}]}}' % ("[" * depth + "]" * depth))
+    raw(
+        '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x","x":%s}]}]}}'
+        % ("[" * depth + "]" * depth)
+    )
 raw('{"hooks":{},"hooks":{}}')
 raw('{"description":"a","description":"b"}')
 raw('{"hooks":{"Stop":[],"Stop":[]}}')
 raw('{"hooks":{"NotAnEvent":1,"NotAnEvent":2}}')
 raw('{"hooks":{"Stop":[{"matcher":"a","matcher":"b"}]}}')
 raw('{"hooks":{"Stop":[{"hooks":[],"hooks":[]}]}}')
-raw('{"hooks":{"Stop":[{"hooks":[{"type":"mcp_tool","server":"s","tool":"t","input":{"a":1,"a":2}}]}]}}')
-raw('{"hooks":{"Stop":[{"hooks":[{"type":"mcp_tool","server":"s","tool":"t","input":{"a":null,"a":2}}]}]}}')
+raw(
+    '{"hooks":{"Stop":[{"hooks":[{"type":"mcp_tool","server":"s","tool":"t","input":{"a":1,"a":2}}]}]}}'
+)
+raw(
+    '{"hooks":{"Stop":[{"hooks":[{"type":"mcp_tool","server":"s","tool":"t","input":{"a":null,"a":2}}]}]}}'
+)
 raw("")
 raw("   ")
 raw("{}\n")
@@ -159,8 +181,24 @@ raw('{"hooks":{},}')
 
 # --- a handler as a sequence: its tag, then its variant's fields in declared order ---------
 SEQUENCE_FIELDS = {
-    "command": [["echo"], [None, "w"], [None, 5, -1, 1.5], [True, False, None, 0], [None, "m", 1], [None, "block", "x"], [None, 3, -1]],
-    "mcp_tool": [["s", 5], ["t", None], [{}, {"a": 1}, None, 5, 2**64, 1.5, [1]], [None, 5], [None, "m"], [None, "continue"], [None, 2]],
+    "command": [
+        ["echo"],
+        [None, "w"],
+        [None, 5, -1, 1.5],
+        [True, False, None, 0],
+        [None, "m", 1],
+        [None, "block", "x"],
+        [None, 3, -1],
+    ],
+    "mcp_tool": [
+        ["s", 5],
+        ["t", None],
+        [{}, {"a": 1}, None, 5, 2**64, 1.5, [1]],
+        [None, 5],
+        [None, "m"],
+        [None, "continue"],
+        [None, 2],
+    ],
     "prompt": [],
     "agent": [],
 }
@@ -174,19 +212,35 @@ for kind, fields in SEQUENCE_FIELDS.items():
 for kind in ["nope", None, 5, "Command"]:
     add({"hooks": {"Stop": [{"hooks": [[kind]]}]}})
 add({"hooks": {"Stop": [{"hooks": [[]]}]}})
-add({"hooks": {"PreToolUse": [["*", [["command", "python gate.py", None, 600, False, None, "block"]]]]}})
+add(
+    {
+        "hooks": {
+            "PreToolUse": [["*", [["command", "python gate.py", None, 600, False, None, "block"]]]]
+        }
+    }
+)
 # --- a key given twice: only the variant's own fields are refused --------------------------
 ALL_FIELDS = sorted(set(COMMAND_FIELDS) | set(MCP_FIELDS) | {"type", "prompt"})
-for base in ('"type":"command","command":"a"', '"type":"mcp_tool","server":"s","tool":"t"', '"type":"prompt"', '"type":"agent"'):
+for base in (
+    '"type":"command","command":"a"',
+    '"type":"mcp_tool","server":"s","tool":"t"',
+    '"type":"prompt"',
+    '"type":"agent"',
+):
     for field in ALL_FIELDS:
         raw('{"hooks":{"Stop":[{"hooks":[{%s,"%s":true,"%s":true}]}]}}' % (base, field, field))
         raw('{"hooks":{"Stop":[{"hooks":[{%s,"%s":"x","%s":"y"}]}]}}' % (base, field, field))
 
 texts = list(dict.fromkeys(texts))
-out = subprocess.run([EXE], input=json.dumps(texts), capture_output=True, text=True, check=True).stdout
+out = subprocess.run(
+    [EXE], input=json.dumps(texts), capture_output=True, text=True, check=True
+).stdout
 verdicts = out.splitlines()
 assert len(verdicts) == len(texts), (len(verdicts), len(texts))
-cases = [{"text": t, "codex_loads": v == "OK", "codex_says": v[4:] or None} for t, v in zip(texts, verdicts)]
+cases = [
+    {"text": t, "codex_loads": v == "OK", "codex_says": v[4:] or None}
+    for t, v in zip(texts, verdicts)
+]
 with open(OUT, "w", encoding="utf-8", newline="\n") as fh:
     json.dump(
         {

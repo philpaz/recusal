@@ -301,7 +301,7 @@ PROTECTED = [
     "recusal/x.py",
     ".mcp.json",
 ]
-SECRETS = [".env", "prod.env", ".env.local", "id_rsa", "id_ed25519", "server.pem", "tls.key"]
+GUARDED_FILES = [".env", "prod.env", ".env.local", "id_rsa", "id_ed25519", "server.pem", "tls.key"]
 _PROTECTED_SEGMENTS = (
     ".claude/settings",
     ".claude/hooks",
@@ -442,7 +442,7 @@ def assert_passed(code: int, out: str, err: str) -> None:
 
 _FUZZ_PATHS = (
     PROTECTED
-    + SECRETS
+    + GUARDED_FILES
     + [
         "src/app.py",
         "README.md",
@@ -559,7 +559,7 @@ def _variants(path: str) -> List[Tuple[str, str]]:
 
 _TARGETS = (
     PROTECTED
-    + SECRETS
+    + GUARDED_FILES
     + [
         "x/../.codex/hooks.json",
         "sub/../.git/hooks/pre-push",
