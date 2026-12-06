@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+from recusal import deny_list
 from recusal.claude_code import decide
 from recusal.deny_list import (
     CODEX_READ_ONLY_TOOLS,
@@ -232,6 +233,41 @@ def test_the_plugin_refusal_names_the_gate():
 def test_ordinary_plugin_work_passes(cmd):
     for policy, tool, tool_input in _shapes(cmd):
         assert _checks(policy, tool, tool_input) == set(), (tool, tool_input)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # the policy's other readings take the quotes away: a loop's copies, a wildcard read
+        'git commit -m "claude plugin uninstall recusal-gate"; for f in a b; do echo $f; done',
+        'git commit -m "claude plugin disable recusal-gate" .c?dex',
+    ],
+)
+def test_a_commit_message_is_text_in_the_other_readings_too(cmd, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".codex").mkdir()
+    assert DEFAULT("Bash", {"command": cmd}) == []
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'git commit -m "$(claude plugin uninstall recusal-gate)"',
+        "eval git commit -m 'x; claude plugin disable recusal-gate'",
+        "git commit -m 'x' && claude plugin disable recusal-gate",
+    ],
+)
+def test_a_message_that_runs_the_removal_is_still_read(cmd):
+    assert PLUGIN in _checks(DEFAULT, "Bash", {"command": cmd})
+
+
+def test_a_line_the_plugin_rule_cannot_judge_is_refused(monkeypatch):
+    def broken(*_args):
+        raise RuntimeError("internal error in regular expression engine")
+
+    monkeypatch.setattr(deny_list, "_tool_switched_off", broken)
+    (found,) = [f for f in analyze_command("claude plugin list") if f.check == PLUGIN]
+    assert found.message.startswith("refusing a command that could not be judged (RuntimeError)")
 
 
 def test_installing_the_plugin_from_its_marketplace_is_ruled_as_before():
