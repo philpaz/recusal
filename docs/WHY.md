@@ -49,17 +49,12 @@ itself is an unreliable narrator of whether the action is safe or correct.
 ## 3. Why the obvious fix does not work
 
 The instinctive response is to add a second model as a reviewer, "ask another model
-whether this action looks OK." This is the pattern Recusal exists to replace, for three
-reasons.
+whether this action looks OK." Recusal does not take that route, for three reasons.
 
 **It is a conflict of interest, not a control.** The reviewer and the actor come from the
 same model family. They share training data, share blind spots, and drift together. A
 governance control that can be persuaded by the same reasoning that produced the action is
-not an independent check. Even Anthropic's own Claude Code auto-mode safety layer, a
-same-family classifier, carries an acknowledged 17% false-negative rate (on a curated
-hard-case set) and is described by
-Anthropic itself as *"not a drop-in replacement for careful human review on high-stakes
-infrastructure."* That is a candid and correct statement of the limit of self-grading.
+not an independent check.
 
 **It is not reproducible or auditable.** A model-as-judge gives a different answer to the
 same input on a different day or a different version. In a regulated or high-stakes
@@ -72,32 +67,21 @@ through plausible-looking actions they have not fully checked, and a low overrid
 itself a warning sign. Human oversight remains essential for judgment, but it cannot be the
 deterministic, always-on check.
 
-## 4. What the rest of the stack does, and does not, provide
+## 4. Where Recusal fits
 
-It is worth being precise about why existing tools do not already solve this:
+Recusal is one small piece of a team's stack, and it is built to sit alongside the rest:
 
-- **Agent frameworks** (LangGraph, CrewAI, AutoGen, the OpenAI and Claude Agent SDKs)
-  primarily *orchestrate* the work. They may expose guardrail and middleware hooks, but
-  Recusal packages a separate deterministic evidence-and-verdict contract that can be
-  placed in those seams rather than living inside the orchestrator's own loop.
-- **Guardrails libraries** (Guardrails AI, NeMo Guardrails) gate content, and some (NeMo's
-  execution rails) can gate tool calls. Recusal's distinction is not exclusive blocking
-  capability; it is the deliberately small, deterministic evidence-to-verdict contract
-  and the independent-refusal framing (see the comparison notes in REFERENCES).
-- **Evaluation libraries** (promptfoo, DeepEval, and LLM-as-judge tools) *score offline*,
-  after the fact, usually with a model judge, the probabilistic opposite of a
-  deterministic gate, and not present in the live action path.
-- **Observability** (Langfuse, AgentOps, Phoenix) primarily *records and analyzes*
-  execution; verify each product's current enforcement capabilities from its own
-  documentation before treating this as a categorical difference.
-- **Platform-grade governance suites** (Microsoft's Agent Governance Toolkit) and emerging
-  agent-firewall projects are real and capable, but they are heavyweight, multi-package
-  systems. Recusal makes a narrower bet: independence and determinism in a deliberately
-  small kernel.
-
-Recusal packages a small deterministic findings-to-verdict contract, plus adapters that
-place it in a live action path where it can *refuse*. Adjacent products may provide
-overlapping enforcement features; compare current capabilities from their documentation.
+- **In the live action path.** Recusal runs at the moment a tool call is proposed, before
+  the tool runs. Agent frameworks expose guardrail and middleware hooks, and the adapters
+  place Recusal's deterministic evidence-and-verdict contract in those seams; the README's
+  Works with table lists what is tested today.
+- **Evidence in, one verdict out.** Recusal turns the findings you give it into `PASS`,
+  `RETRY`, or `FAIL` by explicit rules, with no model in the decision path.
+- **A refusal stops the call.** When Recusal is correctly inserted and the adapter's
+  refusal is honored, a `FAIL` keeps that routed action from running.
+- **Alongside whatever else you run.** Content filters, evaluation suites, and
+  observability tools keep doing their jobs; their output can become evidence for a
+  verdict. Recusal replaces none of them.
 
 ## 5. What Recusal actually gives you
 
@@ -142,15 +126,14 @@ Recusal is that authority. Operationally, adopting it changes five things:
 Recusal is deliberately narrow, and it is honest about that.
 
 - It is **not a data-quality library.** Tools like Great Expectations and Delta Live
-  Tables expectations own data validation and do it well; Recusal *consumes* their output as
-  evidence, it does not compete with them.
+  Tables expectations own data validation; Recusal *consumes* their output as
+  evidence.
 - It is **not an agent framework.** It does not build or run agents; it adjudicates what
   they propose to do.
-- It is **not another LLM judge.** That is the thing it is designed to replace in the
-  control path.
+- It is **not an LLM judge.** There is no model in its decision path.
 
-It is also early. The category now has serious participants, and Recusal does not win on
-feature count. Its bet is on four properties it implements by construction:
+It is also early: Recusal is Beta (`0.x`) and in active development. Its bet is on four
+properties it implements by construction:
 **independence, determinism, an auditable record, and a deliberately small kernel.**
 
 ## 7. The one-sentence "so what"

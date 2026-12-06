@@ -19,30 +19,21 @@ systems, you do.
 
 See [`WHY.md` §1-2](WHY.md) for the full argument.
 
-## Doesn't Claude / Claude Code already do this?
+## Does it replace Claude Code's own permission modes?
 
-Partly, and Anthropic is refreshingly candid about the limit. Claude Code's auto-mode
-safety layer is a **same-family classifier**: a Claude-class model (Sonnet 4.6 in Anthropic's
-engineering write-up) judging another Claude
-agent's actions. Anthropic itself states it is *"not a drop-in replacement for careful human
-review on high-stakes infrastructure"* and carries an acknowledged 17% false-negative rate
-on a curated hard-case set (see [REFERENCES](REFERENCES.md)). Auto mode is now the
-built-in starting permission mode on Pro, Max, and Team plans ([permission modes](https://code.claude.com/docs/en/permission-modes),
-checked 2026-09-22), so this is the layer most Claude Code sessions start with.
-In *Trustworthy agents in practice* Anthropic also says the security of agents *"cannot be achieved by any single company"*,
-a seam where an **independent** verifier fits.
-
-That's the gap Recusal aims at. The builder and an in-family reviewer share training data,
-share blind spots, and can be argued out of a refusal by the same reasoning that produced
-the action. Recusal puts **no model in the decision path**, so it can't be talked into it.
-And a Claude Code `PreToolUse` `deny` from Recusal is honored **even under
-`bypassPermissions`**, a control your users can't turn off by switching permission modes.
+No, it runs alongside them. Recusal plugs into Claude Code as a `PreToolUse` hook, which
+fires before a tool runs. The hook is deterministic code: it puts **no model in the
+decision path**: the same normalized evidence and policy inputs, under the same recusal
+version, produce the same verdict. A
+`PreToolUse` `deny` from Recusal is honored **even under `bypassPermissions`** (see
+[REFERENCES](REFERENCES.md) §5), so switching permission modes does not turn it off.
+Claude Code's permission modes and rules keep working as they always do.
 
 ## What does "the autonomous agent flow needs this" actually mean?
 
 An autonomous loop is *generate → act → observe → repeat*, often dozens of tool calls
-deep with no human between steps. The thing generating each action is also, in most
-stacks, the only thing judging whether it's safe. That's a builder grading its own work,
+deep with no human between steps. Without a separate check, the thing generating each
+action is also the only thing judging whether it's safe. That's a builder grading its own work,
 a common and well-documented way autonomous agents fail (they declare success, confidently, on
 work that doesn't hold; see the Anthropic `sys.exit(0)` study and the UC Berkeley 100%-by-
 cheating result in [`WHY.md` §2](WHY.md)). Recusal inserts an **independent, deterministic
@@ -86,23 +77,14 @@ also rejects evidence entries that carry no outcome rather than defaulting them 
 pass. Both export from the package root. The full contract, with the reasoning:
 [`EVIDENCE.md`](EVIDENCE.md).
 
-## How is this different from guardrails / evals / observability?
+## Where does Recusal sit in my stack?
 
-- **Guardrails** (Guardrails AI, NeMo) gate content, and some can gate tool execution.
-  Recusal's distinction is not exclusive blocking capability; it is the deliberately
-  small, deterministic evidence-to-verdict contract and the independent-refusal framing.
-- **Eval libraries** (promptfoo, DeepEval) score **offline**, usually with an LLM judge,
-  not in the live action path.
-- **Observability** (Langfuse, AgentOps) primarily records and analyzes execution;
-  verify each product's current enforcement features before a categorical comparison.
-  Recusal's focus is a deterministic evidence-to-verdict authority in the action path,
-  a different job than recording
-  anything.
-
-Recusal focuses on a deterministic evidence-to-verdict authority in the action path
-that can say **no**. Adjacent products may provide overlapping enforcement features;
-compare current capabilities from their own documentation. Capability notes:
-[`LANDSCAPE.md`](LANDSCAPE.md).
+In the live action path. Recusal runs when a tool call is proposed, before the tool runs:
+it turns the evidence you give it into one verdict, `PASS`, `RETRY`, or `FAIL`, by
+explicit rules, with no model in the decision path. When the adapter's refusal is
+honored, a `FAIL` stops the call. It works alongside whatever else a team runs (content
+filters, evaluation suites, observability), and replaces none of it; the output of those
+tools can become evidence for a verdict.
 
 ## Is it ready to use? What's the maturity?
 
@@ -194,25 +176,22 @@ agent loop whose only import is `recusal`, no Claude and no SDK. The same `compu
 seam fits any runtime that lets you check a call before the tool runs. The README's
 [Works with](../README.md#works-with) table lists what is tested today and what is coming.
 
-## Frameworks now ship tool guardrails. What is left for Recusal?
+## What does `recusal.authorization` decide?
 
-Deterministic pre-execution refusal is shared ground now: Microsoft's Agent Governance
-Toolkit, the OpenAI Agents SDK's tool guardrails and approvals, and Claude Code's own
-permission rules all intercept a call before it runs ([`LANDSCAPE.md`](LANDSCAPE.md)
-keeps the dated comparison). What those seams decide on is the call. `recusal.authorization`
-(0.9.0) decides on the *authority* behind the call: whether the runtime label is bound to a
+It decides on the *authority* behind a call. `recusal.authorization` (0.9.0) checks
+whether the runtime label is bound to a
 configured principal, whether the target is the subject this session is about, whether the
 tool, operation and arguments are inside the grant, whether the grant has expired or its
 budget is spent, whether the nonce was used, and whether the policy and MCP manifest are
 the ones the grant was approved under. Each is one named finding, a missing one refuses,
 and the decision can be bound into a digest-bound receipt. It does that as a small,
-standard-library module that reads no clock and keeps no state, so it drops into any of
-those seams rather than replacing them. It does not establish identity, issue delegation,
+standard-library module that reads no clock and keeps no state, so it drops into a
+framework's own tool-call seam alongside whatever that framework already checks. It does
+not establish identity, issue delegation,
 or sign anything; [`../SECURITY.md`](../SECURITY.md) states each of those limits.
 
 ## Why the name "Recusal"?
 
 A judge **recuses** themselves from a case they can't impartially decide. The same
 principle governs autonomous agents: the thing that *generates* the work must never be the
-thing that *certifies* it. (The name "Verdict" was taken by an LLM-as-judge library, the
-probabilistic opposite of what this is.)
+thing that *certifies* it.

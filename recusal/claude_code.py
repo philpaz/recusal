@@ -87,6 +87,7 @@ from ._adjudicate import (  # noqa: F401, re-exported: the public path is this m
     identity_getter,
 )
 from ._adjudicate import decide as _decide_impl
+from .codex import patch_files
 from .evidence import Finding, compute_verdict
 
 if TYPE_CHECKING:  # runtime never needs the import; the hook only calls audit.append
@@ -332,7 +333,7 @@ def run_pretooluse_hook(
 # --- Allowlist mode (default-deny), the posture for high-stakes channels ----------------
 #
 # Every deny-list shares one ceiling: it cannot catch a command whose name is built at
-# runtime (`c=$'\x72\x6d'; $c -rf /`), and it cannot see code executed *inside* an
+# runtime (`c=$(printf '\x72\x6d'); $c -rf /`), and it cannot see code executed *inside* an
 # interpreter, `python script.py` is one innocent-looking token followed by a program the
 # gate never reads. Allowlist mode inverts the default: **nothing runs unless affirmatively
 # named.** Unlisted tools, shell metacharacters (chaining/substitution/redirection), and bare
@@ -344,6 +345,12 @@ def run_pretooluse_hook(
 
 # Tools that only read; they defer regardless of arguments.
 DEFAULT_READ_ONLY_TOOLS: FrozenSet[str] = frozenset({"Read", "Grep", "Glob"})
+#: :data:`DEFAULT_READ_ONLY_TOOLS` and the Codex CLI tools that write nothing (its sub-agent
+#: tool, a plan's text, an image shown to the model, a question to the person): the Codex
+#: allowlist gate passes these.
+CODEX_ALLOWLIST_READ_ONLY_TOOLS: FrozenSet[str] = DEFAULT_READ_ONLY_TOOLS | frozenset(
+    {"spawn_agent", "update_plan", "view_image", "request_user_input"}
+)
 
 # First binaries safe *regardless of their arguments* -- read/inspect tools with no flag
 # that spawns a process, imports code, or writes a file. Mutating tools (git, sed, find, rm)
@@ -459,6 +466,7 @@ def allowlist_policy(
     read_only_tools: Iterable[str] = DEFAULT_READ_ONLY_TOOLS,
     writable_root: Optional[str] = None,
     allow: Optional[Dict[str, Callable[[dict], bool]]] = None,
+    patch_tool: bool = False,
 ) -> Policy:
     """Build a default-deny :data:`Policy`: refuse every call not affirmatively vetted.
 
@@ -468,7 +476,9 @@ def allowlist_policy(
       Bare interpreters (``python script.py``) are refused: the script is a program the
       gate cannot vet, the exact bypass that defeats a deny-list.
     - Write tools (Write/Edit/MultiEdit/NotebookEdit) are allowed only under
-      ``writable_root``; with no root named, all writes are refused. ``writable_root`` is
+      ``writable_root``; with no root named, all writes are refused. With ``patch_tool``
+      (the Codex gate sets it), a Codex CLI ``apply_patch`` is allowed only when every file
+      it names is under the root; without it, ``apply_patch`` is unlisted. ``writable_root`` is
       resolved against the process working directory, so prefer an **absolute** path -- a
       relative root like ``./workspace`` shifts if the hook is ever launched from a different
       CWD (it fails toward refusal, never toward a wider root, but absolute is unambiguous).
@@ -526,6 +536,20 @@ def allowlist_policy(
             if path and _under_root(os.path.abspath(writable_root), path):
                 return []
             return refuse(f"path {path!r} is outside the writable root")
+        if tool_name == "apply_patch" and patch_tool:
+            # Codex CLI's file edit: every file the patch names, deleted ones included, must
+            # be under the writable root
+            if writable_root is None:
+                return refuse("no writable_root is configured, so all writes are refused")
+            try:
+                touched = patch_files(tool_input.get("command"))
+            except ValueError as exc:
+                return refuse(str(exc))
+            root = os.path.abspath(writable_root)
+            for _, path in touched:
+                if not path or not _under_root(root, os.path.abspath(path)):
+                    return refuse(f"patch path {path!r} is outside the writable root")
+            return []
         return refuse("tool is not named in the allowlist")
 
     return policy

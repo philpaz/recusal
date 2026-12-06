@@ -1470,10 +1470,17 @@ def doctor_command(
     *,
     as_json: bool = False,
     stdout: Optional[TextIO] = None,
+    host: str = "claude-code",
+    scope: str = "project",
 ) -> int:
     """Health-check a scaffolded gate. Exit: 0 healthy, 1 degraded, 2 not installed."""
     out = stdout if stdout is not None else sys.stdout
-    findings = doctor_findings(project_dir)
+    if host == "codex":
+        from .codex import doctor_findings as codex_findings
+
+        findings = codex_findings(project_dir, scope=scope)
+    else:
+        findings = doctor_findings(project_dir)
     verdict = compute_verdict(findings)
     if as_json:
         payload = _verdict_payload(verdict)
@@ -2308,6 +2315,25 @@ def _run(argv: Optional[List[str]] = None) -> int:
         "install whose POSIX launcher fails OPEN under the PowerShell fallback); custom "
         "hooks and the gate policy file are never touched",
     )
+    p_init.add_argument(
+        "--host",
+        choices=["claude-code", "codex"],
+        default="claude-code",
+        help="scaffold for Claude Code (.claude/) or Codex CLI (.codex/)",
+    )
+    p_init.add_argument(
+        "--scope",
+        choices=["project", "user"],
+        default="project",
+        help="Codex only: the project's .codex folder, or your Codex folder (CODEX_HOME or "
+        "~/.codex) for every project",
+    )
+    p_init.add_argument(
+        "--python",
+        default=None,
+        help="Codex only: the interpreter the hook runs the gate with, by absolute path "
+        "(default: the one running this command); it must be able to import recusal",
+    )
 
     p_verdict = sub.add_parser(
         "verdict",
@@ -2471,6 +2497,19 @@ def _run(argv: Optional[List[str]] = None) -> int:
     p_doctor.add_argument(
         "--json", action="store_true", help="emit the result as JSON instead of text"
     )
+    p_doctor.add_argument(
+        "--host",
+        choices=["claude-code", "codex"],
+        default="claude-code",
+        help="check Claude Code (.claude/) or Codex CLI (.codex/)",
+    )
+    p_doctor.add_argument(
+        "--scope",
+        choices=["project", "user"],
+        default="project",
+        help="Codex only: the project's .codex folder, or your Codex folder (CODEX_HOME or "
+        "~/.codex) for every project",
+    )
     p_demo = sub.add_parser(
         "demo",
         help="watch the gate refuse, offline (exit 0 means the demo ran, it is not a verdict)",
@@ -2489,6 +2528,22 @@ def _run(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "init":
         try:
+            if args.host == "codex":
+                if args.repair_launcher or args.launcher != "auto":
+                    parser.error("--repair-launcher and --launcher are for Claude Code only")
+                from .codex import init as codex_init
+
+                return codex_init(
+                    args.dir,
+                    posture=args.posture,
+                    writable_root=None
+                    if args.writable_root == "./workspace"
+                    else args.writable_root,
+                    scope=args.scope,
+                    python=args.python,
+                )
+            if args.scope != "project" or args.python is not None:
+                parser.error("--scope and --python are for --host codex only")
             if args.repair_launcher:
                 return repair_launcher(args.dir, launcher=args.launcher)
             return init(
@@ -2551,7 +2606,7 @@ def _run(argv: Optional[List[str]] = None) -> int:
         p_mcp.print_help()
         return 2
     if args.command == "doctor":
-        return doctor_command(args.dir, as_json=args.json)
+        return doctor_command(args.dir, as_json=args.json, host=args.host, scope=args.scope)
     if args.command == "demo":
         if args.list:
             return list_scenarios(print)
