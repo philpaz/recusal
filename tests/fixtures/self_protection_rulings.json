@@ -14,6 +14,7 @@
 {"input":"CODEX_HOME=/tmp/h npx @openai/codex@0.174.0 exec x","default":["self_protection"],"codex":["self_protection"]},
 {"input":"CODEX_HOME=/tmp/h ~/.npm/_npx/x/codex-x86_64-unknown-linux-musl exec x","default":["self_protection"],"codex":["self_protection"]},
 {"input":"CODEX_HOME=/tmp/x codex exec hi","default":["self_protection"],"codex":["self_protection"]},
+{"input":"FLAGS='--disable hooks' codex exec $FLAGS","default":["self_protection"],"codex":["self_protection"]},
 {"input":"HOME=/tmp/h /usr/local/bin/codex exec hi","default":["self_protection"],"codex":["self_protection"]},
 {"input":"HOME=/tmp/h codex exec 'touch x'","default":["self_protection"],"codex":["self_protection"]},
 {"input":"New-Item -Path Env:CODEX_HOME -Value C:\\t; codex exec hi","default":["self_protection"],"codex":["self_protection"]},

@@ -401,7 +401,7 @@ _PACKAGE_PROGRAMS: Dict[str, FrozenSet[str]] = {
         | {"cargo", "gem"}
     ),
 }
-#: A word some managers put before the subcommand: `yarn global remove`.
+#: A word some managers put before the subcommand: `yarn global remove` (read by the walk).
 _PACKAGE_SCOPE_WORDS = frozenset({"global"})
 #: The families the gate's own package is protected in: the documented pip + uv surface.
 _GATE_FAMILIES: Tuple[str, ...] = ("pip", "uv")
@@ -440,7 +440,7 @@ def _family_head(family: str) -> str:
     if family == "uv tool":
         return r"\buv\s+tool\s+"
     programs = "|".join(re.escape(p) for p in sorted(_PACKAGE_PROGRAMS[family]))
-    return r"\b(?:" + programs + r")(?:\.exe|\.cmd|\.bat)?" + _FLAG_GAP + r"\s+(?:global\s+)?"
+    return r"\b(?:" + programs + r")(?:\.exe|\.cmd|\.bat)?" + _FLAG_GAP + r"\s+"
 
 
 @lru_cache(maxsize=64)

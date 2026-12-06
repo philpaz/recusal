@@ -1,6 +1,7 @@
 {
 "commit": "4c4eea1833c19094c41eda012e90848bfcbb04fa",
 "inputs": [
+"FLAGS='--disable hooks' codex exec $FLAGS",
 "pip uninstall recusal",
 "pip install -e ./fake-recusal",
 "pip uninstall -y recusal",

@@ -173,6 +173,7 @@ def test_removing_the_package_is_refused(cmd):
         "cd /tmp && npm uninstall acme-guard",
         "true; npm uninstall acme-guard",
         "echo hi | npm uninstall acme-guard",
+        "(npm uninstall acme-guard)",
         'bash -c "npm uninstall acme-guard"',
     ],
 )
@@ -402,6 +403,7 @@ def test_the_variable_written_into_a_startup_file_was_refused_already():
         "uv tool uninstall some-tool",
         "npm uninstall left-pad && npm ls acme-guard",
         "npm run remove-stale acme-guard",
+        "yarn remove-stale acme-guard",  # a script of that name
         # a message or a search that mentions the tool
         'git commit -m "bump acme-guard to 2.0"',
         'git commit -m "bump acme-guard, remove old dep"',

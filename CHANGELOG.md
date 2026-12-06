@@ -27,7 +27,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
   through. The default is empty, so nothing changes until you name a tool; the tool's files
   still go in `protected_paths`. The gate's own package and Codex rules are now built from
   the same shared parts and rule as before: `tests/fixtures/self_protection_rulings.json`
-  pins 173 of the gate's own lines check by check (`tools/pin_self_protection.py` writes it
+  pins 174 of the gate's own lines check by check (`tools/pin_self_protection.py` writes it
   from the earlier commit's code). Not read: a removal that names no package, a package
   folder deleted by an unprotected path, a name or command worked out when the line runs,
   and a setting changed inside the tool's own files. Tested in
