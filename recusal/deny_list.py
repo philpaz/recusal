@@ -638,7 +638,10 @@ _SH_FOR_LINES = re.compile(
 )
 #: a quoted string as bash reads one, blank so a `; done` inside it ends no loop: a quote
 #: after a backslash is no quote, and in double quotes a backslash escapes the next letter
-_SH_QUOTED = re.compile(r"(?<!\\)'[^'\n]*'|(?<!\\)\"(?:[^\"\\\n]|\\.)*\"")
+_SH_QUOTED = re.compile(
+    # `$'...'` first: in it a backslash escapes a quote (`$'a\'b'` is one string)
+    r"(?<!\\)\$'(?:\\.|[^\\'\n])*'|(?<!\\)'[^'\n]*'|(?<!\\)\"(?:[^\"\\\n]|\\.)*\""
+)
 #: a quoted string as cmd reads one: double quotes only (`it's` opens nothing in cmd)
 _CMD_QUOTED = re.compile(r"\"[^\"\n]*\"")
 
