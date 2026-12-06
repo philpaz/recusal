@@ -607,7 +607,7 @@ def _paren(r: _Reader) -> str:
         r.need(" ")
         r.take("-ChildPath ")
         # PowerShell on Windows gives the joined path back with `\` for every `/`
-        value = (head.rstrip("\/") + "\\" + _simple(r).lstrip("\/")).replace("/", "\\")
+        value = (head.rstrip("\\/") + "\\" + _simple(r).lstrip("\\/")).replace("/", "\\")
     elif r.take_any(COMBINE):
         value = _combine(r)
     else:

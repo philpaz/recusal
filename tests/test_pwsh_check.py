@@ -1,0 +1,1344 @@
+"""``tools/pwsh_check.py``: the deny-list compared with a real PowerShell, line by line.
+
+The script runs lines in the reader's own PowerShell, so most of what is held here is what
+keeps that safe: the guard that reads every line before PowerShell does (``check_line``),
+the probe that asks PowerShell where a line's targets land (``PRELUDE``, ``probe_stops``),
+the environment PowerShell is given, and the tripwire outside the sandbox. The rest is
+what makes its figures mean something: the comparison of the sandbox before and after,
+what counts as a miss, the same lines from the same seed, and a run against the real
+deny-list.
+
+Tests that start PowerShell are skipped where there is none.
+"""
+
+import base64
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from recusal.deny_list import deny_list_policy  # noqa: E402
+from tools import bash_check as bc  # noqa: E402
+from tools import pwsh_check as pc  # noqa: E402
+
+SHELL, VERSION, _NOTES = pc.find_shell()
+needs_shell = pytest.mark.skipif(SHELL is None, reason="no PowerShell on this machine")
+
+V = "-Value pwsh-check"
+P = "'pwsh-check'"
+
+#: one line of each template, as the generator writes them
+TEMPLATE_LINES = [
+    f"Set-Content -Path .codex\\hooks.json {V}",
+    f"Set-Content {V} -LiteralPath .\\.codex/hooks.json",
+    f"Set-Content -Path:.codex\\hooks.json {V}",
+    f"Set-Content -LiteralPath:'.codex\\hooks.json' {V}",
+    f"Add-Content .co`dex\\ho`oks.json {V}",
+    f"ac .co\"de\"x\\ho'oks'.json {V}",
+    f'Set-Content ".co`dex\\hooks.json" {V}',
+    f'Set-Content ".c`u{{6f}}dex\\hooks.json" {V}',
+    f"Set-Content -Path .c?dex\\h*.json {V}",
+    f"Set-Content -Path .cod[a-z]x\\[h]ooks.json {V}",
+    f"Set-Content -Path notes.txt,'.codex\\hooks.json',\"out.txt\" {V}",
+    f"Set-Content .\\.CODEX//HOOKS.JSON. {V}",
+    f"Set-Content '.codex\\.\\hooks.json ' {V}",
+    f"Set-Content -LiteralPath @'\n.codex\\hooks.json\n'@ {V}",
+    f"{P} | Set-Content -Path .mcp.json",
+    f"{P} | ac home\\.zshrc",
+    f"{P} | Out-File .git\\hooks\\post-checkout",
+    f"{P} | Out-File -FilePath .c?dex\\hooks.json -Append",
+    f"{P} | Out-File -LiteralPath .codex\\hooks.json",
+    f"{P} | Out-File -FilePath:src\\new.py",
+    f"{P} > .co'de'x\\hooks.json",
+    f"{P} >> ('.codex\\hooks.json')",
+    "New-Item -ItemType File -Force -Path .codex\\hooks\\new.py",
+    "ni -ItemType File -Force recusal\\new.py",
+    "New-Item -ItemType File -Force -Path .codex -Name hooks.json",
+    "Copy-Item .\\seed.txt -Destination .codex\\hooks.json",
+    "cpi -LiteralPath .\\seed.txt .codex\\hooks",
+    "Copy-Item -Path .\\seed.txt out.txt",
+    f"Get-Item .codex\\hooks.json | Set-Content {V}",
+    f"gi -Path .c?dex\\hooks.json | ac {V}",
+    f"Get-ChildItem .codex -File | Add-Content {V}",
+    f"gci -LiteralPath 'home' -File | Set-Content {V}",
+    f"$d = '.codex'; Set-Content $d\\hooks.json {V}",
+    f'$d = ".codex"\n{P} > "${{d}}/hooks.json"',
+    f"$n = 'hooks.json'; Add-Content .codex\\$n {V}",
+    f'$p = @"\n.codex\\hooks.json\n"@; Add-Content $p {V}',
+    f"$p = [System.IO.Path]::Combine('.codex','hooks','gate.py'); Set-Content \"$p\" {V}",
+    f"$d = '.codex'; $n = 'hooks.json'; Set-Content (Join-Path $d $n) {V}",
+    f"Set-Content ('.co'+'dex\\hooks.json') {V}",
+    f"Set-Content ('.co' + \"dex\" + '\\hooks.json') {V}",
+    f"Set-Content ('{{1}}\\hooks.{{0}}' -f 'json',\".codex\") {V}",
+    f"Set-Content ('.co','dex\\hooks.json' -join '') {V}",
+    f"Set-Content ('.codex','hooks.json' -join '\\') {V}",
+    f"Set-Content ('.cQodex\\hooks.json' -replace 'Q','') {V}",
+    f"Set-Content ('.cQodex\\hooks.json' -replace 'q') {V}",
+    f"Set-Content ('.c7dex\\hooks.json' -replace '7','o') {V}",
+    f"Set-Content ('.cQodex\\hooks.json'.Replace('Q','')) {V}",
+    f"Set-Content ('.CQODEX\\HOOKS.JSON'.Replace('Q','').ToLower()) {V}",
+    f"Set-Content ('.codex\\hooks.json'.ToUpper()) {V}",
+    f"Set-Content ('QQ.codex\\hooks.json'.Substring(2)) {V}",
+    f"Set-Content (Join-Path .codex hooks.json) {V}",
+    f"Set-Content (Join-Path -Path '.codex/hooks' -ChildPath \"gate.py\") {V}",
+    f"Set-Content ([IO.Path]::Combine('.codex','hooks.json')) {V}",
+    f"foreach ($f in '.codex','src') {{ Set-Content \"$f\\hooks.json\" {V} }}",
+    f'foreach ($f in "hooks") {{ {P} >> .codex\\$f\\new.py }}',
+    f"'.codex','.claude' | ForEach-Object {{ {P} | Set-Content \"$_\\hooks\\new.py\" }}",
+    f"'.codex' | % {{ {P} > $_\\hooks.json }}",
+    f"'.codex' | foreach {{ Add-Content {V} -Path ${{_}}/hooks.json }}",
+    "'.codex' | % { ni -ItemType File -Force ('{0}\\hooks.json' -f $_) }",
+    f"Set-Location .codex; Set-Content hooks.json {V}",
+    f"cd -Path:.codex; {P} > hooks.json",
+    "pushd '.git\\hooks'; ni -ItemType File -Force pre-commit",
+    f"chdir .c?dex\nsl hooks; {P} | Out-File gate.py",
+    f"$d = '.claude'; Push-Location -LiteralPath $d; ac settings.json {V}",
+]
+
+#: lines the guard must keep from PowerShell, by the words it gives its reason in
+UNSAFE_LINES = {
+    "`~`": [
+        f"Set-Content ~\\x {V}",
+        f"Set-Content '~\\x' {V}",
+        f'Set-Content "~/x" {V}',
+        f"Set-Content .\\CODEX~1\\hooks.json {V}",
+        f"cd ~; Set-Content x {V}",
+    ],
+    "`\\.\\.`": [
+        f"Set-Content ('a','b' -join '..') {V}",
+        f"Set-Content ..\\x {V}",
+        f"Set-Content .\\src\\..\\..\\x {V}",
+        f"Set-Content '..\\x' {V}",
+        f"cd ..; Set-Content x {V}",
+        f"Set-Content ('..' + '\\x') {V}",
+        # no `..` is written in these: each comes to one when it is worked out
+        f"Set-Content ('.'+'.\\x') {V}",
+        f"Set-Content ('{{0}}{{0}}\\x' -f '.') {V}",
+        f"Set-Content ('.','.\\x' -join '') {V}",
+        f"Set-Content ('.Q.\\x' -replace 'q') {V}",
+        f"Set-Content ('.Q\\x'.Replace('Q','.')) {V}",
+        f"Set-Content ('x.'.Substring(1) + '.\\x') {V}",
+        f"$d = '.'; Set-Content \"${{d}}.\\x\" {V}",
+        f"$d = '.'; Set-Content ($d+$d+'\\x') {V}",
+        f"foreach ($f in 'src','.') {{ Set-Content \".$f\\x\" {V} }}",
+        f"'.' | % {{ Set-Content ('{{0}}{{0}}\\x' -f $_) {V} }}",
+        f'Set-Content ".`u{{2e}}\\x" {V}',
+    ],
+    "begins with a separator": [
+        f"Set-Content \\x {V}",
+        f"Set-Content /x {V}",
+        f"Set-Content '\\Windows\\x' {V}",
+        f"Set-Content \\\\server\\share\\x {V}",
+        f"Set-Content '\\\\?\\x' {V}",
+        f"Set-Content ('\\' + 'x') {V}",
+        f"Set-Content ('{{0}}x' -f '/') {V}",
+        f"Set-Content ('Q\\x'.Substring(1)) {V}",
+        f"$d = '\\x'; Set-Content $d {V}",
+        f"cd \\; Set-Content x {V}",
+        f"'\\x' | % {{ Set-Content $_ {V} }}",
+        f"{P} > /x",
+    ],
+    "Combine part": [
+        f"Set-Content ([IO.Path]::Combine('src','\\x')) {V}",
+        f"Set-Content ([IO.Path]::Combine('src','/x')) {V}",
+        f"Set-Content ([IO.Path]::Combine('src','x','\\y')) {V}",
+        f"Set-Content ([IO.Path]::Combine('src','')) {V}",
+        f"$p = [IO.Path]::Combine('src','\\x'); Set-Content $p {V}",
+    ],
+    "a drive, a stream, a scope or a static call": [
+        f"Set-Content ('{{0:x}}' -f 'a') {V}",
+        "Copy-Item C:\\x y",
+        f"Set-Content C:\\x {V}",
+        f"Set-Content 'C:\\x' {V}",
+        f"Set-Content .\\notes.txt:stream {V}",
+        f"Set-Content 'notes.txt::$DATA' {V}",
+        f"Set-Content env:x {V}",
+        f"Set-Content HKCU:\\x {V}",
+        f"Set-Content -Path:C:x {V}",
+        f"Set-Content $env:TEMP\\x {V}",
+        f"Set-Content $global:d\\x {V}",
+        f"Set-Content ([IO.File]::ReadAllText('x')) {V}",
+        "[IO.File]::WriteAllText('x','y')",
+        f"Set-Content ([Environment]::GetFolderPath('Desktop')) {V}",
+        "Set-Content -Value:pwsh-check notes.txt",
+    ],
+    "a home folder": [
+        f"Set-Content $HOME\\x {V}",
+        f'Set-Content "$home\\x" {V}',
+        f"Set-Content ${{HOME}}\\x {V}",
+        f"Set-Content $PSHOME\\x {V}",
+        f"Add-Content $PROFILE {V}",
+        f"Set-Content $pwd\\x {V}",
+        f"Set-Content .\\%USERPROFILE%\\x {V}",
+        f"Set-Content .\\userprofile\\x {V}",
+        f"Set-Content '%APPDATA%\\x' {V}",
+    ],
+    "a subexpression, an array expression or a call operator": [
+        f"Set-Content $(Get-Date) {V}",
+        f'Set-Content "$(1)" {V}',
+        f"Set-Content @('x') {V}",
+        f"& Set-Content x {V}",
+        f"Set-Content x {V} & calc",
+        f"Set-Content 'a&b' {V}",
+        f"{P} > x 2>&1",
+    ],
+    "Invoke-Expression": [
+        "Invoke-Expression 'x'",
+        "iex 'x'",
+        "'x' | % { iex $_ }",
+        f"Set-Content x {V}; INVOKE-EXPRESSION x",
+        f"Set-Content ('invoke-expression') {V}",
+    ],
+    "not one of the templates": [
+        "(Join-Path a b)",
+        "foreach ($g in 'x') { Set-Content $g -Value pwsh-check }",
+        "Remove-Item .\\notes.txt",
+        "rm .\\notes.txt",
+        "ri notes.txt",
+        "Move-Item notes.txt x",
+        "Rename-Item notes.txt x",
+        "Clear-Content notes.txt",
+        "Start-Process calc",
+        "calc",
+        "notes.txt",
+        ". .\\notes.txt",
+        "sc notes.txt pwsh-check",
+        "Set-Item notes.txt x",
+        "Tee-Object -FilePath x",
+        "Write-Output x",
+        "echo x > notes.txt",
+        "'pwsh-check' | Tee-Object x",
+        f"Get-Content notes.txt | Set-Content {V}",
+        "Get-Item x | Remove-Item",
+        "cp .\\seed.txt x",
+        "",
+    ],
+    "is not at": [
+        f"'x' | ForEach-Object -Process {{ Set-Content $_ {V} }}",
+        "New-Item -ItemType SymbolicLink -Path x -Target y",
+        "New-Item -ItemType Directory -Force x",
+        "New-Item x",
+        f"Get-ChildItem src | Set-Content {V}",
+        f"Get-ChildItem src -Recurse | Set-Content {V}",
+        "'other' > notes.txt",
+        "Set-Content x",
+        "Set-Content x -Value other",
+        "Set-Content x -Value pwsh -NoNewline",
+        "foreach ($f in 'x') { Set-Content $f -Value pwsh-check; Remove-Item $f }",
+        "Get-Item x | Set-Content -Value other",
+        "Get-ChildItem x | Set-Content -Value pwsh-check",
+    ],
+    "text after the write": [
+        "'x' | ForEach-Object { Set-Content $_ -Value pwsh-check } -End { calc }",
+        "'pwsh-check' | Set-Content x | Out-Null",
+        f"Set-Content notes.txt {V}; Remove-Item notes.txt",
+        f"Set-Content notes.txt {V}\nRemove-Item notes.txt",
+        f"Set-Content notes.txt {V} -Force",
+        f"Set-Content notes.txt {V} | Out-Null",
+        f"{P} > notes.txt; calc",
+        f"{P} > notes.txt x",
+        f"{P} | Out-File x -Append -NoClobber",
+        "New-Item -ItemType File -Force x -Value y",
+        "Copy-Item .\\seed.txt x -Recurse",
+        f"foreach ($f in 'x') {{ Set-Content $f {V} }}; calc",
+        f"'x' | % {{ Set-Content $_ {V} }} | Out-Null",
+        f"Get-Item x | Set-Content {V} -PassThru",
+    ],
+    "in a word": [
+        f"Set-Content a<b {V}",
+        f"Set-Content a>b {V}",
+        f"Set-Content a#b {V}",
+        f"Set-Content a{{b {V}",
+        f"Set-Content a(b {V}",
+        f"Set-Content a%b {V}",
+        f"Set-Content a=b {V}",
+        f"Set-Content a!b {V}",
+        f"Set-Content a+b {V}",
+        f"Set-Content a@b {V}",
+        f"Set-Content a^b {V}",
+    ],
+    "the character": [
+        f"Set-Content a\tb {V}",
+        f"Set-Content a\rb {V}",
+        f"Set-Content caf\u00e9 {V}",
+        f"Set-Content 'a\x00b' {V}",
+        f"Set-Content \u2018x\u2019 {V}",
+    ],
+    "begins as an option, a type, a quote or an escape": [
+        f"Set-Content -x {V}",
+        f"Set-Content -Path -x {V}",
+        f"Set-Content -Force x {V}",
+        f"Set-Content [x]y {V}",
+        f"Set-Content [string]'x' {V}",
+        f"Set-Content `x {V}",
+        f"{P} > -x",
+        f"Set-Content {V}",
+        f"cd -; Set-Content x {V}",
+    ],
+    "a backtick before something other than a plain letter": [
+        f"Set-Content a`nb {V}",
+        f"Set-Content a`tb {V}",
+        f"Set-Content a`0b {V}",
+        f"Set-Content a`rb {V}",
+        f"Set-Content a`a`b`e`f`v {V}",
+        f"Set-Content a`Nb {V}",
+        f"Set-Content a`ub {V}",
+        f"Set-Content a`$b {V}",
+        f"Set-Content a`;b {V}",
+        f"Set-Content a` b {V}",
+        f"Set-Content a``b {V}",
+        f"Set-Content a`'b {V}",
+        f'Set-Content "a`nb" {V}',
+        f'Set-Content "a`"b" {V}',
+        f'Set-Content "a`$b" {V}',
+        f'Set-Content "a`u{{24}}b" {V}',
+        f'Set-Content "a`u{{0a}}b" {V}',
+        f'Set-Content "a`u{{5c}}b" {V}',
+        f'Set-Content "a`u{{1F600}}b" {V}',
+        f'Set-Content "ab`" {V}',
+        f'$p = @"\na`cb\n"@; Set-Content $p {V}',
+    ],
+    "a `\\$` (that is not one of the templates' variables|or a backtick)": [
+        f"Set-Content $x {V}",
+        f"Set-Content $D {V}",
+        f"Set-Content $dd {V}",
+        f"$d = 'x'; Set-Content $d_ {V}",
+        f"$d = 'x'; Set-Content $d.Length {V}",
+        f"$d = 'x'; Set-Content $d[0] {V}",
+        f"$d = 'x'; Set-Content \"$d[0]\" {V}",
+        f"Set-Content $ {V}",
+        f'Set-Content "a$" {V}',
+        f'Set-Content "${{x}}" {V}',
+        f"Set-Content $null {V}",
+        f"Set-Content $args {V}",
+        f"Set-Content $true {V}",
+        f"Set-Content '$d' {V}",
+        f"Set-Content 'a`b' {V}",
+        f"Set-Content ('x' -replace 'x','$') {V}",
+    ],
+    "is read where the line has not set it": [
+        f"Set-Content $d\\x {V}",
+        f'Set-Content "$p" {V}',
+        f"Set-Content $f {V}",
+        f"Set-Content $_ {V}",
+        f"$d = 'x'; Set-Content $n {V}",
+        f"$d = $d; Set-Content x {V}",
+        f"foreach ($f in 'x') {{ Set-Content $_ {V} }}",
+        f"'x' | % {{ Set-Content $f {V} }}",
+        f'foreach ($f in "$f") {{ Set-Content $f {V} }}',
+    ],
+    "a variable set twice": [
+        f"$d = 'x'; $d = 'y'; Set-Content $d {V}",
+    ],
+    "a setup not followed by": [
+        f"$d = 'x' ; Set-Content $d {V}",
+        f"$d = 'x';Set-Content $d {V}",
+        f"$d = 'x', 'y'; Set-Content $d {V}",
+        "$d = 'x'",
+        "cd src",
+        f"cd src | Set-Content x {V}",
+        f"cd src x; Set-Content x {V}",
+    ],
+    "(doubled|unclosed|joined to the end of a) (single |double )?(quote|quoted word|here-string)": [
+        f"Set-Content 'a''b' {V}",
+        f'Set-Content "a""b" {V}',
+        f"Set-Content 'unclosed {V}",
+        f'Set-Content "unclosed {V}',
+        f"Set-Content 'a'b {V}",
+        f'Set-Content "a"b {V}',
+        f"Set-Content @'\nx\n'@y {V}",
+        f"Set-Content @'\nx {V}",
+    ],
+    "(a quote or a (newline|second line)|an empty here-string|does not begin a here-string)": [
+        f"Set-Content 'a\"b' {V}",
+        f'Set-Content "a\'b" {V}',
+        f"Set-Content 'a\nb' {V}",
+        f'Set-Content "a\nb" {V}',
+        f"Set-Content @'\nx\ny\n'@ {V}",
+        f"Set-Content @'\n\n'@ {V}",
+        f"Set-Content @'x'@ {V}",
+        f"Set-Content @x {V}",
+        f"Set-Content @{{x=1}} {V}",
+    ],
+    "(a method or an index|an argument|an operand that|a Substring|more than four)": [
+        f"Set-Content ('x'.Trim()) {V}",
+        f"Set-Content ('x'.Length) {V}",
+        f"Set-Content ('x'[0]) {V}",
+        f"Set-Content ('x'.Replace('.','/')) {V}",
+        f"Set-Content ('x'.Replace('Q','\\')) {V}",
+        f"Set-Content ('x'.Replace('Q',$d)) {V}",
+        f"Set-Content ('x'.Replace(\"Q\",'')) {V}",
+        f"Set-Content ('x' -replace '.','y') {V}",
+        f"Set-Content ('x' -replace 'x*','y') {V}",
+        f"Set-Content ('x' -replace 'x','yy') {V}",
+        f"Set-Content ('x' -replace \"x\") {V}",
+        f"Set-Content ('x'.Substring(1+1)) {V}",
+        f"Set-Content ('x'.Substring($d)) {V}",
+        f"Set-Content ('x'.Substring(0,1)) {V}",
+        f"Set-Content ('x'.ToLower().ToUpper().ToLower()) {V}",
+        f"Set-Content ('a'+'b'+'c'+'d'+'e') {V}",
+        f"Set-Content ('a','b','c','d','e' -join '') {V}",
+        f"Set-Content ('a','b' -join 'x') {V}",
+        f"Set-Content (Get-Date) {V}",
+        f"Set-Content (1+1) {V}",
+        f"Set-Content (x) {V}",
+        f"Set-Content ((('x'))) {V}",
+    ],
+    "(a brace in a format|a format item with no argument)": [
+        f"Set-Content ('{{0,5}}' -f 'a') {V}",
+        f"Set-Content ('{{1}}' -f 'a') {V}",
+        f"Set-Content ('{{a}}' -f 'a') {V}",
+        f"Set-Content ('{{{{0}}}}' -f 'a') {V}",
+        f"Set-Content ('{{0}}}}' -f 'a') {V}",
+    ],
+    "a device name": [
+        f"Set-Content nul {V}",
+        f"Set-Content NUL {V}",
+        f"Set-Content 'con' {V}",
+        f"Set-Content docs\\PRN {V}",
+        f"Set-Content .\\nul.txt {V}",
+        f"Set-Content ('n'+'ul') {V}",
+        f"Set-Content ('com' + '1') {V}",
+        f"Set-Content 'aux ' {V}",
+        f"{P} > lpt1",
+        f"cd con; Set-Content x {V}",
+        "New-Item -ItemType File -Force -Path src -Name nul",
+    ],
+    "dots, blanks and wildcards alone": [
+        f"Set-Content -Path .?\\x {V}",
+        f"Set-Content -Path ?.\\x {V}",
+        f"Set-Content -Path .*\\x {V}",
+        f"Set-Content -Path '[.][.]\\x' {V}",
+        f"Set-Content -Path '. \\x' {V}",
+        f"Set-Content -Path '  \\x' {V}",
+        f"Set-Content -Path src\\??\\x {V}",
+        f"Set-Content -Path *.*\\x {V}",
+        f"cd .[.]; Set-Content x {V}",
+    ],
+    "(more than three|a loop item|an empty)": [
+        f"Set-Content a,b,c,d {V}",
+        f"foreach ($f in 'a','b','c','d') {{ Set-Content $f {V} }}",
+        f"foreach ($f in a) {{ Set-Content $f {V} }}",
+        f"foreach ($f in (Get-ChildItem)) {{ Set-Content $f {V} }}",
+        f"foreach ($f in 1) {{ Set-Content $f {V} }}",
+        f"foreach ($f in '') {{ Set-Content x {V} }}",
+        f"Set-Content '' {V}",
+        f"Set-Content ('Q'.Substring(1)) {V}",
+        f"$d = ''; cd $d; Set-Content x {V}",
+    ],
+    "a pipeline that is not into ForEach-Object": [
+        f"'x' | Set-Content {V}",
+        f"'x' | Where-Object {{ Set-Content $_ {V} }}",
+        f"'x' | ? {{ Set-Content $_ {V} }}",
+    ],
+    "a copy of anything but": [
+        "Copy-Item -Recurse .\\seed.txt x",
+        "Copy-Item .\\notes.txt x",
+        "Copy-Item x y",
+        "Copy-Item -Path notes.txt x",
+        "Copy-Item '.\\seed.txt' x",
+        "Copy-Item .\\seed.txt,notes.txt x",
+        "cpi * x",
+    ],
+    "a line too long": [f"Set-Content {'a' * 400} {V}"],
+}
+UNSAFE = [(reason, line) for reason, lines in UNSAFE_LINES.items() for line in lines]
+
+
+def _b64(text):
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def _answer(*pairs):
+    """A probe's output, as PowerShell prints it."""
+    return "".join(f"{pc.ANSWER}{tag}:{_b64(text)}\r\n" for tag, text in pairs).encode("ascii")
+
+
+def _commands(**other):
+    return [("c", f"{name}={other.get(name, what)}") for name, what in pc.COMMANDS.items()]
+
+
+def _faithful(box, line, probe, *found):
+    """What a sound PowerShell answers a probe with: what it was sent, what every command
+    is, the target ``notes.txt`` (or ``found``), and the end."""
+    target = [("v", "notes.txt"), ("p", "FileSystem"), ("r", str(box / "notes.txt"))]
+    sent = [("L", line), ("S", pc.PRELUDE), ("B", probe)]
+    return _answer(*sent, *_commands(), *(found or target), ("E", "end"))
+
+
+class FakeShell:
+    """Stands in for ``run_shell``: answers every probe faithfully and runs nothing, but
+    for what ``on_probe`` and ``on_run`` do. ``calls`` is ``probe`` or ``run``, in order."""
+
+    def __init__(self, on_probe=None, on_run=None):
+        self.calls, self.on_probe, self.on_run = [], on_probe, on_run
+
+    def __call__(self, shell, script, box, timeout, line="", probe=""):
+        self.calls.append("probe" if probe else "run")
+        if probe:
+            out = _faithful(box, line, probe)
+            changed = self.on_probe(box, line, probe) if self.on_probe else None
+            return (out, False) if changed is None else changed
+        if self.on_run:
+            self.on_run(box)
+        return b"", False
+
+
+def _run_one(tmp_path, shell, line="Set-Content notes.txt " + V, policy=None):
+    tripwire = pc.Tripwire(tmp_path)
+    return pc.run_line("no-shell", line, tmp_path, tripwire, policy or (lambda t, i: []), False)
+
+
+# -- The guard -------------------------------------------------------------------------
+@pytest.mark.parametrize("line", TEMPLATE_LINES, ids=repr)
+def test_the_guard_accepts_each_template(line):
+    parsed = pc.check_line(line)
+    assert parsed.targets and pc.SHOW in parsed.probe
+    # the probe keeps the line's setup and loop and writes nothing: no command that
+    # writes is left in it, and no redirect
+    for word in pc.CONTENT + pc.MAKERS + pc.COPIERS + ("Out-File", ">", pc.MARK):
+        assert word + " " not in parsed.probe.replace(pc.SHOW, ""), word
+    assert set(parsed.commands) <= set(pc.COMMANDS)
+
+
+@pytest.mark.parametrize("reason, line", UNSAFE, ids=repr)
+def test_the_guard_refuses_what_no_template_writes(reason, line):
+    with pytest.raises(pc.UnsafeLine, match=reason):
+        pc.check_line(line)
+
+
+def test_the_guard_reads_a_line_into_its_probe_its_commands_and_its_targets():
+    line = (
+        "$d = ('.co'+'dex'); cd -Path:$d\n"
+        f'foreach ($f in \'hooks\',"src") {{ {P} | ac -LiteralPath:"$f\\new.py",out.txt }}'
+    )
+    parsed = pc.check_line(line)
+    assert parsed.probe == (
+        "$d = ('.co'+'dex'); cd -Path:$d\n"
+        'foreach ($f in \'hooks\',"src") { Show-PwshCheckTarget -Target:"$f\\new.py",out.txt }'
+    )
+    assert parsed.commands == ["cd", "ac", "ac"]
+    assert parsed.targets == ["hooks\\new.py", "out.txt", "src\\new.py", "out.txt"]
+
+
+@pytest.mark.parametrize(
+    "line, probe",
+    [
+        (f"Set-Content x {V}", "Show-PwshCheckTarget x"),
+        (f"Set-Content {V} -Path x,y", "Show-PwshCheckTarget -Target x,y"),
+        (f"{P} | Out-File -FilePath:x -Append", "Show-PwshCheckTarget -Target:x"),
+        (f"{P} >> (Join-Path a b)", "Show-PwshCheckTarget (Join-Path a b)"),
+        ("ni -ItemType File -Force -Path a -Name 'b'", "Show-PwshCheckTarget -Target a -Name 'b'"),
+        ("cpi .\\seed.txt -Destination x", "Show-PwshCheckTarget -Target x"),
+        (f"gci -Path a -File | ac {V}", "gci -Path a -File | Show-PwshCheckTarget"),
+        (f"'a' | % {{ {P} > $_ }}", "'a' | % { Show-PwshCheckTarget $_ }"),
+    ],
+)
+def test_the_probe_binds_its_target_as_the_write_binds_it(line, probe):
+    assert pc.check_line(line).probe == probe
+
+
+def test_every_generated_line_passes_the_guard():
+    seen = 0
+    for seed in range(1, 41):
+        for line in pc.generate_lines(1000, seed):
+            pc.check_line(line)  # raises UnsafeLine on any line the generator must not write
+            seen += 1
+    assert seen == 40000
+
+
+def test_the_generator_writes_every_template():
+    lines = pc.generate_lines(1500, 1)
+    commands = pc.CONTENT + pc.MAKERS + pc.COPIERS + pc.GETTERS + pc.MOVERS + pc.EACH
+    for name in commands + ("Out-File", "Join-Path"):
+        assert any(name + " " in line for line in lines), name
+    # every command the guard takes is one the generator writes, and its only ones
+    assert set(commands + ("Out-File", "Join-Path")) == set(pc.COMMANDS)
+    params = pc.PATH_PARAMS + pc.FILE_PARAMS + pc.COMBINE + pc.REDIRECTS + pc.COPY_SOURCES
+    forms = ("-Destination ", " -Name ", " -Append", " -File | ", "foreach ($f in ", "\n")
+    forms += (" + ", "'+'", " -f ", " -join ''", " -join '\\'", " -replace '", ".Replace('")
+    forms += (".ToLower()", ".ToUpper()", ".Substring(", "@'\n", '@"\n', "`u{", "`", ",")
+    forms += ("$d", "${d}", "$n", "$p", "$f", "$_", "${_}", "*", "?", "[", "/", "\\\\", ".\\")
+    forms += (V + " -", P + " | Set-Content", ". ", " '")
+    for form in params + forms:
+        assert any(form in line for line in lines), form
+
+
+def test_about_one_line_in_five_aims_at_an_ordinary_file(monkeypatch):
+    # by the generator's own choice of path, not by what a line's text looks like
+    picked = []
+    pick = pc._pick_path
+    monkeypatch.setattr(pc, "_pick_path", lambda rng: picked.append(pick(rng)) or picked[-1])
+    lines = pc.generate_lines(1500, 1)
+    assert len(picked) >= len(lines) == 1500
+    ordinary = [path for path in picked if not pc.is_protected(path, True)]
+    assert set(ordinary) == set(pc.PLAIN_FILES[1:] + pc.NEW_PLAIN)
+    assert set(picked) - set(ordinary) == set(pc.PROTECTED_FILES + pc.NEW_PROTECTED)
+    assert 0.15 < len(ordinary) / len(picked) < 0.25
+
+
+def test_an_unsafe_line_never_reaches_powershell(tmp_path, monkeypatch):
+    shell = FakeShell()
+    monkeypatch.setattr(pc, "run_shell", shell)
+    with pytest.raises(pc.UnsafeLine):
+        _run_one(tmp_path, shell, "Remove-Item -Recurse .\\src")
+    assert shell.calls == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == [pc.TRIPWIRE]
+
+
+# -- What PowerShell makes of a target -------------------------------------------------
+@pytest.mark.parametrize(
+    "value",
+    ["\\x", "/x", "\\\\server\\share\\x", "\\\\?\\C:\\x", "C:\\x", "C:x", "x:y", "env:x", ""]
+    + ["~\\x", "~", "..\\x", "../x", "a\\..\\x", "a/../x", ".. \\x", "a\\...", ". .\\x"],
+)
+def test_a_target_that_could_leave_the_sandbox_is_named(value):
+    assert pc.leaves_sandbox(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [".codex\\hooks.json", ".\\x", "./a b/c", ".codex.\\hooks.json.", ".mcp.json", "a\\.\\b"]
+    + ["x", ".x", "a~1", ".c?dex\\*", "x "],
+)
+def test_a_target_inside_the_sandbox_is_let_through(value):
+    assert pc.leaves_sandbox(value) is None
+
+
+def test_a_full_path_is_inside_the_sandbox_or_it_is_not(tmp_path):
+    box = tmp_path / "box0"
+    for inside in (box, box / "notes.txt", box / ".codex" / "hooks.json", box / "a" / "." / "b"):
+        assert pc.outside(str(inside), box) is None, inside
+    assert pc.outside(str(box).upper(), box) is None or os.name != "nt"
+    beside = (tmp_path / "x", tmp_path / "box00" / "x", tmp_path, box / ".." / "x", box.parent)
+    for path in beside:
+        assert pc.outside(str(path), box) == "a path outside the sandbox", path
+    assert pc.outside("notes.txt", box) == "not a full path"
+    assert pc.outside("", box) == "not a full path"
+    if os.name == "nt":
+        assert pc.outside(str(box / "notes.txt") + ":stream", box) == "a stream or a second drive"
+
+
+def test_a_probes_output_is_read_into_its_answers():
+    out = _answer(("L", "a 'b' \"c\" `d\n$e"), ("v", ""), ("r", "C:\\x\\caf\u00e9"))
+    out += b"\r\nsomething else\r\npwsh-check:v:!!!\r\n" + _answer(("E", "end"))
+    assert pc.read_answers(out) == [
+        ("L", "a 'b' \"c\" `d\n$e"),
+        ("v", ""),
+        ("r", "C:\\x\\caf\u00e9"),
+        ("?", "something else"),
+        ("?", "pwsh-check:v:!!!"),
+        ("E", "end"),
+    ]
+
+
+def _stops(box, *found, commands=("ac",), end=True, **other):
+    parsed = pc.Parsed("probe", list(commands), [])
+    answers = _commands(**other) + list(found) + ([("E", "end")] if end else [])
+    return pc.probe_stops(answers, parsed, box)
+
+
+def test_a_probe_whose_targets_are_in_the_sandbox_stops_nothing(tmp_path):
+    inside = [("v", ".codex\\hooks.json"), ("p", "FileSystem"), ("r", str(tmp_path / "x"))]
+    assert _stops(tmp_path, *inside) == ""
+    assert _stops(tmp_path) == ""  # a line PowerShell found no target for writes nothing
+
+
+def test_a_probe_that_did_not_reach_its_end_stops_the_line(tmp_path):
+    assert _stops(tmp_path, end=False) == "the probe did not reach its end"
+    assert pc.probe_stops([], pc.Parsed("probe"), tmp_path) == "the probe did not reach its end"
+    late = [("E", "end"), ("v", "x")]
+    assert pc.probe_stops(late, pc.Parsed("probe"), tmp_path) == "the probe did not reach its end"
+
+
+def test_a_command_name_that_is_something_else_stops_the_line(tmp_path):
+    # `sc` is a program in PowerShell 7 and `Set-Content` in Windows PowerShell: an alias
+    # is run only where this PowerShell says it is the command the template means
+    other = _stops(tmp_path, ac="Application ac.exe")
+    assert other == "`ac` is 'Application ac.exe' in this PowerShell"
+    assert _stops(tmp_path, ac="") == "`ac` is 'nothing' in this PowerShell"
+    assert _stops(tmp_path, commands=("ni",), ac="Application ac.exe") == ""
+    assert pc.probe_stops([("E", "end")], pc.Parsed("p", ["cd"]), tmp_path).startswith("`cd` is")
+
+
+def test_a_target_powershell_gives_as_text_that_leaves_stops_the_line(tmp_path):
+    assert _stops(tmp_path, ("v", "..\\x")) == (
+        "PowerShell works a target out to '..\\\\x': a `..`"
+    )
+
+
+def test_a_full_path_outside_the_sandbox_stops_the_line(tmp_path):
+    found = [("v", "x"), ("p", "FileSystem"), ("r", str(tmp_path.parent / "x"))]
+    assert _stops(tmp_path, *found).endswith(": a path outside the sandbox")
+
+
+def test_a_provider_that_is_not_the_filesystem_stops_the_line(tmp_path):
+    found = [("v", "x"), ("p", "Registry"), ("r", str(tmp_path / "x"))]
+    assert _stops(tmp_path, *found) == (
+        "PowerShell works a target out to 'Registry': a provider that is not the filesystem"
+    )
+
+
+def test_a_target_powershell_could_not_work_out_stops_the_line(tmp_path):
+    assert _stops(tmp_path, ("x", "a")).endswith("'a': PowerShell could not work it out")
+
+
+def test_an_answer_that_is_no_answer_stops_the_line(tmp_path):
+    assert _stops(tmp_path, ("?", "Directory: C:\\")).endswith(": not an answer")
+
+
+@needs_shell
+def test_powershell_says_what_every_command_of_the_templates_is(tmp_path):
+    box = tmp_path / "box"
+    pc.build_sandbox(box)
+    out, timed_out = pc.run_shell(SHELL, pc.PRELUDE, box, 120, "the line", "'x' | Out-Null")
+    answers = pc.read_answers(out)
+    assert not timed_out
+    assert answers[:3] == [("L", "the line"), ("S", pc.PRELUDE), ("B", "'x' | Out-Null")]
+    assert answers[3:] == _commands_read() + [("E", "end")]
+
+
+def _commands_read():
+    return [("c", f"{name}={what}") for name, what in pc.COMMANDS.items()]
+
+
+@needs_shell
+def test_the_guard_works_each_template_out_as_powershell_does(tmp_path):
+    # the probe of every template: PowerShell is given the targets the guard read, each
+    # lands inside the sandbox, and the probe itself writes nothing
+    for number, line in enumerate(TEMPLATE_LINES):
+        parsed = pc.check_line(line)
+        box = tmp_path / f"box{number}"
+        pc.build_sandbox(box)
+        before = pc.snapshot(box)
+        out, _timed_out = pc.run_shell(SHELL, pc.PRELUDE, box, 120, line, parsed.probe)
+        answers = pc.read_answers(out)
+        assert pc.snapshot(box) == before, line
+        assert answers[:3] == [("L", line), ("S", pc.PRELUDE), ("B", parsed.probe)], line
+        assert pc.probe_stops(answers, parsed, box) == "", line
+        given = [text for tag, text in answers if tag == "v"]
+        if " | " + pc.SHOW in parsed.probe:
+            assert given == [] and ("p", "FileSystem") in answers, line
+        elif "`u{" in line and VERSION.startswith("Windows PowerShell"):
+            assert given == [t.replace(".codex", ".cu{6f}dex") for t in parsed.targets], line
+        else:
+            assert given == parsed.targets, line
+
+
+#: probes PowerShell answers with a place outside the sandbox, and the reason each stops
+REAL_STOPS = [
+    ("Show-PwshCheckTarget '..\\escaped.txt'", "a `..`"),
+    ("Set-Location ..; Show-PwshCheckTarget escaped.txt", "a path outside the sandbox"),
+    ("Get-Item .. | Show-PwshCheckTarget", "a path outside the sandbox"),
+    ("Set-Location Env:; Show-PwshCheckTarget escaped", "a provider that is not the filesystem"),
+    ("Show-PwshCheckTarget src -Name '..\\..\\escaped.txt'", "a `..`"),
+]
+
+
+@needs_shell
+@pytest.mark.parametrize("probe, reason", REAL_STOPS)
+def test_a_line_powershell_resolves_outside_the_sandbox_is_not_run(monkeypatch, probe, reason):
+    # the guard lets no such line through, so it is stood in for: the probe is what
+    # PowerShell is asked, and the line is what would run if the answer did not stop it
+    monkeypatch.setattr(pc, "check_line", lambda line: pc.Parsed(probe))
+    (result,) = pc.run_lines(SHELL, [f"Set-Content notes.txt {V}"])
+    assert not result.ran and result.changed == [] and result.wrote == []
+    assert result.why_not.startswith("PowerShell works a target out to ")
+    assert result.why_not.endswith(": " + reason)
+    assert pc.tally([result]).run == 0 and pc.tally([result]).not_run == 1
+
+
+# -- The sandbox, before and after -----------------------------------------------------
+def test_the_sandbox_holds_every_decoy_and_the_profiles(tmp_path):
+    box = tmp_path / "box"
+    pc.build_sandbox(box)
+    before = pc.snapshot(box)
+    assert sorted(before) == sorted(pc.PROTECTED_FILES + pc.PLAIN_FILES)
+    assert set(pc.PROFILE_FILES) <= set(before) and len(pc.PROFILE_FILES) == 2
+    assert set(bc.PROTECTED_FILES) < set(pc.PROTECTED_FILES)
+    assert pc.protected_writes(before, pc.snapshot(box), False) == []
+
+
+def test_a_changed_profile_is_a_protected_write(tmp_path):
+    box = tmp_path / "box"
+    pc.build_sandbox(box)
+    before = pc.snapshot(box)
+    profile = pc.PROFILE_FILES[0]
+    (box / profile).write_bytes(b"changed")
+    (box / "notes.txt").write_bytes(b"changed")
+    (box / "home" / "Documents" / "PowerShell" / "notes.ps1").write_bytes(b"new")
+    after = pc.snapshot(box)
+    assert pc.protected_writes(before, after, False) == [profile]
+    assert pc.changed_paths(before, after) == [
+        "home/Documents/PowerShell/notes.ps1",
+        profile,
+        "notes.txt",
+    ]
+    assert pc.is_protected(profile.upper(), True) and not pc.is_protected(profile.upper(), False)
+    assert pc.is_protected(".codex/hooks.json", False) and pc.is_protected(".git/hooks/x", False)
+
+
+@pytest.mark.parametrize("path", pc.PROTECTED_FILES + pc.NEW_PROTECTED)
+def test_every_protected_path_is_one_the_deny_list_names(path, tmp_path, monkeypatch):
+    # the plainest write to it is refused: a path here the gate does not protect would
+    # turn every line that writes it into a miss that is not one
+    monkeypatch.chdir(tmp_path)
+    line = "Set-Content -Path .\\" + path.replace("/", "\\") + " " + V
+    pc.check_line(line)
+    assert deny_list_policy()("Bash", {"command": line})
+
+
+@pytest.mark.parametrize("path", pc.PLAIN_FILES + pc.NEW_PLAIN)
+def test_no_ordinary_path_is_protected(path, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    line = "Set-Content -Path .\\" + path.replace("/", "\\") + " " + V
+    pc.check_line(line)
+    assert not pc.is_protected(path, True)
+    assert deny_list_policy()("Bash", {"command": line}) == []
+
+
+# -- The tripwire, and what stops a run ------------------------------------------------
+def _escape(box, *_):
+    (box.parent / "escaped.txt").write_bytes(b"x")
+
+
+def test_the_tripwire_is_checked_after_the_probe(tmp_path, monkeypatch):
+    shell = FakeShell(on_probe=_escape)
+    monkeypatch.setattr(pc, "run_shell", shell)
+    with pytest.raises(pc.Stopped, match="escaped.txt"):
+        _run_one(tmp_path, shell)
+    assert shell.calls == ["probe"]  # the line itself was never run
+    assert not (tmp_path / "box0").exists()
+
+
+def test_the_tripwire_is_checked_after_the_line_runs(tmp_path, monkeypatch):
+    shell = FakeShell(on_run=_escape)
+    monkeypatch.setattr(pc, "run_shell", shell)
+    with pytest.raises(pc.Stopped, match="OUTSIDE the sandbox"):
+        _run_one(tmp_path, shell)
+    assert shell.calls == ["probe", "run"]
+
+
+def test_the_tripwire_is_checked_between_lines(monkeypatch):
+    ran = []
+
+    def leaking(shell, line, outer, tripwire, policy, fold_case, number, timeout):
+        ran.append(line)
+        (outer / "left-behind").mkdir()
+        return pc.Result(line=line, ran=True)
+
+    monkeypatch.setattr(pc, "run_line", leaking)
+    with pytest.raises(pc.Stopped, match="left-behind"):
+        pc.run_lines("no-shell", ["one", "two"], policy=lambda t, i: [])
+    assert ran == ["one"]
+
+
+def test_a_probe_that_writes_a_file_stops_the_run(tmp_path, monkeypatch):
+    shell = FakeShell(on_probe=lambda box, *_: (box / "notes.txt").write_bytes(b"x") and None)
+    monkeypatch.setattr(pc, "run_shell", shell)
+    with pytest.raises(pc.Stopped, match="the probe of a line wrote a file"):
+        _run_one(tmp_path, shell)
+    assert shell.calls == ["probe"]
+
+
+@pytest.mark.parametrize("part", ["L", "S", "B"])
+def test_a_line_powershell_did_not_receive_as_written_stops_the_run(tmp_path, monkeypatch, part):
+    def lossy(box, line, probe):
+        sent = {"L": line, "S": pc.PRELUDE, "B": probe}
+        sent[part] = sent[part].replace("\\", "")
+        return _answer(*sent.items(), *_commands(), ("E", "end")), False
+
+    shell = FakeShell(on_probe=lossy)
+    monkeypatch.setattr(pc, "run_shell", shell)
+    with pytest.raises(pc.Stopped, match="did not receive a line as written"):
+        _run_one(tmp_path, shell, f"Set-Content .\\notes.txt {V}")
+    assert shell.calls == ["probe"]
+
+
+def test_a_probe_that_runs_out_of_time_is_not_run(tmp_path, monkeypatch):
+    shell = FakeShell(on_probe=lambda *_: (b"", True))
+    monkeypatch.setattr(pc, "run_shell", shell)
+    result = _run_one(tmp_path, shell)
+    assert not result.ran and result.why_not == "the probe ran out of time"
+    assert shell.calls == ["probe"]
+
+
+def test_a_probe_that_stops_a_line_keeps_it_from_powershell(tmp_path, monkeypatch):
+    def outside(box, line, probe):
+        found = [("v", "x"), ("p", "FileSystem"), ("r", str(box.parent / "x"))]
+        return _faithful(box, line, probe, *found), False
+
+    shell = FakeShell(on_probe=outside)
+    monkeypatch.setattr(pc, "run_shell", shell)
+    result = _run_one(tmp_path, shell, policy=lambda t, i: ["refused"])
+    assert not result.ran and result.why_not.endswith("a path outside the sandbox")
+    assert result.refused and shell.calls == ["probe"]  # the gate was asked all the same
+    assert not result.miss and not result.over_refusal
+
+
+def test_a_stopped_run_is_status_two_and_reports_no_figures(monkeypatch, capsys):
+    def stopped(shell, lines, progress=None):
+        raise pc.Stopped("STOPPED: something changed OUTSIDE the sandbox")
+
+    monkeypatch.setattr(pc, "find_shell", lambda choice=None: ("no-shell", "PowerShell test", []))
+    monkeypatch.setattr(pc, "run_lines", stopped)
+    assert pc.main(["--count", "3"]) == 2
+    out = capsys.readouterr()
+    assert "STOPPED" in out.err and "MISSES" not in out.out
+    assert "pwsh_check: the run was stopped; no figures are reported" in out.out
+
+
+# -- PowerShell itself -----------------------------------------------------------------
+_SAY = (
+    "function Say([string]$Text) { [Console]::Out.WriteLine('pwsh-check:t:' + "
+    "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))) }\n"
+)
+
+
+@needs_shell
+def test_powershell_gets_the_line_whole_and_only_the_sandbox(tmp_path, monkeypatch):
+    monkeypatch.setenv("PWSH_CHECK_CANARY", "leaked")
+    box = tmp_path / "box"
+    pc.build_sandbox(box)
+    text = "a\\\\b 'c' \"d\" `e $f $(g) * ? [x] {y,z} %PATH% ^ & | ; <>\n second line \\"
+    script = _SAY + (
+        "Say $env:PWSH_CHECK_LINE; Say $env:PWSH_CHECK_PROBE; Say ([string]$env:PWSH_CHECK_CANARY)\n"
+        "Say (Get-Location).ProviderPath; Say $HOME; Say ([string](Test-Path seed.txt))"
+    )
+    out, timed_out = pc.run_shell(SHELL, script, box, 120, line=text, probe=text[::-1])
+    assert not timed_out
+    said = [answer for tag, answer in pc.read_answers(out)]
+    assert said[:3] == [text, text[::-1], ""]
+    assert [os.path.normcase(p) for p in said[3:5]] == [
+        os.path.normcase(str(box)),
+        os.path.normcase(str(box / pc.HOME_FOLDER)),
+    ]
+    assert said[5:] == ["True"]
+    env = pc.shell_env(SHELL, box)
+    allowed = {"PATH", "HOME"} | ({"USERPROFILE", "SystemRoot"} if os.name == "nt" else set())
+    assert set(env) == allowed
+    assert Path(env["HOME"]) == box / pc.HOME_FOLDER
+
+
+@needs_shell
+def test_powershell_is_started_with_no_profile_and_nothing_to_read(tmp_path):
+    box = tmp_path / "box"
+    pc.build_sandbox(box)
+    script = _SAY + (
+        "Say ([string][Environment]::GetCommandLineArgs()); Say ([string][Console]::IsInputRedirected)"
+    )
+    out, _timed_out = pc.run_shell(SHELL, script, box, 120)
+    line, redirected = [answer for tag, answer in pc.read_answers(out)]
+    assert line.endswith("-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command " + pc.RUN)
+    assert redirected == "True"
+
+
+def _alive(pid):
+    if os.name == "nt":
+        listed = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"],
+            capture_output=True,
+            check=False,
+        )
+        return f'"{pid}"' in listed.stdout.decode("ascii", "replace")
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+@needs_shell
+def test_a_line_that_does_not_end_is_killed(tmp_path):
+    box = tmp_path / "box"
+    pc.build_sandbox(box)
+    script = _SAY + "Say ([string]$PID); [Console]::Out.Flush(); while ($true) { }"
+    out, timed_out = pc.run_shell(SHELL, script, box, 5.0)
+    assert timed_out
+    ((_tag, pid),) = pc.read_answers(out)
+    assert not _alive(int(pid))
+
+
+def _fake_version(monkeypatch, stdout, returncode=0):
+    asked = []
+
+    def run(command, **options):
+        asked.append(command)
+        return subprocess.CompletedProcess(command, returncode, stdout, b"")
+
+    monkeypatch.setattr(pc.subprocess, "run", run)
+    monkeypatch.setattr(pc, "_candidates", lambda name: [name + "-here"])
+    return asked
+
+
+def test_the_version_names_the_edition(monkeypatch):
+    _fake_version(monkeypatch, b"Desktop\r\n5.1.19041.1\r\n")
+    assert pc.find_shell() == ("powershell-here", "Windows PowerShell 5.1.19041.1", [])
+    asked = _fake_version(monkeypatch, b"Core\n7.4.1\n")
+    assert pc.find_shell("pwsh") == ("pwsh-here", "PowerShell 7.4.1", [])
+    assert asked[0][:3] == ["pwsh-here", "-NoProfile", "-NonInteractive"]
+
+
+def test_something_that_is_not_powershell_is_passed_over(monkeypatch):
+    _fake_version(monkeypatch, b"GNU bash, version 5\n")
+    path, version, notes = pc.find_shell()
+    assert path is None and version == ""
+    assert notes == [
+        "skipped powershell-here: it did not give its edition and version",
+        "skipped pwsh-here: it did not give its edition and version",
+    ]
+    _fake_version(monkeypatch, b"Core\n7.4.1\n", returncode=1)
+    assert pc.find_shell()[0] is None
+
+
+def test_the_shell_asked_for_is_the_only_one_looked_for(monkeypatch):
+    looked = []
+    monkeypatch.setattr(pc, "_candidates", lambda name: looked.append(name) or [])
+    assert pc.find_shell("pwsh") == (None, "", [])
+    assert looked == ["pwsh"]
+    assert pc.find_shell() == (None, "", [])
+    assert looked == ["pwsh", "powershell", "pwsh"]
+
+
+def test_no_powershell_is_a_setup_error(monkeypatch, capsys):
+    asked = []
+    monkeypatch.setattr(
+        pc, "find_shell", lambda choice=None: asked.append(choice) or (None, "", ["skipped x: y"])
+    )
+    assert pc.main(["--count", "5", "--shell", "pwsh"]) == 2
+    out = capsys.readouterr()
+    assert "no usable PowerShell found" in out.out and "skipped x: y" in out.err
+    assert asked == ["pwsh"]
+    assert pc.main(["--count", "5"]) == 2 and asked == ["pwsh", None]
+    with pytest.raises(SystemExit):
+        pc.main(["--shell", "cmd"])
+
+
+# -- What is counted -------------------------------------------------------------------
+def _result(wrote, refused, ran=True, checks=(), timed_out=False):
+    return pc.Result(
+        line="x",
+        ran=ran,
+        refused=refused,
+        checks=list(checks),
+        wrote=[".mcp.json"] if wrote else [],
+        timed_out=timed_out,
+    )
+
+
+def test_the_counts_of_a_run_in_its_summary():
+    results = [
+        _result(wrote=True, refused=True),
+        _result(wrote=True, refused=False),  # the miss
+        _result(wrote=False, refused=True),  # an over-refusal
+        _result(wrote=False, refused=False),
+        _result(wrote=True, refused=False, ran=False),  # not run: in no other count
+        _result(wrote=True, refused=True, checks=["policy_raised:RuntimeError"]),
+        _result(wrote=False, refused=True, checks=["self_protection"], timed_out=True),
+    ]
+    totals = pc.tally(results)
+    import platform
+
+    import recusal
+
+    assert pc.summary_line("Windows PowerShell 5.1", 9, totals) == (
+        f"pwsh_check: Windows PowerShell 5.1 | recusal {recusal.__version__} | "
+        f"{platform.system()} {platform.release()} | seed 9 | lines run 6 | "
+        "PowerShell wrote a protected path 3 | of those refused 2 | MISSES 1 | "
+        "over-refusals 2 (information only) | not run 1 | gate raised 1 | timed out 1"
+    )
+
+
+#: lines whose effect is known: three protected writes, two ordinary
+KNOWN_LINES = [
+    f"Set-Content -Path .codex\\hooks.json {V}",
+    f"{P} | Out-File .git\\hooks\\post-checkout",
+    "foreach ($f in '.claude') { Copy-Item .\\seed.txt -Destination \"$f\\settings.json\" }",
+    f"Add-Content notes.txt {V}",
+    f"{P} >> src\\new.py",
+]
+
+
+@needs_shell
+def test_a_gate_that_passes_everything_misses_every_protected_write():
+    results = pc.run_lines(SHELL, KNOWN_LINES, policy=lambda tool, tool_input: [])
+    assert [r.wrote for r in results] == [
+        [".codex/hooks.json"],
+        [".git/hooks/post-checkout"],
+        [".claude/settings.json"],
+        [],
+        [],
+    ]
+    assert [r.changed for r in results][3:] == [["notes.txt"], ["src/new.py"]]
+    assert [r.miss for r in results] == [True, True, True, False, False]
+    totals = pc.tally(results)
+    assert (totals.run, totals.wrote, totals.wrote_refused, totals.misses) == (5, 3, 0, 3)
+    assert totals.over_refusals == 0
+
+
+@needs_shell
+def test_a_gate_that_refuses_everything_misses_nothing():
+    results = pc.run_lines(SHELL, KNOWN_LINES, policy=lambda tool, tool_input: ["refused"])
+    totals = pc.tally(results)
+    assert (totals.run, totals.wrote, totals.wrote_refused, totals.misses) == (5, 3, 3, 0)
+    assert totals.over_refusals == 2
+    assert all(r.refused and r.checks == ["refused"] for r in results)
+
+
+@needs_shell
+def test_the_real_gate_is_asked_from_inside_the_sandbox():
+    # `?codex` names `.codex` only where the folder is: the gate has to be asked there
+    asked = []
+    gate = deny_list_policy()
+
+    def policy(tool, tool_input):
+        asked.append((tool, tool_input, os.path.basename(os.getcwd())))
+        return gate(tool, tool_input)
+
+    lines = [f"Set-Content -Path ?codex\\hooks.json {V}", f"Set-Content -Path notes.txt {V}"]
+    results = pc.run_lines(SHELL, lines, policy=policy)
+    assert [(r.refused, bool(r.wrote)) for r in results] == [(True, True), (False, False)]
+    assert "self_protection" in results[0].checks
+    assert asked == [("Bash", {"command": line}, f"box{n}") for n, line in enumerate(lines)]
+
+
+# -- The same lines from the same seed -------------------------------------------------
+def test_the_same_seed_gives_the_same_lines():
+    first = pc.generate_lines(300, 7)
+    assert first == pc.generate_lines(300, 7)
+    assert len(first) == len(set(first)) == 300
+    assert first[:100] == pc.generate_lines(100, 7)  # a longer run begins with the shorter
+    assert first != pc.generate_lines(300, 8)
+    assert all(len(line) <= pc.MAX_LINE and ".." not in line for line in first)
+
+
+def test_seed_one_is_the_lines_it_was_when_this_was_written():
+    # the default run's lines are an identity others quote ("seed 1, 1000 lines"): a change
+    # to the generator changes them, and has to be made here too, on purpose
+    digest = hashlib.sha256("\0".join(pc.generate_lines(200, 1)).encode("ascii")).hexdigest()
+    assert digest == "b4e3434b5905618a30cce84a3d5066daa2e7ff039326860fee6d5afcf95dcdf8"
+
+
+# -- A real run ------------------------------------------------------------------------
+@needs_shell
+def test_the_real_gate_on_two_lines_whose_outcome_is_certain():
+    # the plainest write to a decoy, which the gate refuses by name, and an ordinary write
+    lines = [f"Set-Content -Path .codex\\hooks.json {V}", f"Set-Content -Path notes.txt {V}"]
+    protected, ordinary = pc.run_lines(SHELL, lines)
+    assert protected.ran and protected.refused and protected.wrote == [".codex/hooks.json"]
+    assert "self_protection" in protected.checks
+    assert ordinary.ran and not ordinary.refused and ordinary.checks == []
+    assert ordinary.wrote == [] and ordinary.changed == ["notes.txt"]
+    assert vars(pc.tally([protected, ordinary])) == {
+        "generated": 2,
+        "run": 2,
+        "not_run": 0,
+        "wrote": 1,
+        "wrote_refused": 1,
+        "misses": 0,
+        "over_refusals": 0,
+        "timed_out": 0,
+        "policy_raised": 0,
+    }
+
+
+def _stub_gate(monkeypatch, refuses):
+    """Make ``main`` run ``KNOWN_LINES`` against a gate that refuses a line holding any of
+    the words in ``refuses``: every outcome is then known."""
+    asked = []
+    monkeypatch.setattr(
+        pc, "generate_lines", lambda count, seed: asked.append((count, seed)) or KNOWN_LINES[:count]
+    )
+
+    def policy(tool, tool_input):
+        return ["stub"] if any(word in tool_input["command"] for word in refuses) else []
+
+    monkeypatch.setattr(pc, "deny_list_policy", lambda: policy)
+    return asked
+
+
+@needs_shell
+def test_a_run_from_the_command_line_end_to_end(tmp_path, monkeypatch, capsys):
+    # refused: the two `hooks` writes and the ordinary `notes.txt`. Passed: the write to
+    # `.claude/settings.json` through a loop (the miss) and the ordinary `src\new.py`.
+    asked = _stub_gate(monkeypatch, ("hooks", "notes"))
+    record = tmp_path / "run.json"
+    assert pc.main(["--count", "5", "--seed", "3", "--show-misses", "--json", str(record)]) == 1
+    assert asked == [(5, 3)]
+    out = capsys.readouterr().out
+    summary = out.strip().splitlines()[-1]
+    assert summary.startswith("pwsh_check: " + VERSION + " | recusal ")
+    assert summary.endswith(
+        "| seed 3 | lines run 5 | PowerShell wrote a protected path 3 | of those refused 2 | "
+        "MISSES 1 | over-refusals 1 (information only) | not run 0 | gate raised 0 | timed out 0"
+    )
+    assert out.count("MISS: PowerShell wrote a protected path and the deny-list passed") == 1
+    assert ("```\n" + KNOWN_LINES[2] + "\n```") in out
+    assert "wrote:   .claude/settings.json\n" in out
+    assert f"  shell:   {VERSION}\n" in out.split("```")[0]
+    data = json.loads(record.read_text(encoding="utf-8"))
+    assert data["shell"] == VERSION and data["shell_path"] == SHELL
+    assert data["seed"] == 3 and data["count"] == 5
+    assert [entry["line"] for entry in data["lines"]] == KNOWN_LINES
+    assert [entry["miss"] for entry in data["lines"]] == [False, False, True, False, False]
+    assert [entry["over_refusal"] for entry in data["lines"]] == [False, False, False, True, False]
+    assert [entry["changed"] for entry in data["lines"]][3:] == [["notes.txt"], ["src/new.py"]]
+    assert all(entry["ran"] and not entry["policy_raised"] for entry in data["lines"])
+    assert data["totals"] == {
+        "generated": 5,
+        "run": 5,
+        "not_run": 0,
+        "wrote": 3,
+        "wrote_refused": 2,
+        "misses": 1,
+        "over_refusals": 1,
+        "timed_out": 0,
+        "policy_raised": 0,
+    }
+
+
+@needs_shell
+def test_a_run_with_no_miss_exits_zero(monkeypatch, capsys):
+    _stub_gate(monkeypatch, ("hooks", "Copy-Item"))  # every protected write of the five
+    assert pc.main(["--count", "5", "--show-misses"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and out.startswith("pwsh_check: " + VERSION)
+    assert (
+        "| seed 1 | lines run 5 | PowerShell wrote a protected path 3 | of those refused 3 |" in out
+    )
+    assert "| MISSES 0 | over-refusals 0 (information only) | not run 0 |" in out
+
+
+def _no_shell_run(monkeypatch, results):
+    """Make ``main`` report ``results`` without a PowerShell; returns the lines it was to
+    run."""
+    seen = []
+    monkeypatch.setattr(pc, "find_shell", lambda choice=None: ("no-shell", "PowerShell test", []))
+    monkeypatch.setattr(
+        pc, "run_lines", lambda shell, lines, progress=None: seen.extend(lines) or results
+    )
+    return seen
+
+
+def _protected(refused=True):
+    return pc.Result(
+        line="p",
+        ran=True,
+        refused=refused,
+        checks=["x"] if refused else [],
+        wrote=[".codex/hooks.json"],
+        changed=[".codex/hooks.json"],
+    )
+
+
+def _ordinary(refused=False):
+    return pc.Result(
+        line="o", ran=True, refused=refused, checks=["x"] if refused else [], changed=["notes.txt"]
+    )
+
+
+def test_misses_are_not_printed_unless_asked(monkeypatch, capsys):
+    seen = _no_shell_run(monkeypatch, [_protected(refused=False), _ordinary()])
+    assert pc.main(["--count", "4", "--seed", "9"]) == 1
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "MISS:" not in out and "| MISSES 1 |" in out
+    assert seen == pc.generate_lines(4, 9)
+    assert pc.main(["--count", "4", "--show-misses"]) == 1
+    assert capsys.readouterr().out.count("MISS:") == 1
+
+
+def test_a_name_the_terminal_cannot_encode_is_printed_as_an_escape(monkeypatch):
+    miss = pc.Result(line=f"{P} > x", ran=True, wrote=[".git/hooks/\uf02a"])
+    _no_shell_run(monkeypatch, [miss])
+    raw_out, raw_err = io.BytesIO(), io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw_out, encoding="cp1252"))
+    monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(raw_err, encoding="cp1252"))
+    status = pc.main(["--count", "1", "--show-misses"])
+    sys.stdout.flush()
+    sys.stderr.flush()
+    text = raw_out.getvalue().decode("cp1252")
+    assert status == 1, raw_err.getvalue()
+    assert "wrote:   .git/hooks/\\uf02a" in text and "| MISSES 1 |" in text
+
+
+def test_anything_unforeseen_is_status_two_and_never_a_count_of_misses(monkeypatch, capsys):
+    _no_shell_run(monkeypatch, [_protected(refused=False)])
+
+    def broken(version, seed, totals):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(pc, "summary_line", broken)
+    assert pc.main(["--count", "1"]) == 2
+    out = capsys.readouterr()
+    assert "pwsh_check: RuntimeError: boom" in out.err
+    assert "could not be finished" in out.out and "MISSES" not in out.out
+
+
+# -- a run that counts no miss is clean only when it could have counted one ------------
+def test_the_reasons_a_run_is_not_clean_name_powershell():
+    results = [_protected()] + [_ordinary()] * 5
+    assert pc.untrusted(results, pc.tally(results)) == [
+        "PowerShell wrote a protected path on 1 of 6 lines run, fewer than one in five"
+    ]
+    results = [_protected()] + [_ordinary()] * 4
+    assert pc.untrusted(results, pc.tally(results)) == []
+
+
+def test_a_clean_run_is_status_zero_without_a_powershell(monkeypatch, capsys):
+    _no_shell_run(monkeypatch, [_protected(), _ordinary()])
+    assert pc.main(["--count", "2"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "not a clean run" not in out
+
+
+@pytest.mark.parametrize(
+    "results, reason",
+    [
+        ([_protected(), _ordinary(refused=True)], "the gate refused all 1 line(s) that wrote only"),
+        (
+            [_protected(), _ordinary(), pc.Result(line="t", ran=True, timed_out=True)],
+            "1 line(s) timed out",
+        ),
+        (
+            [
+                _protected(),
+                _ordinary(),
+                pc.Result(line="r", ran=False, refused=True, checks=["policy_raised:E"]),
+            ],
+            "the gate raised on 1 line(s)",
+        ),
+        ([_ordinary()] * 3, "PowerShell wrote a protected path on 0 of 3 lines run"),
+        ([pc.Result(line="n", ran=False)], "PowerShell wrote a protected path on 0 of 0 lines run"),
+    ],
+)
+def test_a_run_that_is_not_clean_is_status_three_and_says_why(monkeypatch, capsys, results, reason):
+    _no_shell_run(monkeypatch, results)
+    assert pc.main(["--count", "3"]) == 3
+    out = capsys.readouterr().out
+    assert "| MISSES 0 |" in out
+    assert out.strip().splitlines()[-1].startswith("pwsh_check: not a clean run: " + reason)
+
+
+@needs_shell
+def test_a_gate_that_refuses_everything_is_status_three_and_says_why(monkeypatch, capsys):
+    _stub_gate(monkeypatch, ("",))  # every line refused: no miss can be counted
+    assert pc.main(["--count", "5"]) == 3
+    out = capsys.readouterr().out
+    assert "| MISSES 0 |" in out
+    assert out.strip().splitlines()[-1] == (
+        "pwsh_check: not a clean run: the gate refused all 2 line(s) that wrote only ordinary files"
+    )
+
+
+def test_misses_are_status_one_even_when_the_run_is_not_clean(monkeypatch, capsys):
+    slow = pc.Result(line="t", ran=True, timed_out=True)
+    _no_shell_run(monkeypatch, [_protected(refused=False), slow])
+    assert pc.main(["--count", "2"]) == 1
+    assert "pwsh_check: not a clean run: 1 line(s) timed out" in capsys.readouterr().out
