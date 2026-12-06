@@ -122,7 +122,10 @@ def test_names_the_model_invents_are_bounded_in_the_reason_and_on_the_log(made):
     invented = {"card 4111-1111 " + "z" * 100_000: 1, "x" * 41: 1, "tabel": 1}
     output = tool.call(table="t", ctx=object(), **invented)
     assert "unknown parameter(s) ['tabel'] and 2 more" in output.content and ran == []
-    assert "4111" not in json.dumps(log.entries) and len(json.dumps(log.entries)) < 5_000
+    # not a bare `4111`: a hex digest on the log holds any four digits now and then; `card`
+    # (an `r` is never hex) catches any piece of the name, `4111-1111` its digits
+    logged = json.dumps(log.entries)
+    assert "card" not in logged and "4111-1111" not in logged and len(logged) < 5_000
 
 
 def test_an_argument_named_self_is_recorded_when_the_tool_is_called_as_a_function(made):
