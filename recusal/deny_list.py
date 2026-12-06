@@ -341,14 +341,19 @@ _CD_INTO_CONTROL = re.compile(
 # uninstall the gate). The named ceiling is unchanged: an install that provides the
 # package without naming it (`pip install -e .`, `-r requirements.txt`) is unreadable
 # to a string matcher; a protected, pinned venv stays the real defense (SECURITY.md).
-# Considered and excluded: pipx and `uv tool` (isolated tool environments, not the
-# import path the gate's venv resolves) and conda/poetry (outside the documented
-# pip + uv surface); parsing arbitrary shell syntax stays out of scope.
+# Installs are refused through pip and uv only: an install through pipx, `uv tool`, conda
+# or poetry puts the package in an environment of its own, not the one the gate's venv
+# resolves; parsing arbitrary shell syntax stays out of scope.
 # The same two matchers, built from one table of families and verbs (`_PackageRule`), also
 # refuse REMOVING a protected tool's package (`protected_tools`): there every family in
 # `_PACKAGE_VERBS` is read (pipx, `uv tool`, the node managers, the system ones and the
 # rest it lists; a manager it does not list is not read), and an install is left alone.
-# The gate's own rule is the pip + uv, installs-refused instance of it.
+# The gate's own package has two instances of it: pip + uv with installs refused, and
+# removal alone through every Python family (`_GATE_REMOVAL_FAMILIES`), since a gate
+# installed with pipx, `uv tool`, poetry, pdm or pipenv is taken away by that manager's
+# removal (conda and mamba are read with them, in the same family). The node and system
+# families are not read for it: no npm, brew or system package of the gate exists, and
+# npm's `recusal` is another project's package.
 _PIP_SPELLINGS = (
     r"\b(?:pip[\d.]*|uv\s+pip|(?:py|python[\d.]*|pypy[\d.]*)\s+(?:-[\d.]+\s+)?-m\s+pip[\d.]*)"
 )
@@ -447,6 +452,8 @@ _PACKAGE_SCOPE_WORDS = frozenset({"global", "workspaces", "foreach", "profile"})
 _PACKAGE_SCOPE_NAMED = frozenset({"workspace"})
 #: The families the gate's own package is protected in: the documented pip + uv surface.
 _GATE_FAMILIES: Tuple[str, ...] = ("pip", "uv")
+#: The families whose removal of the gate's own package is refused: every Python one.
+_GATE_REMOVAL_FAMILIES: Tuple[str, ...] = ("pip", "uv", "uv tool", "pipx", "python env")
 _FLAG_GAP = r"(?:\s+-[^\s|&;]{1,64}){0,6}"
 _NO_VERBS: FrozenSet[str] = frozenset()
 
@@ -626,6 +633,9 @@ DEFAULT_SECRET_SUFFIXES: Tuple[str, ...] = (".pem", ".key", ".p12")
 # the user's ``~/.codex/config.toml`` and the system one, each of which can switch hooks
 # off or stop trusting the gate; ``codex/requirements.toml`` and
 # ``codex/managed_config.toml`` are where an administrator pins hooks.
+# Claude Code's plugin records: ``installed_plugins.json`` lists the installed plugins and
+# ``known_marketplaces.json`` the marketplaces, so rewriting either takes the gate's plugin
+# away without ``claude plugin``; the plugin's own files sit under ``recusal/`` folders.
 DEFAULT_SELF_PROTECT: Tuple[str, ...] = (
     ".claude/settings",
     ".claude/hooks",
@@ -634,6 +644,8 @@ DEFAULT_SELF_PROTECT: Tuple[str, ...] = (
     "codex/config.toml",
     "codex/requirements.toml",
     "codex/managed_config.toml",
+    ".claude/plugins/installed_plugins.json",
+    ".claude/plugins/known_marketplaces.json",
 )
 # `.mcp.json` and `mcp-manifest.json` are control-plane artifacts of the same rank as the
 # hook itself: the config decides which server processes launch, and the manifest is the
@@ -692,6 +704,11 @@ DEFAULT_PROTECTED_PATHS: Tuple[str, ...] = DEFAULT_SELF_PROTECT + (
 # session (the README's pinned-venv deployment); override for a gate built on another
 # package name.
 DEFAULT_PROTECTED_PACKAGES: Tuple[str, ...] = ("recusal",)
+# The gate's Claude Code plugin and the marketplace it is installed from
+# (``claude plugin install recusal-gate@recusal``): removing or disabling the plugin, or
+# removing the marketplace, which removes the plugin, takes the gate away. Read with a
+# protected tool's plugin rule; a name is compared as there, so ``recusal`` holds both.
+DEFAULT_PROTECTED_PLUGINS: Tuple[str, ...] = ("recusal-gate", "recusal")
 #: The subcommands and options of a protected tool's own program that are refused: the ones
 #: that take the tool away or switch it off (``<tool> uninstall``, ``<tool> --disable``).
 #: Replace or extend the list on a :class:`ProtectedTool` whose program names them otherwise,
@@ -783,6 +800,14 @@ class ProtectedTool:
                     # an empty name would match every command of its kind
                     raise ValueError(f"ProtectedTool.{field} holds a name it cannot read: {item!r}")
             object.__setattr__(self, field, names)  # a list given is kept as a tuple
+
+
+@lru_cache(maxsize=32)
+def _gate_plugins(plugins: Tuple[str, ...]) -> Optional[ProtectedTool]:
+    """The gate's own plugins (``protected_plugins``) as a tool that names only them, read
+    by a protected tool's plugin rule; None where there are none. A name it cannot read is
+    an error, as in a :class:`ProtectedTool`."""
+    return ProtectedTool("recusal", plugins=plugins) if plugins else None
 
 
 # A non-Bash tool that carries a shell command under one of these keys (an MCP shell, a
@@ -1893,6 +1918,82 @@ def _codex_off_reading(command: str) -> bool:
     ):
         return True
     return _program_off(command, _CODEX_PROGRAM, _CODEX_HOOKS_OFF_OPTION)
+
+
+# The same rule for a nested Claude Code session, built from the same parts. Each flag and
+# variable is read from Claude Code 2.1.337's own `claude --help` and its program:
+# `--bare` skips the hooks of settings and installed plugins (and sets CLAUDE_CODE_SIMPLE),
+# `--safe-mode` starts with hooks and installed plugins off (and sets
+# CLAUDE_CODE_SAFE_MODE), `--restricted` ignores the user, project and local settings
+# files, and `--setting-sources` loads only the sources it lists (user, project, local).
+# `disableAllHooks: true` in `--settings` switches every hook off; CLAUDE_CONFIG_DIR (else
+# ~/.claude) is where the user's settings and plugins are read.
+_CLAUDE_PROGRAM = re.compile(r"(?<![\w.-])claude(?:\.exe|\.cmd|\.ps1)?\b(?![\\/])", re.IGNORECASE)
+_CLAUDE_HOOKS_OFF_OPTION = re.compile(
+    r"(?:"
+    r"--(?:bare|safe-mode|restricted)(?![\w-])"
+    # a list of setting sources that leaves one out: `user,project,local` loads them all
+    r"|--setting-sources(?![\w-])"
+    r"(?![\s=]+['\"]?(?=[\w,]*\buser\b)(?=[\w,]*\bproject\b)(?=[\w,]*\blocal\b)[\w,]+['\"]?"
+    r"(?:\s|$))"
+    r")",
+    re.IGNORECASE,
+)
+#: `"disableAllHooks": true` anywhere in a line that runs Claude Code: inline in
+#: `--settings`, or in a file the same line writes for it. Quotes, escapes and spaces
+#: between the key and its value are read through.
+_CLAUDE_HOOKS_OFF_SETTING = re.compile(r"disableallhooks[\\'\"]*\s*:\s*true\b", re.IGNORECASE)
+#: A line that runs Claude Code: ``claude`` as a command word, not ``.claude`` or
+#: ``CLAUDE_PROJECT_DIR``; ``@anthropic-ai/claude-code`` through ``npx`` too.
+_CLAUDE_RUN = re.compile(
+    r"(?:^|[\s;&|(`'\"/\\])claude(?:\.exe|\.cmd|\.ps1|\.js|-code)?(?=[\s;&|)`'\"@]|$)",
+    re.IGNORECASE,
+)
+#: The variables that move Claude Code's configuration folder or switch its hooks off, and
+#: ``HOME``, where it finds ``~/.claude`` when CLAUDE_CONFIG_DIR is not set.
+_CLAUDE_VARIABLES = r"(?:claude_config_dir|claude_code_simple|claude_code_safe_mode)"
+#: One of them set for the Claude Code the same line starts.
+_CLAUDE_ENV_SET = re.compile(
+    _env_set_source(r"(?:" + _CLAUDE_VARIABLES + r"|home)", _CLAUDE_VARIABLES), re.IGNORECASE
+)
+#: One of them saved for later sessions: the user's next Claude Code would start without a
+#: gate.
+_CLAUDE_ENV_SAVED = re.compile(_env_saved_source(_CLAUDE_VARIABLES), re.IGNORECASE)
+_CLAUDE_ENV_NAME = re.compile(r"(?<!\w)" + _CLAUDE_VARIABLES + r"(?!\w)", re.IGNORECASE)
+
+
+def _names_claude_variable(command: str) -> bool:
+    """One of ``_CLAUDE_VARIABLES`` named other than to read its value, or ``HOME`` set, as
+    :func:`_names_codex_home` reads ``CODEX_HOME``."""
+    return bool(_HOME_SETTER.search(command)) or any(
+        not _CODEX_HOME_READ.search(command[max(0, m.start() - 7) : m.start()])
+        for m in _CLAUDE_ENV_NAME.finditer(command)
+    )
+
+
+def _claude_hooks_off(command: str) -> bool:
+    """A command that starts a Claude Code with its hooks or settings off, or points it at
+    another configuration folder, read in the readings :func:`_codex_hooks_off` reads."""
+    readings = {command, _deobfuscate(command)}
+    if "$'" in command:
+        decoded = _ansi_c_words(command)
+        readings |= {decoded, _deobfuscate(decoded)}
+    if "^" in command:  # cmd.exe's escape
+        readings |= {r.replace("^", "") for r in readings}
+    return any(_claude_off_reading(r) for r in readings)
+
+
+def _claude_off_reading(command: str) -> bool:
+    """One reading of ``_claude_hooks_off``."""
+    if _CLAUDE_ENV_SAVED.search(command):
+        return True
+    if _CLAUDE_RUN.search(command) and (
+        _CLAUDE_ENV_SET.search(command)
+        or _names_claude_variable(command)
+        or _CLAUDE_HOOKS_OFF_SETTING.search(command)
+    ):
+        return True
+    return _program_off(command, _CLAUDE_PROGRAM, _CLAUDE_HOOKS_OFF_OPTION)
 
 
 def _program_off(
@@ -3156,6 +3257,7 @@ def analyze_command(
     protected_paths: Sequence[str] = DEFAULT_PROTECTED_PATHS,
     protected_packages: Sequence[str] = DEFAULT_PROTECTED_PACKAGES,
     protected_tools: Sequence[ProtectedTool] = (),
+    protected_plugins: Sequence[str] = DEFAULT_PROTECTED_PLUGINS,
 ) -> List[Finding]:
     """Adjudicate a single shell command string into a list of Findings (empty = no
     objection). Used for the Bash tool AND for any other tool that carries a command under a
@@ -3164,10 +3266,12 @@ def analyze_command(
     are the distribution names whose package-manager mutation is refused (compared
     canonically per PEP 503, substring-over-refusing; an empty name raises
     ``ValueError``); ``protected_tools`` are the other controls whose removal or switching
-    off is refused (:class:`ProtectedTool`)."""
+    off is refused (:class:`ProtectedTool`); ``protected_plugins`` are the gate's own
+    plugin and marketplace names, whose removal or disabling is refused."""
     pkgs = tuple(protected_packages)
     if pkgs:
         _canonical_protected(pkgs)  # raises on an empty name
+    gate_plugins = _gate_plugins(tuple(protected_plugins))
     tools = tuple(protected_tools)
     findings: List[Finding] = []
     if len(raw) > _MAX_CMD_LEN:
@@ -3289,7 +3393,10 @@ def analyze_command(
                 command=raw,
             )
         )
-    if pkgs and _mutates_package(variants, _PackageRule(pkgs)):
+    if pkgs and (
+        _mutates_package(variants, _PackageRule(pkgs))
+        or _mutates_package(variants, _PackageRule(pkgs, _GATE_REMOVAL_FAMILIES, installs=False))
+    ):
         findings.append(
             Finding.fail(
                 "package_self_protection",
@@ -3300,7 +3407,7 @@ def analyze_command(
                 command=raw,
             )
         )
-    if tools:
+    if tools or gate_plugins:
         # a commit's or a pull request's quoted message is text, not a command
         # A line these rules cannot read or judge (an error of the pattern engine, say) is
         # refused, never let through: whatever the host does with a policy that raises.
@@ -3313,14 +3420,25 @@ def analyze_command(
             )
         except Exception as exc:  # noqa: BLE001 - refused below
             failed = exc
-        for tool in tools:
+        for tool in ((gate_plugins,) if gate_plugins else ()) + tools:
             try:
                 if failed is not None:
                     raise failed
                 done = _tool_switched_off(tool, readings)
             except Exception as exc:  # noqa: BLE001 - refused, never let through
                 done = [f"could not be judged ({type(exc).__name__}) for what it does to part"]
-            if done:
+            if done and tool is gate_plugins:
+                findings.append(
+                    Finding.fail(
+                        "plugin_self_protection",
+                        severity="CRITICAL",
+                        message=f"refusing a command that {' and '.join(done)} of the gate "
+                        f"itself ({', '.join(tool.plugins)}); manage it outside the governed "
+                        "session",
+                        command=raw,
+                    )
+                )
+            elif done:
                 findings.append(
                     Finding.fail(
                         "protected_tool",
@@ -3357,6 +3475,7 @@ def deny_list_policy(
     protected_paths: Sequence[str] = DEFAULT_PROTECTED_PATHS,
     protected_packages: Sequence[str] = DEFAULT_PROTECTED_PACKAGES,
     protected_tools: Sequence[ProtectedTool] = (),
+    protected_plugins: Sequence[str] = DEFAULT_PROTECTED_PLUGINS,
     secret_basenames: Iterable[str] = DEFAULT_SECRET_BASENAMES,
     secret_suffixes: Sequence[str] = DEFAULT_SECRET_SUFFIXES,
     command_keys: Iterable[str] = DEFAULT_COMMAND_KEYS,
@@ -3378,6 +3497,8 @@ def deny_list_policy(
     - ``protected_packages``: distribution names whose package-manager mutation is refused
       (default: ``recusal``, the package the gate imports; ``pip uninstall recusal`` or an
       install-time shadow changes the enforcement code without touching a protected path).
+      An install is refused through pip and uv; a removal through every Python package
+      manager: pip, uv, ``uv tool``, pipx, poetry, pdm, pipenv, conda, mamba, micromamba.
       Names are compared canonically (PEP 503: case-insensitive, ``-``/``_``/``.`` runs
       are one separator) and substring-over-refusing, so a source argument that merely
       *contains* a protected name (``./fake-recusal``) is refused toward safety. An
@@ -3398,6 +3519,12 @@ def deny_list_policy(
       reading a name from a file), an off word later than the first word that is no
       option, and a setting changed inside the tool's own files. A heredoc's body is read
       as commands, so a heredoc that only writes text naming an off command is refused.
+    - ``protected_plugins``: the gate's own Claude Code plugin and the marketplace it comes
+      from (default: ``recusal-gate`` and ``recusal``). ``claude plugin`` or ``codex
+      plugin`` with ``uninstall``, ``remove``, ``rm``, ``disable`` or ``delete`` and one
+      of the names (or ``--all``), and ``claude plugin marketplace remove recusal``, are
+      refused, read as a protected tool's plugins are. Installing, listing, enabling or
+      updating the plugin is not refused by this rule.
     - ``secret_basenames`` / ``secret_suffixes``: files a write tool may not create/overwrite.
     - ``command_keys``: keys under which a non-Bash tool's shell command is found and analyzed.
     - ``read_only_tools``: tools exempt from the generic kill-switch guard (they only read).
@@ -3441,6 +3568,8 @@ def deny_list_policy(
     for tool in tools:
         if not isinstance(tool, ProtectedTool):
             raise TypeError(f"protected_tools holds {tool!r}, which is no ProtectedTool")
+    plugins = tuple(protected_plugins)
+    _gate_plugins(plugins)  # a name it cannot read fails here, at construction
     secret_bases = frozenset(secret_basenames)
     secret_sfx = tuple(secret_suffixes)
     cmd_keys = frozenset(command_keys)
@@ -3664,6 +3793,22 @@ def deny_list_policy(
             )
         ]
 
+    def claude_off_findings(command: str) -> List[Any]:
+        """A Claude Code started with its hooks or settings off, or with another
+        configuration folder, runs every call it makes unchecked."""
+        if len(command) > _MAX_CMD_LEN:
+            return []  # refused as too long to judge; no reading is spent on it
+        if not _claude_hooks_off(command):
+            return []
+        return [
+            Finding.fail(
+                "self_protection",
+                severity="CRITICAL",
+                message="refusing to start a Claude Code with its hooks or settings turned off, "
+                "or with another configuration folder: every call it makes would skip the gate",
+            )
+        ]
+
     def touched_findings(touched: List[Any], dirs: List[str]) -> List[Any]:
         out: List[Any] = []
         for operation, written in touched:
@@ -3700,11 +3845,14 @@ def deny_list_policy(
         # a secret file, or a name that a symlink lands on a protected path
         return write_findings(path, "delete" if operation == "delete" else "write to")
 
-    def reading_findings(command: str, tools: Tuple[ProtectedTool, ...]) -> List[Any]:
+    def reading_findings(
+        command: str, tools: Tuple[ProtectedTool, ...], plugins: Tuple[str, ...]
+    ) -> List[Any]:
         """The findings of the line's other readings: each judged on its own, so the length
         limit is the line's, and all of them together too, as they were before, wherever
         that text is itself within the limit (never a refusal for their summed length).
-        ``tools``: the protected tools these readings are judged for."""
+        ``tools`` and ``plugins``: the protected tools and the gate's own plugins these
+        readings are judged for."""
         started = call["started"] or time.monotonic()  # the call's clock, shared by its values
         readings = long_names(command)
         if readings is None:
@@ -3718,10 +3866,10 @@ def deny_list_policy(
                 return [too_many_names(command)]
             # judged whole: a reading past the limit is refused as long, never cut into
             # lines that lose what one line does to the next (`cd .c?dex` then a write)
-            out.extend(analyze_command(longer, protected, protected_pkgs, tools))
+            out.extend(analyze_command(longer, protected, protected_pkgs, tools, plugins))
         together = "\n".join(readings)
         if len(readings) > 1 and len(together) <= _MAX_CMD_LEN:
-            out.extend(analyze_command(together, protected, protected_pkgs, tools))
+            out.extend(analyze_command(together, protected, protected_pkgs, tools, plugins))
         unique: Dict[str, Any] = {}
         for f in out:
             unique.setdefault(repr(f), f)
@@ -3839,15 +3987,20 @@ def deny_list_policy(
         (:func:`_without_messages`): the other readings take its quotes away, so they are
         judged for those rules from the line with the message emptied."""
         out: List[Any] = []
-        out.extend(analyze_command(command, protected, protected_pkgs, tools))
-        spoken = _without_messages(command) if tools else command
+        out.extend(analyze_command(command, protected, protected_pkgs, tools, plugins))
+        spoken = _without_messages(command) if tools or plugins else command
         if spoken == command:
-            out.extend(reading_findings(command, tools))
+            out.extend(reading_findings(command, tools, plugins))
         else:
-            out.extend(reading_findings(command, ()))
-            out.extend(f for f in reading_findings(spoken, tools) if f.check == "protected_tool")
+            out.extend(reading_findings(command, (), ()))
+            out.extend(
+                f
+                for f in reading_findings(spoken, tools, plugins)
+                if f.check in ("protected_tool", "plugin_self_protection")
+            )
         out.extend(shell_patch_findings(command))
         out.extend(codex_off_findings(command))
+        out.extend(claude_off_findings(command))
         out.extend(held_findings(command))
         return out
 
