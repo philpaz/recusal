@@ -14,6 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 STATUSES = {"Tested", "Coming", "Wanted"}
+#: Coming until it has run in a live Codex session (issue 290's "Done means")
+NOT_YET_TESTED = {"Codex CLI, `PreToolUse` hook"}
 ISSUE = re.compile(r"^\[#(\d+)\]\(https://github\.com/philpaz/recusal/(?:issues|pull)/(\d+)\)$")
 LINK = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 
@@ -52,7 +54,9 @@ def test_every_row_of_the_table_is_tested():
     # guards the parser: an empty or partial parse must not pass by accident
     rows = _rows()
     assert len(rows) >= 8
-    assert {status for _, status, _ in rows} == {"Tested"}
+    assert sum(status == "Tested" for _, status, _ in rows) >= 8
+    # the rows not yet Tested, named, so no Tested row can quietly become Coming
+    assert {runtime for runtime, status, _ in rows if status != "Tested"} == NOT_YET_TESTED
 
 
 def test_every_status_is_known():

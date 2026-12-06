@@ -46,6 +46,82 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `pytest` (auto-imports `conftest.py`), `mypy` (loads plugins), `rg` (`--pre` spawns a
   command), and `git` (`-c core.pager=` / `alias.x='!sh'`) are deliberately **not** default-safe;
   gate a tool like that with an `allow=` predicate that vets the arguments.
+- **The Codex CLI hook sees only the tools Codex routes through `PreToolUse`.** Read from
+  Codex's source at `rust-v0.174.0`: shell commands, `apply_patch` file edits (including a patch
+  sent through the shell as `apply_patch <<'EOF'`), MCP tools and `spawn_agent` reach it.
+  Input written to a shell that is already running (`write_stdin`), code-mode cells, tool
+  search and hosted web search do not. Whatever is typed into a running shell therefore runs
+  unchecked. Codex keeps a program open for later input only when the call asks for a
+  terminal, and the hook is not told whether it did, so the Codex hook refuses starting an
+  interactive shell or interpreter either way (a bare `bash`, `python3 -`, `pwsh`, `ssh host`,
+  `sudo -i`, `tmux`, `docker exec -it`); the check reads the command's text, and a
+  program it does not know, or an option value it reads as a script, can still leave a
+  session open. Codex runs a hook only after it is trusted in its hooks
+  review, so an untrusted gate never runs, and `codex exec` does not ask; `features.hooks =
+  false` in a Codex `config.toml` turns every hook off, which is why the deny-list protects
+  `codex/config.toml`, `codex/requirements.toml`, `codex/managed_config.toml` and
+  `.codex/hooks`, and Codex's folder written as `$CODEX_HOME` in any of its spellings; it
+  also refuses a shell command
+  that starts a Codex with its hooks off (`--disable hooks`, `features.hooks=false` or its
+  older name `codex_hooks`, `--ignore-user-config`, a `projects` override,
+  `--dangerously-bypass-hook-trust`, or another `CODEX_HOME`, or `HOME` on Linux and
+  macOS, set for the Codex the same line starts), and `CODEX_HOME` saved for later sessions
+  (`setx`, the user's environment, `launchctl setenv`). It reads PowerShell's aliases,
+  Windows short names (`CODEX~1`), `.` and `..` folders, NTFS stream names, cmd.exe's `^`
+  escape, bash's `$'...'` and brace expansion, and wildcards that match a protected folder
+  (after `~` or `$HOME` too; a line whose wildcards would read more than 65,536 files and
+  folders, or compare more than 1,048,576 names, is refused, as is one that would resolve
+  more than 65,536 names, or whose loops would make more than 256 copies of one of its
+  readings or a copy longer than 4,096 characters, and so is a call once its reading from
+  disk passes 15 seconds or its reading and judging pass 30, all its commands together, and
+  on Codex the gate process, when it reads the call itself and fails closed, as the gate
+  `init` writes does, refuses a call whose policy and audit record have not finished in 45
+  seconds and ends, inside Codex's 60-second hook limit; it acts between the interpreter's
+  steps, so one long call into C code (a regex match, a read from a hung disk) delays it
+  until that call returns, and the deny-list keeps each such call short (a command value
+  over 4,096 characters is refused before any reading of it; a path or other string is read
+  in full, each of its readings worked out once), so a protected name cannot hide behind a
+  costly
+  read (on a slow disk an ordinary line over a large tree can reach the 15 seconds and be
+  refused), and so is one
+  under a device path the gate does not read as a drive, such as `\\?\GLOBALROOT\`; a
+  wildcard under a network path is not read), each
+  beside the line as written, never in its place, and protects the files a shell runs first (`.zshenv`,
+  `.bash_profile`, `~/.profile`, `.zprofile`, `.bashrc`, `.zshrc`, `/etc/profile.d/`,
+  fish's `config.fish`, the PowerShell profiles by path or as `$PROFILE`, cmd.exe's
+  `AutoRun`): Codex runs each command in a login shell
+  by default and its shell snapshot reads `.bashrc` and `.zshrc`, so a line written there
+  reaches every later command and every later Codex. A startup file named without its
+  folder is not recognized when the folder is the working one: `cd && echo x >> .profile`,
+  or `config.fish` and `profile.ps1` written from inside their configuration folder (the
+  `.bashrc` and `.zshrc` names are recognized anywhere). It reads
+  text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
+  can still reach a protected path. Codex lets the model choose a command's working folder,
+  so the hook refuses, in either posture, a call that can write when it runs inside `.codex`,
+  `.claude`, `.git`, `site-packages`, `dist-packages`, the recusal package, Codex's folder or
+  the gate's virtual environment, where a bare file name is a control file. A project hook
+  applies to a Codex started in that project; a Codex the agent starts in another folder
+  (`codex -C`) loads that folder's hooks, so register with `--scope user` to cover it. In a
+  linked git worktree Codex reads project hooks from the root checkout, so `init` refuses a
+  project hook there and `doctor` reports one. A team that must not depend on each person's trust step can pin the hook in
+  Codex's managed `requirements.toml`. When several hooks run, Codex keeps any one hook's
+  refusal, but takes a changed input from whichever hook finishes last; Recusal never changes
+  the input, and never sees another hook's change, so a pass covers the input Recusal read,
+  not one another hook rewrote. Register no hook that rewrites input beside it. The gate
+  starts isolated (`-I`), yet a `.pth` file in its interpreter's own `site-packages` still runs
+  first, and one that exits 0 turns every refusal into a pass; the deny-list refuses writes
+  into `site-packages/`, `dist-packages/` and `pyvenv.cfg`, and the gate it scaffolds also
+  refuses writes to the virtual environment running it; an interpreter outside the
+  project keeps them out of reach entirely (`init` and `doctor` warn otherwise). A `pip
+  install` run by the agent can still add one. On Windows the registered command is PowerShell; under a `cmd` or
+  bash session shell it is a syntax error, and every call is refused. `recusal doctor --host
+  codex` reads files only, checks `hooks.json` the way Codex parses it (tested against 1,269
+  cases recorded from Codex's own reader) and the `config.toml` settings that switch hooks
+  off (Python 3.11 and later): the Codex folder's `config.toml` and the profile it selects,
+  each `<name>.config.toml` profile file, and the project's `.codex/config.toml`, where Codex
+  ignores hook state. It cannot see whether Codex trusts the hook, and does not read a managed
+  `requirements.toml` (`allow_managed_hooks_only`), a system `config.toml`, or a
+  `.codex/config.toml` in a folder between the project and the repository root.
 - **PreToolUse governs tool calls, not every way content enters context.** A direct
   prompt-time `@file` reference can load a file without a `Read` tool event, so it never
   reaches this hook; govern those paths with Claude Code permission rules or separate
@@ -145,8 +221,18 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   carries since 0.12.4, turns that outcome into a block on Claude Code 2.1.295 and later;
   an older registration, or an older Claude Code, keeps the fail-open outcome, and `doctor`
   names a registration that lacks the field. Recusal therefore describes hook timeout as
-  fail-closed only under those two conditions. Its shipped policies adjudicate in
-  milliseconds; a custom policy that can stall is a policy that can be bypassed, and a
+  fail-closed only under those two conditions. Its shipped policies adjudicate most calls in
+  milliseconds, and the deny-list's reading of a call is bounded (65,536 entries read,
+  1,048,576 names compared and 65,536 names resolved for each line, 256 copies of a reading
+  made from its loops, and 15 seconds from disk and 30 seconds reading and judging for the
+  call; past any of them the call is refused); on Codex the gate process, when it reads the
+  call itself and fails closed, as the gate `init` writes does, refuses a call whose policy
+  and audit record have not finished in 45 seconds and ends, inside Codex's 60-second hook
+  limit; it acts between the interpreter's steps, so one long call into C code (a regex
+  match, a read from a hung disk) delays it until that call returns, and the deny-list keeps
+  each such call short (a command value over 4,096 characters is refused before any reading
+  of it; a path or other string is read in full, each of its readings worked out once);
+  a custom policy that can stall is a policy that can be bypassed, and a
   native deny rule is the layer for anything that must hold even then. (An Agent SDK
   callback hook that exceeds its timeout blocks the call; that is a different hook family.)
 - **One validation that remains open.** It needs an environment this project's maintainer

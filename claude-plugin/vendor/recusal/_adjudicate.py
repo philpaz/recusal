@@ -149,7 +149,8 @@ def decide(
     ``surface`` is then required and names the runtime that adjudicated, for example
     ``"my_runtime.tool_gate"``; there is no default, because a record that guesses where
     it came from is not evidence. ``"claude_code.pretooluse"`` is reserved for
-    :func:`run_pretooluse_hook`. ``tool_use_id`` links the entry to the runtime's call
+    :func:`run_pretooluse_hook`, and ``"codex.pretooluse"`` for
+    :func:`recusal.codex.run_codex_hook`. ``tool_use_id`` links the entry to the runtime's call
     id, and ``actor`` labels it. If the log cannot be written the decision becomes a
     deny, the record being part of the control, unless ``fail_closed=False``.
 
@@ -189,8 +190,8 @@ def decide(
         return decision, reason
     if not isinstance(surface, str) or not surface or surface != surface.strip():
         raise ValueError("audit= requires surface, a nonempty name of the adjudicating runtime")
-    if surface == _HOOK_SURFACE:
-        raise ValueError(f"surface {_HOOK_SURFACE!r} is reserved for run_pretooluse_hook")
+    if surface in _RESERVED_SURFACES:
+        raise ValueError(f"surface {surface!r} is reserved for {_RESERVED_SURFACES[surface]}")
     if tool_use_id is not None and (not isinstance(tool_use_id, str) or not tool_use_id):
         raise ValueError("tool_use_id must be a nonempty string")
     if control is not None and not isinstance(control, dict):
@@ -233,6 +234,12 @@ def decide(
 #: The surface label :func:`run_pretooluse_hook` writes; :func:`decide` refuses it so an
 #: entry carrying it always came from a Claude Code PreToolUse event.
 _HOOK_SURFACE = "claude_code.pretooluse"
+#: Labels only one runtime writes; ``decide`` refuses them. Kept equal to
+#: ``recusal.codex.CODEX_SURFACE`` by a test.
+_RESERVED_SURFACES = {
+    _HOOK_SURFACE: "run_pretooluse_hook",
+    "codex.pretooluse": "recusal.codex.run_codex_hook",
+}
 
 
 def _reset_control_identity(policy: Policy) -> None:

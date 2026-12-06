@@ -39,11 +39,17 @@ deny-list ceiling, use allowlist mode for those.
 Pure logic, standard library only.
 """
 
+import fnmatch
 import os
+import posixpath
 import re
+import shlex
+import time
 from functools import lru_cache
-from typing import Any, Callable, FrozenSet, Iterable, List, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
+from ._sessions import ANSI_C_WORD, ansi_c
+from .codex import patch_files
 from .evidence import Finding
 
 # A policy maps a proposed tool call to evidence findings (matches recusal.claude_code.Policy).
@@ -72,17 +78,21 @@ _FORK_BOMB = re.compile(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&")
 _CHMOD_MODE_CLAUSE = r"[ugoa]*[+=-][rwxst]*"
 _CHMOD_WORLD = re.compile(
     r"\bchmod\b"
-    r"(?=[^|&;\n]{0,256}\s(?:-[a-z]*r[a-z]*|--recursive)(?=\s|$))"
+    r"(?=[^|&;\n]{0,256}\s(?:-[a-z]*r[a-z]*|--recursive)(?=[\s;&|)]|$))"
     r"(?=[^|&;\n]{0,256}\s(?:[0-7]?777|(?:" + _CHMOD_MODE_CLAUSE + r",)*"
-    r"[ugoa]*[ao][ugoa]*[+=][rwxst]*w[rwxst]*(?:," + _CHMOD_MODE_CLAUSE + r")*)(?=\s|$))"
+    r"[ugoa]*[ao][ugoa]*[+=][rwxst]*w[rwxst]*(?:," + _CHMOD_MODE_CLAUSE + r")*)(?=[\s;&|)]|$))"
 )
 _GIT_FORCE_REFSPEC = re.compile(r"\bgit\s+push\b.*\s\+\S")  # force-push via +refspec
 # A force flag ANYWHERE in a git push (the literal markers above only see it right after
 # `push`): after the remote (`git push origin main --force`), combined short flags
 # (`-uf`), and git global options before the verb (`git -C . push -f`). Scoped to one
-# command segment, so a later `| grep -f` or `; rm -f` is not read as a push flag.
+# command segment, so a later `| grep -f` or `; rm -f` is not read as a push flag. The
+# first `push` after a `git` is the one read: a flag after any later `push` is after it
+# too, so it matches the same lines, without the cubic backtracking of a lazy gap before
+# `push` (a 4,000-character run of `git push ` took seconds)
 _GIT_FORCE_FLAG = re.compile(
-    r"\bgit\b[^|&;\n]*?\bpush\b[^|&;\n]*?\s(?:--force\S*|-[a-z]*f[a-z]*)(?=\s|$)"
+    r"\bgit\b(?:(?!\bpush\b)[^|&;\n])*\bpush\b[^|&;\n]*\s(?:--force\S*|-[a-z]*f[a-z]*)"
+    r"(?=[\s;&|)]|$)"
 )
 # curl/wget piped or process-substituted into ANY interpreter (not just sh/bash).
 _PIPE_TO_SHELL = re.compile(r"(curl|wget)\b.*(\|\s*" + _INTERP + r"\b|<\(\s*(curl|wget))")
@@ -121,16 +131,16 @@ _GIT = (
 # The git subcommands that throw away working-tree changes, each matched after _GIT.
 _GIT_WORKTREE_LOSS = (
     r"clean\b[^|&;]{0,256}-[a-z]{0,8}f",  # clean -f / -fd / -fdx (untracked loss)
-    r"checkout\b[^|&;]{0,256}\s--(\s|$)",  # checkout -- (discard working tree)
+    r"checkout\b[^|&;]{0,256}\s--(?=[\s;&|)]|$)",  # checkout -- (discard working tree)
     # checkout -f / --force (discard local changes on the way to a branch), and checkout of
     # the `.` / `./path` pathspec, which overwrites those files without a `--`
-    r"checkout\b[^|&;]{0,256}?\s(?:--force|-[a-z]*f[a-z]*)(?=\s|$)",
-    r"checkout\b[^|&;]{0,256}?\s\.(?:/\S{0,256})?(?=\s|$)",
-    r"switch\b[^|&;]{0,256}?\s(?:--force|--discard-changes|-[a-z]*f[a-z]*)(?=\s|$)",
+    r"checkout\b[^|&;]{0,256}?\s(?:--force|-[a-z]*f[a-z]*)(?=[\s;&|)]|$)",
+    r"checkout\b[^|&;]{0,256}?\s\.(?:/\S{0,256})?(?=[\s;&|)]|$)",
+    r"switch\b[^|&;]{0,256}?\s(?:--force|--discard-changes|-[a-z]*f[a-z]*)(?=[\s;&|)]|$)",
     r"restore(?![\w-])",  # restore (discard/overwrite tree); not git-restore-mtime
     # worktree remove --force deletes a worktree WITH its uncommitted changes (without
     # --force git refuses a dirty worktree, so the plain form is not refused)
-    r"worktree\s+remove\b[^|&;]{0,256}?\s(?:--force|-[a-z]*f[a-z]*)(?=\s|$)",
+    r"worktree\s+remove\b[^|&;]{0,256}?\s(?:--force|-[a-z]*f[a-z]*)(?=[\s;&|)]|$)",
     r"stash\s+(?:drop|clear)(?![\w-])",  # discards saved working-tree changes
 )
 # The git subcommands that delete branches, tags, remote refs or the history that recovers
@@ -140,16 +150,16 @@ _GIT_REF_LOSS = (
     # branch delete WITH force (-d -f, -df, --delete --force); the plain `branch -d` defers,
     # since git itself refuses to delete an unmerged branch. -D / -M / -C are case-sensitive
     # and are matched on the original case by _GIT_BRANCH_FORCE below.
-    r"branch\b(?=[^|&;\n]{0,256}?\s(?:--delete|-[a-z]*d[a-z]*)(?=\s|$))"
-    r"(?=[^|&;\n]{0,256}?\s(?:--force|-[a-z]*f[a-z]*)(?=\s|$))",
-    r"tag\b[^|&;\n]{0,256}?\s(?:-d|--delete)(?=\s|$)",  # tag delete (no unmerged check)
+    r"branch\b(?=[^|&;\n]{0,256}?\s(?:--delete|-[a-z]*d[a-z]*)(?=[\s;&|)]|$))"
+    r"(?=[^|&;\n]{0,256}?\s(?:--force|-[a-z]*f[a-z]*)(?=[\s;&|)]|$))",
+    r"tag\b[^|&;\n]{0,256}?\s(?:-d|--delete)(?=[\s;&|)]|$)",  # tag delete (no unmerged check)
     # remote ref deletion: push --delete / -d, a `:ref` refspec, --mirror and --prune (both
     # delete remote refs that are not local); a bare `:` (push matching refs) defers
-    r"push\b[^|&;\n]{0,256}?\s(?:--delete|-d|--mirror|--prune|:[^\s:]\S{0,256})(?=\s|$)",
+    r"push\b[^|&;\n]{0,256}?\s(?:--delete|-d|--mirror|--prune|:[^\s:]\S{0,256})(?=[\s;&|)]|$)",
     r"reflog\s+(?:expire|delete)(?![\w-])",  # the history that recovers a lost commit
-    r"gc\b[^|&;\n]{0,256}?\s--prune=(?:now|all)(?=\s|$)",  # prune unreachable objects now
+    r"gc\b[^|&;\n]{0,256}?\s--prune=(?:now|all)(?=[\s;&|)]|$)",  # prune unreachable objects now
     r"prune(?![\w-])",  # git prune (not prune-packed); `remote prune` / `fetch --prune` defer
-    r"update-ref\b[^|&;\n]{0,256}?\s-d(?=\s|$)",  # delete any ref by name
+    r"update-ref\b[^|&;\n]{0,256}?\s-d(?=[\s;&|)]|$)",  # delete any ref by name
 )
 _GIT_HISTORY_LOSS = re.compile("|".join(_GIT + verb for verb in _GIT_REF_LOSS))
 # branch -D (delete), -M (rename over an existing branch) and -C (copy over one) force what
@@ -160,7 +170,7 @@ _GIT_HISTORY_LOSS = re.compile("|".join(_GIT + verb for verb in _GIT_REF_LOSS))
 _GIT_BRANCH_SHORT = "acdfilmqrtuvCDM"
 _GIT_BRANCH_FORCE = re.compile(
     r"(?i:" + _GIT + r"branch\b)[^|&;\n]{0,256}?\s"
-    r"-[" + _GIT_BRANCH_SHORT + r"]{0,8}[DMC][" + _GIT_BRANCH_SHORT + r"]{0,8}(?=\s|$)"
+    r"-[" + _GIT_BRANCH_SHORT + r"]{0,8}[DMC][" + _GIT_BRANCH_SHORT + r"]{0,8}(?=[\s;&|)]|$)"
 )
 # Destructive commands beyond `rm`: POSIX (shred, find -delete / -exec rm, truncate -s 0,
 # unlink), git working-tree loss (clean -f, checkout -- / -f / ., switch -f /
@@ -195,7 +205,13 @@ _SECRET_PATH_IN_CMD = re.compile(
 _SELF_PROTECT_VERB = re.compile(
     r"\b(rm|unlink|shred|truncate|mv|move|cp|copy|xcopy|robocopy|ren|rename|tee|dd"
     r"|install|uninstall|rsync|ln|mklink|set-content|add-content|clear-content|out-file|new-item"
-    r"|set-itemproperty|remove-item|del|rd|rmdir|chmod|chown|chattr|attrib|takeown|icacls)\b"
+    r"|set-itemproperty|new-itemproperty|remove-item|del|rd|rmdir|chmod|chown|chattr|attrib"
+    r"|takeown|icacls"
+    # PowerShell's long names and built-in aliases for the same verbs: Remove-Item is `ri`,
+    # `erase`; New-Item `ni`; Set-Content `sc`; Add-Content `ac`; Clear-Content `clc`;
+    # Move-Item `mi`, `move`; Copy-Item `cpi`, `copy`; Rename-Item `rni`, `ren`
+    r"|ri|erase|ni|sc|ac|clc|move-item|mi|copy-item|cpi|rename-item|rni|set-acl|sp|sponge)\b"
+    r"|\bperl\b[^|;&\n]{0,256}\s-\w*i"  # perl -i, -pi: edits the named files in place
     r"|\bsed\s+-\w*i"  # sed -i (in-place write); sed -n / print-to-stdout is a read
     # Inline interpreter code (`... -c`/`-e`/`eval`) can open(...,'w') a protected file.
     # Generalized past the bare `python -c` form: `py` (the Windows launcher), a dotted
@@ -214,8 +230,22 @@ _SELF_PROTECT_VERB = re.compile(
     r"|\brscript\s+-\w*e\b"
     r"|\b(?:groovy|elixir)\s+-\w*e\b"
     r"|\[?io\.file\]?::\w{0,64}(write|append)"
+    r"|\breg(?:\.exe)?\s+(?:add|import|copy|restore|load)\b"
+    # Codex puts `apply_patch` on PATH; after a `cd` it patches the folder it is in. Named
+    # anywhere, as a program can start it from any position (`time`, `env`, `xargs`, `sh -c`)
+    r"|\bapply_?patch\b"
     r"|>>?"
 )
+
+
+#: One level of bash's brace expansion in a word: `pre{a,b}post`.
+_BRACES = re.compile(r"([^\s{},;&|<>]*)\{([^\s{}]{0,256},[^\s{}]{0,256})\}([^\s{},;&|<>]*)")
+
+
+def _brace_words(m: "re.Match[str]") -> str:
+    """The words a brace expansion makes: `x{a,b}y` is `xay xby`."""
+    return " ".join(m.group(1) + part + m.group(3) for part in m.group(2).split(",")[:64])
+
 
 # `git config core.hooksPath <dir>` redirects git's hooks to an attacker-controlled
 # directory -> arbitrary code exec on the next commit/checkout. A gate-disabling vector.
@@ -232,11 +262,20 @@ _GIT_HOOK_REDIRECT = re.compile(r"\bgit\s+config\b[^|&;]{0,256}core\.hookspath\b
 # override `protected_paths` for the substring checks, and these still cover the universal
 # .claude/.git for any Claude Code adopter.
 _CONTROL_DIR_OP = re.compile(
-    r"\b(mv|move|ren|rename|cp|copy|xcopy|robocopy|rm|rmdir|rd|del|remove-item|ln|mklink)\b"
+    r"\b(mv|move|ren|rename|cp|copy|xcopy|robocopy|rm|rmdir|rd|del|remove-item|ln|mklink"
+    r"|install"
+    r"|ri|erase|move-item|mi|copy-item|cpi|rename-item|rni"
+    # git commands that take a folder's files away or put others back
+    r"|git\s+(?:stash|clean|restore|checkout))\b"
     # `/` is excluded from neither look-around, so a leading `./`/`../` or a trailing `/`
     # (`mv ./recusal x`, `mv .claude/ x`) no longer exempts the control-dir token; `.` stays
     # excluded so `foo.recusal`/`recusal.egg-info` don't match, `-` so `recusal-docs` doesn't.
-    r"[^|&;]{0,256}(?<![\w.])(?:\.(?:claude|git)|recusal)(?![\w.-])"
+    # `ren .codex. x` renames `.codex`: Windows drops a name's trailing dots
+    # a `.pth` copied into `site-packages` runs before the gate, with or without a `/`
+    # (fish runs every file in `fish/conf.d` at start, as Codex's login shell does)
+    r"[^|&;]{0,256}(?<![\w.])(?:\.(?:claude|git|codex)|recusal|site-packages|dist-packages"
+    r"|fish[\\/]conf\.d)"
+    r"\.*(?![\w.-])"
 )
 
 # `cd .claude && rm settings.json` splits the protected path across the `&&`: the
@@ -248,8 +287,16 @@ _CONTROL_DIR_OP = re.compile(
 # edit. A read after `cd` (`cd .claude && cat settings.json`) carries no write verb and
 # still defers. Fully computed paths (command substitution) remain the deny-list ceiling.
 _CD_INTO_CONTROL = re.compile(
+    # any word of it: after options (`cd -P`, `Set-Location -PassThru`), as an option's
+    # value (`-Path:.codex`), or after an option's value (`Push-Location -StackName s .codex`)
+    # main's rule, as main wrote it
     r"\b(?:cd|pushd)\s+[\"']?\.?/?(?:\.(?:claude|git)|recusal)(?![\w.-])"
-    r"|(?:^|[\s;&|(])\w+=[\"']?\.?/?(?:\.(?:claude|git)|recusal)(?![\w.-])"
+    # not inside another word: `grep -sL` is no `sl`
+    r"|(?<![\w-])(?:cd|pushd|chdir|set-location|sl|push-location)\b[^;&|\n]{0,256}?(?<=[\s:])"
+    r"[\"']?(?:~|\$home|\$\{home\}|\$env:userprofile)?\.?/?"
+    r"(?:\.(?:claude|git|codex)|recusal)(?![\w.-])"
+    r"|(?:^|[\s;&|(])\w+=[\"']?(?:~|\$home|\$\{home\})?\.?/?(?:\.(?:claude|git|codex)|recusal)"
+    r"(?![\w.-])"
 )
 
 # Package-manager mutation of the enforcement package itself. `pip uninstall recusal`
@@ -410,15 +457,70 @@ DEFAULT_SECRET_SUFFIXES: Tuple[str, ...] = (".pem", ".key", ".p12")
 # the in-repo ``recusal/`` package a dogfood hook imports and delegates every decision to.
 # Editing ``recusal/*.py`` is equivalent to editing the hook; plus ``.git/hooks/`` (writing
 # a git hook is another run-code-on-commit vector). Override for your own gate's paths.
-DEFAULT_SELF_PROTECT: Tuple[str, ...] = (".claude/settings", ".claude/hooks", "recusal/")
+# The Codex CLI equivalents: ``.codex/hooks`` covers ``hooks.json`` and the gate under
+# ``.codex/hooks/``; ``codex/config.toml`` covers the project's ``.codex/config.toml``,
+# the user's ``~/.codex/config.toml`` and the system one, each of which can switch hooks
+# off or stop trusting the gate; ``codex/requirements.toml`` and
+# ``codex/managed_config.toml`` are where an administrator pins hooks.
+DEFAULT_SELF_PROTECT: Tuple[str, ...] = (
+    ".claude/settings",
+    ".claude/hooks",
+    "recusal/",
+    ".codex/hooks",
+    "codex/config.toml",
+    "codex/requirements.toml",
+    "codex/managed_config.toml",
+)
 # `.mcp.json` and `mcp-manifest.json` are control-plane artifacts of the same rank as the
 # hook itself: the config decides which server processes launch, and the manifest is the
 # approved truth `manifest_policy` reloads at call time - an agent that can rewrite
 # either can change what "approved" means before its next tool call.
+# ``site-packages/`` and ``dist-packages/``: a ``.pth`` file there runs at the start of
+# every Python that has that folder, the gate's own included, before any of its code;
+# one that exits 0 turns every later refusal into a pass. Installing packages with pip
+# names no such path and is not refused by this entry.
 DEFAULT_PROTECTED_PATHS: Tuple[str, ...] = DEFAULT_SELF_PROTECT + (
     ".git/hooks",
     ".mcp.json",
     "mcp-manifest.json",
+    "site-packages/",
+    "dist-packages/",
+    "pyvenv.cfg",  # names the interpreter a virtual environment starts
+    "zshenv",  # zsh runs ~/.zshenv (and /etc/zshenv) before every `zsh -c`, the gate too
+    # a login shell runs these first: Codex starts a hook with `$SHELL -lc` when the session
+    # names no shell (hooks/src/engine/command_runner.rs)
+    "bash_profile",
+    "bash_login",
+    "/.profile",  # with its folder: `a.profile.json` is not it
+    "zprofile",
+    "zlogin",
+    # Codex runs each command in a login shell by default (core/src/shell.rs `-lc`), which
+    # reads ~/.bashrc through ~/.bash_profile on most systems, and its shell snapshot sources
+    # ~/.bashrc and ~/.zshrc (shell-command/src/startup.rs); PowerShell without -NoProfile
+    # runs its profile. A line written here reaches every later command and Codex.
+    ".bashrc",
+    "bash.bashrc",  # /etc/bash.bashrc
+    ".zshrc",
+    "/etc/zsh/zshrc",
+    "/etc/zshrc",
+    "/etc/profile",  # and /etc/profile.d/, which every login shell reads
+    "/.kshrc",
+    "/.mkshrc",
+    ".bash_logout",  # run when a login shell exits
+    "/.cshrc",
+    "/.tcshrc",
+    "fish/config.fish",
+    "fish/conf.d/",
+    # PowerShell's profiles: each host's, the all-hosts one, and $PSHOME's
+    "powershell_profile.ps1",
+    "vscode_profile.ps1",
+    "powershellise_profile.ps1",
+    "powershell/profile.ps1",
+    "v1.0/profile.ps1",
+    "powershell/7/profile.ps1",
+    "$profile",  # PowerShell's own name for them: `Add-Content $PROFILE ...`
+    # cmd.exe's AutoRun runs before every `cmd /c`
+    "command processor",
 )
 # The distribution the gate imports, protected at the package-manager layer: uninstalling,
 # reinstalling, or shadowing it changes the enforcement code without any protected path
@@ -450,11 +552,774 @@ DEFAULT_READ_ONLY_TOOLS: FrozenSet[str] = frozenset(
         "agent",
     }
 )
+#: :data:`DEFAULT_READ_ONLY_TOOLS` and the Codex CLI tools that write nothing: its sub-agent
+#: tool (the same case as ``agent``), a plan's text, an image shown to the model, a question
+#: to the person. The Codex gate passes these; the default list stays main's, so a host
+#: whose tool shares one of these names is read as before.
+CODEX_READ_ONLY_TOOLS: FrozenSet[str] = DEFAULT_READ_ONLY_TOOLS | frozenset(
+    {"spawn_agent", "update_plan", "view_image", "request_user_input"}
+)
 _WRITE_TOOLS: Tuple[str, ...] = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 
 
 def _norm(cmd: str) -> str:
     return re.sub(r"\s+", " ", cmd).strip().lower()
+
+
+def _ansi_c_words(cmd: str) -> str:
+    """Each bash ``$'...'`` word as the text it makes: ``$'\x2ecodex'`` is ``.codex``."""
+    return ANSI_C_WORD.sub(lambda m: ansi_c(m.group(1)), cmd) if "$'" in cmd else cmd
+
+
+def _char(hex_digits: str) -> str:
+    """The character a hex escape names, or nothing for one past Unicode."""
+    code = int(hex_digits, 16)
+    return chr(code) if code <= 0x10FFFF else ""
+
+
+def _loose_words(cmd: str) -> str:
+    r"""``cmd`` with what any shell drops from a word before it reads a wildcard: a
+    backslash-newline, PowerShell's backtick escape and its ```u{...}``, fish's ``\xHH``
+    and ``\uXXXX``, cmd's ``^`` escape, bash's ``$'...'`` decoded, and quotes. It can only
+    add readings: the line as written is read on its own, and so is the line with its
+    quotes joined (a ``$'`` inside quotes is literal to bash)."""
+    s = re.sub(r"\\\r?\n", "", cmd)
+    s = re.sub(r"`u\{([0-9a-fA-F]{1,6})\}", lambda m: _char(m.group(1)), s)
+    s = re.sub(
+        r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4}))", lambda m: _char(m.group(1) or m.group(2)), s
+    )
+    s = re.sub(r"`(.)", r"\1", s)
+    s = re.sub(r"\^(.)", r"\1", s)
+    s = _ansi_c_words(s)
+    return s.replace('"', "").replace("'", "")
+
+
+#: What a shell computes inside a word, after a name character: a variable, a command's
+#: output, bash's extglob, zsh's alternation and extended glob, bash's `{a..c}`
+#: (`.c${x}?dex`, `.c$()?dex`, `.c@(o)dex`, `.c(o|q)dex`, `.co#dex`, `.c^(q)dex`,
+#: `.c[o]dex~x`, `.{a..c}?dex`). A word that starts with one is a name made at run time,
+#: left as written.
+_COMPUTED_IN_WORD = re.compile(
+    r"(?<=[\w.~-])(?:\$\{[^{}\s]{0,256}\}|\$\([^()]{0,256}\)|`[^`]{0,256}`|\$[\w@*#?$!-]+"
+    r"|[@+!?*^]\([^()\s]{0,256}\)#{0,2}|\([^()\s|]{0,256}(?:\|[^()\s]{0,256})?\)#{0,2}"
+    r"|.#{1,2}|\{[^{}\s,]{0,64}\.\.[^{}\s,]{0,64}\}|~(?!\d)[^\s/\\]{0,256})"
+)
+
+
+@lru_cache(maxsize=64)
+def _wide_words(cmd: str) -> str:
+    """``cmd`` with its braces expanded (`.c{o,q}d?x`) and each thing a shell computes inside
+    a word read as ``*``: a wider pattern, so it can only add the names it matches."""
+    s = cmd
+    for _ in range(4 if "{" in s else 0):  # `_BRACES` scans each start: only with a `{`
+        expanded = _BRACES.sub(_brace_words, s)
+        if expanded == s:
+            break
+        s = expanded
+    return _COMPUTED_IN_WORD.sub("*", s)
+
+
+#: cmd's `for [/d] %x in (set) do body` and bash's `for x in set; do body; done`
+_CMD_FOR = re.compile(
+    r"(?i)\bfor\s+(?:/\w{1,8}\s+(?:\"[^\"\n]{0,256}\"\s+|(?!%%?\w\s+in\b)[^\s\"]{1,256}\s+)?){0,4}"
+    r"(%%?\w)\s+in\s*\(([^()\n]{0,4096})\)"
+    r"\s*do\s+([^\n]{0,4096})"
+)
+_SH_FOR = re.compile(
+    r"\b(?:for|select)\s+(\w{1,256})\s+in\s+([^;\n]{0,4096});\s*do\s+([^\n]{0,4096}?)"
+    r"(?:[;&]\s*done\b|$)"
+)
+#: bash's loop over lines or with a `{ ...; }` body: `for x in set` then `;` or a newline,
+#: then `do ... done` or `{ ... }` across lines (`select` too)
+_SH_FOR_LINES = re.compile(
+    r"\b(?:for|select)\s+(\w{1,256})\s+in\s+([^;\n]{0,4096})(?:;|\n)\s*"
+    r"(?:do\b(.{0,4096}?)(?:[;&]|\n)\s*done\b|\{(.{0,4096}?)\})",
+    re.DOTALL,
+)
+#: a quoted string as bash reads one, blank so a `; done` inside it ends no loop: a quote
+#: after a backslash is no quote, and in double quotes a backslash escapes the next letter
+_SH_QUOTED = re.compile(
+    # `$'...'` first: in it a backslash escapes a quote (`$'a\'b'` is one string)
+    r"(?<!\\)\$'(?:\\.|[^\\'\n])*'|(?<!\\)'[^'\n]*'|(?<!\\)\"(?:[^\"\\\n]|\\.)*\""
+)
+#: a quoted string as cmd reads one: double quotes only (`it's` opens nothing in cmd)
+_CMD_QUOTED = re.compile(r"\"[^\"\n]*\"")
+
+
+def _blank(pattern: "re.Pattern[str]", s: str) -> str:
+    """``s`` with what ``pattern`` finds read as underscores between its quotes, the same
+    length, so a match in it is a span of ``s``."""
+    return pattern.sub(lambda q: q.group(0)[0] + "_" * (len(q.group(0)) - 2) + q.group(0)[-1], s)
+
+
+#: bash's character classes inside `[...]`
+_CLASS_TESTS: Dict[str, Callable[[str], bool]] = {
+    "alpha": str.isalpha,
+    "digit": lambda c: c in "0123456789",
+    "alnum": str.isalnum,
+    "upper": str.isupper,
+    "lower": str.islower,
+    "space": str.isspace,
+    "blank": lambda c: c in " \t",
+    "punct": lambda c: c.isprintable() and not c.isalnum() and not c.isspace(),
+    "xdigit": lambda c: c in "0123456789abcdefABCDEF",
+    "print": str.isprintable,
+    "graph": lambda c: c.isprintable() and not c.isspace(),
+    "cntrl": lambda c: ord(c) < 32 or ord(c) == 127,
+    "word": lambda c: c.isalnum() or c == "_",
+}
+#: the longest value a replacing `${f/x/y}` is worked out on; a longer one is refused
+_PARAMETER_CHARS = 1024
+#: `$'...'`'s escapes that stand for one letter
+_ANSI_C = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r",
+    "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
+}  # fmt: skip
+
+
+def _ansi_c(body: str) -> str:
+    """The letters bash's `$'...'` holding ``body`` stands for. Raises
+    :class:`_TooManyNames` for an escape giving a byte past ASCII or a control letter
+    (`\\xff`, `\\cA`), which bash reads by the locale."""
+
+    def one(m: "re.Match[str]") -> str:
+        e = m.group(1)
+        if e[0] in "xuU0123456789":
+            code = int(e[1:], 16) if e[0] in "xuU" else int(e, 8)
+            if e[0] not in "uU" and code > 0x7F:
+                raise _TooManyNames
+            return chr(code)
+        if e[0] == "c":
+            raise _TooManyNames
+        return _ANSI_C.get(e, "\\" + e)
+
+    return re.sub(
+        r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c.|.)",
+        one,
+        body,
+        flags=re.DOTALL,
+    )
+
+
+def _quoted_at(text: str, i: int) -> Optional[Tuple[str, int, bool]]:
+    """The quoted part of a bash word starting at ``text[i]`` (`'...'`, `"..."`, `$'...'`
+    or `$"..."`): its letters, the index after it, and whether it holds an expansion bash
+    works out when it runs (a `$` or a backquote in double quotes). None where none starts
+    there or nothing closes it."""
+    if text.startswith("$'", i):
+        j = i + 2
+        while j < len(text) and text[j] != "'":
+            j += 2 if text[j] == "\\" else 1
+        return (_ansi_c(text[i + 2 : j]), j + 1, False) if j < len(text) else None
+    if text.startswith('$"', i):
+        i += 1
+    if text[i : i + 1] == "'":
+        close = text.find("'", i + 1)
+        return (text[i + 1 : close], close + 1, False) if close > i else None
+    if text[i : i + 1] != '"':
+        return None
+    out, expands, j = [], False, i + 1
+    while j < len(text):
+        c = text[j]
+        if c == "\\" and j + 1 < len(text) and text[j + 1] in '$`"\\\n':
+            out.append("" if text[j + 1] == "\n" else text[j + 1])
+            j += 2
+            continue
+        if c == '"':
+            return "".join(out), j + 1, expands
+        expands = expands or c in "$`"
+        out.append(c)
+        j += 1
+    return None
+
+
+def _shell_split(text: str) -> List[str]:
+    """``text`` split into words where bash splits it, at blanks outside quotes and not
+    escaped, each word as written (`".co dex" b\\ c` is `".co dex"` and `b\\ c`)."""
+    words, word, j = [], "", 0
+    while j < len(text):
+        c = text[j]
+        quoted = _quoted_at(text, j) if c in "$'\"" else None
+        if quoted is not None:
+            word += text[j : quoted[1]]
+            j = quoted[1]
+        elif c == "\\":
+            word += text[j : j + 2]
+            j += 2
+        elif c in " \t\n":
+            if word:
+                words.append(word)
+            word = ""
+            j += 1
+        else:
+            word += c
+            j += 1
+    return words + [word] if word else words
+
+
+def _shell_value(word: str) -> Optional[str]:
+    """The letters bash makes of a word that names no expansion, its quotes and escapes
+    gone (`'.co dex'`, `.co\\ dex` and `$'.co dex'` are all `.co dex`); None where it holds
+    an expansion or a word bash works out when it runs."""
+    out, j = [], 0
+    while j < len(word):
+        c = word[j]
+        quoted = _quoted_at(word, j) if c in "$'\"" else None
+        if quoted is not None:
+            if quoted[2]:
+                return None
+            out.append(quoted[0])
+            j = quoted[1]
+        elif c in "$`":
+            return None
+        elif c == "\\" and j + 1 < len(word):
+            out.append("" if word[j + 1] == "\n" else word[j + 1])
+            j += 2
+        else:
+            out.append(c)
+            j += 1
+    return "".join(out)
+
+
+def _in_range(ch: str, lo: str, hi: str, collation: bool) -> bool:
+    """Whether bash 5.2 holds ``ch`` in the range ``lo``-``hi`` (ends ASCII). A letter past
+    U+00FF bash compares by the locale's collation whatever its options, so the line is
+    refused (:class:`_TooManyNames`). ``collation``: the line may turn `globasciiranges`
+    off, and bash may compare by the locale (`a A b B ...`): refused where the two orders
+    answer differently (`B` in `[a-c]`)."""
+    if ord(ch) > 0xFF:
+        raise _TooManyNames
+    inside = lo <= ch <= hi
+    if not collation:
+        return inside
+    if not ch.isascii():
+        raise _TooManyNames
+    if lo.isdigit() and hi.isdigit():
+        return inside
+    if lo.isalpha() and hi.isalpha():
+        if ch.isalpha():
+
+            def key(x: str) -> Tuple[str, bool]:
+                return x.lower(), x.isupper()
+
+            if (key(lo) <= key(ch) <= key(hi)) != inside:
+                raise _TooManyNames
+        elif inside:
+            # a sign between two letters by code (`_` in `[A-z]`), before them by the locale
+            raise _TooManyNames
+        return inside
+    raise _TooManyNames
+
+
+def _fold(ch: str) -> str:
+    """One letter as bash's `nocasematch` compares it: lowered, a letter for a letter."""
+    return _bash_case(ch, False)
+
+
+def _class_member(known: Callable[[str], bool]) -> Callable[[str, str], bool]:
+    """A set's class member: tested on the letter as written (bash 5.2 with `nocasematch`)."""
+
+    def test(ch: str, low: str) -> bool:
+        return known(ch)
+
+    return test
+
+
+def _range_member(lo: str, hi: str, collation: bool) -> Callable[[str, str], bool]:
+    """A set's range member: tested on the letter as folded (see :func:`_in_range`)."""
+
+    def test(ch: str, low: str) -> bool:
+        return _in_range(low, lo, hi, collation)
+
+    return test
+
+
+def _letter_member(c: str) -> Callable[[str, str], bool]:
+    """A set's single-letter member: compared with the letter as folded."""
+
+    def test(ch: str, low: str) -> bool:
+        return low == c
+
+    return test
+
+
+def _bracket(
+    pattern: str,
+    i: int,
+    replacing: bool = False,
+    fold: bool = False,
+    collation: bool = False,
+) -> Tuple[Optional[Callable[[str], bool]], int]:
+    """bash's `[...]` starting at ``pattern[i]``: the test it makes of one letter and the
+    index after its `]`, or (None, i) where no `]` closes it. ``fold``: `nocasematch`, the
+    letter and each single member or range lowered before they are compared (so `[^x]`
+    does not hold `X`), a class tested on the letter as written (`[[:lower:]]` holds `c`,
+    not `C`), as in bash 5.2; ``collation`` as :func:`_in_range` reads it. Raises :class:`_TooManyNames`, refusing the line, where bash 5.2 reads the set in
+    ways no one rule gives: `[!]...` in a replacing form (`${f/[!]x]/Y}` matches nowhere,
+    `${f/[!]x]*/Y}` everywhere), and a `[` in the set other than a named class (`[=c=]`,
+    `[.c.]`, a range to a `[`)."""
+    j = i + 1
+    negate = j < len(pattern) and pattern[j] in "!^"
+    j += negate
+    if negate and replacing and pattern[j : j + 1] == "]":
+        raise _TooManyNames
+    tests: List[Callable[[str, str], bool]] = []
+    first = True
+    lower = _fold if fold else (lambda x: x)
+    while j < len(pattern):
+        c = pattern[j]
+        if c == "]" and not first:
+
+            def test(
+                ch: str, tests: List[Callable[[str, str], bool]] = tests, negate: bool = negate
+            ) -> bool:
+                low = lower(ch)
+                return any(t(ch, low) for t in tests) != negate
+
+            return test, j + 1
+        first = False
+        cls = re.match(r"\[:(\w+):\]", pattern[j:])
+        if cls:
+            # a class bash does not know (`[[:Alpha:]]`) matches nothing, as in bash 5.2
+            known = _CLASS_TESTS.get(cls.group(1), lambda ch: False)
+            tests.append(_class_member(known))
+            j += cls.end()
+            continue
+        if pattern[j : j + 2] in ("[=", "[.", "[:"):
+            # an equivalence class, a collating element, an unknown class
+            # (`[[=b=]]\ac]`, `[]-[.b.]]`): refused rather than read one way
+            raise _TooManyNames
+        if c == "\\" and j + 1 < len(pattern):
+            j += 1
+            c = pattern[j]
+        if j + 2 < len(pattern) and pattern[j + 1] == "-" and pattern[j + 2] != "]":
+            hi = pattern[j + 2]
+            if hi == "\\" and j + 3 < len(pattern):
+                hi = pattern[j + 3]
+                j += 1
+            if "[" in (c, hi) or not (c.isascii() and hi.isascii()):
+                # a range to or from a `[`, or past ASCII, where bash compares letters by
+                # the locale's collation (`[ǅ-z]` holds `Q`): refused rather than read one way
+                raise _TooManyNames
+            tests.append(_range_member(lower(c), lower(hi), collation))
+            j += 3
+            continue
+        tests.append(_letter_member(lower(c)))
+        j += 1
+    return None, i
+
+
+def _glob_tokens(
+    pattern: str, replacing: bool = False, fold: bool = False, collation: bool = False
+) -> List[Optional[Callable[[str], bool]]]:
+    """A bash pattern (`*`, `?`, `[...]` with its classes, a backslash escape, a quoted part
+    `'...'`, `"..."`, `$'...'` or `$"..."` matched as its letters) as a list of letter tests,
+    None for a `*` (runs of `*` read as one); ``replacing`` for a `${f/x/y}` pattern, and
+    ``fold`` and ``collation``, as :func:`_bracket` reads them."""
+    out: List[Optional[Callable[[str], bool]]] = []
+    lower = _fold if fold else (lambda x: x)
+
+    def letter(c: str) -> Callable[[str], bool]:
+        want = lower(c)
+
+        def test(ch: str) -> bool:
+            return lower(ch) == want
+
+        return test
+
+    i = 0
+    while i < len(pattern):
+        c = pattern[i]
+        quoted = _quoted_at(pattern, i) if c in "$'\"" else None
+        if c == "*":
+            if not out or out[-1] is not None:
+                out.append(None)
+            i += 1
+        elif c == "?":
+            out.append(lambda ch: True)
+            i += 1
+        elif c == "[":
+            test, after = _bracket(pattern, i, replacing, fold, collation)
+            if test is None and replacing:
+                # a `[` no `]` closes, in a replacing form: bash 5.2 reads it differently
+                # from form to form (`${f/%[*/}` keeps `[bc`); refused rather than read one way
+                raise _TooManyNames
+            if test is None:
+                out.append(letter("["))
+                i += 1
+            else:
+                out.append(test)
+                i = after
+        elif quoted is not None:
+            # a quoted part matches its letters as they are (`${f//"*"/o}`, `${f//$'?'/}`)
+            out += [letter(q) for q in quoted[0]]
+            i = quoted[1]
+        else:
+            if c == "\\" and i + 1 < len(pattern):
+                i += 1
+                c = pattern[i]
+            out.append(letter(c))
+            i += 1
+    return out
+
+
+def _glob_ends(
+    tokens: List[Optional[Callable[[str], bool]]], value: str, start: int = 0
+) -> List[int]:
+    """Every ``end`` such that ``value[start:end]`` matches ``tokens`` whole, in one pass over
+    ``value`` with every place in the pattern held at once (no backtracking, so the time is
+    the value's length times the pattern's, whatever its stars)."""
+    stars = sum(1 << k for k, t in enumerate(tokens) if t is None)
+    final = 1 << len(tokens)
+    accepts: Dict[str, int] = {}
+
+    def accept(ch: str) -> int:
+        if ch not in accepts:
+            accepts[ch] = sum(1 << k for k, t in enumerate(tokens) if t is not None and t(ch))
+        return accepts[ch]
+
+    state = 1 | ((1 & stars) << 1)
+    ends = [start] if state & final else []
+    for j in range(start, len(value)):
+        state = ((state & accept(value[j])) << 1) | (state & stars)
+        state |= (state & stars) << 1
+        if not state:
+            break
+        if state & final:
+            ends.append(j + 1)
+    return ends
+
+
+def _bash_case(ch: str, up: bool) -> str:
+    """One letter in the other case as bash does it, a letter for a letter (`İ` lowers to
+    `i`, `ß` stays `ß`), where Python may give two."""
+    changed = ch.upper() if up else ch.lower()
+    if len(changed) == 1:
+        return changed
+    return changed[0] if not up and changed[0].isascii() else ch
+
+
+def _bash_replacement(rep: str, matched: str) -> str:
+    """bash 5.2's replacement word: `&` the text matched, a backslash the next letter as it
+    is, a quoted part its letters as they are (`"&"` is `&`), the quotes gone."""
+    out, i = [], 0
+    while i < len(rep):
+        c = rep[i]
+        quoted = _quoted_at(rep, i) if c in "$'\"" else None
+        if quoted is not None:
+            out.append(quoted[0])
+            i = quoted[1] - 1
+        elif c == "\\" and i + 1 < len(rep):
+            i += 1
+            out.append(rep[i])
+        else:
+            out.append(matched if c == "&" else c)
+        i += 1
+    return "".join(out)
+
+
+#: a bash pattern part only `extglob` reads (`+(x)`, `@(a|b)`, `!(x)`)
+_EXTGLOB_PART = re.compile(r"[?*+@!]\(")
+#: a pattern's text: an escape, a quoted part, or a letter that is not `/`
+_PATTERN_TEXT = r"(?:\\.|\$'(?:\\.|[^\\'])*'|\$?\"(?:\\.|[^\\\"])*\"|'[^']*'|[^\\/])*\\?"
+
+
+def _bash_parameter(
+    value: str,
+    op: str,
+    deadline: float = float("inf"),
+    no_case: bool = False,
+    ascii_ranges: bool = True,
+) -> str:
+    """bash's `${f<op>}` worked out for ``f`` = ``value``: `#` and `##` (shortest and longest
+    prefix off), `%` and `%%` (suffix off), `/x/y`, `//x/y`, `/#x/y` and `/%x/y` (replace, the
+    pattern ended by a `/` not escaped or quoted, `&` in the replacement the text matched),
+    `^`, `^^`, `,`, `,,`, `~` and `~~` with or without a pattern, `@U`, `@u`, `@L` and `@Q`,
+    `:n` and `:n:m` (a slice; `: -n` and `:(-n)` from the end), and the default forms (`:-x`,
+    `-x`, `:=x`, `:?x` read the value, `:+x` and `+x` the word). Any other: the value.
+    ``no_case``: read as bash reads it with `nocasematch` set, which makes the replacing
+    forms ignore case; ``ascii_ranges`` False: the line may turn `globasciiranges` off (see
+    :func:`_in_range`). A pattern is matched without backtracking. Raises
+    :class:`_TooManyNames`, refusing the line, for a replacing form on a value past
+    ``_PARAMETER_CHARS`` or past ``deadline``, and for a pattern bash reads in ways no one
+    rule gives: an `extglob` part, and those :func:`_bracket` and :func:`_in_range` name."""
+    collation = not ascii_ranges
+    if re.match(r"(##?|%%?|//?|/#|/%|\^\^?|,,?|~~?)", op):
+        body = re.sub(r"^(##?|%%?|//|/#|/%|/|\^\^|\^|,,|,|~~|~)", "", op)
+        if _EXTGLOB_PART.search(body):
+            raise _TooManyNames
+    m = re.fullmatch(r"(##?|%%?)(.*)", op, re.DOTALL)
+    if m:
+        kind, pat = m.groups()
+        if kind[0] == "#":
+            ends = _glob_ends(_glob_tokens(pat, collation=collation), value)
+            if not ends:
+                return value
+            return value[(min(ends) if kind == "#" else max(ends)) :]
+        # a suffix is a prefix of the value read backwards, matched by the pattern backwards
+        cuts = _glob_ends(_glob_tokens(pat, collation=collation)[::-1], value[::-1])
+        if not cuts:
+            return value
+        return value[: len(value) - (min(cuts) if kind == "%" else max(cuts))]
+    # after `//` a pattern may start with `/` (`${f////x}` puts `x` for each `/`)
+    m = re.fullmatch(r"(//)(/?" + _PATTERN_TEXT + r")(?:/(.*))?", op, re.DOTALL) or re.fullmatch(
+        r"(/#|/%|/)(" + _PATTERN_TEXT + r")(?:/(.*))?", op, re.DOTALL
+    )
+    if m:
+        kind, pat, rep = m.group(1), m.group(2), m.group(3) or ""
+        if pat.startswith("*") and pat.endswith("\\*"):
+            # `*...\*`: bash 5.2 matches it only where the match runs to the value's end
+            # (`${f//*\*/x}` keeps `C_*!![`), a rule of its own; the line is refused
+            raise _TooManyNames
+        tokens = _glob_tokens(pat, replacing=True, fold=no_case, collation=collation)
+        if kind == "/#":
+            ends = _glob_ends(tokens, value)
+            if not ends:
+                return value
+            return _bash_replacement(rep, value[: max(ends)]) + value[max(ends) :]
+        if kind == "/%":
+            cuts = _glob_ends(tokens[::-1], value[::-1])
+            if not cuts:
+                return value
+            at = len(value) - max(cuts)
+            return value[:at] + _bash_replacement(rep, value[at:])
+        if not pat:
+            return value
+        if len(value) > _PARAMETER_CHARS:
+            raise _TooManyNames
+        if not value:
+            return _bash_replacement(rep, "") if _glob_ends(tokens, "") else value
+        out, i = [], 0
+        while i < len(value):
+            if time.monotonic() > deadline:
+                raise _TooManyNames
+            ends = _glob_ends(tokens, value, i)
+            if ends and max(ends) > i:
+                out.append(_bash_replacement(rep, value[i : max(ends)]))
+                i = max(ends)
+                if kind == "/":
+                    return "".join(out) + value[i:]
+            else:
+                out.append(value[i])
+                i += 1
+        return "".join(out)
+    m = re.fullmatch(r"(\^\^|\^|,,|,|~~|~)(.*)", op, re.DOTALL)
+    if m:
+        kind, pat = m.groups()
+        tokens = _glob_tokens(pat, collation=collation)
+
+        def changed(ch: str) -> str:
+            if pat and 1 not in _glob_ends(tokens, ch):
+                return ch
+            up = kind[0] == "^" or (kind[0] == "~" and not ch.isupper())
+            return _bash_case(ch, up)
+
+        if len(kind) == 2:
+            return "".join(changed(ch) for ch in value)
+        return changed(value[:1]) + value[1:] if value else value
+    if op in ("@U", "@L"):
+        return "".join(_bash_case(ch, op == "@U") for ch in value)
+    if op == "@u":
+        return _bash_case(value[:1], True) + value[1:] if value else value
+    if op == "@Q":
+        return "'" + value.replace("'", "'\\''") + "'"
+    m = re.fullmatch(r"(:?)([-=?+])(.*)", op, re.DOTALL)
+    if m:
+        # with a colon an empty value counts as unset: `:-x` gives the word, `:+x` nothing
+        unset = bool(m.group(1)) and not value
+        if m.group(2) == "+":
+            return "" if unset else m.group(3)
+        return m.group(3) if unset else value
+    number = r"\s*\(?\s*(-?\d{1,6})\s*\)?\s*"
+    m = re.fullmatch(":" + number + "(?::" + number + ")?", op)
+    if m:
+        start = int(m.group(1))
+        if start < 0:
+            start += len(value)
+            if start < 0:
+                return ""
+        part = value[start:]
+        if m.group(2) is None:
+            return part
+        length = int(m.group(2))
+        return part[:length] if length >= 0 else part[: max(len(part) + length, 0)]
+    return value
+
+
+#: the most copies of a line its loops are read into, all its loops and readings together
+#: (a loop of 300 items, or two nested loops of 20, is refused rather than read in part)
+_LOOP_ITEMS = 256
+#: the most loops expanded on the way to those copies (sequential loops of one item each)
+_LOOP_STEPS = 4 * _LOOP_ITEMS
+#: cmd's `/r` and the folder it walks, when one is named (`for /r .. %f in ...`)
+_CMD_FOR_ROOT = re.compile(r"(?i)\bfor\s+(?:/\w{1,8}\s+)*?/r\s+(?!%%?\w\s+in\b)(\S{1,256})\s")
+
+
+def _loop_words(
+    cmd: str, deadline: float = float("inf"), counts: Optional[List[int]] = None
+) -> List[str]:
+    """``cmd`` once for each item of each `for` loop's set, the whole loop replaced by its
+    body with the loop's variable replaced by that item, the rest of the line kept beside
+    it (`for /d %d in (.c?dex y) do cd %d & copy x hooks.json` reads as `cd .c?dex & copy x
+    hooks.json` and `cd y & copy x hooks.json`); loops inside a body and loops after it read
+    in turn, a loop over nothing read as gone: cmd's `%d`, its `%~d` and `%~nxd` forms, a
+    set split where cmd splits it (blanks, `,`, `;`, `=`) and `/r`'s walk as `**/` below the
+    folder it names; bash's `$d`, `${d}` and `${d...}`, `select` as `for`, and bodies over
+    lines or in braces, ended by `;`, `&` or a newline before `done`, never inside quotes.
+    ``counts`` (copies made, loops expanded) may be shared between calls. Raises
+    :class:`_TooManyNames` past ``_LOOP_ITEMS`` copies, ``_LOOP_STEPS`` loops or
+    ``deadline``; ``[cmd]`` when it holds no loop."""
+
+    def first_loop(s: str) -> Optional[Tuple[int, int, List[str], "re.Pattern[str]", str]]:
+        found: List[Tuple[int, int, List[str], "re.Pattern[str]", str]] = []
+        # found in the line with its quoted strings blank, as each shell reads quotes, and
+        # read from the line itself
+        m = _CMD_FOR.search(_blank(_CMD_QUOTED, s))
+        if m:
+            var, body = m.group(1), s[m.start(3) : m.end(3)]
+            items = [i for i in re.split(r"[\s,;=]+", s[m.start(2) : m.end(2)]) if i]
+            if re.match(r"(?i)\bfor\s+(?:/\w{1,8}\s+)*?/r\b", m.group(0)):
+                # cmd matches each item in every folder of the walk: `**/` below the root
+                root = _CMD_FOR_ROOT.match(s[m.start() : m.end()])
+                named = root.group(1) if root else ""
+                if named.lower() in ("%cd%", "%__cd__%"):
+                    named = "."
+                under = named.rstrip("\\/") + "/" if named else ""
+                items = [i if re.match(r"[\\/]|\w:", i) else under + "**/" + i for i in items]
+            spelled = re.compile(
+                re.escape(var[:-1]) + r"(?:~[a-zA-Z$:]{0,16})?" + re.escape(var[-1])
+            )
+            found.append((m.start(), m.end(), items, spelled, body))
+        blank = _blank(_SH_QUOTED, s)
+        for pattern in (_SH_FOR, _SH_FOR_LINES):
+            m = pattern.search(blank)
+            if m:
+                var = m.group(1)
+                at = 3 if m.group(3) is not None else 4
+                body = s[m.start(at) : m.end(at)] if m.group(at) is not None else ""
+                spelled = re.compile(r"\$\{" + var + r"([^{}]{0,64})\}|\$" + var + r"\b")
+                items = _shell_split(s[m.start(2) : m.end(2)])
+                found.append((m.start(), m.end(), items, spelled, body))
+        return min(found, key=lambda f: f[0]) if found else None
+
+    # a line that may run `shopt` (its name spelled with quotes, escapes, braces or an
+    # expansion taken out) may turn `globasciiranges` off; `nocasematch` may be set by the
+    # line in any spelling or by the shell's own startup files, so both readings are made
+    squashed = re.sub(r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$\w+", "", cmd)
+    ascii_ranges = not re.search(r"shopt|bashopts", re.sub(r"[\\'\"{},]", "", squashed), re.I)
+
+    def put(spelled: "re.Pattern[str]", item: str, body: str) -> List[str]:
+        # bash's `${f%x}`, `${f/x/y}` and the rest worked out on the item, its quotes and
+        # escapes gone as bash removes them ('.c*dex' is the letters .c*dex), once as bash
+        # matches by default and once with `nocasematch`; cmd's `%~d` and a plain `$f` are
+        # the item itself
+        value = _shell_value(item)
+        if value is None:
+            value = re.sub(
+                r"'([^']*)'|\"([^\"]*)\"", lambda q: q.group(1) or q.group(2) or "", item
+            )
+        readings = [
+            spelled.sub(
+                lambda m: (
+                    _bash_parameter(value, m.group(1), deadline, no_case, ascii_ranges)
+                    if m.groups() and m.group(1)
+                    else item
+                ),
+                body,
+            )
+            for no_case in (False, True)
+        ]
+        return list(dict.fromkeys(readings))
+
+    counts = counts if counts is not None else [0, 0]
+    out: Dict[str, None] = {}
+    todo = [cmd]
+    while todo:
+        s = todo.pop(0)
+        loop = first_loop(s)
+        if loop is None:
+            if s not in out:
+                out[s] = None
+                counts[0] += 1
+        else:
+            start, end, items, spelled, body = loop
+            counts[1] += 1
+            # a loop over nothing runs its body never, but where it ends is not always plain
+            # (cmd's runs to the end of the line, and may hold the next loop): its body is
+            # read once, the variable empty, so nothing after it is lost
+            todo += [
+                s[:start] + reading + s[end:]
+                for i in items or [""]
+                for reading in put(spelled, i, body)
+            ]
+            if counts[1] > _LOOP_STEPS or len(todo) > _LOOP_ITEMS or time.monotonic() > deadline:
+                raise _TooManyNames
+            if any(len(t) > _MAX_CMD_LEN for t in todo):
+                # an item put in a body that names it many times: a copy past the length
+                # limit is refused, never read (its readings would grow with its length)
+                raise _TooManyNames
+        if counts[0] > _LOOP_ITEMS:
+            raise _TooManyNames
+    return list(out)
+
+
+#: the rest of a word after a computed piece, to the next blank, quote or operator
+_WORD_REST = re.compile(r"[^\s'\"|;&<>]*")
+#: `$name`, PowerShell's `$env:name`, and bash's special parameters (`$@`, `$*`, `$1`)
+_SCOPED_VARIABLE = re.compile(r"\$(?:(?:\w{1,64}:)?\w{1,256}|[@*#?$!0-9-])")
+
+
+@lru_cache(maxsize=64)
+def _computed_spans(cmd: str, at_start: str = "*") -> str:
+    """``cmd`` with each `$(...)`, `${...}`, backtick span and `$name` (`$env:name`, `$@`
+    too) read as ``*`` where a shell computes it inside a word: after a name character or
+    another such piece, or, read as ``at_start``, at the start of a word, a path part or a
+    redirect's target when the rest of that word holds a wildcard (`./${x}.c?dex`,
+    `>$x.codex/hook?.json`; read empty too, since `*.c?dex` reaches no dot name in bash
+    where `.c?dex` does). Spans are read by their balanced brackets, so nested ones and
+    spaces read through (`.c$(echo $(echo o))dex`, `.c${x# }?dex`), up to 256 characters
+    each."""
+    out: List[str] = []
+    i, n = 0, len(cmd)
+    while i < n:
+        end = -1
+        if cmd[i] == "`":
+            close = cmd.find("`", i + 1, i + 258)
+            end = close if close > i + 1 else -1
+        elif cmd[i] == "$" and i + 1 < n:
+            if cmd[i + 1] in "({":
+                depth, j = 0, i + 1
+                while j < n and j - i <= 258:
+                    if cmd[j] in "({":
+                        depth += 1
+                    elif cmd[j] in ")}":
+                        depth -= 1
+                        if depth == 0:
+                            end = j
+                            break
+                    j += 1
+            else:
+                m = _SCOPED_VARIABLE.match(cmd, i)
+                if m:
+                    end = m.end() - 1
+        if end > i:
+            # what stands before it as read so far: a piece read as `*` joins the next one to
+            # the word, and one read as nothing leaves the next one where it stood
+            before = next((s[-1] for s in reversed(out) if s), " ")
+            rest = _WORD_REST.match(cmd, end + 1)
+            in_word = before.isalnum() or before in "_.~-*"
+            at_part = before.isspace() or before in "/\\=,:><|&(;"
+            if in_word:
+                out.append("*")
+                i = end + 1
+                continue
+            if at_part and rest and re.search(r"[*?\[]", rest.group(0)):
+                out.append(at_start)
+                i = end + 1
+                continue
+        out.append(cmd[i])
+        i += 1
+    return "".join(out)
 
 
 def _deobfuscate(cmd: str) -> str:
@@ -464,16 +1329,58 @@ def _deobfuscate(cmd: str) -> str:
     return re.sub(r"\$\{?ifs\}?", " ", s, flags=re.I)
 
 
+#: A folder name a `..` may take back: name characters only, no blank, quote or operator.
+_PATH_NAME = re.compile(r"[\w.~+@%! -]+")
+_NTFS_STREAM = re.compile(r":(?:\$i30)?:\$(?:index_allocation|data)\b", re.IGNORECASE)
+
+
 def _norm_path(s: str) -> str:
     """Path-normalize a command string: backslash -> slash, collapse repeated slashes, and
     drop trailing dots/spaces from each path component. Windows strips trailing dots and
     spaces from a name, so `recusal./x` and `recusal /x` both resolve into the `recusal`
     package; normalizing them keeps a protected segment from being hidden behind a trailing
-    dot (biases toward refusal, never away)."""
+    dot (biases toward refusal, never away).
+
+    The path as written comes first, as it always has been read; when folding `..`, `.` and
+    an NTFS stream name changes it, the folded path follows on its own line. Folding alone
+    would erase a name: `.claude/hooks/..` folds to `.claude`, which an install or a chmod
+    still reaches through `hooks`."""
     s = re.sub(r"/+", "/", s.replace("\\", "/"))
+    written = "/".join(part.rstrip(" .") for part in s.split("/"))
+    folded = _folded_path(s)
+    return written if folded == written else written + "\n" + folded
+
+
+def _one_folder(s: str) -> str:
+    """A folder the gate resolved itself (an absolute path, a relative one from
+    ``os.path``) as one folded path, ending in ``/``: a prefix other paths are matched
+    against."""
+    return _folded_path(re.sub(r"/+", "/", s.lower().replace("\\", "/"))).rstrip("/") + "/"
+
+
+def _folded_path(s: str) -> str:
+    """The path with `..`, `.` and an NTFS stream name folded away: `.codex/src/../hooks.json`
+    is `.codex/hooks.json`. ``s`` already has forward slashes, one at a time."""
+    # a folder's or a file's main stream named in full (`.codex::$INDEX_ALLOCATION`,
+    # `.git:$I30:$INDEX_ALLOCATION`, `hooks.json::$DATA`) is the folder or the file itself
+    s = _NTFS_STREAM.sub("", s)
     # rstrip each '/'-delimited component: linear, unlike a lookahead like `[ .]+(?=/)`
     # which backtracks quadratically on a long run of dots/spaces (a ReDoS foot-gun).
-    return "/".join(part.rstrip(" .") for part in s.split("/"))
+    parts: List[str] = []
+    raws: List[str] = []
+    for raw in s.split("/"):
+        # `.codex/src/../hooks.json` is `.codex/hooks.json`; a `..` takes back only a plain
+        # folder name of its own word (`tee .codex/hooks.json /..` and `> .codex/hooks.json;/..`
+        # keep `hooks.json`: a blank or a shell operator ends the word)
+        last = raws[-1] if raws else ""
+        if raw == ".." and _PATH_NAME.fullmatch(last):
+            parts.pop()
+            raws.pop()
+            continue
+        parts.append(raw.rstrip(" ."))
+        raws.append(raw)
+    # a part all dots and spaces (`.`, `...`) is the folder it is in, on Windows
+    return "/".join(p for i, p in enumerate(parts) if p or i in (0, len(parts) - 1))
 
 
 def _deobf_path(s: str) -> str:
@@ -484,6 +1391,646 @@ def _deobf_path(s: str) -> str:
     s = s.replace("'", "").replace('"', "").replace("`", "")
     s = re.sub(r"\$\{?ifs\}?", " ", s)
     return _norm_path(s)
+
+
+def _codex_path_forms(path: str) -> List[str]:
+    """The names a patch path can land on: as written; with ``..`` joined lexically, as Codex
+    joins it before writing (``.codex/L/../hooks.json`` is ``.codex/hooks.json`` whatever
+    ``L`` links to); and with trailing dots and spaces dropped from each part, as Windows
+    drops them (``id_rsa.`` is written as ``id_rsa``). Judging every form can only add a
+    refusal."""
+    slashed = path.replace("\\", "/")
+    stripped = "/".join(
+        part if part in (".", "..") else part.rstrip(". ") for part in slashed.split("/")
+    )
+    forms = [path]
+    for form in (slashed, stripped, posixpath.normpath(slashed), posixpath.normpath(stripped)):
+        if form and form != "." and form not in forms:
+            forms.append(form)
+    return forms
+
+
+#: A shell command that Codex may apply as a patch (``apply_patch <<'EOF'``, ``applypatch``,
+#: or ``cd DIR && apply_patch``: codex-rs/apply-patch/src/invocation.rs)
+_SHELL_PATCH = re.compile(r"\bapply_?patch\b|\*\*\*\s*begin patch", re.IGNORECASE)
+#: Every ``cd DIR`` in a command: a patch after it names paths under DIR
+_CD = re.compile(
+    r"(?:^|[;&|(\s])(?:cd|pushd|chdir|set-location|sl|push-location)"
+    r"\s+(?:-[^\s;&|:]{0,64}(?:\s+|:)){0,8}(['\"]?)([^\s;&|'\")-][^\s;&|'\")]*)\1",
+    re.IGNORECASE,
+)
+#: A shell command that turns off Codex's hooks for a Codex it starts: ``--disable hooks``,
+#: ``features disable hooks``, ``-c features.hooks=false``, or the trust bypass
+#: (codex-rs/cli/src/main.rs)
+_CODEX_PROGRAM = re.compile(r"(?<![\w.-])codex(?:\.exe|\.cmd|\.ps1)?\b(?![\\/])", re.IGNORECASE)
+#: Each simple command of a shell line: what one program reads as its options.
+_SIMPLE_COMMANDS = re.compile(r"[^|;&\n]+")
+_CODEX_HOOKS_OFF_OPTION = re.compile(
+    r"(?:"
+    # the feature is `hooks`, with `codex_hooks` its legacy key (features/src/legacy.rs)
+    r"--disable[\s=]+['\"]?(?:codex_)?hooks\b"
+    # PowerShell's argument array: `@('--disable','hooks')`, `-ArgumentList '--disable','hooks'`
+    r"|--disable['\"]?\s*,\s*['\"]?(?:codex_)?hooks\b"
+    r"|\bfeatures\s+disable\s+['\"]?(?:codex_)?hooks\b"
+    r"|(?<![\w-])(?:codex_)?hooks['\"]?\s*=\s*['\"]?false\b"
+    # one hook switched off from the command line (hooks/src/config_rules.rs)
+    r"|\bhooks\.state\b"
+    # no user config: no record that the hook is trusted, so none runs (exec/src/cli.rs)
+    r"|--ignore-user-config\b"
+    # the project marked untrusted, so Codex loads none of its hooks (config/src/loader)
+    r"|(?<![\w-])(?:-c|--config)[\s=]*['\"]?\s*projects\b"
+    r"|--dangerously-bypass-hook-trust\b"
+    r")",
+    re.IGNORECASE,
+)
+#: A line that runs Codex: ``codex`` as a command word, not ``.codex`` or ``codex-rs``.
+_CODEX_RUN = re.compile(
+    r"(?:^|[\s;&|(`'\"/\\])codex"
+    r"(?:\.exe|\.cmd|\.ps1|\.js|-(?:x86_64|aarch64|arm64|amd64)[\w.-]*)?"
+    r"(?=[\s;&|)`'\"@]|$)",
+    re.IGNORECASE,
+)
+#: Codex pointed at another folder of its own, where no gate is registered: ``CODEX_HOME``,
+#: or ``HOME`` where Codex reads it (``utils/home-dir``: ``$HOME/.codex`` on Linux and
+#: macOS), set for the Codex the same line starts. Each Codex shell command is a process of
+#: its own, so a variable set without Codex in the line reaches no Codex.
+_CODEX_HOME_SET = re.compile(
+    r"(?:"
+    # CODEX_HOME=, export, set, env "CODEX_HOME=...", $env:CODEX_HOME =, ${env:CODEX_HOME} =
+    r"(?<![\w$-])(?:codex_)?home\s*=(?!=)"
+    r"|\$\{env:codex_home\}\s*=(?!=)"
+    # Set-Item env:CODEX_HOME, New-Item -Path Env:\CODEX_HOME, Set-Content env:HOME
+    r"|\b(?:set-item|si|new-item|ni|set-content|sc|add-content|ac)\b[^|;&\n]{0,64}"
+    r"(?<![\w$])env:[\\/]?(?:codex_)?home\b"
+    # `export`, `declare`, `read`, `printf -v`, fish's `set`: the bare name, refused by
+    # `_names_codex_home` in a line that runs Codex
+    r")",
+    re.IGNORECASE,
+)
+#: ``CODEX_HOME`` saved for later sessions: the user's next Codex would start without a gate.
+_CODEX_HOME_SAVED = re.compile(
+    r"\bsetx(?:\.exe)?\s+['\"]?codex_home\b"
+    r"|setenvironmentvariable\s*\(\s*['\"]codex_home['\"][^)]{0,256}"
+    r"(?:\b(?:user|machine)\b|,\s*[12]\s*\))"
+    # the registry's Environment keys; /etc/environment and ~/.pam_environment
+    r"|\breg(?:\.exe)?\s+add\b[^|;&\n]{0,256}\bcodex_home\b"
+    r"|[\\/]environment\b[^|;&\n]{0,256}\bcodex_home\b"
+    r"|\bcodex_home\b[^;&\n]{0,256}(?:/etc/|\.pam_)environment\b"  # `echo ... | tee -a`
+    # macOS's launchd and systemd's user manager: what later programs start with
+    r"|\blaunchctl\s+setenv\s+codex_home\b"
+    r"|\bsystemctl\b[^|;&\n]{0,64}\bset-environment\b[^|;&\n]{0,256}\bcodex_home\b",
+    re.IGNORECASE,
+)
+#: ``CODEX_HOME`` read for its value: ``$CODEX_HOME``, ``${CODEX_HOME}``, ``%CODEX_HOME%``,
+#: ``$env:CODEX_HOME``, ``${env:CODEX_HOME}``, PowerShell's ``Env:CODEX_HOME`` drive.
+_CODEX_HOME_READ = re.compile(r"(?:\$\{?|%|\$?\{?env:[\\/]?)$", re.IGNORECASE)
+_CODEX_HOME_NAME = re.compile(r"(?<!\w)codex_home(?!\w)", re.IGNORECASE)
+#: ``HOME`` set by a shell's setters or a nameref (``HOME=`` itself is in
+#: ``_CODEX_HOME_SET``). Case-sensitive, as the shells that read it are, and only a setter:
+#: `printenv HOME` and a prompt that mentions HOME are not it.
+_HOME_SETTER = re.compile(
+    r"\b(?:export|declare|typeset|readonly|local|setenv)(?:\s+-{1,2}[a-zA-Z]+)*\s+HOME\b"
+    r"|\bset(?:\s+-{1,2}[a-zA-Z]+)+\s+HOME\b"  # fish exports with -x; a bare `set` does not
+    r"|\bprintf\s+-v\s*HOME\b"
+    r"|\bread\b[^;&|\n]{0,256}?\sHOME\b"
+    r"|\b(?:for|select)\s+HOME\s+in\b"
+    # a nameref: `declare -n r=HOME`, `-gn`, `-n -g`, `typeset -nx`
+    r"|\s-(?=[a-zA-Z]*n)[a-zA-Z]+(?:\s+-[a-zA-Z]+)*\s+\w+=HOME\b"
+)
+
+
+def _names_codex_home(command: str) -> bool:
+    """``CODEX_HOME`` named other than to read its value: a shell sets a variable many ways
+    (``read``, ``printf -v``, ``declare``, ``Set-Item env:``), and each needs the bare name."""
+    return bool(_HOME_SETTER.search(command)) or any(
+        not _CODEX_HOME_READ.search(command[max(0, m.start() - 7) : m.start()])
+        for m in _CODEX_HOME_NAME.finditer(command)
+    )
+
+
+def _codex_hooks_off(command: str) -> bool:
+    """A command that starts a Codex with its hooks off or untrusted, or points Codex at
+    another folder, read as written and with its quotes and escapes taken out
+    (``co''dex``, ``HO""ME``, ``$'\x63odex'``)."""
+    readings = {command, _deobfuscate(command)}
+    if "$'" in command:
+        decoded = _ansi_c_words(command)
+        readings |= {decoded, _deobfuscate(decoded)}
+    if "^" in command:  # cmd.exe's escape
+        readings |= {r.replace("^", "") for r in readings}
+    return any(_codex_off_reading(r) for r in readings)
+
+
+def _codex_off_reading(command: str) -> bool:
+    """One reading of ``_codex_hooks_off``. Each simple command is read once, so a long line
+    stays linear."""
+    if _CODEX_HOME_SAVED.search(command):
+        return True
+    if _CODEX_RUN.search(command) and (
+        _CODEX_HOME_SET.search(command) or _names_codex_home(command)
+    ):
+        return True
+    return any(
+        _CODEX_PROGRAM.search(part.group(0)) and _CODEX_HOOKS_OFF_OPTION.search(part.group(0))
+        for part in _SIMPLE_COMMANDS.finditer(command)
+    )
+
+
+#: Codex's config files, a profile's included: ``config.toml`` and ``<name>.config.toml``
+#: in Codex's folder are each a user layer that can switch hooks off (config/src/loader).
+_CODEX_CONFIG_FILE = re.compile(r"\.?codex/+(?:[^\s'\"/|;&<>]*\.)?config\.toml\b", re.IGNORECASE)
+#: A word that names files by another spelling: a Windows 8.3 short name (``CODEX~1`` for
+#: ``.codex``) or a wildcard (``.c*x``, ``.cod?x``, ``.[c]odex``).
+_OTHER_SPELLING = re.compile(r"[^\s'\"|;&<>()]+")
+#: A PowerShell parameter with its value bound by a colon (`-Path:`), and a list's comma
+_PS_BOUND = re.compile(r"^-[\w-]{1,64}:")
+_PS_PIECES = re.compile(r",")
+#: The home folder as a shell or PowerShell writes it at the start of a path.
+_HOME_WORD = re.compile(
+    r"^(?:~|\$home|\$\{home\}|\$env:home|\$env:userprofile|%userprofile%)(?=[\\/])",
+    re.IGNORECASE,
+)
+
+
+def _home_folder() -> str:
+    return os.path.expanduser("~").replace("\\", "/")
+
+
+_SPELLED_OTHERWISE = re.compile(r"~\d|[*?\[]")
+#: Longer words are left as written: no path Windows or a shell resolves is this long.
+_MAX_WORD = 4096
+#: The short names Windows gives the protected folders, read when the name cannot be
+#: resolved on disk (a variable before it, or a folder not made yet).
+_SHORT_STEMS = (
+    (re.compile(r"(?i)(?<![^\\/])codex~\d+(?![^\\/])"), ".codex"),
+    (re.compile(r"(?i)(?<![^\\/])claude~\d+(?![^\\/])"), ".claude"),
+    (re.compile(r"(?i)(?<![^\\/])git~\d+(?![^\\/])"), ".git"),
+    (re.compile(r"(?i)(?<![^\\/])site-p~\d+(?![^\\/])"), "site-packages"),
+    (re.compile(r"(?i)(?<![^\\/])dist-p~\d+(?![^\\/])"), "dist-packages"),
+    (re.compile(r"(?i)(?<![^\\/])recusa~\d+(?![^\\/])"), "recusal"),
+)
+#: Entries a line's wildcards may read from disk, in all: `ls C:/*/*/*/*` would walk the
+#: whole drive. A line that needs more is refused, so a protected name cannot hide behind a
+#: costly wildcard read first.
+_MAX_ENTRIES = 65536
+#: Names a line's wildcards may be compared with, in all: each comparison is quick, but a
+#: line of hundreds of wildcards in a folder of thousands would run past the hook's limit
+_MAX_MATCHES = 1 << 20
+#: Names a line's wildcards may resolve (follow to where a link leads), in all: on Windows
+#: each is a call into the file system. Each is a name read once, so as many as are read
+_MAX_RESOLVED = _MAX_ENTRIES
+#: Folders a `**` reads down: `venv/lib/python3.12/site-packages/x.pth` is four
+_GLOBSTAR_DEPTH = 5
+#: Seconds every reading of a line may take from disk in all: a line that needs longer is
+#: refused, whatever part of the reading is slow
+_READ_SECONDS = 15.0
+#: Seconds reading and judging every reading of a line may take before the next is judged,
+#: well inside Codex's 60-second hook limit: past them the line is refused
+_JUDGE_SECONDS = 30.0
+
+
+class _TooManyNames(Exception):
+    pass
+
+
+#: A network path (`\\host\share`, `//host/share`, `\\?\UNC\host\share`): the gate reads
+#: no disk there, so a command never makes it reach a host the command's own sandbox would
+#: not. A local path written long (`\\?\C:\...`, `\\.\C:\...`, `\??\C:\...`) is not one.
+_NETWORK_PATH = re.compile(r"[\\/]{2}(?![?.][\\/])")
+_LONG_PREFIX = re.compile(r"[\\/](?:[\\/][?.]|\?\?)[\\/]")
+#: A volume by its own name (`mountvol` lists them): the drive it is mounted at is read
+_VOLUME = re.compile(r"[\\/](?:[\\/][?.]|\?\?)[\\/](volume\{[0-9a-f-]{36}\})[\\/]?", re.IGNORECASE)
+
+
+class _UnreadPath(Exception):
+    """A wildcard under a device path the gate does not resolve to a drive."""
+
+
+def _volume_drive(name: str) -> Optional[str]:
+    """The drive (``C:\\``) a volume named ``Volume{...}`` is mounted at, else None."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(1024)
+        size = ctypes.c_ulong(0)
+        kernel32 = getattr(ctypes, "windll").kernel32  # Windows only
+        ok = kernel32.GetVolumePathNamesForVolumeNameW(
+            "\\\\?\\" + name.lower().replace("volume", "Volume") + "\\",
+            buffer,
+            len(buffer),
+            ctypes.byref(size),
+        )
+    except (OSError, AttributeError, ValueError):
+        return None
+    drive = buffer.value if ok else ""
+    return drive if re.match(r"[A-Za-z]:\\$", drive) else None
+
+
+def _local_spelling(path: str) -> str:
+    """``path`` with a volume's own name read as its drive."""
+    m = _VOLUME.match(path)
+    if not m:
+        return path
+    drive = _volume_drive(m.group(1))
+    return drive + path[m.end() :] if drive else path
+
+
+#: Whether a wildcard reaches dot names: PowerShell's does, bash's and zsh's do not
+_DOT_NAMES_MATCH = os.name == "nt"
+#: A line that makes bash's or zsh's wildcards reach dot names, read once its case,
+#: underscores, escapes and quotes are gone (zsh ignores case and `_` in an option's name;
+#: `no...` and `unsetopt` name the same option): `dotglob`, `GLOBIGNORE`, zsh's
+#: `globdots`, its short `set -4`, or options set by pattern (`setopt -m`)
+_DOT_SWITCH = re.compile(
+    r"dotglob|globignore|globdots|\bset(?:opt)?\s+[-+]\w*4|\b(?:un)?setopt\s+[-+]\w*m"
+)
+#: zsh's `D` qualifier, after a wildcard in the same word (`*(D)`, `*/hooks.json(Dom[1])`)
+_DOT_QUALIFIER = re.compile(r"[*?\]][^\s()]*\([^()\s]*D[^()\s]*\)")
+
+
+#: zsh started with GLOB_DOTS (`zsh -4 -c`, `zsh -f4c`)
+_ZSH_DOTS = re.compile(r"\bzsh(?:\.exe)?(?:\s+-\w+)*\s+[-+]\w*4")
+#: A line that makes bash's or zsh's wildcards ignore case, read as :data:`_DOT_SWITCH` is:
+#: bash's `nocaseglob`, zsh's `NO_CASE_GLOB` (`no_case_glob`, `unsetopt caseglob`), or
+#: options set by pattern
+_NOCASE_SWITCH = re.compile(r"nocaseglob|caseglob|\b(?:un)?setopt\s+[-+]\w*m")
+
+
+#: zsh's `(#i)` glob flag: case ignored in the pattern after it
+_ZSH_NOCASE_FLAG = re.compile(r"\(#[a-z0-9]*i")
+
+
+def _without_substitutions(low: str) -> str:
+    """``low`` with every short `$(...)` and `${...}` gone, then as :func:`_dot_switch`
+    reads it: a substitution that makes nothing (`nocase$(:)glob`) leaves the option's
+    name whole."""
+    s = re.sub(r"\$\([^()\n]{0,64}\)|\$\{[^{}\n]{0,64}\}", "", low)
+    return re.sub(r"[\\_'\"`{},-]", "", s)
+
+
+def _nocase_switch(command: str) -> bool:
+    """Whether ``command`` makes its wildcards ignore case under bash or zsh."""
+    low = command.lower()
+    loose = re.sub(r"\$\(\)|\$\{\}|[\\_'\"`{},-]", "", low)
+    return bool(
+        _NOCASE_SWITCH.search(loose)
+        or _NOCASE_SWITCH.search(low)
+        or _NOCASE_SWITCH.search(_without_substitutions(low))
+        or _ZSH_NOCASE_FLAG.search(low)
+    )
+
+
+def _dot_switch(command: str) -> bool:
+    """Whether ``command`` makes its wildcards reach dot names under bash or zsh: its
+    option's name read with case, `_`, `-`, escapes, quotes, braces and empty substitutions
+    gone (`dot{,}glob`, `dot$()glob`, `--glob-dots`), or zsh started with `-4`."""
+    low = command.lower()
+    loose = re.sub(r"\$\(\)|\$\{\}|[\\_'\"`{},-]", "", low)
+    return bool(
+        _DOT_SWITCH.search(loose)
+        or _DOT_SWITCH.search(low)
+        or _DOT_SWITCH.search(_without_substitutions(low))
+        or _ZSH_DOTS.search(low)
+        or _DOT_QUALIFIER.search(command)
+    )
+
+
+def _reaches_network(path: str) -> bool:
+    r"""Whether reading ``path`` could reach another host: a network path, or a path written
+    long that does not go on to a drive letter (`\\?\\\host`, `\\.\GLOBALROOT\...`,
+    `\??\UNC\host`)."""
+    if _NETWORK_PATH.match(path):
+        return True
+    if _LONG_PREFIX.match(path):
+        return not re.match(r"[A-Za-z]:(?:[\\/]|$)", path[4:])
+    return False
+
+
+#: bash's character classes, as fnmatch reads a range
+_POSIX_CLASSES = {
+    "alpha": "a-zA-Z",
+    "upper": "A-Z",
+    "lower": "a-z",
+    "digit": "0-9",
+    "alnum": "a-zA-Z0-9",
+    "xdigit": "0-9a-fA-F",
+    "punct": "!-/:-@[-`{-~",
+    "space": " \t\n\r\f\v",
+    "blank": " \t",
+    "word": "a-zA-Z0-9_",
+}
+
+
+def _bash_pattern(part: str) -> str:
+    """A bash glob part as fnmatch reads it: `[^x]` is `[!x]`, `[[:alpha:]]` a range, and a
+    class fnmatch has no range for matches any one character; an equivalence class or a
+    collating symbol (`[[=o=]]`, `[[.o.]]`) is the character it names, or any one character
+    for a name longer than one (`[[.hyphen.]]`)."""
+    part = part.replace("[^", "[!")
+    part = re.sub(
+        r"\[([=.])(.{1,64}?)\1\]",
+        lambda m: m.group(2) if len(m.group(2)) == 1 else "\x01-\U0010ffff",
+        part,
+    )
+    return re.sub(
+        r"\[:(\w+):\]",
+        lambda m: _POSIX_CLASSES.get(m.group(1).lower(), "\x01-\U0010ffff"),
+        part,
+    )
+
+
+def _bounded_glob(
+    pattern: str,
+    budget: List[float],
+    listed: Optional[Dict[str, List[Tuple[str, bool]]]] = None,
+    dot_names: bool = False,
+    no_case: bool = False,
+) -> List[str]:
+    r"""The files ``pattern`` names, reading at most ``budget[0]`` entries in all: ``*``,
+    ``?`` and ``[...]`` in any part (bash's ``[^...]`` and ``[[:class:]]`` too). On
+    Windows dot names match as well: PowerShell, Codex's shell there, reads ``?codex`` as
+    ``.codex``, where bash's glob would skip it. Elsewhere a part not starting with ``.``
+    skips them, as bash and zsh do. A trailing ``/`` is kept. Each
+    folder is read once per ``listed``. Raises :class:`_TooManyNames` when the budget runs
+    out. A network path reads nothing; under another device path the gate does not resolve
+    to a drive (`\\?\GLOBALROOT\...`), raises :class:`_UnreadPath`."""
+    pattern = _local_spelling(pattern)
+    if _reaches_network(pattern):
+        if _LONG_PREFIX.match(pattern) and not re.match(r"unc[\\/]", pattern[4:], re.IGNORECASE):
+            raise _UnreadPath
+        return []
+    pattern = _LONG_PREFIX.sub("", pattern, count=1) if _LONG_PREFIX.match(pattern) else pattern
+    listed = {} if listed is None else listed
+    s = pattern.replace("\\", "/")
+    drive = re.match(r"[A-Za-z]:/|/+", s)
+    root = drive.group(0) if drive else ""
+    parts = [p for p in s[len(root) :].split("/") if p]
+    known = listed
+
+    def names_in(folder: str) -> List[Tuple[str, bool]]:
+        if len(budget) > 3 and time.monotonic() > budget[3]:
+            raise _TooManyNames
+        if folder not in known:
+            names: List[Tuple[str, bool]] = []
+            try:
+                with os.scandir(folder or ".") as entries:
+                    for entry in entries:
+                        budget[0] -= 1
+                        if budget[0] < 0:
+                            raise _TooManyNames
+                        try:
+                            is_dir = entry.is_dir()
+                        except OSError:
+                            is_dir = False
+                        names.append((entry.name, is_dir))
+            except OSError:
+                pass
+            known[folder] = names
+        return known[folder]
+
+    def compared(count: int) -> None:
+        # each name a wildcard is compared with: a long line of wildcards in a large folder
+        # is refused rather than read past the hook's time limit, and so is one past its
+        # deadline
+        if len(budget) > 1:
+            budget[1] -= count
+            if budget[1] < 0:
+                raise _TooManyNames
+        if len(budget) > 3 and time.monotonic() > budget[3]:
+            raise _TooManyNames
+
+    def joined(folder: str, name: str) -> str:
+        return folder + name if not folder or folder.endswith("/") else folder + "/" + name
+
+    current = [root]
+    for i, part in enumerate(parts):
+        last = i == len(parts) - 1 and not s.endswith("/")  # `*/` names folders only
+        found: List[str] = []
+        if part == "**":
+            # bash's `globstar` and zsh: zero or more folders, read `_GLOBSTAR_DEPTH` deep (a
+            # virtual environment's `site-packages` lies four below a project's folder), into
+            # dot folders only where the line makes those shells' wildcards reach them. One
+            # folder down, a dot name matches where a `*` reaches it (PowerShell's `**` is a
+            # `*`), as it always did, without being walked further. A final `**` names every
+            # file and folder below, as `tee **` does
+            frontier = list(current)
+            for depth in range(_GLOBSTAR_DEPTH + 1):
+                if not last:
+                    found += frontier
+                if depth == _GLOBSTAR_DEPTH:
+                    break
+                deeper: List[str] = []
+                for folder in frontier:
+                    entries_here = names_in(folder)
+                    compared(len(entries_here))
+                    for name, is_dir in entries_here:
+                        path = joined(folder, name)
+                        if name.startswith(".") and not dot_names:
+                            if depth == 0 and _DOT_NAMES_MATCH and (last or is_dir):
+                                found.append(path)  # one folder down, as a `*`
+                            continue
+                        if is_dir:
+                            deeper.append(path)
+                        if last:
+                            found.append(path)
+                frontier = deeper
+            current = list(dict.fromkeys(found))
+            if not current:
+                break
+            continue
+        for folder in current:
+            if not re.search(r"[*?\[]", part):
+                budget[0] -= 1
+                if budget[0] < 0:
+                    raise _TooManyNames
+                path = joined(folder, part)
+                if os.path.lexists(path) and (last or os.path.isdir(path)):
+                    found.append(path)
+                continue
+            entries_here = names_in(folder)
+            compared(len(entries_here))
+            glob_part = _bash_pattern(part)
+            if no_case:
+                glob_part = glob_part.lower()
+            sep = "" if not folder or folder.endswith("/") else "/"
+            dots = _DOT_NAMES_MATCH or dot_names or part.startswith(".")
+            for name, is_dir in entries_here:
+                if not dots and name.startswith("."):
+                    continue
+                if (last or is_dir) and fnmatch.fnmatch(
+                    name.lower() if no_case else name, glob_part
+                ):
+                    found.append(folder + sep + name)
+        current = found
+        if not current:
+            break
+    if s.endswith("/") and parts:
+        current = [c + "/" for c in current]
+    return current
+
+
+def _line_budget() -> Dict[str, Any]:
+    """What every reading of one line shares, so its caps are the line's, not each pass's:
+    entries read, names compared, names resolved (a link's target is looked up), a deadline,
+    and the folders and names already read."""
+    return {
+        "budget": [
+            float(_MAX_ENTRIES),
+            float(_MAX_MATCHES),
+            float(_MAX_RESOLVED),
+            time.monotonic() + _READ_SECONDS,
+        ],
+        "listed": {},
+        "reals": {},
+    }
+
+
+def _long_names(
+    command: str,
+    matters: Callable[[str], bool] = lambda _: True,
+    shared: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """``command`` with each word that names files by another spelling followed by the
+    files it names that ``matters`` keeps, relative to the working folder when they lie
+    inside it: an 8.3 short name resolved on disk (``Remove-Item CODEX~1\\hooks.json`` is
+    ``.codex/hooks.json``), else the short names of the protected folders read by their
+    pattern; a wildcard by the files it matches now. Unchanged when there is none. None when
+    the wildcards would read more than ``_MAX_ENTRIES`` entries from disk."""
+
+    def shown(real: str) -> str:
+        try:
+            rel = os.path.relpath(real, os.getcwd())
+        except ValueError:  # another drive
+            rel = os.pardir
+        return (real if rel.startswith(os.pardir) else rel).replace("\\", "/")
+
+    # entries read, names compared and resolved, and the deadline, shared by every reading
+    # of the line; each folder read once and each name resolved once in a line
+    state = shared if shared is not None else _line_budget()
+    entries: List[float] = state["budget"]
+    listed: Dict[str, List[Tuple[str, bool]]] = state["listed"]
+    reals: Dict[str, str] = state["reals"]
+    # bash's `dotglob` and `GLOBIGNORE`, zsh's `globdots` and `(D)`: a wildcard reaches dot
+    # names wherever the line sets one; `nocaseglob`, names of either case
+    dot_names = _dot_switch(command)
+    no_case = _nocase_switch(command)
+    expanded: Dict[str, str] = {}  # each word read once
+
+    def realpath(f: str) -> str:
+        if f not in reals:
+            entries[2] -= 1
+            if entries[2] < 0 or time.monotonic() > entries[3]:
+                raise _TooManyNames
+            try:
+                reals[f] = os.path.realpath(f)
+            except (OSError, ValueError):
+                # a name whose target cannot be read (`/proc/<pid>/fd/0`): where it leads
+                # is unknown, so the line is refused
+                raise _TooManyNames from None
+        return reals[f]
+
+    def expand(match: "re.Match[str]") -> str:
+        token = match.group(0)
+        if token not in expanded:
+            # PowerShell binds a value with a colon (`-Path:.c?dex`) and passes a list with
+            # commas (`a.txt,.c?dex`): each piece is read too, beside the word as written
+            pieces = _PS_PIECES.split(_PS_BOUND.sub("", token, count=1))
+            more = [r for p in pieces if p and p != token for r in (read(p),) if r != p]
+            expanded[token] = " ".join([read(token)] + more)
+        return expanded[token]
+
+    def read(token: str) -> str:
+        if len(token) > _MAX_WORD or not _SPELLED_OTHERWISE.search(token):
+            return token
+        words: List[str] = []
+        # a long prefix's own `?` (`\\?\C:\x`) is no wildcard
+        if re.search(r"[*?\[]", token[4:] if _LONG_PREFIX.match(token) else token):
+            token = _HOME_WORD.sub(lambda _: _home_folder(), token, count=1)
+            found = []
+            # `\` a folder's separator (Windows) and, beside it, an escape (`.\c?dex` is
+            # bash's `.c?dex`)
+            for spelling in dict.fromkeys((token, re.sub(r"\\(.)", r"\1", token))):
+                try:
+                    found += _bounded_glob(spelling, entries, listed, dot_names, no_case)
+                except (OSError, ValueError, re.error):
+                    pass
+            for f in found:
+                real = realpath(f)
+                if matters(real) or matters(f):
+                    # the name as found and where it leads: a link named `.codex` is
+                    # `.codex` whatever folder it points at
+                    words += dict.fromkeys((shown(real), f.replace("\\", "/")))
+        local = _local_spelling(token)
+        if re.search(r"~\d", token) and not _reaches_network(local):
+            try:
+                real = os.path.realpath(local)
+                if os.path.exists(os.path.dirname(real) or real):
+                    words.append(shown(real))
+            except (OSError, ValueError):
+                pass
+        if re.search(r"~\d", token):
+            guessed = token
+            for rx, name in _SHORT_STEMS:
+                guessed = rx.sub(name, guessed)
+            if guessed != token:
+                words.append(guessed.replace("\\", "/"))
+        # the names first, where the word stood (`cd .c*x` reads as `cd .codex`); the line as
+        # written is read on its own already
+        return " ".join(words + [token])
+
+    try:
+        return _OTHER_SPELLING.sub(expand, command)
+    except (_TooManyNames, _UnreadPath):
+        return None
+
+
+def _names_protected(low: str, protected: Sequence[str]) -> bool:
+    """Whether ``low`` names a protected path in either path reading, each reading worked out
+    once (a long path is not normalized again for every protected name)."""
+    normal, deobfuscated = _norm_path(low), _deobf_path(low)
+    return any(seg in normal or seg in deobfuscated for seg in protected)
+
+
+_CD_WORDS = ("cd", "pushd", "chdir", "set-location", "sl", "push-location")
+
+
+def _cd_targets(command: str) -> List[str]:
+    """Every directory a command ``cd``s or ``pushd``s into, read as the shell reads its
+    words, so a quoted name with a space in it is one directory (Codex runs a patch after
+    ``cd "a b" &&`` in that directory: apply-patch/src/invocation.rs)."""
+    found = [m.group(2) for m in _CD.finditer(command)]
+    for part in re.split(r"&&|\|\||[;\n]", command):
+        try:
+            words = shlex.split(part, posix=True)
+        except ValueError:
+            continue
+        if len(words) >= 2 and words[0].lower() in _CD_WORDS:
+            # every word that is not an option, and an option's own value: an option that
+            # takes a value (`-StackName s x`) leaves the folder later in the line
+            for w in words[1:]:
+                if not w.startswith("-"):
+                    found.append(w)
+                elif ":" in w:
+                    found.append(w.split(":", 1)[1].strip("'\""))
+    return found
+
+
+def _codex_home_prefix() -> str:
+    """Codex's own folder when ``CODEX_HOME`` names one, normalized for matching, else "".
+
+    The default ``~/.codex`` is covered by the ``.codex/hooks`` and ``codex/config.toml``
+    entries; a ``CODEX_HOME`` of another name holds the same ``hooks.json``, gate and
+    ``config.toml`` under a name no fixed entry can know. A filesystem root is ignored: it
+    would refuse every write."""
+    home = os.environ.get("CODEX_HOME", "").strip()
+    if not home:
+        return ""
+    full = os.path.abspath(os.path.expanduser(home))
+    if os.path.dirname(full) == full:
+        return ""
+    return _one_folder(full)
 
 
 def _resolves_into_protected(path: str, protected_paths: Sequence[str]) -> bool:
@@ -590,8 +2137,20 @@ def analyze_command(
     #   _norm_path(cmd)       -> `.claude\hooks` (Windows) => `.claude/hooks`
     #   _deobf_path(cmd)      -> `.cla""ude/hooks`         => `.claude/hooks`
     #   _norm_path(cmd_deobf) -> `.cl\aude/hooks` (escape) => `.claude/hooks`
-    variants = (cmd, cmd_deobf)
-    path_variants = (_norm_path(cmd), _deobf_path(cmd), _norm_path(cmd_deobf))
+    variants: Tuple[str, ...] = (cmd, cmd_deobf)
+    path_variants: Tuple[str, ...] = (_norm_path(cmd), _deobf_path(cmd), _norm_path(cmd_deobf))
+    # Each further reading is added beside these, never in their place: a reading that
+    # rewrites the line can also erase what the literal one sees.
+    if "$'" in raw:  # bash's `$'\x2ecodex'` is `.codex`; decoded before lowercasing
+        decoded = _norm(_ansi_c_words(raw))
+        decoded_deobf = _deobfuscate(decoded)
+        variants += (decoded, decoded_deobf)
+        path_variants += (_norm_path(decoded), _deobf_path(decoded), _norm_path(decoded_deobf))
+    if "{" in cmd:  # bash's brace expansion: `~/.bash{rc,_x}` names `~/.bashrc`
+        path_variants += (_norm_path(_BRACES.sub(_brace_words, cmd_deobf)),)
+    if "^" in cmd:  # cmd.exe's escape: `.co^dex` is `.codex`, `.git^.` is `.git.`
+        variants += tuple(v.replace("^", "") for v in variants if "^" in v)
+        path_variants += tuple(p.replace("^", "") for p in path_variants if "^" in p)
 
     markers = [m for m in _DESTRUCTIVE if any(m in v for v in variants)]
     if any(_rm_recursive(v) for v in variants):
@@ -615,7 +2174,13 @@ def analyze_command(
     # the original case, for the case-sensitive branch flags (-D vs -d)
     cased = re.sub(r"\s+", " ", raw).strip()
     if _search_any(_GIT_HISTORY_LOSS, variants) or _search_any(
-        _GIT_BRANCH_FORCE, (cased, _deobfuscate(cased))
+        _GIT_BRANCH_FORCE,
+        (
+            cased,
+            _deobfuscate(cased),
+            _deobfuscate(_ansi_c_words(cased)),
+            _deobfuscate(cased).replace("^", ""),
+        ),
     ):
         markers.append("git history loss")
     if markers:
@@ -682,9 +2247,14 @@ def analyze_command(
                 command=raw,
             )
         )
-    targets_protected = any(
-        seg in pv for pv in path_variants for seg in protected_paths
-    ) or _search_any(_CD_INTO_CONTROL, variants)
+    targets_protected = (
+        any(seg in pv for pv in path_variants for seg in protected_paths)
+        or _search_any(_CD_INTO_CONTROL, variants)
+        or _search_any(_CODEX_CONFIG_FILE, path_variants)
+    )
+    # Any redirection in a line that names a protected path counts as a write to it, as on
+    # main: a target held in a variable, a `cd` by any path, or a process substitution
+    # (`>(tee ...)`) would each hide which file a narrower reading thinks is written.
     if _search_any(_SELF_PROTECT_VERB, variants) and targets_protected:
         findings.append(
             Finding.fail(
@@ -706,6 +2276,7 @@ def deny_list_policy(
     secret_suffixes: Sequence[str] = DEFAULT_SECRET_SUFFIXES,
     command_keys: Iterable[str] = DEFAULT_COMMAND_KEYS,
     read_only_tools: Iterable[str] = DEFAULT_READ_ONLY_TOOLS,
+    patch_tool: bool = False,
 ) -> Policy:
     """Build the reference deny-list :data:`Policy`: refuse destructive shell, writes to
     secret files, and self-disabling edits of the gate's control paths, then defer the rest.
@@ -729,11 +2300,32 @@ def deny_list_policy(
     - ``secret_basenames`` / ``secret_suffixes``: files a write tool may not create/overwrite.
     - ``command_keys``: keys under which a non-Bash tool's shell command is found and analyzed.
     - ``read_only_tools``: tools exempt from the generic kill-switch guard (they only read).
+    - ``patch_tool``: an ``apply_patch`` call is a Codex CLI patch, so its ``command`` is
+      judged by the files the patch names and never as a shell command (the Codex gate sets
+      it). Off, the call's ``command`` is also read as any tool's is, as before.
 
     Plug the result into :func:`recusal.claude_code.run_pretooluse_hook`. A clean call
     *defers* to the host's normal permission flow; this policy only ever adds refusals.
     """
     protected = tuple(protected_paths)
+    # Codex's folder named by its variable, whatever it holds: `rm "$CODEX_HOME/hooks.json"`
+    # `${CODEX_HOME:-...}`, `${CODEX_HOME%/}` and `${env:CODEX_HOME}` start the same way
+    protected += ("$codex_home", "${codex_home", "%codex_home%", "$env:codex_home")
+    protected += ("${env:codex_home}",)
+    home = _codex_home_prefix()
+    if home:
+        protected += (home,)
+
+    def under_home(path: str) -> bool:
+        """A path that lands in a custom ``CODEX_HOME``, relative ones read from here."""
+        if not home or not path:
+            return False
+        try:
+            full = os.path.abspath(path)
+        except ValueError:
+            return False
+        return _one_folder(full).startswith(home)
+
     protected_pkgs = tuple(protected_packages)
     if protected_pkgs:
         _canonical_protected(protected_pkgs)  # fail at construction, not first command
@@ -742,56 +2334,304 @@ def deny_list_policy(
     cmd_keys = frozenset(command_keys)
     readonly = frozenset(t.lower() for t in read_only_tools)
 
+    def write_findings(path: str, verb: str = "write to") -> List[Any]:
+        """A file a tool writes: a secret file, or a path that resolves onto a protected one."""
+        base = os.path.basename(path).lower()
+        low_path = path.lower()
+        if (
+            base in secret_bases
+            or base.startswith(".env.")
+            or base.endswith(".env")  # .env, prod.env, production.env, ...
+            or low_path.endswith(secret_sfx)
+        ):
+            return [
+                Finding.fail(
+                    "protected_file",
+                    severity="CRITICAL",
+                    message=f"refusing {verb} a protected/secret file: {path}",
+                    path=path,
+                )
+            ]
+        if under_home(path):
+            return [
+                Finding.fail(
+                    "self_protection",
+                    severity="CRITICAL",
+                    message=f"refusing to {verb.split()[0]} a file in Codex's own folder "
+                    f"(CODEX_HOME): {path}",
+                    path=path,
+                )
+            ]
+        if _CODEX_CONFIG_FILE.search(_norm_path(low_path)):
+            return [
+                Finding.fail(
+                    "self_protection",
+                    severity="CRITICAL",
+                    message=f"refusing to {verb.split()[0]} a Codex config file: {path}",
+                    path=path,
+                )
+            ]
+        if not _names_protected(low_path, protected) and _resolves_into_protected(path, protected):
+            # Innocent name, protected target: a symlink resolves the write onto the
+            # gate's own config/hook. Only reached when the *literal* path carries no
+            # protected segment (a direct reference is caught by the kill-switch guard
+            # with an accurate message), so the "via a symlink" reason is truthful
+            # rather than firing on a plain path that merely lands on a protected target.
+            return [
+                Finding.fail(
+                    "self_protection",
+                    severity="CRITICAL",
+                    message=f"refusing a {verb.split()[0]} whose path resolves via a symlink onto a "
+                    f"protected control path: {path}",
+                    path=path,
+                )
+            ]
+        return []
+
+    def patch_findings(tool_input: dict) -> List[Any]:
+        """A Codex ``apply_patch``: the files it names are judged, never its text as a shell
+        command. Every named file is checked as a protected path, and every file it adds,
+        updates, deletes or moves onto as a secret file, in every form it can land on."""
+        text = tool_input.get("command")
+        if not patch_tool and not isinstance(text, str):
+            return []  # another host's tool of this name: read as any tool's, as main did
+        try:
+            touched = patch_files(text)
+        except ValueError as exc:
+            return [Finding.fail("patch_unreadable", severity="CRITICAL", message=str(exc))]
+        if patch_tool and not any(
+            line.strip() == "*** Begin Patch" for line in str(text).split("\n")
+        ):
+            # Codex reads a patch from its `*** Begin Patch` line; anything else is not one
+            return [
+                Finding.fail(
+                    "patch_unreadable",
+                    severity="CRITICAL",
+                    message="apply_patch input has no `*** Begin Patch` line",
+                )
+            ]
+        return touched_findings(touched, [""])
+
+    def shell_patch_findings(command: str) -> List[Any]:
+        """A shell command Codex would apply as a patch: the same judgement as ``apply_patch``,
+        with each path also read under every directory the command ``cd``s into."""
+        if len(command) > _MAX_CMD_LEN:
+            return []  # refused as too long to judge; no reading is spent on it
+        if not _SHELL_PATCH.search(command):
+            return []
+        dirs = [""] + _cd_targets(command)
+        return touched_findings(patch_files(command), dirs)
+
+    names = frozenset(part for seg in protected for part in seg.split("/") if part)
+
+    def matters(found: str) -> bool:
+        """A file a wildcard or a short name reached that the line's readings must see: one on
+        a protected path, or one named like a part of one (`.codex`, `hooks`)."""
+        low = found.lower()
+        folded = _one_folder(low)
+        last = folded.rstrip("/").rsplit("/", 1)[-1]
+        return (
+            last in names
+            or any(seg in folded for seg in protected)
+            or bool(_CODEX_CONFIG_FILE.search(folded.rstrip("/")))
+            or under_home(found)
+        )
+
+    #: when the call being judged began; :func:`policy` sets it, every value of the call reads it
+    call: Dict[str, float] = {"started": 0.0}
+
+    def long_names(command: str) -> Optional[List[str]]:
+        """The line with its other spellings read, then once more in each way a shell may
+        join its words, each beside the others and never in their place: quotes joined
+        (`.c*x"/hooks.json"`); loosely, with the escapes :func:`_loose_words` names gone
+        (`?c`odex`, `.c$'o'?ex`); and widely, braces expanded and what a shell computes inside
+        a word read as a wildcard (:func:`_wide_words`). Each reading is judged on its own, so
+        the length limit is the line's, never the sum of its readings. None past a budget."""
+        if len(command) > _MAX_CMD_LEN:
+            return [command]  # refused as too long to judge; no reading is spent on it
+        line = _line_budget()  # one budget and one deadline for every reading of the line
+        # and the call's: a call carrying many command values reads them all in that time
+        started = call["started"] or time.monotonic()
+        line["budget"][3] = min(line["budget"][3], started + _READ_SECONDS)
+        judged_by = started + _JUDGE_SECONDS
+        longer = _long_names(command, matters, line)
+        if longer is None:
+            return None
+        readings = [longer]
+        joined = command.replace('"', "").replace("'", "")
+        loose = _loose_words(command)
+        others = (
+            joined,
+            loose,
+            _wide_words(joined),
+            _wide_words(loose),
+            _wide_words(_computed_spans(joined)),
+            _wide_words(_computed_spans(loose)),
+            _wide_words(_computed_spans(joined, "")),
+            _wide_words(_computed_spans(loose, "")),
+        )
+        try:
+            # each copy of the line a loop makes is judged whole, wildcard or not, and again
+            # with what a shell computes in it read as a wildcard (`for f in .c${x}odex`);
+            # from the line as written (a `; done` inside quotes ends no loop), with its
+            # quotes joined and loosely
+            made: List[str] = []
+            for source in dict.fromkeys((command, joined, loose)):
+                made += _loop_words(source, line["budget"][3])
+            copies: Dict[str, None] = {}
+            for c in dict.fromkeys(made):
+                if c in (command, joined, loose):
+                    continue
+                if time.monotonic() > judged_by:
+                    return None
+                copies[c] = None
+                for computed in (
+                    _wide_words(_computed_spans(c)),
+                    _wide_words(_computed_spans(c, "")),
+                ):
+                    copies.setdefault(computed, None)
+        except _TooManyNames:
+            return None
+        for other in dict.fromkeys(others):
+            if other == command:
+                continue
+            other_longer = _long_names(other, matters, line)
+            if other_longer is None:
+                return None
+            if other_longer != other:
+                readings.append(other_longer)
+        for copy in copies:
+            if time.monotonic() > judged_by:
+                return None
+            copy_longer = _long_names(copy, matters, line)
+            if copy_longer is None:
+                return None
+            readings.append(copy_longer)
+        return readings
+
+    def too_many_names(command: str) -> Any:
+        return Finding.fail(
+            "too_many_names",
+            severity="CRITICAL",
+            message=f"refusing a command whose wildcards name more than {_MAX_ENTRIES} files "
+            f"and folders, would be compared with more than {_MAX_MATCHES} names, resolve more "
+            f"than {_MAX_RESOLVED}, take more than {_READ_SECONDS:g} seconds to read or "
+            f"{_JUDGE_SECONDS:g} to read and judge, make more than {_LOOP_ITEMS} copies of the "
+            "line from its loops, work out a loop's variable with a pattern bash reads in more "
+            "than one way, or lie under a device path the gate does not read as a drive: the "
+            "gate reads what they match before it judges a call",
+            command=command[:120],
+        )
+
+    def codex_off_findings(command: str) -> List[Any]:
+        """A Codex started with its hooks off runs every call it makes unchecked."""
+        if len(command) > _MAX_CMD_LEN:
+            return []  # refused as too long to judge; no reading is spent on it
+        if not _codex_hooks_off(command):
+            return []
+        return [
+            Finding.fail(
+                "self_protection",
+                severity="CRITICAL",
+                message="refusing to start a Codex with its hooks turned off or their trust "
+                "bypassed: every call it makes would skip the gate",
+            )
+        ]
+
+    def touched_findings(touched: List[Any], dirs: List[str]) -> List[Any]:
+        out: List[Any] = []
+        for operation, written in touched:
+            found = None
+            for base in dirs:
+                joined = written if not base or os.path.isabs(written) else f"{base}/{written}"
+                for path in _codex_path_forms(joined):
+                    found = path_findings(operation, path, written)
+                    if found:
+                        break
+                if found:
+                    break
+            out.extend(found or [])
+        return out
+
+    def path_findings(operation: str, path: str, written: str) -> List[Any]:
+        """One form of one patch path. ``written`` is the path as the patch names it."""
+        low = path.lower()
+        if (
+            under_home(path)
+            or _names_protected(low, protected)
+            or _CODEX_CONFIG_FILE.search(_norm_path(low))
+        ):
+            return [
+                Finding.fail(
+                    "self_protection",
+                    severity="CRITICAL",
+                    message=f"refusing an `apply_patch` that would {operation} a "
+                    f"protected control path (gate config, hook, the recusal enforcement "
+                    f"package, or git hooks): {written}",
+                    path=written,
+                )
+            ]
+        # a secret file, or a name that a symlink lands on a protected path
+        return write_findings(path, "delete" if operation == "delete" else "write to")
+
+    def reading_findings(command: str) -> List[Any]:
+        """The findings of the line's other readings: each judged on its own, so the length
+        limit is the line's, and all of them together too, as they were before, wherever
+        that text is itself within the limit (never a refusal for their summed length)."""
+        started = call["started"] or time.monotonic()  # the call's clock, shared by its values
+        readings = long_names(command)
+        if readings is None:
+            return [too_many_names(command)]
+        out: List[Any] = []
+        for longer in dict.fromkeys(readings):
+            if longer == command:
+                continue
+            if time.monotonic() - started > _JUDGE_SECONDS:
+                # reading and judging together past their time: refused, never let through
+                return [too_many_names(command)]
+            # judged whole: a reading past the limit is refused as long, never cut into
+            # lines that lose what one line does to the next (`cd .c?dex` then a write)
+            out.extend(analyze_command(longer, protected, protected_pkgs))
+        together = "\n".join(readings)
+        if len(readings) > 1 and len(together) <= _MAX_CMD_LEN:
+            out.extend(analyze_command(together, protected, protected_pkgs))
+        unique: Dict[str, Any] = {}
+        for f in out:
+            unique.setdefault(repr(f), f)
+        return list(unique.values())
+
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
         findings: List[Any] = []
         tl = tool_name.lower()
+        # one clock for the call: every command value it carries shares its time
+        call["started"] = time.monotonic()
+
+        if tool_name == "apply_patch":
+            # the patch's files are judged; for Codex's own tool never its text as a shell
+            # command, and every other key is read as any tool's is
+            findings.extend(patch_findings(tool_input))
+            if patch_tool:
+                tool_input = {k: v for k, v in tool_input.items() if k != "command"}
 
         if tool_name == "Bash":
-            findings.extend(
-                analyze_command(str(tool_input.get("command", "")), protected, protected_pkgs)
-            )
+            command = str(tool_input.get("command", ""))
+            findings.extend(analyze_command(command, protected, protected_pkgs))
+            findings.extend(reading_findings(command))
+            findings.extend(shell_patch_findings(command))
+            findings.extend(codex_off_findings(command))
         else:
             # A non-Bash tool that carries a shell command (MCP shell, task runner) is analyzed
             # exactly like Bash, so it cannot become a second, ungated shell. Command-like keys
             # are found case-insensitively and at any nesting depth, and argv arrays are joined.
             for val in _iter_command_values(tool_input, cmd_keys):
                 findings.extend(analyze_command(val, protected, protected_pkgs))
+                findings.extend(reading_findings(val))
+                findings.extend(shell_patch_findings(val))
+                findings.extend(codex_off_findings(val))
 
         if tool_name in _WRITE_TOOLS:
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
-            base = os.path.basename(path).lower()
-            low_path = path.lower()
-            if (
-                base in secret_bases
-                or base.startswith(".env.")
-                or base.endswith(".env")  # .env, prod.env, production.env, ...
-                or low_path.endswith(secret_sfx)
-            ):
-                findings.append(
-                    Finding.fail(
-                        "protected_file",
-                        severity="CRITICAL",
-                        message=f"refusing write to a protected/secret file: {path}",
-                        path=path,
-                    )
-                )
-            elif not any(
-                seg in _norm_path(low_path) or seg in _deobf_path(low_path) for seg in protected
-            ) and _resolves_into_protected(path, protected):
-                # Innocent name, protected target: a symlink resolves the write onto the
-                # gate's own config/hook. Only reached when the *literal* path carries no
-                # protected segment (a direct reference is caught by the kill-switch guard
-                # below with an accurate message), so the "via a symlink" reason is truthful
-                # rather than firing on a plain path that merely lands on a protected target.
-                findings.append(
-                    Finding.fail(
-                        "self_protection",
-                        severity="CRITICAL",
-                        message=f"refusing a write whose path resolves via a symlink onto a "
-                        f"protected control path: {path}",
-                        path=path,
-                    )
-                )
+            findings.extend(write_findings(path))
 
         # Generic kill-switch guard: any non-Bash tool that is not a known read-only builtin
         # (Write/Edit, or an arbitrary MCP filesystem tool) is refused if ANY of its string
@@ -814,8 +2654,10 @@ def deny_list_policy(
                     and stripped != ""
                     and ("/" in stripped or "\\" in stripped or not re.search(r"\s", stripped))
                 )
-                if any(seg in _norm_path(low) or seg in _deobf_path(low) for seg in protected) or (
-                    path_like and _resolves_into_protected(s, protected)
+                if (
+                    _names_protected(low, protected)
+                    or _CODEX_CONFIG_FILE.search(_norm_path(low))
+                    or (path_like and _resolves_into_protected(s, protected))
                 ):
                     findings.append(
                         Finding.fail(

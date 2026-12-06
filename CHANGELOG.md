@@ -21,6 +21,150 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `audited_tool` also puts each decision on an audit log. The gate it is built on is the work of
   [@Varma0604](https://github.com/Varma0604) (Mouli Varma Sagi), in
   [#311](https://github.com/philpaz/recusal/pull/311). Thank you!
+- **A Codex CLI `PreToolUse` hook** (`recusal.codex`, [#290](https://github.com/philpaz/recusal/issues/290)).
+  `recusal init --host codex` scaffolds `.codex/hooks/recusal_gate.py` and registers it in
+  `.codex/hooks.json` for every tool with `"onFailure": "block"`; `--scope user` registers it
+  for every project. A refusal is the deny JSON on stdout, the reason on stderr and exit code
+  2; a clean call writes nothing. `recusal doctor --host codex` checks the registration and
+  reads files only. Codex runs the hook only after you trust it.
+- **The deny-list and the allowlist read Codex file edits** in the Codex gate, which builds
+  them with `patch_tool=True` (and the deny-list with `CODEX_READ_ONLY_TOOLS`); the defaults
+  read a tool named `apply_patch`, `view_image`, `spawn_agent`, `update_plan` or
+  `request_user_input` as before. An `apply_patch`, or a patch sent
+  through the shell as `apply_patch <<'EOF'` (which Codex applies as a patch), is judged by the
+  files it names, in each form Codex or Windows can land it on (`..` joined, trailing dots
+  dropped), never as a shell command; deleting a secret file through a patch is refused too. `.codex/hooks`, `codex/config.toml`,
+  `codex/requirements.toml` and `codex/managed_config.toml` are protected paths by default, and
+  in the Codex gate `spawn_agent` is treated like `agent`. A patch applied in a control
+  folder, after `cd`, `pushd`, `Set-Location`, `sl` or `Push-Location`, is refused however
+  the patch reaches it.
+- **The audit surface `codex.pretooluse`** is reserved for the Codex hook: `decide()` refuses it.
+- **The Codex hook refuses starting an interactive shell or interpreter** (a bare `bash`,
+  `python3 -`, `pwsh`, `ssh host`, `tmux`, `docker exec -it`): when the call asks for a
+  terminal, Codex sends later input to it through `write_stdin`, which no hook sees.
+- **`site-packages/`, `dist-packages/` and `pyvenv.cfg` are protected paths by default**, in
+  both hosts: a `.pth` file there runs before the gate. Codex's folder is protected as well,
+  by its path or written as `$CODEX_HOME` (`${CODEX_HOME:-...}`, `$env:CODEX_HOME`,
+  `${env:CODEX_HOME}` and `%CODEX_HOME%` too), and the Codex deny-list gate protects the virtual
+  environment running it.
+- **The Codex hook refuses a call that can write when it runs inside a protected folder**
+  (`.codex`, `.claude`, `.git`, `site-packages`, `dist-packages`, the recusal package, Codex's
+  folder, the gate's virtual environment), in both postures: Codex lets the model choose each
+  command's working folder, and there a bare `hooks.json` names a control file. A Codex app
+  worktree under Codex's folder is a project like any other.
+- **The deny-list reads PowerShell's aliases** (`ri`, `erase`, `ni`, `sc`, `ac`, `clc`, `mi`,
+  `cpi`, `rni`, `sl`, `Set-Location`, `Push-Location`), **Windows short names** (`CODEX~1`,
+  `SITE-P~1`) and **wildcards that match a protected folder** (after `~`, `$HOME` or
+  `$env:USERPROFILE` too; a line whose wildcards would read more than 65,536 files and
+  folders, or compare more than 1,048,576 names, is refused, as is one that would resolve
+  more than 65,536 names, and so is one under a device path the gate does not read as a
+  drive, and a call once its reading from disk passes 15 seconds or its reading and judging
+  pass 30, all the commands it carries together (on Codex the gate process, when it reads
+  the call itself and fails closed, as the gate `init` writes does, refuses a call whose
+  policy and audit record have not finished in 45 seconds and ends, inside Codex's 60-second
+  hook limit; it acts between the interpreter's steps, so one long call into C code (a regex
+  match, a read from a hung disk) delays it until that call returns, and the deny-list keeps
+  each such call short (a command value over 4,096 characters is refused before any reading
+  of it; a path or other string is read in full, each of its readings worked out once));
+  a volume's own name, `\\?\Volume{...}\`, is read as the drive Windows mounts it at, or
+  refused where it has none; a wildcard under a network path is not read; on Linux and
+  macOS a wildcard reaches dot names where the line names `dotglob`, `GLOBIGNORE` or zsh's
+  `globdots` (case, `_`, `-`, quotes, escapes, braces and short substitutions aside),
+  `set -4`, `zsh -4`, `setopt -m`, or a `(D)` qualifier after a wildcard, and ignores case
+  where it names `nocaseglob`, zsh's `NO_CASE_GLOB` or its `(#i)` flag; `**` is read as
+  zero to five folders, and at a word's end as every file and folder five deep, bash's
+  `[[=o=]]` and `[[.o.]]` as the letter they name, and each piece of PowerShell's
+  `-Path:value` and `a,b` on its own; a line is read again with its quotes
+  joined, again with PowerShell's backtick and `` `u{...} ``, cmd's `^`, fish's `\xHH` and
+  `\uXXXX`, bash's `$'...'` and a backslash-newline gone too, again with braces
+  expanded and a variable (`$@` and `$*` too), a command's output, a backtick span, bash's
+  extglob or zsh's pattern inside a word read as a wildcard (by balanced brackets, up to 256
+  characters each; at the start of a word, a path part or a redirect's target only when the
+  rest of that word holds a wildcard), and again once for each item of each loop's set, the
+  loop replaced by its body with that item in it and the rest of the line kept (cmd's `for`
+  with `%d` and `%~d`, its set split on blanks, `,`, `;` and `=`, and `/r` read as `**`
+  below the folder it names; bash's `for` and `select` with `do ... done` or `{ ...; }`, on
+  one line or several, a body ended by `;`, `&` or a newline and not by one inside quotes,
+  read as that shell reads quotes; bash 5.2's `${f%x}`, `${f#x}`, `${f/x/y}` (`&` the text
+  matched), case, `@U`, `@L`, slices and defaults worked out on the item, the loop's items
+  split and unquoted as bash does it (`'...'`, `"..."`, `$'...'`, `$"..."` and backslashes;
+  an item naming an expansion as written), each replacing form both as bash matches by
+  default and with `nocasematch` (which the line may set in any spelling, or the shell's
+  startup files), a quoted part of a pattern matched as its letters, a pattern matched
+  without backtracking, and the line refused where a `${f/x/y}` would run on an item over
+  1,024 characters or its pattern is one bash 5.2 reads in ways no one rule gives (`[!]...`
+  or a `[` no `]` closes in a replacing form, `[=c=]` or `[.c.]` in a set, a range to `[` or
+  past ASCII, a range tested on a letter past U+00FF, a range the locale's order answers
+  differently on a line that names `shopt`, quotes, escapes, braces and expansions inside
+  the name read through (a `shopt` whose name is built at run time, `$(echo shopt)`, is not
+  seen), an `extglob` part, a replacing `*...\*`);
+  loops inside loops and one after another, a loop over nothing with its body read once;
+  each copy also with what a shell computes in it read as a wildcard), and
+  a line is refused where its loops would make more than 256 such copies of the line as
+  written, of it with its quotes joined, or of its loose reading, or a copy longer than
+  4,096 characters; what a shell computes in other ways, such as a PowerShell pipeline's
+  `$_`, PowerShell's `foreach`, zsh's `for x (...)` and its loops without `do`, a
+  `{ ...; }` body holding a `}` of its own, `while read`, a loop over `"$@"` or a variable
+  copied from the loop's, is not read; a loop's item that is a wildcard is worked out as
+  written, not as the names bash would match it to first (`for f in .c?dex; do cp x
+  ${f/\?/X}/hooks.json; done` is not refused); on Windows `*` is read as PowerShell reads
+  it,
+  reaching dot folders, so a bash line such as `(cd */ && npm install)` is refused there),
+  each read beside the
+  line as written, never in its place and judged on its own, so the 4,096-character limit
+  is the line's own, and
+  refuses `perl -i`, `sponge`,
+  and `git stash`, `clean`, `restore` and `checkout` on a control folder, also when the
+  folder is written with trailing dots (`ren .git. x`), which Windows drops. An
+  `apply_patch` call's other keys are read as any tool's are. Codex's profile
+  files (`<name>.config.toml`), `.zshenv` and the files a login shell runs first
+  (`.bash_profile`, `.bash_login`, `~/.profile`, `.zprofile`, `.zlogin`, `/etc/profile` and
+  `/etc/profile.d/`), `.bashrc`, `/etc/bash.bashrc`, `.zshrc`, `/etc/zsh/zshrc`, `.kshrc`,
+  `.mkshrc`, `.cshrc`, `.tcshrc`, `.bash_logout`, fish's `config.fish` and `conf.d/`, the
+  PowerShell profiles (each host's `Microsoft.*_profile.ps1`, the all-hosts `profile.ps1`,
+  `$PSHOME`'s, and `$PROFILE`) and cmd.exe's `AutoRun` key are protected paths, under the
+  Claude Code hook
+  too: Codex runs each command in a login shell and its shell snapshot reads `.bashrc` and
+  `.zshrc`, so a line written there reaches every later command,
+  and a path is read with its `.` and `..` folders resolved, an NTFS stream name
+  (`.codex::$INDEX_ALLOCATION`, `::$DATA`) dropped and cmd.exe's `^` escape removed. A bash
+  `$'...'` word is read as the text it makes (`$'\x2ecodex'` is `.codex`, `$'\x72\x6d'` is
+  `rm`), under the Claude Code hook too; a name built by a command at run time
+  (`$(printf ...)`) is still not read. Bash's brace expansion is read (`~/.bash{rc,_x}`).
+  As before, any redirection in a line that names a protected path counts as a write to
+  it, so reading a startup file with one (`cat ~/.bashrc 2>/dev/null`) is refused too.
+  `sp`, PowerShell's alias for `Set-ItemProperty`, is a write.
+- **The interactive-session check reads the command line with its quoting**: a shell started
+  inside a command substitution (`$(bash)`, backticks, `<(bash)`) or after a separator in
+  quotes (`bash -c "true; bash"`) is found, while quoted text, comments, here-strings and the
+  body of a quoted heredoc are not read as commands. The line is read as bash reads it
+  (assignments, arithmetic, `$'...'` with its escapes, heredoc end words in parts quoted,
+  `case` arms, functions) and as PowerShell reads it (a backtick escapes, `<# #>` is a
+  comment, blocks, groups, assignments, `Invoke-Expression`, `Start-Process -NoNewWindow`),
+  and either finding counts. The terminal under its other names (`/dev/./stdin`,
+  `/proc/self/fd/0`, `/dev/stderr`, `<&2`, `<(cat)`, cmd.exe's `CON` and `CONIN$`) is the
+  session's input, and a pager or a screen editor in a pipeline, or a pager named again
+  (`GIT_PAGER=less`), is a session. A command nested more than six levels deep,
+  or longer than 32,768 characters, is refused rather than passed. `git commit -am`, short
+  version options (`node -v`, `python -VV`) pass; `python -m pdb` is a prompt.
+- **`recusal init --host codex` refuses a project hook in a linked git worktree**, where Codex
+  reads project hooks from the root checkout, and leaves a `hooks.json` written in serde's array
+  form for its author to edit. `recusal doctor --host codex` reports such a worktree, reads the
+  older feature name `codex_hooks`, the profile `config.toml` selects and each profile file,
+  and ignores hook state in a project `config.toml`, as Codex does.
+- **`hooks.json` is read as Codex reads it, tested against 1,269 recorded cases**
+  (`tests/fixtures/codex_hooks_file_oracle.json`): Codex's own serde types at `rust-v0.174.0`,
+  built with the serde and serde_json versions and features its CLI uses
+  (`tools/codex_serde_oracle`, which regenerates the fixture byte for byte).
+- **The deny-list refuses moving or removing `.codex`**, like `.claude` and `.git`, and a shell
+  command that starts a Codex with its hooks off (`--disable hooks`, `features.hooks=false` or
+  `codex_hooks=false`, `--ignore-user-config`, a `projects` override,
+  `--dangerously-bypass-hook-trust`, or another `CODEX_HOME`, or `HOME` on Linux and
+  macOS, set for the Codex the same line starts), and `CODEX_HOME` saved for later sessions
+  (`setx`, the user's environment, `launchctl setenv`).
+- **`update_plan`, `view_image`, `request_user_input` and `spawn_agent`** (Codex tools that
+  write nothing) are read-only in both Codex gates (`CODEX_READ_ONLY_TOOLS`,
+  `CODEX_ALLOWLIST_READ_ONLY_TOOLS`); the default lists are unchanged.
 
 ### Changed
 
@@ -43,6 +187,15 @@ adapter is a separate distribution on PyPI under its own version and tag.
   retired. No code or behaviour changes.
 
 ### Fixed
+
+- **The deny-list's force-push check took seconds on a long run of `git push ` words.**
+  It now reads the first `push` after each `git`, which matches the same lines; a test holds
+  a 4,090-character run to under half a second.
+- **The deny-list's git rules read a shell operator as the end of an option.** `git push
+  origin -f;ls`, `git checkout .&&ls` and `git gc --prune=now;ls`, with no space before the
+  operator, were passed: each rule ended its option at a blank or the end of the line only.
+  A test now holds every command the deny-list refuses to the same ruling with an operator
+  after it (`tests/test_codex_review5.py`).
 
 - **`recusal-langgraph` 0.3.1 and `recusal-google-adk` 0.2.5: a refusal no longer repeats a long
   tool name the model made up.** A call to a tool the application does not have was refused, and

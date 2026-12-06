@@ -153,6 +153,7 @@ means a runnable example with its own tests in this repository's CI.
 | Runtime | Status | Where |
 |---|---|---|
 | Claude Code, including MCP tools | Tested | [`PreToolUse` hook](#claude-code-drop-in-pretooluse-hook), [MCP](#mcp-tools-the-same-gate) |
+| Codex CLI, `PreToolUse` hook | Coming | [#290](https://github.com/philpaz/recusal/issues/290) |
 | MCP servers: pin approved tools, detect drift | Tested | [`examples/mcp_governance.py`](https://github.com/philpaz/recusal/blob/main/examples/mcp_governance.py) |
 | Claude Messages API, manual loop | Tested | [`examples/claude_refusal.py`](https://github.com/philpaz/recusal/blob/main/examples/claude_refusal.py) |
 | LangGraph `ToolNode`, sync and async | Tested | [`examples/langgraph_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/langgraph_gate.py) |
@@ -410,8 +411,19 @@ registration sets `timeout`) "doesn't block the tool call" and the call continue
 the normal permission flow ([hooks reference](https://code.claude.com/docs/en/hooks#timeouts)). On 2.1.295 and later a
 registration that sets `"onFailure": "block"`, as `init` and the plugin do, blocks the call
 instead; an older registration or an older Claude Code keeps the fail-open outcome. Recusal's
-shipped policies adjudicate in milliseconds; keep custom policies fast and bounded, and keep
-a native deny rule for anything that must hold even if the gate stalls.
+shipped policies adjudicate most calls in milliseconds; a line whose wildcards the deny-list
+reads from disk is bounded, across all its readings together, by 65,536 entries read,
+1,048,576 names compared and 65,536 names resolved, a line past any of them is refused
+rather than read, and a call is refused once its reading from disk passes 15 seconds or its
+reading and judging pass 30, all the commands it carries together. On Codex, the gate
+process, when it reads the call itself and fails closed, as the gate `init` writes does,
+refuses a call whose policy and audit record have not finished in 45 seconds and ends,
+inside Codex's 60-second hook limit; it acts between the interpreter's steps, so one long
+call into C code (a regex match, a read from a hung disk) delays it until that call returns,
+and the deny-list keeps each such call short (a command value over 4,096 characters is
+refused before any reading of it; a path or other string is read in full, each of its
+readings worked out once). Keep custom policies fast and bounded, and keep a native deny
+rule for anything that must hold even if the gate stalls.
 
 Verifying what you installed is a first-class step, not an afterthought:
 [`docs/VERIFY.md`](https://github.com/philpaz/recusal/blob/main/docs/VERIFY.md) shows how to check the build provenance, the
@@ -461,6 +473,139 @@ on Windows; the POSIX form above is for macOS/Linux and Windows-with-Git-Bash. F
 the pair, and `recusal doctor` validates the registered launcher against the host.
 
 </details>
+
+### Codex CLI, `PreToolUse` hook
+
+Codex CLI runs a `PreToolUse` hook before a shell command, a file edit (`apply_patch`), an
+MCP tool call or a sub-agent starts. **One command:**
+
+```bash
+python -m recusal init --host codex
+```
+
+scaffolds `.codex/hooks/recusal_gate.py` (the same deny-list starter; `--posture allowlist`
+for default-deny) and registers it in `.codex/hooks.json` for every tool, with
+`"onFailure": "block"`, merging with an existing file. `--scope user` registers it in your
+Codex folder (`CODEX_HOME`, else `~/.codex`) for every project instead. The hook names the
+interpreter and the gate by absolute path and starts Python isolated (`-I`), so no
+`PYTHONPATH` and no user site folder reaches it; `init` refuses an interpreter that cannot
+initialize the selected starter policy that way, refuses to add to a `hooks.json` that Codex would not load, and warns
+when the interpreter is inside the project, where the agent can write. Which `hooks.json` files
+Codex loads is tested against 1,269 cases recorded from Codex's own reader
+(`tools/codex_serde_oracle`). In a linked git worktree `init` refuses a project hook, since
+Codex reads project hooks from the root checkout there. The deny-list gate also refuses writes
+to the virtual environment running it, when it runs in one.
+
+**Check the host version with `codex --version`.** The tested hook contract is 0.174.0.
+Codex CLI 0.147.0 ignores `onFailure`, so a gate startup failure or timeout lacks the
+configured blocking guarantee. [Codex 0.147.0 hook schema](https://github.com/openai/codex/blob/rust-v0.147.0/codex-rs/config/src/hook_config.rs)
+
+**Codex runs a new hook only after you trust it.** Start `codex` in the project and approve
+the hook when Codex asks you to review hooks (and trust the folder, for a project hook).
+Until then the hook does not run, and `codex exec` does not ask. `python -m recusal doctor
+--host codex` checks the registration and the `config.toml` settings that switch hooks off
+(on Python 3.11 and later): your Codex folder's `config.toml`, the profile it selects, and each
+`<name>.config.toml` profile file there. It reads files only, and cannot see whether Codex
+trusts the hook.
+
+How a refusal reaches Codex, read from Codex's source at `rust-v0.174.0`: a refusal is
+written three ways at once, the `permissionDecision: "deny"` JSON on stdout, the reason on
+stderr, and exit code `2`; Codex honors either of the first two. A clean call writes nothing
+and exits `0`, so Codex's own approvals and sandbox apply as before; Recusal never answers
+`allow`. A gate that cannot start refuses by itself, and `"onFailure": "block"` makes Codex
+refuse a call when the gate crashes or times out.
+
+A file edit is judged by the files it names: the deny-list refuses a patch that adds,
+changes, deletes or moves onto a protected path (`.codex/hooks`, Codex's `config.toml`,
+`.claude/settings`, `.git/hooks`, `recusal/`, `site-packages/`, `pyvenv.cfg`, the files a
+shell or PowerShell runs first such as `.zshenv`, `.bash_profile`, `.bashrc`, `.zshrc`,
+`/etc/profile.d/` and the PowerShell profile (`$PROFILE`), cmd.exe's `AutoRun`, Codex's folder whether named by its path
+or as `$CODEX_HOME`) or writes or deletes a secret file such as `.env`, and judges a patch sent
+through the shell (`apply_patch <<'EOF'`, also after a `cd`) the same way, except that the
+deny-list refuses any shell command longer than 4,096 characters, a patch included (send a
+longer patch as an `apply_patch` call); the allowlist allows a patch only when every file it names is under the
+writable root. The deny-list reads PowerShell's aliases (`ri`, `ni`, `sc`, `sl`), Windows short
+names (`CODEX~1`), a path written with `.` or `..` folders, NTFS stream names
+(`.codex::$INDEX_ALLOCATION`), cmd.exe's `^` escape, bash's `$'...'` and brace expansion,
+and wildcards that match a protected folder (after `~` or `$HOME` too; a line whose
+wildcards would read more than 65,536 files and folders, or compare more than 1,048,576
+names, is refused, as is one that would resolve more than 65,536 names or take more than 15
+seconds, all its readings together, and so is one under a device path the gate does not read
+as a drive; a wildcard under a network path is not read;
+bash's and zsh's wildcards reach dot names where the line names `dotglob`, `GLOBIGNORE` or
+zsh's `globdots` (case, `_`, `-`, quotes, escapes, braces and short substitutions aside),
+`set -4`, `zsh -4`, `setopt -m`, or a `(D)` qualifier after a wildcard, PowerShell's always,
+and ignore case where it names `nocaseglob`, zsh's `NO_CASE_GLOB` or its `(#i)` flag; `**`
+is read as zero to five folders, and at a word's end as every file and folder five deep,
+bash's `[[=o=]]` and `[[.o.]]` as the letter they name, and each piece of PowerShell's
+`-Path:value` and `a,b` on its own; a line is read again
+with PowerShell's backtick and `` `u{...} ``, cmd's `^`, fish's `\xHH` and `\uXXXX`, bash's
+`$'...'`, a backslash-newline and quotes gone, again with braces expanded and a
+variable (bash's `$@` and `$*` too), a command's output, a backtick span, bash's extglob or
+zsh's pattern inside a word read as a wildcard (read by balanced brackets, up to 256
+characters each; at the start of a word, a path part or a redirect's target only when the
+rest of that word holds a wildcard), and again once for each item of each loop's set, the
+loop replaced by its body with that item in it and the rest of the line kept (cmd's `for`
+with `%d` and `%~d`, its set split on blanks, `,`, `;` and `=`, and `/r` read as `**` below
+the folder it names; bash's `for` and `select` with `do ... done` or `{ ...; }`, on one line
+or several, a body ended by `;`, `&` or a newline and not by one inside quotes, read as
+that shell reads quotes; bash 5.2's `${f%x}`, `${f#x}`, `${f/x/y}` (`&` the text matched),
+case, `@U`, `@L`, slices and defaults worked out on the item, the loop's items split and
+unquoted as bash does it (`'...'`, `"..."`, `$'...'`, `$"..."` and backslashes; an item
+naming an expansion as written), each replacing form both as bash matches by default and
+with `nocasematch` (which the line may set in any spelling, or the shell's startup files), a
+quoted part of a pattern matched as its letters, a pattern matched without backtracking, and
+the line refused where a `${f/x/y}` would run on an item over 1,024 characters or its
+pattern is one bash 5.2 reads in ways no one rule gives (`[!]...` or a `[` no `]` closes in
+a replacing form, `[=c=]` or `[.c.]` in a set, a range to `[` or past ASCII, a range tested
+on a letter past U+00FF, a range the locale's order answers differently on a line that names
+`shopt`, quotes, escapes, braces and expansions inside the name read through (a `shopt`
+whose name is built at run time, `$(echo shopt)`, is not seen), an `extglob` part, a
+replacing `*...\*`); loops inside loops and one after
+another, a loop over nothing with its body read once; each copy also with what a shell
+computes in it read as a wildcard), and a line is
+refused where its loops would make more than 256 such copies of the line as written, of it
+with its quotes joined, or of its loose reading, or a copy longer than 4,096 characters;
+each reading is judged on its own, so the 4,096-character limit is the line's own; what a
+shell computes in other ways, such as a PowerShell pipeline's `$_`, PowerShell's
+`foreach`, zsh's `for x (...)` and its loops without `do`, a `{ ...; }` body holding a `}`
+of its own, `while read`, a loop over `"$@"` or a variable copied from the loop's, is not
+read; a loop's item that is a wildcard is worked out as written, not as the names bash would
+match it to first (`for f in .c?dex; do cp x ${f/\?/X}/hooks.json; done` is not refused); on
+Windows `*` is read as PowerShell reads it, reaching dot folders, so a bash line
+such as `(cd */ && npm install)` is refused there where the line as written alone would
+pass),
+and refuses starting a Codex with
+its hooks off (`--disable hooks`, `codex_hooks=false`, `--ignore-user-config`, the hook-trust
+bypass, another `CODEX_HOME`, or `HOME` on Linux and macOS, set for the Codex the same line
+starts), or saving `CODEX_HOME` for later sessions (`setx`, the user's environment,
+`launchctl setenv`). Codex lets the model choose each command's working folder, so
+a call that can write, run inside `.codex`, `.git`, `site-packages`, Codex's folder or another
+protected folder, is refused in either posture: there a bare `hooks.json` names a control file.
+Starting an interactive shell or
+interpreter (a bare `bash`, `python3 -`, `pwsh`, `tmux`, `docker exec -it`) is refused in
+either posture: when the call asks for a terminal, Codex keeps the program open and sends it
+later input through `write_stdin`, which no hook sees, and the hook is not told whether a
+terminal was asked for. The program has that terminal on its input, output and error, so
+input taken from any of them (`bash <&2`, `python3 /dev/stderr`) is refused too, as is a
+pager or a screen editor anywhere in a pipeline (`git diff | less`), which reads its keys
+from the terminal, and a pager named again for a program Codex starts with `PAGER=cat`
+(`GIT_PAGER=less git log`).
+
+**What this hook cannot see.** Codex routes only some tools through `PreToolUse`. Input
+written to a shell that is already running (`write_stdin`), code-mode cells, tool search and
+hosted web search never reach it, and a hook Codex does not trust never runs. The
+interactive-session check reads the command text, as bash reads it and as PowerShell
+reads it (its blocks, groups, assignments and `Invoke-Expression` included), and refuses a line longer than 32,768 characters or nested more than six levels
+deep rather than pass it unread; a program it does not know, an option value that looks like
+a script, or a shell construct it does not model can still leave a session open. The deny-list reads
+text too: a name built at run time, or a tool that unpacks files (`git apply`, `tar`,
+`unzip`), can still reach a protected path. A project hook does not cover a Codex the agent
+starts in another folder (`codex -C`); `--scope user` does. On Windows the hook
+expects PowerShell as Codex's shell; under `cmd` or a bash shell it refuses every call.
+**Status:**
+offline tests in this repository's CI, including the gate started through PowerShell and a
+POSIX shell exactly as Codex starts it; not yet run inside a live Codex session.
 
 ## Write the policy: two postures, one principle
 
