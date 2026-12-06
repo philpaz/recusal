@@ -577,19 +577,22 @@ def _char(hex_digits: str) -> str:
     return chr(code) if code <= 0x10FFFF else ""
 
 
-def _loose_words(cmd: str) -> str:
+def _loose_words(cmd: str, carets: bool = True) -> str:
     r"""``cmd`` with what any shell drops from a word before it reads a wildcard: a
     backslash-newline, PowerShell's backtick escape and its ```u{...}``, fish's ``\xHH``
     and ``\uXXXX``, cmd's ``^`` escape, bash's ``$'...'`` decoded, and quotes. It can only
     add readings: the line as written is read on its own, and so is the line with its
-    quotes joined (a ``$'`` inside quotes is literal to bash)."""
+    quotes joined (a ``$'`` inside quotes is literal to bash). ``carets`` False: the ``^``
+    is kept, as bash keeps it where it negates a set (``$'.'c[^Q]dex`` is ``.c[^Q]dex``,
+    which names ``.codex``; with the ``^`` dropped it is ``.c[Q]dex``, which does not)."""
     s = re.sub(r"\\\r?\n", "", cmd)
     s = re.sub(r"`u\{([0-9a-fA-F]{1,6})\}", lambda m: _char(m.group(1)), s)
     s = re.sub(
         r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4}))", lambda m: _char(m.group(1) or m.group(2)), s
     )
     s = re.sub(r"`(.)", r"\1", s)
-    s = re.sub(r"\^(.)", r"\1", s)
+    if carets:
+        s = re.sub(r"\^(.)", r"\1", s)
     s = _ansi_c_words(s)
     return s.replace('"', "").replace("'", "")
 
@@ -1018,6 +1021,12 @@ def _bash_replacement(rep: str, matched: str) -> str:
     return "".join(out)
 
 
+#: bash's default forms, after the name: `:-`, `-`, `:=`, `=`, `:?`, `?`, `:+` and `+`
+_DEFAULT_OP = r"(:?)([-=?+])"
+#: a default form up to its word, on any name: a variable (`${u:-`, `${a[0]:-`, `${!u:-`),
+#: a positional parameter (`${1:-`) or a special one (`${@:-`, `${!:-`)
+_DEFAULT_FORM = re.compile(r"\$\{!?(\w{1,256}(?:\[[^\]\[{}\s]{0,64}\])?|[@*#?$!-])" + _DEFAULT_OP)
+
 #: a bash pattern part only `extglob` reads (`+(x)`, `@(a|b)`, `!(x)`)
 _EXTGLOB_PART = re.compile(r"[?*+@!]\(")
 #: a pattern's text: an escape, a quoted part, or a letter that is not `/`
@@ -1123,7 +1132,7 @@ def _bash_parameter(
         return _bash_case(value[:1], True) + value[1:] if value else value
     if op == "@Q":
         return "'" + value.replace("'", "'\\''") + "'"
-    m = re.fullmatch(r"(:?)([-=?+])(.*)", op, re.DOTALL)
+    m = re.fullmatch(_DEFAULT_OP + r"(.*)", op, re.DOTALL)
     if m:
         # with a colon an empty value counts as unset: `:-x` gives the word, `:+x` nothing
         unset = bool(m.group(1)) and not value
@@ -1144,6 +1153,81 @@ def _bash_parameter(
         length = int(m.group(2))
         return part[:length] if length >= 0 else part[: max(len(part) + length, 0)]
     return value
+
+
+def _form_end(s: str, i: int, quotes: bool) -> int:
+    """The index of the `}` that closes a `${...}` whose word starts at ``s[i]``, or -1
+    where none does: a `${` inside the word opens another, a backslash escapes the next
+    letter, and, with ``quotes``, a `}` inside `'...'`, `"..."` or `$'...'` closes
+    nothing (nor does any `}` after a quote nothing closes)."""
+    depth, n = 1, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+        elif s.startswith("${", i):
+            depth += 1
+            i += 2
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+            i += 1
+        elif quotes and c in "'\"":
+            escapes = c == '"' or s[i - 1 : i] == "$"  # `'...'` holds no escape
+            j = i + 1
+            while j < n and s[j] != c:
+                j += 2 if escapes and s[j] == "\\" else 1
+            i = j + 1
+        else:
+            i += 1
+    return -1
+
+
+def _default_words(cmd: str) -> List[str]:
+    """``cmd`` read again with each default form that can give its word read as that word:
+    `${u:-w}`, `${u-w}`, `${u:=w}` and `${u=w}` (the word when ``u`` is unset, as a name
+    the line never sets is) and `${u:+w}` and `${u+w}` (the word when it is set). What
+    ``u`` holds when bash runs the line is not known to the gate, so the word is read where
+    the form stood, quotes and all, and the line that makes is judged whole, as any line
+    is: `> ./${u:-.codex}/hooks.json` is also `> ./.codex/hooks.json`. A form inside a
+    word is read in turn. `${u:=w}` and `${u=w}` also set ``u``, so `$u` and `${u}`
+    anywhere else in the line are read as the word too (`: ${u:=.codex}; > $u/hooks.json`).
+    `${u:?w}` and `${u?w}` are left as written: their word is an error's text, never the
+    value. The word is found twice, once with a `}` inside quotes closing nothing and once
+    with quotes as letters (in double quotes bash reads a `'` as one); each reading that
+    differs from ``cmd`` is returned, none where the line holds no such form. A reading
+    that outgrows the length limit is returned as it stands and refused as too long.
+    Raises :class:`_TooManyNames`, refusing the line, past ``_LOOP_STEPS`` forms."""
+    if "${" not in cmd:
+        return []
+    out: Dict[str, None] = {}
+    for quotes in (True, False):
+        s, at, steps = cmd, 0, 0
+        while len(s) <= _MAX_CMD_LEN:
+            m = _DEFAULT_FORM.search(s, at)
+            if m is None:
+                break
+            end = _form_end(s, m.end(), quotes)
+            if m.group(3) == "?" or end < 0:
+                at = m.start() + 2
+                continue
+            steps += 1
+            if steps > _LOOP_STEPS:
+                raise _TooManyNames
+            word = s[m.end() : end]
+            before, after = s[: m.start()], s[end + 1 :]
+            if m.group(3) == "=" and re.fullmatch(r"[A-Za-z_]\w*", m.group(1)):
+                # never inside the word itself: each form it holds lay inside this one, so
+                # the forms left grow shallower and the reading ends
+                named = re.compile(r"\$\{" + m.group(1) + r"\}|\$" + m.group(1) + r"(?!\w)")
+                before = named.sub(lambda _: word, before)
+                after = named.sub(lambda _: word, after)
+            s = before + word + after
+            at = 0  # from the start: the word, and each place it was put, may hold a form
+        if s != cmd:
+            out[s] = None
+    return list(out)
 
 
 #: the most copies of a line its loops are read into, all its loops and readings together
@@ -1320,6 +1404,13 @@ def _computed_spans(cmd: str, at_start: str = "*") -> str:
         out.append(cmd[i])
         i += 1
     return "".join(out)
+
+
+def _unescaped(s: str) -> str:
+    r"""``s`` with each backslash read as bash reads one outside quotes, the letter after
+    it kept as it is: ``conf\ig`` is ``config``, and ``\\`` is one backslash, which Windows
+    then reads as a folder's separator (``.codex\\conf\ig.toml`` is ``.codex\config.toml``)."""
+    return re.sub(r"\\(.)", r"\1", s)
 
 
 def _deobfuscate(cmd: str) -> str:
@@ -1716,18 +1807,27 @@ _POSIX_CLASSES = {
     "digit": "0-9",
     "alnum": "a-zA-Z0-9",
     "xdigit": "0-9a-fA-F",
-    "punct": "!-/:-@[-`{-~",
+    # never `!` first: fnmatch reads a set that starts with one as its opposite, so
+    # `.bash[[:punct:]]profile` would name every file but `.bash_profile`. And no `/`,
+    # which no file's name holds: on Windows fnmatch reads one in a pattern as `\`, and a
+    # range ending there runs on over the digits and the letters
+    "punct": '"-.!:-@[-`{-~',
     "space": " \t\n\r\f\v",
     "blank": " \t",
     "word": "a-zA-Z0-9_",
 }
+#: `[:punct:]` as fnmatch was given it before: with `!` first, so a set the class stood
+#: first in was read as its opposite. A wildcard is still matched this way too, beside the
+#: right way, so that no line refused by that reading passes now
+_PUNCT_BEFORE = "!-/:-@[-`{-~"
 
 
-def _bash_pattern(part: str) -> str:
+def _bash_pattern(part: str, punct: str = _POSIX_CLASSES["punct"]) -> str:
     """A bash glob part as fnmatch reads it: `[^x]` is `[!x]`, `[[:alpha:]]` a range, and a
     class fnmatch has no range for matches any one character; an equivalence class or a
     collating symbol (`[[=o=]]`, `[[.o.]]`) is the character it names, or any one character
-    for a name longer than one (`[[.hyphen.]]`)."""
+    for a name longer than one (`[[.hyphen.]]`). ``punct``: the range `[:punct:]` is given."""
+    classes = dict(_POSIX_CLASSES, punct=punct)
     part = part.replace("[^", "[!")
     part = re.sub(
         r"\[([=.])(.{1,64}?)\1\]",
@@ -1736,7 +1836,7 @@ def _bash_pattern(part: str) -> str:
     )
     return re.sub(
         r"\[:(\w+):\]",
-        lambda m: _POSIX_CLASSES.get(m.group(1).lower(), "\x01-\U0010ffff"),
+        lambda m: classes.get(m.group(1).lower(), "\x01-\U0010ffff"),
         part,
     )
 
@@ -1851,16 +1951,18 @@ def _bounded_glob(
                 continue
             entries_here = names_in(folder)
             compared(len(entries_here))
-            glob_part = _bash_pattern(part)
+            glob_parts = list(
+                dict.fromkeys((_bash_pattern(part), _bash_pattern(part, _PUNCT_BEFORE)))
+            )
             if no_case:
-                glob_part = glob_part.lower()
+                glob_parts = [g.lower() for g in glob_parts]
             sep = "" if not folder or folder.endswith("/") else "/"
             dots = _DOT_NAMES_MATCH or dot_names or part.startswith(".")
             for name, is_dir in entries_here:
                 if not dots and name.startswith("."):
                     continue
-                if (last or is_dir) and fnmatch.fnmatch(
-                    name.lower() if no_case else name, glob_part
+                if (last or is_dir) and any(
+                    fnmatch.fnmatch(name.lower() if no_case else name, g) for g in glob_parts
                 ):
                     found.append(folder + sep + name)
         current = found
@@ -1951,7 +2053,7 @@ def _long_names(
             found = []
             # `\` a folder's separator (Windows) and, beside it, an escape (`.\c?dex` is
             # bash's `.c?dex`)
-            for spelling in dict.fromkeys((token, re.sub(r"\\(.)", r"\1", token))):
+            for spelling in dict.fromkeys((token, _unescaped(token))):
                 try:
                     found += _bounded_glob(spelling, entries, listed, dot_names, no_case)
                 except (OSError, ValueError, re.error):
@@ -2139,6 +2241,7 @@ def analyze_command(
     #   _norm_path(cmd_deobf) -> `.cl\aude/hooks` (escape) => `.claude/hooks`
     variants: Tuple[str, ...] = (cmd, cmd_deobf)
     path_variants: Tuple[str, ...] = (_norm_path(cmd), _deobf_path(cmd), _norm_path(cmd_deobf))
+    escaped: Tuple[str, ...] = (cmd,)  # the texts a bash escape is read in, below
     # Each further reading is added beside these, never in their place: a reading that
     # rewrites the line can also erase what the literal one sees.
     if "$'" in raw:  # bash's `$'\x2ecodex'` is `.codex`; decoded before lowercasing
@@ -2146,6 +2249,12 @@ def analyze_command(
         decoded_deobf = _deobfuscate(decoded)
         variants += (decoded, decoded_deobf)
         path_variants += (_norm_path(decoded), _deobf_path(decoded), _norm_path(decoded_deobf))
+        escaped += (decoded,)
+    if "\\" in cmd:
+        # bash's escape and Windows's separator in one word: the readings above take every
+        # backslash as a separator or drop every one, and `.codex\\conf\ig.toml` is
+        # `.codex\config.toml` only where `\\` is one backslash and `\i` the letter `i`
+        path_variants += tuple(_deobf_path(_unescaped(text)) for text in escaped)
     if "{" in cmd:  # bash's brace expansion: `~/.bash{rc,_x}` names `~/.bashrc`
         path_variants += (_norm_path(_BRACES.sub(_brace_words, cmd_deobf)),)
     if "^" in cmd:  # cmd.exe's escape: `.co^dex` is `.codex`, `.git^.` is `.git.`
@@ -2445,8 +2554,10 @@ def deny_list_policy(
         join its words, each beside the others and never in their place: quotes joined
         (`.c*x"/hooks.json"`); loosely, with the escapes :func:`_loose_words` names gone
         (`?c`odex`, `.c$'o'?ex`); and widely, braces expanded and what a shell computes inside
-        a word read as a wildcard (:func:`_wide_words`). Each reading is judged on its own, so
-        the length limit is the line's, never the sum of its readings. None past a budget."""
+        a word read as a wildcard (:func:`_wide_words`). A loop is read as one copy of the
+        line to an item, a wildcard item also as each name it matches now. Each reading is
+        judged on its own, so the length limit is the line's, never the sum of its readings.
+        None past a budget."""
         if len(command) > _MAX_CMD_LEN:
             return [command]  # refused as too long to judge; no reading is spent on it
         line = _line_budget()  # one budget and one deadline for every reading of the line
@@ -2460,27 +2571,46 @@ def deny_list_policy(
         readings = [longer]
         joined = command.replace('"', "").replace("'", "")
         loose = _loose_words(command)
+        # bash's own loose reading: a `^` kept where it negates a set (`$'.'c[^Q]dex`)
+        kept = _loose_words(command, carets=False)
         others = (
             joined,
             loose,
+            kept,
             _wide_words(joined),
             _wide_words(loose),
             _wide_words(_computed_spans(joined)),
             _wide_words(_computed_spans(loose)),
+            _wide_words(_computed_spans(kept)),
             _wide_words(_computed_spans(joined, "")),
             _wide_words(_computed_spans(loose, "")),
+            _wide_words(_computed_spans(kept, "")),
         )
+        named: Dict[str, str] = {command: longer}  # each reading with its names, read once
+        for other in dict.fromkeys(others):
+            if other not in named:
+                other_longer = _long_names(other, matters, line)
+                if other_longer is None:
+                    return None
+                named[other] = other_longer
+                if other_longer != other:
+                    readings.append(other_longer)
         try:
             # each copy of the line a loop makes is judged whole, wildcard or not, and again
             # with what a shell computes in it read as a wildcard (`for f in .c${x}odex`);
             # from the line as written (a `; done` inside quotes ends no loop), with its
-            # quotes joined and loosely
+            # quotes joined and loosely. And from each of those with its names read: bash
+            # matches a wildcard item before the loop runs, so the names it matches now are
+            # items too (`for f in .c?dex; do cp x ./$f/hooks/new.py; done` writes into
+            # `.codex`, a file no wildcard in the body's own copy could find)
+            sources = list(dict.fromkeys((command, joined, loose, kept)))
+            sources += [named[s] for s in sources if named[s] != s]
             made: List[str] = []
-            for source in dict.fromkeys((command, joined, loose)):
+            for source in dict.fromkeys(sources):
                 made += _loop_words(source, line["budget"][3])
             copies: Dict[str, None] = {}
             for c in dict.fromkeys(made):
-                if c in (command, joined, loose):
+                if c in sources:
                     continue
                 if time.monotonic() > judged_by:
                     return None
@@ -2492,14 +2622,6 @@ def deny_list_policy(
                     copies.setdefault(computed, None)
         except _TooManyNames:
             return None
-        for other in dict.fromkeys(others):
-            if other == command:
-                continue
-            other_longer = _long_names(other, matters, line)
-            if other_longer is None:
-                return None
-            if other_longer != other:
-                readings.append(other_longer)
         for copy in copies:
             if time.monotonic() > judged_by:
                 return None
@@ -2518,7 +2640,8 @@ def deny_list_policy(
             f"than {_MAX_RESOLVED}, take more than {_READ_SECONDS:g} seconds to read or "
             f"{_JUDGE_SECONDS:g} to read and judge, make more than {_LOOP_ITEMS} copies of the "
             "line from its loops, work out a loop's variable with a pattern bash reads in more "
-            "than one way, or lie under a device path the gate does not read as a drive: the "
+            f"than one way, hold more than {_LOOP_STEPS} default forms (`${{u:-w}}`), or lie "
+            "under a device path the gate does not read as a drive: the "
             "gate reads what they match before it judges a call",
             command=command[:120],
         )
@@ -2600,6 +2723,32 @@ def deny_list_policy(
             unique.setdefault(repr(f), f)
         return list(unique.values())
 
+    def command_findings(command: str) -> List[Any]:
+        """Every finding of one shell line, judged as it stands."""
+        out: List[Any] = []
+        out.extend(analyze_command(command, protected, protected_pkgs))
+        out.extend(reading_findings(command))
+        out.extend(shell_patch_findings(command))
+        out.extend(codex_off_findings(command))
+        return out
+
+    def line_findings(command: str) -> List[Any]:
+        """Every finding of one command value: the line as written, then the line with each
+        default form read as its word (:func:`_default_words`), judged whole in the same
+        way. The second reading only adds: a check the line as written already failed is
+        not reported again."""
+        out = command_findings(command)
+        if len(command) > _MAX_CMD_LEN:
+            return out  # refused as too long to judge; no reading is spent on it
+        try:
+            others = _default_words(command)
+        except _TooManyNames:
+            return out + [too_many_names(command)]
+        for other in others:
+            failed = {f.check for f in out}
+            out.extend(f for f in command_findings(other) if f.check not in failed)
+        return out
+
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
         findings: List[Any] = []
         tl = tool_name.lower()
@@ -2615,19 +2764,13 @@ def deny_list_policy(
 
         if tool_name == "Bash":
             command = str(tool_input.get("command", ""))
-            findings.extend(analyze_command(command, protected, protected_pkgs))
-            findings.extend(reading_findings(command))
-            findings.extend(shell_patch_findings(command))
-            findings.extend(codex_off_findings(command))
+            findings.extend(line_findings(command))
         else:
             # A non-Bash tool that carries a shell command (MCP shell, task runner) is analyzed
             # exactly like Bash, so it cannot become a second, ungated shell. Command-like keys
             # are found case-insensitively and at any nesting depth, and argv arrays are joined.
             for val in _iter_command_values(tool_input, cmd_keys):
-                findings.extend(analyze_command(val, protected, protected_pkgs))
-                findings.extend(reading_findings(val))
-                findings.extend(shell_patch_findings(val))
-                findings.extend(codex_off_findings(val))
+                findings.extend(line_findings(val))
 
         if tool_name in _WRITE_TOOLS:
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")

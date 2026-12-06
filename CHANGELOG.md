@@ -11,6 +11,14 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Added
 
+- **`tools/bash_check.py`: check the deny-list against your own bash.** It generates shell
+  lines that write one small file through quoting, escapes, `$'...'`, braces, wildcards, loop
+  items and parameter forms, runs each in your bash inside a throwaway folder of decoy
+  protected files, and counts every line where bash wrote a protected path and the deny-list
+  passed it. Each line is checked twice before it runs: as written, against a closed list of
+  the forms the generator uses, and as bash reads it, so a target outside the folder is never
+  written. Standard library only; `--count`, `--seed`, `--show-misses` and `--json`; the exit
+  status is 1 when there is a miss. Tested in `tests/test_bash_check.py`.
 - **A `NOTICE` file.** The repository root and each adapter now carry a `NOTICE` with the
   copyright line, and every package lists it in `license-files` beside `LICENSE`, so each wheel
   ships it in `dist-info/licenses/`. `tests/test_adapter_packages.py` pins every copy to the
@@ -188,6 +196,20 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Fixed
 
+- **The deny-list passed five kinds of line that bash uses to write a protected path**, found
+  by `tools/bash_check.py`:
+  - a default-value form (`> ./${u:-.codex}/hooks.json`, and `${u-w}`, `${u:=w}`, `${u=w}`,
+    `${u:+w}`, `${u+w}` on any name); `${u:=w}` also makes `$u` later in the line read as the
+    word;
+  - on Windows, a `\\` separator followed by an escaped letter (`./.codex\\conf\ig.toml`);
+  - a wildcard loop item writing a new file in a protected folder
+    (`for f in .c?dex; do ... > ./$f/hooks/new.py; done`): names in the folder that look like
+    part of a protected path are now read as items too;
+  - a `[[:punct:]]` class, whose range began with `!` and so was read as its opposite;
+  - `[^Q]` in a word that also holds `$'...'`, where `^` was dropped as cmd's escape.
+  Each is refused now, with a test for each line and its sibling spellings in
+  `tests/test_bash_check_misses.py`. The README and `SECURITY.md` state the forms still read
+  as written.
 - **The deny-list's force-push check took seconds on a long run of `git push ` words.**
   It now reads the first `push` after each `git`, which matches the same lines; a test holds
   a 4,090-character run to under half a second.
