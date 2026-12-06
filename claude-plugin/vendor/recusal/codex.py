@@ -399,10 +399,20 @@ class _Watchdog:
       the entry it would have followed is a policy deny, the watchdog gives Codex that deny's
       own reason instead, so the record still states the answer.
 
-    One case is left that no answer can fix: the policy's record says the call may run, the
-    process then stalls holding the log's lock (a sink that hangs, a disk that does not
-    return) for longer than ``_RECORD_SECONDS``, and the refusal cannot follow it. stderr
-    then says that the last entry for this call is not what Codex was told.
+    A write that raised is not taken as written (:meth:`commit`): the refusal does not name
+    it, and Codex is not given its reason.
+
+    Three cases are left that no answer can fix, and stderr names each:
+
+    - the policy's record says the call may run, the process then stalls holding the log's
+      lock (a sink that hangs, a disk that does not return) for longer than
+      ``_RECORD_SECONDS``, and the refusal cannot follow it: stderr says that the last entry
+      for this call is not what Codex was told;
+    - a stall inside the commit step of a policy deny: Codex is given the timeout's reason,
+      not the deny's, and the deny's line may still land;
+    - the process ends with ``os._exit(2)`` once it has answered, so a slow write cut off
+      then can leave a part-written last line: every later append then fails, so every
+      call is refused, and ``recusal audit verify`` fails, until ``recusal audit repair``.
 
     It runs between the interpreter's steps: one long call into C code (a regex match, a
     read from disk) delays it until that call returns, so the readings keep each such call
@@ -441,17 +451,22 @@ class _Watchdog:
 
     @contextmanager
     def commit(self, entry: Dict[str, Any]) -> Iterator[None]:
-        """Held around the step that commits ``entry`` to the audit log."""
+        """Held around the step that commits ``entry`` to the audit log. ``entry`` counts as
+        written only once that step returns: a write that raised is not on the log as far as
+        the gate can tell, so the refusal neither names it nor gives Codex its reason."""
         with self.lock:
             if self.fired:
                 raise _Overtaken("the call was refused at the gate's time limit first")
             self.writing = entry
+        landed = False
         try:
             yield
+            landed = True
         finally:
             with self.lock:
-                # tried counts as written: a line that landed must be named by the refusal
-                self.writing, self.written = None, entry
+                self.writing = None
+                if landed:
+                    self.written = entry
                 self.lock.notify_all()
 
     def _fire(self) -> None:
@@ -756,8 +771,9 @@ def gate_source(
 ) -> str:
     """The Codex gate script for ``posture``. The allowlist needs ``writable_root`` as an
     absolute path: Codex runs each call in its own directory, and the gate moves there.
-    ``audit_log``, an absolute path, makes an audited gate: every decision is put on that
-    :class:`recusal.audit.AuditLog`, and one that cannot be is a refusal."""
+    ``audit_log``, an absolute path, makes an audited gate: its decisions are recorded to that
+    :class:`recusal.audit.AuditLog`, and a call whose decision cannot be is refused (stderr
+    says when that refusal is not on record either: see :class:`_Watchdog`)."""
     audited = audit_log is not None
     audit_import = "    from recusal.audit import AuditLog\n" if audited else ""
     # an audited gate's own log is a protected path in either posture
@@ -825,10 +841,10 @@ def _audit_parts(audit_log: Optional[str]) -> Dict[str, str]:
         raise ValueError("the Codex gate's audit log needs an absolute path")
     return {
         "audit_header": (
-            "\n#: Every decision this gate reaches is put on this audit log (recusal init\n"
-            "#: --audit), and a decision that cannot be recorded refuses the call. Codex reports\n"
-            "#: nothing back once it has the answer: an entry says what was decided, never that\n"
-            "#: the call ran.\n"
+            "\n#: This gate records its decisions to this audit log (recusal init --audit). A call\n"
+            "#: whose decision cannot be recorded is refused, and stderr says when that refusal\n"
+            "#: is not on record either. Codex reports nothing back once it has the answer: an\n"
+            "#: entry says what was decided, never that the call ran.\n"
             f"AUDIT_LOG = {audit_log!r}\n"
         ),
         "audit_open": '    audit = AuditLog(AUDIT_LOG, resume="tail")\n',
@@ -919,8 +935,9 @@ def _audit_finding(gate: str) -> Finding:
         )
     return Finding.ok(
         "codex_audit",
-        message=f"audited: every decision is put on {log}, which can be written "
-        "(check it with `recusal audit verify`)",
+        message=f"audited: decisions are recorded to {log}, which can be written; a call "
+        "whose decision cannot be recorded is refused, and stderr says when that refusal is "
+        "not on record (check the log with `recusal audit verify`)",
     )
 
 
@@ -962,10 +979,20 @@ def audit_protected_paths(audit_log: str, gate_file: str) -> Tuple[str, ...]:
     (``/c/...``); relative to the project (the folder above ``.codex``), when the log is
     inside it; and under the user's home as ``~``, ``$HOME``, ``$env:USERPROFILE`` and
     ``%USERPROFILE%`` name it. Each is lowercased with ``/`` separators, as a command is read,
-    and also with each run of blanks as one, as a shell line is read. A path that names the
-    log in none of these ways (a bare name after a ``cd`` into its folder) is not seen by the
-    deny-list, which reads what is written."""
-    from .deny_list import _folded_path
+    and also with each run of blanks as one, as a shell line is read. The deny-list also reads
+    each word of a line that writes under every folder the line ``cd``s into and with each
+    variable it sets read as its value (`cd audit && rm recusal.jsonl`, `D=audit; rm
+    $D/recusal.jsonl`), and as an absolute path from the folder the call runs in.
+
+    Last come the folders that hold the log, each as :data:`recusal.deny_list.PROTECTED_FOLDER`
+    and its absolute path: the log's own folder, and every folder between it and the project
+    (or the home folder, for a log there outside the project). Moving or removing one of them
+    is refused, since the log could be edited under the folder's new name and moved back.
+
+    A path a program computes (`python -c` joining its parts) is not seen by the deny-list,
+    which reads what is written; the allowlist posture refuses such a program. Keeping the
+    log under ``.codex/hooks``, which every gate protects, is the safest place."""
+    from .deny_list import PROTECTED_FOLDER, _folded_path
 
     full = os.path.abspath(audit_log)
     drive, rest = os.path.splitdrive(full)
@@ -986,7 +1013,29 @@ def audit_protected_paths(audit_log: str, gate_file: str) -> Tuple[str, ...]:
     for name in names:
         low = re.sub(r"/+", "/", name.lower().replace("\\", "/"))
         found += [_folded_path(low), _folded_path(re.sub(r"\s+", " ", low))]
+    # the folders that hold it, each a move or remove target: the log's own folder and every
+    # folder between it and the project (or the home folder, for a log there outside it)
+    folder = os.path.dirname(full)
+    top = next(
+        (f for f in (project, home) if _below(folder, f)),
+        None,
+    )
+    while True:
+        found.append(PROTECTED_FOLDER + folder)
+        parent = os.path.dirname(folder)
+        if top is None or parent == folder or not _below(parent, top):
+            break
+        folder = parent
     return tuple(dict.fromkeys(found))
+
+
+def _below(path: str, folder: str) -> bool:
+    """Whether ``path`` lies below ``folder`` (never ``folder`` itself)."""
+    try:
+        rel = os.path.relpath(path, folder)
+    except ValueError:  # another drive
+        return False
+    return rel != os.curdir and rel != os.pardir and not rel.startswith(os.pardir + os.sep)
 
 
 def codex_home() -> str:
@@ -1507,7 +1556,7 @@ def init(
     ``hooks.json`` it cannot read, and refuses to register an interpreter that cannot import
     recusal, since that hook would refuse every call.
 
-    ``audit`` writes an audited gate, which puts every decision on that audit log. A
+    ``audit`` writes an audited gate, which records its decisions to that audit log. A
     relative path is resolved here, against ``project_dir`` (a leading ``~`` is the home
     folder), and the gate holds the absolute path: the gate moves into each call's own
     folder (the event's ``cwd``), and a user-scope gate serves every project, so a relative
@@ -1626,8 +1675,8 @@ def init(
         out.write(f"wrote {gate}  (posture: {posture})\n")
     if audit_log is not None:
         out.write(
-            f"audited: every decision is put on {audit_log}; a decision that cannot be "
-            "recorded refuses the call\n"
+            f"audited: decisions are recorded to {audit_log}; a call whose decision cannot "
+            "be recorded is refused, and stderr says when that refusal is not on record\n"
         )
 
     assert isinstance(hooks_file, dict)

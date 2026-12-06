@@ -36,8 +36,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
   2; a clean call writes nothing. `recusal doctor --host codex` checks the registration and
   reads files only. Codex runs the hook only after you trust it.
 - **An audited Codex gate: `recusal init --host codex --audit PATH`** (with `--scope user`
-  too). The gate puts every decision on a hash-chained audit log, and a decision that cannot
-  be recorded refuses the call, with the reason on stderr and exit 2. A relative `PATH` is
+  too). The gate records its decisions to a hash-chained audit log, and a call whose decision
+  cannot be recorded is refused, with the reason on stderr and exit 2; when that refusal
+  cannot be recorded either (the gate's time ran out and the log stayed locked), stderr
+  says it is not on record. A relative `PATH` is
   resolved against `--dir` when `init` runs, and the gate holds the absolute path. Each entry
   is the answer written to Codex: `decision` (`deny` or `defer`), the input's fingerprint,
   `decided_by` (`policy`, or the gate's own refusal such as `gate:timed_out` or
@@ -51,7 +53,14 @@ adapter is a separate distribution on PyPI under its own version and tag.
   wherever it is, in either posture: a write, truncation, move or delete of the log or its
   `.lock` file, through the shell or a file tool, is refused when it names the log by its
   absolute path, from the project folder or from the home folder, and reading it stays
-  allowed.
+  allowed. The deny-list also reads a line's words under each folder it moves into (`cd`,
+  `pushd`, `Set-Location`) and with each variable the line sets read as its value, for
+  every deny-list user, and in an audited gate refuses moving or removing the log's folder
+  or a folder between it and the project. A path a program computes (`python -c` joining
+  its parts) is not seen by the deny-list; the allowlist posture covers it. Keeping the log
+  under `.codex/hooks` is recommended. A stall inside the write of a policy deny gives Codex
+  the timeout's reason, and a gate ended during a slow write can leave a part-written last
+  line, which refuses every later call until `recusal audit repair`; the README states both.
   Tested in `tests/test_codex_audited.py`.
 - **The deny-list and the allowlist read Codex file edits** in the Codex gate, which builds
   them with `patch_tool=True` (and the deny-list with `CODEX_READ_ONLY_TOOLS`); the defaults

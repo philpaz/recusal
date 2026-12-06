@@ -2338,8 +2338,9 @@ def _run(argv: Optional[List[str]] = None) -> int:
         "--audit",
         metavar="PATH",
         default=None,
-        help="Codex only: write an audited gate that puts every decision on this hash-chained "
-        "audit log; a decision that cannot be recorded refuses the call. A relative PATH is "
+        help="Codex only: write an audited gate that records its decisions to this "
+        "hash-chained audit log; a call whose decision cannot be recorded is refused, and "
+        "stderr says when that refusal is not on record. A relative PATH is "
         "resolved against --dir now, and the gate holds the absolute path",
     )
 

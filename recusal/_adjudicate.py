@@ -327,6 +327,8 @@ def _record(
                 f"Recusal failed closed: audit log unavailable ({detail}); "
                 "the record is part of the control"
             )
+            # one line, as a hook writes it: the correction records the words the caller gives
+            refused = " ".join(refused.split())
             if receipt.seq is not None and (decision != "deny" or "decided_by" in action):
                 _correct(audit, receipt, action, actor, refused, detail)
             return "deny", refused

@@ -24,7 +24,12 @@ import recusal.__main__ as cli
 from recusal import audit as audit_mod
 from recusal import codex
 from recusal.audit import AuditLog, load, verify_file
-from recusal.deny_list import deny_list_policy
+from recusal.deny_list import (
+    CODEX_READ_ONLY_TOOLS,
+    DEFAULT_PROTECTED_PATHS,
+    PROTECTED_FOLDER,
+    deny_list_policy,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = os.name == "nt"
@@ -155,7 +160,10 @@ def test_a_relative_audit_path_is_resolved_against_the_project(tmp_path, python,
     log = str(project / "logs" / "recusal.jsonl")
     assert codex.gate_audit_log(_gate_file(project).read_text(encoding="utf-8")) == log
     assert (project / "logs").is_dir() and not os.path.exists(log)  # the first record makes it
-    assert f"audited: every decision is put on {log}" in out
+    assert f"audited: decisions are recorded to {log}" in out
+    # what happens when a decision cannot be recorded, never that every one is
+    assert "is refused, and stderr says when that refusal is not on record" in out
+    assert "every decision" not in out
     assert "audit verify" in out
 
 
@@ -246,11 +254,12 @@ def test_a_watchdog_refusal_is_recorded_as_the_gates_own(audited, python, tmp_pa
         gate,
         tmp_path,
         "slow_gate.py",
-        "    import time\n"
+        # a policy that never finishes: the watchdog fires however slow the machine is
+        "    import threading\n"
         "    import recusal.codex as _c\n"
         "    _c._GATE_SECONDS = 1.0\n"
         "    _inner = policy\n"
-        "    policy = lambda name, data: time.sleep(30) or _inner(name, data)\n",
+        "    policy = lambda name, data: threading.Event().wait() and _inner(name, data)\n",
     )
     ran = _run(python, slow, _event(project, "ls", "u-slow"))
     assert ran.returncode == 2, ran.stderr
@@ -267,20 +276,35 @@ def test_a_watchdog_refusal_is_recorded_as_the_gates_own(audited, python, tmp_pa
     assert entry["decision"] == "FAIL" and entry["failures"][0]["check"] == "recusal_timed_out"
 
 
+#: The gate stalls once the policy's record is written, and the watchdog fires then. Its
+#: limit is generous, so the policy and its record finish inside it however slow the machine
+#: is; the stall starts the watchdog itself, so its firing never depends on a clock.
+_FIRE_AFTER_THE_RECORD = (
+    "    import threading\n"
+    "    import recusal.codex as _c\n"
+    "    _c._GATE_SECONDS = 40.0\n"
+    "    _made = []\n"
+    "    class _Kept(_c._Watchdog):\n"
+    "        def __init__(self, *a, **k):\n"
+    "            super().__init__(*a, **k)\n"
+    "            _made.append(self)\n"
+    "    _c._Watchdog = _Kept\n"
+    "    _real = _c._record\n"
+    "    def _stalled(*a, **k):\n"
+    "        done = _real(*a, **k)\n"
+    "        _made[0].timer.cancel()\n"
+    "        threading.Thread(target=_made[0]._fire, daemon=True).start()\n"
+    "        threading.Event().wait()\n"
+    "        return done\n"
+    "    _c._record = _stalled\n"
+)
+
+
 def test_a_committed_policy_record_is_superseded_by_the_watchdogs(audited, python, tmp_path):
     # the policy's record is on the log, then the gate stalls before it answers: the
     # watchdog answers, and its entry follows the policy's and names it
     project, gate, log = audited
-    stall = _with(
-        gate,
-        tmp_path,
-        "stall_gate.py",
-        "    import time\n"
-        "    import recusal.codex as _c\n"
-        "    _c._GATE_SECONDS = 1.0\n"
-        "    _real = _c._record\n"
-        "    _c._record = lambda *a, **k: (_real(*a, **k), time.sleep(30))[0]\n",
-    )
+    stall = _with(gate, tmp_path, "stall_gate.py", _FIRE_AFTER_THE_RECORD)
     ran = _run(python, stall, _event(project, "ls", "u-stall"))
     assert ran.returncode == 2, ran.stderr
     reason = _deny_reason(ran)
@@ -294,13 +318,8 @@ def test_a_committed_policy_record_is_superseded_by_the_watchdogs(audited, pytho
     assert second["action"]["tool_use_id"] == first["action"]["tool_use_id"] == "u-stall"
 
 
-_STALL_THEN_FAIL = (
-    "    import time\n"
-    "    import recusal.codex as _c\n"
+_STALL_THEN_FAIL = _FIRE_AFTER_THE_RECORD + (
     "    import recusal.audit as _a\n"
-    "    _c._GATE_SECONDS = 1.0\n"
-    "    _real = _c._record\n"
-    "    _c._record = lambda *a, **k: (_real(*a, **k), time.sleep(30))[0]\n"
     "    def _full(*a, **k):\n"
     "        raise OSError(28, 'No space left on device')\n"
     "    _a.AuditLog._write = _full\n"
@@ -390,10 +409,33 @@ def test_the_watchdog_keeps_a_late_policy_record_off_the_log(tmp_path, monkeypat
         watchdog.timer.cancel()
 
 
+class _Ended(Exception):
+    """The watchdog's ``os._exit``, in a test: it ends the call, never the test run."""
+
+
+def _fire(watchdog, monkeypatch):
+    """Fire ``watchdog`` here and now, as its timer would; the exit codes it ended with."""
+    codes = []
+
+    def ended(code):
+        codes.append(code)
+        raise _Ended
+
+    monkeypatch.setattr(codex.os, "_exit", ended)
+    with pytest.raises(_Ended):
+        watchdog._fire()
+    return codes
+
+
+def _answered(out):
+    return json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecisionReason"]
+
+
 def test_a_record_committed_before_the_watchdog_is_the_one_it_names(tmp_path, monkeypatch):
     monkeypatch.setattr(codex, "_GATE_SECONDS", 3600.0)
     log = AuditLog(str(tmp_path / "a.jsonl"))
-    watchdog = codex._Watchdog(io.StringIO(), io.StringIO(), log)
+    out, err = io.StringIO(), io.StringIO()
+    watchdog = codex._Watchdog(out, err, log)
     try:
         from recusal.evidence import compute_verdict
 
@@ -415,8 +457,50 @@ def test_a_record_committed_before_the_watchdog_is_the_one_it_names(tmp_path, mo
         [entry] = load(str(tmp_path / "a.jsonl"))
         assert watchdog.written is not None and watchdog.written["hash"] == entry["hash"]
         assert watchdog.writing is None
+        # the watchdog fires now: its refusal follows the committed record and names it
+        assert _fire(watchdog, monkeypatch) == [2]
     finally:
         watchdog.timer.cancel()
+    first, refusal = load(str(tmp_path / "a.jsonl"))
+    assert first["hash"] == entry["hash"]
+    assert refusal["action"]["decided_by"] == "gate:timed_out"
+    assert refusal["action"]["supersedes_seq"] == entry["seq"]
+    assert refusal["action"]["supersedes_hash"] == entry["hash"]
+    assert refusal["action"]["reason"] == _answered(out)
+    _verified(tmp_path / "a.jsonl")
+
+
+def test_a_write_that_failed_is_not_named_nor_its_reason_given(tmp_path, monkeypatch):
+    # the policy's deny could not be written, then the watchdog fires and its own record
+    # fails too: Codex is given the timeout's reason, never the unwritten deny's, and
+    # stderr does not claim the deny is on record
+    monkeypatch.setattr(codex, "_GATE_SECONDS", 3600.0)
+    log = AuditLog(str(tmp_path / "a.jsonl"))
+    out, err = io.StringIO(), io.StringIO()
+    watchdog = codex._Watchdog(out, err, log)
+    unwritten = {
+        "seq": 0,
+        "hash": "0" * 64,
+        "action": {"decision": "deny", "reason": "the policy's own deny"},
+    }
+    try:
+        with pytest.raises(OSError):
+            with watchdog.commit(unwritten):
+                raise OSError(errno.ENOSPC, "No space left on device")
+        assert watchdog.written is None and watchdog.writing is None
+
+        def full(*args, **kwargs):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(AuditLog, "_write", full)
+        assert _fire(watchdog, monkeypatch) == [2]
+    finally:
+        watchdog.timer.cancel()
+    given = _answered(out)
+    assert "not judged within" in given and "the policy's own deny" not in given
+    assert "could not be put on the audit log" in err.getvalue()
+    assert "recorded deny" not in err.getvalue()
+    assert "is not the answer Codex was given" not in err.getvalue()  # nothing for the call
 
 
 # --- fail closed: a record that cannot be written refuses the call ------------------------
@@ -500,6 +584,33 @@ def test_a_sink_failure_refuses_and_the_correction_says_so(tmp_path, command):
     )
     assert correction["action"]["supersedes_hash"] == first["hash"]
     assert correction["action"]["execution"] == "not_reported"
+
+
+class _SpacedSink:
+    def write(self, entry):
+        raise OSError("upstream  said:\n  500")
+
+
+def test_a_correction_records_the_words_codex_is_given(tmp_path):
+    # without safe_errors the sink's own words reach the reason: the correction records them
+    # as Codex reads them, on one line
+    log = tmp_path / "a.jsonl"
+    out = io.StringIO()
+    code = codex.run_codex_hook(
+        deny_list_policy(),
+        audit=AuditLog(str(log), sinks=[_SpacedSink()]),
+        stdin=io.StringIO(json.dumps(_event(tmp_path, "ls"))),
+        stdout=out,
+        stderr=io.StringIO(),
+        safe_errors=False,
+    )
+    assert code == 2
+    given = _answered(out)
+    assert "upstream said: 500" in given
+    first, correction = load(str(log))
+    assert correction["action"]["decided_by"] == "gate:audit_unavailable"
+    assert correction["action"]["reason"] == given
+    assert correction["action"]["supersedes_hash"] == first["hash"]
 
 
 def test_the_generated_gate_refuses_when_its_log_cannot_be_written(audited, python):
@@ -782,17 +893,171 @@ def test_the_log_is_protected_by_each_name_it_has(tmp_path, monkeypatch):
         "%userprofile%",
     ):
         expected.append(name + "/project/audit/recusal.jsonl")
+    # then the folder that holds it, up to the project
+    expected.append(PROTECTED_FOLDER + str(project / "Audit"))
     assert forms == tuple(expected)
-    # outside the project and the home folder, only its absolute names
+    # every folder between the log's and the project, the log's own first
+    deep = codex.audit_protected_paths(str(project / "a" / "b" / "c.jsonl"), str(gate))
+    assert [f for f in deep if f.startswith(PROTECTED_FOLDER)] == [
+        PROTECTED_FOLDER + str(project / "a" / "b"),
+        PROTECTED_FOLDER + str(project / "a"),
+    ]
+    # outside the project and the home folder, only its absolute names and its own folder
     elsewhere = tmp_path / "logs" / "a.jsonl"
     elsewhere_full = str(elsewhere).lower().replace("\\", "/")
     found = codex.audit_protected_paths(str(elsewhere), str(gate))
     assert found[0] == elsewhere_full and not any(".." in f for f in found)
-    assert len(found) == (2 if WINDOWS else 1)
+    assert len(found) == (3 if WINDOWS else 2)
+    assert found[-1] == PROTECTED_FOLDER + str(tmp_path / "logs")
     if WINDOWS:  # on another drive no relative name exists
         other = "Q:" if not str(tmp_path).upper().startswith("Q:") else "R:"
         far = codex.audit_protected_paths(other + r"\logs\a.jsonl", str(gate))
-        assert far == (other.lower() + "/logs/a.jsonl", "/" + other[0].lower() + "/logs/a.jsonl")
+        assert far == (
+            other.lower() + "/logs/a.jsonl",
+            "/" + other[0].lower() + "/logs/a.jsonl",
+            PROTECTED_FOLDER + other + "\\logs",
+        )
+
+
+#: Lines that edit, cut or remove a log kept outside `.codex` in the project's `audit` folder
+#: without naming it whole: through a `cd` into its folder, a variable holding the folder,
+#: or a move of the folder itself (`{gitbash}` is the project as Git Bash writes it)
+_HELD_LINES = [
+    "cd audit && rm recusal.jsonl",
+    "cd audit && sed -i '$d' recusal.jsonl",
+    "cd audit && rm recusal.jsonl.lock",
+    "Set-Location audit; Remove-Item recusal.jsonl",
+    "cd {gitbash}/audit && rm recusal.jsonl",
+    "mv audit old && sed -i '$d' old/recusal.jsonl && mv old audit",
+    "D=audit; rm $D/recusal.jsonl",
+]
+
+
+def _git_bash(path):
+    """``path`` as a POSIX shell names it: Git Bash's ``/c/...`` for a Windows drive."""
+    drive, rest = os.path.splitdrive(str(path))
+    return "/" + drive[0].lower() + rest.replace("\\", "/") if drive else str(path)
+
+
+def test_the_gate_refuses_its_log_reached_through_a_folder_or_a_variable(audited, python):
+    project, gate, log = audited
+    for line in _HELD_LINES:
+        command = line.format(gitbash=_git_bash(project))
+        _refused_as_protected(_run(python, gate, _event(project, command, "u-held")))
+    for command in ("cd audit && cat recusal.jsonl", "cd src && rm x.py"):
+        ran = _run(python, gate, _event(project, command, "u-ok"))
+        assert ran.returncode == 0 and ran.stdout == b"", (command, ran.stdout, ran.stderr)
+    _verified(log)
+    decisions = [a["decision"] for a in _actions(log)]
+    assert decisions == ["deny"] * len(_HELD_LINES) + ["defer"] * 2
+
+
+@pytest.fixture
+def held(tmp_path, monkeypatch):
+    """The audited deny-list gate's policy for a log in the project's `audit` folder, judged
+    from the project folder, as the gate judges a call that runs there."""
+    project = tmp_path / "project"
+    (project / "audit").mkdir(parents=True)
+    log = project / "audit" / "recusal.jsonl"
+    gate = _gate_file(project)
+    policy = deny_list_policy(
+        protected_paths=DEFAULT_PROTECTED_PATHS + codex.audit_protected_paths(str(log), str(gate)),
+        read_only_tools=CODEX_READ_ONLY_TOOLS,
+        patch_tool=True,
+    )
+    monkeypatch.chdir(project)
+    return project, log, lambda command: policy("Bash", {"command": command})
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "$D = 'audit'; Remove-Item $D/recusal.jsonl",
+        "export D=audit; truncate -s 0 ${D}/recusal.jsonl",
+        "pushd audit && echo x >> recusal.jsonl",
+        "cd src && cd ../audit && rm recusal.jsonl",
+        "cd audit; Clear-Content -Path:recusal.jsonl",
+    ],
+)
+def test_a_log_named_under_a_folder_or_a_variable_is_refused(held, line):
+    _, _, judge = held
+    assert any(f.check == "self_protection" for f in judge(line)), line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "mv audit old",
+        "Move-Item -Path audit -Destination old",
+        "Rename-Item audit old",
+        "git mv audit old",
+        "Remove-Item audit",
+        "rmdir audit",
+        "cd src && mv ../audit ../old",
+        "D=audit; mv $D old",
+    ],
+)
+def test_moving_or_removing_the_logs_folder_is_refused(held, line):
+    _, _, judge = held
+    assert any(f.check == "self_protection" for f in judge(line)), line
+
+
+def test_the_log_is_refused_by_its_bare_name_in_its_own_folder(held, monkeypatch):
+    project, log, judge = held
+    monkeypatch.chdir(log.parent)  # the call runs in the log's folder
+    assert judge("rm recusal.jsonl") and judge("echo x > recusal.jsonl.lock")
+    assert not judge("cat recusal.jsonl") and not judge("rm other.txt")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cd audit && cat recusal.jsonl",
+        "cd src && rm x.py",
+        "D=src; rm $D/x.py",
+        "mv notes.txt audit/",
+        "mv notes.txt audit",
+        "cp -r audit backup",
+        "echo x > audit/other.txt",
+        "mv src old",
+        "rm audit2/x",
+    ],
+)
+def test_ordinary_work_beside_the_log_stays_allowed(held, line):
+    _, _, judge = held
+    assert judge(line) == [], line
+
+
+def test_a_protected_folder_is_never_read_as_a_part_of_a_path(tmp_path, monkeypatch):
+    # the default gate holds no folder name, so moving any folder is as before; and a folder
+    # name protects the folder's move or removal, never the files inside it
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "keep").mkdir()
+    assert deny_list_policy()("Bash", {"command": "mv keep old"}) == []
+    policy = deny_list_policy(protected_paths=(PROTECTED_FOLDER + str(tmp_path / "keep"),))
+    assert policy("Bash", {"command": "mv keep old"})
+    inside = tmp_path / "keep" / "a.txt"
+    for command in ("echo x > keep/a.txt", "rm keep/a.txt", f'rm "{inside}"'):
+        assert policy("Bash", {"command": command}) == [], command
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cd /etc && echo x > profile",
+        "D=/etc; echo x >> $D/profile",
+        "cd /etc; cd zsh && rm zshrc",
+    ],
+)
+def test_the_default_gate_reads_a_protected_path_under_a_folder_or_a_variable(line):
+    # every deny-list user: a protected name that lies under a `cd` target or a variable
+    findings = deny_list_policy()("Bash", {"command": line})
+    assert any(f.check == "self_protection" for f in findings), line
+
+
+def test_the_default_gate_still_lets_a_read_under_a_folder_through():
+    for line in ("cd /etc && cat profile", "D=/etc; cat $D/profile", "cd src && rm x.py"):
+        assert deny_list_policy()("Bash", {"command": line}) == [], line
 
 
 # --- doctor ---------------------------------------------------------------------------------
@@ -833,4 +1098,6 @@ def test_doctor_on_the_command_line_shows_the_audit_check(audited, capsys):
     project, _, log = audited
     cli.main(["doctor", "--host", "codex", "--dir", str(project)])
     shown = capsys.readouterr().out
-    assert f"[ok  ] codex_audit: audited: every decision is put on {log}" in shown
+    assert f"[ok  ] codex_audit: audited: decisions are recorded to {log}" in shown
+    assert "stderr says when that refusal is not on record" in shown
+    assert "every decision" not in shown
