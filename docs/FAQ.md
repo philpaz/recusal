@@ -23,7 +23,8 @@ See [`WHY.md` §1-2](WHY.md) for the full argument.
 
 No, it runs alongside them. Recusal plugs into Claude Code as a `PreToolUse` hook, which
 fires before a tool runs. The hook is deterministic code: it puts **no model in the
-decision path**, so the same evidence and policy give the same verdict every time. A
+decision path**: the same normalized evidence and policy inputs, under the same recusal
+version, produce the same verdict. A
 `PreToolUse` `deny` from Recusal is honored **even under `bypassPermissions`** (see
 [REFERENCES](REFERENCES.md) §5), so switching permission modes does not turn it off.
 Claude Code's permission modes and rules keep working as they always do.
