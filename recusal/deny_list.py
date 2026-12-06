@@ -2119,6 +2119,163 @@ def _cd_targets(command: str) -> List[str]:
     return found
 
 
+#: A protected name that is a folder, never a substring of a path: moving or removing that
+#: folder is refused, and nothing else about it. An audited Codex gate names each folder that
+#: holds its log this way (:func:`recusal.codex.audit_protected_paths`): moving the folder
+#: aside, editing the log there and moving it back would leave no name of the log written.
+PROTECTED_FOLDER = "<folder>"
+
+#: Each simple command of a line, for the words it reads.
+_SIMPLE_PARTS = re.compile(r"&&|\|\||[;\n|&]")
+#: A word, quoted or not, as a line holds it; the quotes are dropped after.
+_RAW_WORD = re.compile(r"\"[^\"]*\"|'[^']*'|\S+")
+#: A redirection's operator in front of its file (`>x`, `2>>x`, `&>x`).
+_REDIRECT_HEAD = re.compile(r"^(?:\d*|&)[<>]+&?")
+#: A variable set in the line: `D=x`, `export D=x`, `set D=x`, PowerShell's `$D = 'x'`.
+_ASSIGNMENT = re.compile(
+    r"(?:^|[\s;&|(])(?:export\s+|set\s+|local\s+|declare\s+|readonly\s+)?\$?(?:env:)?"
+    r"([a-z_]\w{0,63})\s*=\s*(?:\"([^\"\n]{0,1024})\"|'([^'\n]{0,1024})'|([^\s;&|'\"()]{1,1024}))",
+    re.IGNORECASE,
+)
+#: A variable read in a word: `$D`, `${D}`, `$env:D`, `%D%`.
+_VARIABLE_READ = re.compile(r"\$\{?(?:env:)?([a-z_]\w{0,63})\}?|%([a-z_]\w{0,63})%", re.IGNORECASE)
+#: A Windows drive as Git Bash and WSL write it: `/c/...`, `/mnt/c/...`.
+_POSIX_DRIVE = re.compile(r"^/(?:mnt/)?([a-z])(?=/|$)", re.IGNORECASE)
+#: The home folder as a shell names it at the start of a word.
+_HOME_HEAD = re.compile(
+    r"^(?:~|\$home|\$\{home\}|\$env:userprofile|\$\{env:userprofile\}|%userprofile%)(?=[\\/]|$)",
+    re.IGNORECASE,
+)
+#: Programs that move or remove what they name; ``_MOVE_WORDS`` take a destination last.
+_MOVE_WORDS = frozenset({"mv", "move", "ren", "rename", "move-item", "mi", "rename-item", "rni"})
+_REMOVE_WORDS = frozenset(
+    {"rm", "rmdir", "rd", "del", "erase", "remove-item", "ri", "unlink", "shred", "trash"}
+)
+#: More words joined with more folders than this in one line are refused, never read in part.
+_MAX_JOINED = 1 << 15
+
+
+def _line_words(command: str) -> List[List[str]]:
+    """Each simple command's words, read as a POSIX shell reads them and, apart, as they are
+    written with only their quotes dropped (a Windows path keeps its backslashes)."""
+    out: List[List[str]] = []
+    for part in _SIMPLE_PARTS.split(command):
+        written = [w.strip("'\"") for w in _RAW_WORD.findall(part)]
+        try:
+            posix = shlex.split(part, posix=True)
+        except ValueError:
+            posix = []
+        for words in (written, posix):
+            if words:
+                out.append(words)
+    return out
+
+
+def _path_word(word: str) -> Optional[str]:
+    """The path a word names, or None: an option's own value (`-Path:x`), a redirection's
+    file (`>x`); a bare option names none."""
+    word = _REDIRECT_HEAD.sub("", word)
+    if word.startswith("-"):
+        if ":" not in word:
+            return None
+        word = word.split(":", 1)[1]
+    word = word.strip("'\"")
+    return word or None
+
+
+def _assigned(command: str) -> Dict[str, List[str]]:
+    """Each variable the line sets, with every value it is given, its name lowercased."""
+    values: Dict[str, List[str]] = {}
+    for m in _ASSIGNMENT.finditer(command):
+        value = next((g for g in m.groups()[1:] if g is not None), "")
+        if value:
+            values.setdefault(m.group(1).lower(), [])
+            if value not in values[m.group(1).lower()]:
+                values[m.group(1).lower()].append(value)
+    return values
+
+
+def _with_values(word: str, values: Dict[str, List[str]]) -> List[str]:
+    """``word`` with each variable the line set read as its value: one reading for each
+    value a variable is given (the first value of every variable, then the second, ...)."""
+    if not values or not _VARIABLE_READ.search(word):
+        return []
+    out: List[str] = []
+    for k in range(max(len(v) for v in values.values())):
+
+        def value(m: "re.Match[str]", k: int = k) -> str:
+            found = values.get((m.group(1) or m.group(2)).lower())
+            return found[min(k, len(found) - 1)] if found else m.group(0)
+
+        read = _VARIABLE_READ.sub(value, word)
+        if read != word and read not in out:
+            out.append(read)
+    return out
+
+
+def _native(path: str) -> str:
+    """``path`` as this system opens it: the home folder's names read, and on Windows a
+    drive Git Bash or WSL writes as ``/c/`` read as ``c:/``."""
+    path = _HOME_HEAD.sub(lambda m: os.path.expanduser("~").replace("\\", "/"), path)
+    if os.name == "nt":
+        path = _POSIX_DRIVE.sub(lambda m: m.group(1) + ":", path.replace("\\", "/"))
+    return path
+
+
+def _full_path(folder: str, word: str) -> Optional[str]:
+    """``word`` read from ``folder`` (from the current folder when "") as an absolute path,
+    or None when it cannot be."""
+    try:
+        return os.path.abspath(os.path.join(_native(folder), _native(word)))
+    except (ValueError, OSError):
+        return None
+
+
+def _rooted(name: str) -> bool:
+    """A protected name that is an absolute path of its own (``c:/...``, ``/etc/profile``),
+    so an absolute path worked out by the gate is compared with it. A name like ``recusal/``
+    or ``/.profile`` is a part of a path: the folder the gate runs in may hold it, so a path
+    the gate made absolute is never compared with it."""
+    return bool(re.match(r"[a-z]:/|/[^/]+/.", name))
+
+
+def _moved_or_removed(words: List[str]) -> List[str]:
+    """What a simple command moves or removes: every path a remove names, and every path a
+    move names but its destination (its last, or the value of ``-Destination`` or ``-t``)."""
+    lowered = [os.path.basename(w.replace("\\", "/")).lower() for w in words]
+    for i, word in enumerate(lowered):
+        stem = word[:-4] if word.endswith(".exe") else word
+        if stem == "git" and i + 1 < len(lowered) and lowered[i + 1] in ("mv", "rm"):
+            i, stem = i + 1, lowered[i + 1]
+        if stem not in _MOVE_WORDS and stem not in _REMOVE_WORDS:
+            continue
+        args = words[i + 1 :]
+        named: List[str] = []
+        skip = False
+        destination = False
+        for j, arg in enumerate(args):
+            if skip:
+                skip = False
+                continue
+            low = arg.lower()
+            if stem in _MOVE_WORDS and (
+                low.startswith("-destination") or low in ("-t", "--target-directory")
+            ):
+                destination = True
+                skip = ":" not in low and "=" not in low  # its value is the next word
+                continue
+            if low.startswith("--target-directory="):
+                destination = True
+                continue
+            path = _path_word(arg)
+            if path is not None:
+                named.append(path)
+        if stem in _MOVE_WORDS and not destination and named:
+            named.pop()  # the destination: a move into a folder takes nothing from it
+        return named
+    return []
+
+
 def _codex_home_prefix() -> str:
     """Codex's own folder when ``CODEX_HOME`` names one, normalized for matching, else "".
 
@@ -2417,6 +2574,13 @@ def deny_list_policy(
     *defers* to the host's normal permission flow; this policy only ever adds refusals.
     """
     protected = tuple(protected_paths)
+    # a folder named as one (PROTECTED_FOLDER) is a move or remove target, never a substring
+    folders = frozenset(
+        _one_folder(seg[len(PROTECTED_FOLDER) :])
+        for seg in protected
+        if seg.startswith(PROTECTED_FOLDER)
+    )
+    protected = tuple(seg for seg in protected if not seg.startswith(PROTECTED_FOLDER))
     # Codex's folder named by its variable, whatever it holds: `rm "$CODEX_HOME/hooks.json"`
     # `${CODEX_HOME:-...}`, `${CODEX_HOME%/}` and `${env:CODEX_HOME}` start the same way
     protected += ("$codex_home", "${codex_home", "%codex_home%", "$env:codex_home")
@@ -2723,6 +2887,112 @@ def deny_list_policy(
             unique.setdefault(repr(f), f)
         return list(unique.values())
 
+    def held_findings(command: str) -> List[Any]:
+        """A protected path the line reaches through a folder it moves into or a variable it
+        sets, never naming the path whole: `cd audit && rm recusal.jsonl`, `D=audit; rm
+        $D/recusal.jsonl`. With a verb that writes, moves or removes, each word is read
+        under each folder the line ``cd``s into (as written, and as the absolute path it
+        is from the folder the gate runs in) and with each variable read as its value; and
+        a folder named as one (:data:`PROTECTED_FOLDER`) that the line moves or removes is
+        refused. A path computed by a program (`python -c` joining its parts) is not seen."""
+        if len(command) > _MAX_CMD_LEN:
+            return []  # refused as too long to judge; no reading is spent on it
+        lowered = _norm(command)
+        writes = _search_any(_SELF_PROTECT_VERB, (lowered, _deobfuscate(lowered)))
+        if not writes and not folders:
+            return []
+        values = _assigned(command)
+        lines = _line_words(command)
+        targets: List[str] = []
+        running = ""
+        for target in _cd_targets(command):
+            for t in [target] + _with_values(target, values):
+                targets.append(t)
+            native = _native(target)
+            running = native if not running or os.path.isabs(native) else running + "/" + native
+            targets.append(running)
+        dirs = list(dict.fromkeys(t for t in targets if t))
+        words: List[str] = []
+        for line in lines:
+            for word in line:
+                path = _path_word(word)
+                if path is not None:
+                    words.append(path)
+        words = list(dict.fromkeys(words))
+        read: List[str] = []
+        for word in words:
+            read += _with_values(word, values)
+        if (len(dirs) + 1) * (len(words) + len(read)) > _MAX_JOINED:
+            return [
+                Finding.fail(
+                    "too_many_names",
+                    severity="CRITICAL",
+                    message=f"refusing a command that joins more than {_MAX_JOINED} words "
+                    "with the folders it moves into: the gate reads each before it judges a call",
+                    command=command[:120],
+                )
+            ]
+        out: List[Any] = []
+        if writes and self_reached(words, read, dirs):
+            out.append(
+                Finding.fail(
+                    "self_protection",
+                    severity="CRITICAL",
+                    message="refusing a command that edits or removes a protected control path "
+                    "named from the folder it moves into or a variable it sets (gate config, "
+                    "hook, audit log, the recusal enforcement package, or git hooks)",
+                    command=command,
+                )
+            )
+        if folders and folder_reached(lines, values, dirs):
+            out.append(
+                Finding.fail(
+                    "self_protection",
+                    severity="CRITICAL",
+                    message="refusing a command that moves or removes a folder holding a "
+                    "protected path (the gate's audit log)",
+                    command=command,
+                )
+            )
+        return out
+
+    rooted = tuple(seg for seg in protected if _rooted(seg))
+
+    def self_reached(words: List[str], read: List[str], dirs: List[str]) -> bool:
+        """Whether a word names a protected path read under a folder of ``dirs``, or a
+        word read with its variables (``read``) names one; or a word, read from the folder
+        the gate runs in as an absolute path, names an absolute protected path."""
+        for word in words + read if rooted else ():
+            full = _full_path("", word)
+            if full is not None and _names_protected(full.lower(), rooted):
+                return True
+        for word in read:
+            if _names_protected(word.lower(), protected):
+                return True
+        for folder in dirs:
+            for word in words + read:
+                native = _native(word)
+                joined = word if os.path.isabs(native) else f"{folder}/{word}"
+                if _names_protected(joined.lower(), protected):
+                    return True
+                full = _full_path(folder, word) if rooted else None
+                if full is not None and _names_protected(full.lower(), rooted):
+                    return True
+        return False
+
+    def folder_reached(
+        lines: List[List[str]], values: Dict[str, List[str]], dirs: List[str]
+    ) -> bool:
+        """Whether a simple command moves or removes a folder named as one."""
+        for line in lines:
+            for named in _moved_or_removed(line):
+                for word in [named] + _with_values(named, values):
+                    for folder in [""] + dirs:
+                        full = _full_path(folder, word)
+                        if full is not None and _one_folder(full) in folders:
+                            return True
+        return False
+
     def command_findings(command: str) -> List[Any]:
         """Every finding of one shell line, judged as it stands."""
         out: List[Any] = []
@@ -2730,6 +3000,7 @@ def deny_list_policy(
         out.extend(reading_findings(command))
         out.extend(shell_patch_findings(command))
         out.extend(codex_off_findings(command))
+        out.extend(held_findings(command))
         return out
 
     def line_findings(command: str) -> List[Any]:
