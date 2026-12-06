@@ -44,13 +44,16 @@ import re
 import shlex
 import sys
 import threading
-from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Tuple
+import time
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Iterator, List, Optional, Tuple
 
 from ._adjudicate import (
     _MALFORMED_EVENT,
     Policy,
     _adjudicate,
     _bind_input,
+    _control_identity,
     _error_detail,
     _record,
     _reset_control_identity,
@@ -276,6 +279,17 @@ def run_codex_hook(
     ``"codex.pretooluse"``, the event's ``tool_use_id`` and ``turn_id``, and the model and
     permission mode Codex reported. There is no ``allow_on_pass``: Codex does not accept
     ``allow`` from a hook.
+
+    Each record also says who reached its decision, ``decided_by``: ``"policy"``, or the
+    gate's own refusal as ``"gate:<what>"`` (``timed_out``, ``malformed_event``,
+    ``policy_error``, ``policy_did_not_finish``, ``input_not_fingerprinted``,
+    ``audit_unavailable``, or the check of a refusal the hook makes before any policy, such
+    as ``codex_protected_cwd``). ``decision`` is the answer written: ``"deny"`` (the deny
+    JSON and exit 2) or ``"defer"`` (no output and exit 0, Codex's own approvals apply).
+    ``execution`` is always ``"not_reported"``: Codex tells a ``PreToolUse`` hook nothing
+    after it has the answer, so a record never says that the call ran. A record that the
+    answer did not end up matching is followed by one that does and names it
+    (``supersedes_seq``, ``supersedes_hash``); see :class:`_Watchdog`.
     """
     own_stdin = stdin is None
     stdin = stdin if stdin is not None else sys.stdin
@@ -289,7 +303,7 @@ def run_codex_hook(
             # Codex reads hook output as UTF-8; Windows would write it in its own code page,
             # and a path with a letter outside ASCII would reach the model garbled
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
-    watchdog = _Watchdog(stdout, stderr) if own_stdin and fail_closed else None
+    watchdog = _Watchdog(stdout, stderr, audit) if own_stdin and fail_closed else None
     try:
         caller_cwd: Optional[str] = os.getcwd()
     except OSError:  # a directory since removed
@@ -325,59 +339,208 @@ def run_codex_hook(
 #: gate writes a refusal itself and ends, whatever the policy is still doing
 _GATE_SECONDS = 45.0
 
+#: Seconds the watchdog, once it has refused the call, may spend putting that refusal on an
+#: audit log before it answers Codex anyway: ``_GATE_SECONDS`` and these together stay well
+#: inside ``HOOK_TIMEOUT``. Without an audit log it answers at once.
+_RECORD_SECONDS = 5.0
+
+#: ``decided_by`` on a Codex record: who reached the decision it states. ``"policy"``, or the
+#: gate's own refusal, ``"gate:<what>"``.
+DECIDED_BY_POLICY = "policy"
+DECIDED_BY_TIMEOUT = "gate:timed_out"
+
+#: ``execution`` on every Codex record. Codex reports nothing back to a ``PreToolUse`` hook
+#: once it has the answer, so a record states what was decided and never that the call ran.
+EXECUTION_NOT_REPORTED = "not_reported"
+
+
+def _answer(stdout: Any, stderr: Any, reason: str, note: str = "") -> None:
+    """Write a refusal the way Codex reads one: the deny JSON on stdout, the reason on stderr
+    (and ``note``, what Codex is not told but an operator reading stderr should be)."""
+    json.dump(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        },
+        stdout,
+    )
+    stdout.write("\n")
+    stdout.flush()
+    stderr.write(reason + "\n" + (note + "\n" if note else ""))
+    stderr.flush()
+
+
+class _Overtaken(Exception):
+    """The watchdog answered Codex first: the policy's record is kept off the log."""
+
 
 class _Watchdog:
     """Refuses the call and ends the gate process when it has not answered in
     ``_GATE_SECONDS``, the policy and the audit record together. Exactly one answer is
-    written: the gate's own, or this one. The call refused this way is not recorded on an
-    audit log, unless its record was being written at that moment and was finished, with the
-    policy's decision. It runs between the interpreter's steps: one long call into C code (a
-    regex match, a read from disk) delays it until that call returns, so the readings keep
-    each such call short."""
+    written: the gate's own, or this one.
 
-    def __init__(self, stdout: Any, stderr: Any) -> None:
+    With an audit log, the record says what Codex was told, and who decided it:
+
+    - Before the policy's record is committed, the watchdog's answer wins for good: the
+      record's commit step (the line written to the file) passes through :meth:`commit`,
+      which keeps the policy's record off the log once the watchdog has answered. The
+      watchdog then records its own refusal, ``decided_by: "gate:timed_out"``.
+    - When the policy's record is already committed (the gate stalled after writing it, on
+      a sink, a slow disk, or between the record and the answer), the watchdog's own entry
+      follows it and names it, ``supersedes_seq`` and ``supersedes_hash``, the convention a
+      correction already uses. The answer is never held back for the record: a log locked by
+      another process or a sink that hangs could keep the gate past Codex's limit, and an
+      older Codex lets a call run when its hook times out.
+    - The refusal's record gets ``_RECORD_SECONDS``. When it cannot be written in that time,
+      or at all, the call is still refused and stderr says the refusal is not on record. If
+      the entry it would have followed is a policy deny, the watchdog gives Codex that deny's
+      own reason instead, so the record still states the answer.
+
+    One case is left that no answer can fix: the policy's record says the call may run, the
+    process then stalls holding the log's lock (a sink that hangs, a disk that does not
+    return) for longer than ``_RECORD_SECONDS``, and the refusal cannot follow it. stderr
+    then says that the last entry for this call is not what Codex was told.
+
+    It runs between the interpreter's steps: one long call into C code (a regex match, a
+    read from disk) delays it until that call returns, so the readings keep each such call
+    short."""
+
+    def __init__(self, stdout: Any, stderr: Any, audit: Optional["AuditLog"] = None) -> None:
         self.stdout, self.stderr = stdout, stderr
-        self.lock = threading.Lock()
-        self.answered = False
+        self.audit = audit
+        self.lock = threading.Condition()
+        #: someone owns the answer; ``fired``: the watchdog does
+        self.answered = self.fired = False
+        #: the entry whose commit step is under way, and the last one committed (or tried)
+        self.writing: Optional[Dict[str, Any]] = None
+        self.written: Optional[Dict[str, Any]] = None
+        #: what the refusal's record says about the call, once the event is read
+        self.context: Dict[str, Any] = {}
         self.timer = threading.Timer(_GATE_SECONDS, self._fire)
         self.timer.daemon = True
         self.timer.start()
 
-    def claim(self) -> None:
-        """The gate's own answer: from here the watchdog writes nothing."""
+    def claim(self) -> bool:
+        """The gate's own answer: from here the watchdog writes nothing. False when the
+        watchdog has answered already: the caller then writes nothing either."""
         with self.lock:
+            if self.fired:
+                return False
             self.answered = True
         self.timer.cancel()
+        return True
 
     def cancel(self) -> None:
-        self.claim()
+        if not self.claim():
+            # the watchdog's answer is being written, and it ends the process: nothing here
+            # may end it first, with another exit code or an answer of its own
+            threading.Event().wait()
+
+    @contextmanager
+    def commit(self, entry: Dict[str, Any]) -> Iterator[None]:
+        """Held around the step that commits ``entry`` to the audit log."""
+        with self.lock:
+            if self.fired:
+                raise _Overtaken("the call was refused at the gate's time limit first")
+            self.writing = entry
+        try:
+            yield
+        finally:
+            with self.lock:
+                # tried counts as written: a line that landed must be named by the refusal
+                self.writing, self.written = None, entry
+                self.lock.notify_all()
 
     def _fire(self) -> None:
+        deadline = time.monotonic() + _RECORD_SECONDS
         with self.lock:
             if self.answered:
                 return
-            self.answered = True
+            self.answered = self.fired = True
+            # a record being written now: wait for it, so the refusal can name it
+            while self.writing is not None and time.monotonic() < deadline:
+                self.lock.wait(max(0.0, deadline - time.monotonic()))
+            follows = self.writing or self.written
+            settled = self.writing is None
+        try:
             reason = (
                 f"Recusal failed closed: the call was not judged within {_GATE_SECONDS:g} "
                 f"seconds, inside Codex's {HOOK_TIMEOUT}-second hook limit"
             )
+            note = ""
+            if self.audit is not None:
+                problem = self._record(reason, follows, deadline)
+                if problem is not None:
+                    note = f"Recusal: {problem}"
+                    action = follows.get("action") if settled and follows else None
+                    recorded = action.get("reason") if isinstance(action, dict) else None
+                    if (
+                        isinstance(action, dict)
+                        and action.get("decision") == "deny"
+                        and isinstance(recorded, str)
+                        and recorded.strip()
+                    ):
+                        # the record holds a deny: give Codex that one, in its own words
+                        reason = recorded
+                        note += "; Codex was given the recorded deny's own reason"
+                    elif follows is not None:
+                        note += (
+                            "; the last entry for this call on the log is not the answer "
+                            "Codex was given"
+                        )
+            _answer(self.stdout, self.stderr, " ".join(reason.split()), note)
+        finally:
+            os._exit(2)
+
+    def _record(
+        self, reason: str, follows: Optional[Dict[str, Any]], deadline: float
+    ) -> Optional[str]:
+        """Put the watchdog's refusal on the audit log within ``deadline``; what went wrong,
+        or None."""
+        assert self.audit is not None
+        context = self.context
+        action: Dict[str, Any] = {
+            "surface": CODEX_SURFACE,
+            "tool": context.get("tool_name"),
+            "decision": "deny",
+            "reason": reason,
+        }
+        if context.get("input_sha256") is not None:
+            action["input_sha256"] = context["input_sha256"]
+        action.update(context.get("event_ids", {}))
+        action["decided_by"] = DECIDED_BY_TIMEOUT
+        action["execution"] = EXECUTION_NOT_REPORTED
+        # the policy did not finish: no manifest digest it verified is claimed for it
+        action["control"] = _control_identity(None, context.get("control"))  # type: ignore[arg-type]
+        if follows is not None:
+            action["supersedes_seq"] = follows.get("seq")
+            action["supersedes_hash"] = follows.get("hash")
+        verdict = compute_verdict(
+            [Finding.fail("recusal_timed_out", severity="CRITICAL", message=reason)]
+        )
+        audit = self.audit
+        outcome: List[Optional[BaseException]] = []
+
+        def write() -> None:
             try:
-                json.dump(
-                    {
-                        "hookSpecificOutput": {
-                            "hookEventName": "PreToolUse",
-                            "permissionDecision": "deny",
-                            "permissionDecisionReason": reason,
-                        }
-                    },
-                    self.stdout,
-                )
-                self.stdout.write("\n")
-                self.stdout.flush()
-                self.stderr.write(reason + "\n")
-                self.stderr.flush()
-            finally:
-                os._exit(2)
+                audit.append(verdict, action=action, actor=context.get("actor"))
+                outcome.append(None)
+            except BaseException as exc:  # noqa: BLE001 - reported, the answer is a deny anyway
+                outcome.append(exc)
+
+        writer = threading.Thread(target=write, daemon=True)
+        writer.start()
+        writer.join(max(0.0, deadline - time.monotonic()))
+        if not outcome:
+            return (
+                f"the refusal could not be put on the audit log within {_RECORD_SECONDS:g} seconds"
+            )
+        if outcome[0] is not None:
+            return f"the refusal could not be put on the audit log ({type(outcome[0]).__name__})"
+        return None
 
 
 def _run_codex_hook(
@@ -398,6 +561,9 @@ def _run_codex_hook(
     tool_name: Optional[str] = None
     input_sha256: Optional[str] = None
     event_ids: Dict[str, Any] = {}
+    decided_by = DECIDED_BY_POLICY
+    if watchdog is not None:
+        watchdog.context = {"actor": actor, "control": control}
     try:
         event = _read_event(stdin, own_stdin)
         tool_name = event["tool_name"]
@@ -417,15 +583,25 @@ def _run_codex_hook(
             input_sha256, refused = _bind_input(
                 tool_input, fail_closed=fail_closed, safe_errors=safe_errors
             )
+        if watchdog is not None:
+            watchdog.context = {
+                "tool_name": tool_name,
+                "input_sha256": input_sha256,
+                "event_ids": dict(event_ids),
+                "actor": actor,
+                "control": control,
+            }
         guard = _guard_finding(tool_name, tool_input, event["cwd"])
         if refused is not None:
             decision, reason, verdict = refused
+            decided_by = "gate:input_not_fingerprinted"
         elif guard is not None:
             verdict = compute_verdict([guard])
             decision = "deny"
             reason = (
                 f"Recusal refused `{tool_name}` [{verdict.decision.value}]: {verdict.reasons()}"
             )
+            decided_by = f"gate:{guard.check}"
         else:
             decision, reason, verdict = _adjudicate(
                 tool_name,
@@ -435,12 +611,15 @@ def _run_codex_hook(
                 fail_closed=fail_closed,
                 safe_errors=safe_errors,
             )
+            if any(f.check == "recusal_policy_error" for f in verdict.failures):
+                decided_by = "gate:policy_error"
     except BaseException as exc:  # noqa: BLE001 - nothing may end the gate with a pass
         # BaseException: a policy that calls sys.exit(0) would otherwise end this process
         # with exit 0 and no output, which Codex reads as a pass
         detail = _error_detail(exc, code=_MALFORMED_EVENT, safe_errors=safe_errors)
         severity = "CRITICAL" if fail_closed else "WARNING"
         what = "malformed PreToolUse event" if tool_name is None else "the policy did not finish"
+        decided_by = "gate:malformed_event" if tool_name is None else "gate:policy_did_not_finish"
         verdict = compute_verdict(
             [Finding.fail("recusal_malformed_event", severity=severity, message=detail)]
         )
@@ -451,8 +630,12 @@ def _run_codex_hook(
             decision, reason = "defer", f"malformed PreToolUse event ignored: {detail}"
             input_sha256, event_ids = None, {}
 
+    if decision == "deny":
+        # the reason as Codex will read it: the record holds the words Codex is given
+        reason = " ".join(str(reason).split()) or _DEFAULT_REASON
     # the watchdog stands down only once the record is written: an audit lock held by another
-    # process cannot keep the call waiting past the gate's time
+    # process cannot keep the call waiting past the gate's time. Its commit step passes
+    # through the watchdog, which keeps it off the log once the watchdog has answered.
     if audit is not None:
         decision, reason = _record(
             audit,
@@ -462,33 +645,25 @@ def _run_codex_hook(
             decision=decision,
             reason=reason,
             input_sha256=input_sha256,
-            event_ids=event_ids,
+            event_ids={
+                **event_ids,
+                "decided_by": decided_by,
+                "execution": EXECUTION_NOT_REPORTED,
+            },
             policy=policy,
             control=control,
             actor=actor,
             fail_closed=fail_closed,
             safe_errors=safe_errors,
+            guard=watchdog.commit if watchdog is not None else None,
         )
-    if watchdog is not None:
-        watchdog.claim()  # the policy has decided and the record is written: this answer stands
+    if watchdog is not None and not watchdog.claim():
+        # the watchdog answered first, and its answer ends the process: write nothing
+        threading.Event().wait()
 
     if decision != "deny":
         return 0
-    reason = " ".join(str(reason).split()) or _DEFAULT_REASON
-    json.dump(
-        {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            }
-        },
-        stdout,
-    )
-    stdout.write("\n")
-    stdout.flush()
-    stderr.write(reason + "\n")
-    stderr.flush()
+    _answer(stdout, stderr, " ".join(str(reason).split()) or _DEFAULT_REASON)
     return 2
 
 
@@ -554,11 +729,11 @@ Recipes: https://github.com/philpaz/recusal/blob/main/docs/COOKBOOK.md
 Threat model and the deny-list ceiling: SECURITY.md in the same repo.
 """
 import sys
-
+{audit_header}
 try:
 {imports}
     policy = {policy}
-except BaseException as exc:  # noqa: BLE001 - a gate that cannot start refuses the call
+{audit_open}except BaseException as exc:  # noqa: BLE001 - a gate that cannot start refuses the call
     sys.stderr.write(f"Recusal gate could not start ({{type(exc).__name__}}: {{exc}}); refusing\\n")
     sys.exit(2)
 
@@ -566,7 +741,7 @@ if __name__ == "__main__":
     # safe_errors: an unexpected exception reaches Codex and the audit record as a stable
     # code and its class, never its text (which can carry a secret)
     try:
-        code = run_codex_hook(policy, safe_errors=True)
+        code = run_codex_hook(policy{audit_arg}, safe_errors=True)
     except BaseException as exc:  # noqa: BLE001 - a gate that breaks refuses the call
         sys.stderr.write(f"Recusal gate failed ({{type(exc).__name__}}); refusing\\n")
         code = 2
@@ -574,12 +749,19 @@ if __name__ == "__main__":
 '''
 
 
-def gate_source(posture: str = "deny-list", writable_root: Optional[str] = None) -> str:
+def gate_source(
+    posture: str = "deny-list",
+    writable_root: Optional[str] = None,
+    audit_log: Optional[str] = None,
+) -> str:
     """The Codex gate script for ``posture``. The allowlist needs ``writable_root`` as an
-    absolute path: Codex runs each call in its own directory, and the gate moves there."""
+    absolute path: Codex runs each call in its own directory, and the gate moves there.
+    ``audit_log``, an absolute path, makes an audited gate: every decision is put on that
+    :class:`recusal.audit.AuditLog`, and one that cannot be is a refusal."""
+    audit_import = "    from recusal.audit import AuditLog\n" if audit_log is not None else ""
     if posture == "deny-list":
         imports = (
-            "    from recusal.codex import gate_protected_paths, run_codex_hook\n"
+            audit_import + "    from recusal.codex import gate_protected_paths, run_codex_hook\n"
             "    from recusal.deny_list import (\n"
             "        CODEX_READ_ONLY_TOOLS,\n"
             "        DEFAULT_PROTECTED_PATHS,\n"
@@ -595,12 +777,15 @@ def gate_source(posture: str = "deny-list", writable_root: Optional[str] = None)
             "        patch_tool=True,\n"
             "    )"
         )
-        return _GATE_TEMPLATE.format(imports=imports.rstrip("\n"), policy=policy)
+        return _GATE_TEMPLATE.format(
+            imports=imports.rstrip("\n"), policy=policy, **_audit_parts(audit_log)
+        )
     if posture == "allowlist":
         if not writable_root or not os.path.isabs(writable_root):
             raise ValueError("the Codex allowlist needs an absolute writable root")
         imports = (
-            "    from recusal.claude_code import CODEX_ALLOWLIST_READ_ONLY_TOOLS, allowlist_policy\n"
+            audit_import
+            + "    from recusal.claude_code import CODEX_ALLOWLIST_READ_ONLY_TOOLS, allowlist_policy\n"
             "    from recusal.codex import run_codex_hook\n"
         )
         return _GATE_TEMPLATE.format(
@@ -610,8 +795,121 @@ def gate_source(posture: str = "deny-list", writable_root: Optional[str] = None)
                 "        read_only_tools=CODEX_ALLOWLIST_READ_ONLY_TOOLS,\n"
                 "        patch_tool=True,\n    )"
             ),
+            **_audit_parts(audit_log),
         )
     raise ValueError(f"unknown posture: {posture!r}")
+
+
+#: The line of an audited gate that names its log; ``doctor`` reads it, never runs the gate.
+_AUDIT_LINE = re.compile(r"^AUDIT_LOG = (?P<value>.+)$", re.MULTILINE)
+
+
+def _audit_parts(audit_log: Optional[str]) -> Dict[str, str]:
+    """What an audited gate adds to the template; nothing at all for one without a log, so
+    that gate is the same, byte for byte, as before audited gates existed."""
+    if audit_log is None:
+        return {"audit_header": "", "audit_open": "", "audit_arg": ""}
+    if not os.path.isabs(audit_log):
+        raise ValueError("the Codex gate's audit log needs an absolute path")
+    return {
+        "audit_header": (
+            "\n#: Every decision this gate reaches is put on this audit log (recusal init\n"
+            "#: --audit), and a decision that cannot be recorded refuses the call. Codex reports\n"
+            "#: nothing back once it has the answer: an entry says what was decided, never that\n"
+            "#: the call ran.\n"
+            f"AUDIT_LOG = {audit_log!r}\n"
+        ),
+        "audit_open": '    audit = AuditLog(AUDIT_LOG, resume="tail")\n',
+        "audit_arg": ", audit=audit",
+    }
+
+
+def gate_audit_log(source: str) -> Optional[str]:
+    """The audit log a gate's source names on its ``AUDIT_LOG = ...`` line, or None for a gate
+    without one. Read as text, never run. Raises ``ValueError`` for a line whose value is not
+    a plain string."""
+    import ast
+
+    found = _AUDIT_LINE.search(source)
+    if found is None:
+        return None
+    try:
+        value = ast.literal_eval(found.group("value").strip())
+    except (ValueError, SyntaxError):
+        value = None
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"its AUDIT_LOG line is not a plain path: {found.group(0)[:200]!r}")
+    return value
+
+
+def audit_log_problem(path: str, *, create_folder: bool = False) -> Optional[str]:
+    """Why the gate could not write the audit log at ``path`` (and its ``.lock`` file), or
+    None. Reads only, and creates nothing. Permissions are as the system reports them
+    (``os.access``); a full disk shows only when a record is written, and is a refusal
+    then. ``create_folder``: a missing folder is not a problem, ``init`` creates it."""
+    if not os.path.isabs(path):
+        return "is not an absolute path"
+    if os.path.isdir(path):
+        return "is a folder"
+    for name, what in ((path, "the log"), (path + ".lock", "its lock file")):
+        if os.path.lexists(name):
+            if not os.path.isfile(name):
+                return f"cannot be used: {what} {name} is not a regular file"
+            if not os.access(name, os.R_OK | os.W_OK):
+                return f"cannot be written: {what} {name} is read-only to this user"
+    folder = os.path.dirname(path)
+    while not os.path.isdir(folder):
+        if not create_folder:
+            return f"cannot be written: its folder {folder} does not exist"
+        if os.path.lexists(folder):
+            return f"cannot be written: {folder} is not a folder"
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return "cannot be written: no folder above it exists"
+        folder = parent
+    if not os.access(folder, os.W_OK | os.X_OK):
+        return f"cannot be written: its folder {folder} is read-only to this user"
+    return None
+
+
+def _audit_finding(gate: str) -> Finding:
+    """Whether the installed gate keeps an audit record, where, and whether the log can be
+    written. Reads the gate as text and the log's folder; creates nothing."""
+    try:
+        with open(gate, encoding="utf-8") as fh:
+            source = fh.read()
+        log = gate_audit_log(source)
+    except (OSError, ValueError) as exc:
+        return Finding.fail(
+            "codex_audit",
+            severity="WARNING",
+            message=f"cannot tell whether the gate keeps an audit record: {exc}",
+        )
+    if log is None:
+        return Finding.ok(
+            "codex_audit",
+            message="not audited: the gate keeps no record of its decisions "
+            "(`recusal init --host codex --audit PATH` installs one that does)",
+        )
+    if "audit=audit" not in source:
+        return Finding.fail(
+            "codex_audit",
+            severity="WARNING",
+            message=f"the gate names the audit log {log} but does not appear to pass it to "
+            "run_codex_hook (audit=audit): its decisions may not be recorded",
+        )
+    problem = audit_log_problem(log)
+    if problem is not None:
+        return Finding.fail(
+            "codex_audit",
+            severity="ERROR",
+            message=f"audited, to {log}, but it {problem}: the gate will refuse every call",
+        )
+    return Finding.ok(
+        "codex_audit",
+        message=f"audited: every decision is put on {log}, which can be written "
+        "(check it with `recusal audit verify`)",
+    )
 
 
 def gate_protected_paths(gate_file: str) -> Tuple[str, ...]:
@@ -1152,6 +1450,7 @@ def init(
     writable_root: Optional[str] = None,
     scope: str = "project",
     python: Optional[str] = None,
+    audit: Optional[str] = None,
     stdout: Any = None,
 ) -> int:
     """Scaffold the Codex gate and register it in ``hooks.json``. Returns an exit code.
@@ -1159,11 +1458,24 @@ def init(
     Never overwrites a gate that exists (it is the user's policy), never rewrites a
     ``hooks.json`` it cannot read, and refuses to register an interpreter that cannot import
     recusal, since that hook would refuse every call.
+
+    ``audit`` writes an audited gate, which puts every decision on that audit log. A
+    relative path is resolved here, against ``project_dir`` (a leading ``~`` is the home
+    folder), and the gate holds the absolute path: the gate moves into each call's own
+    folder (the event's ``cwd``), and a user-scope gate serves every project, so a relative
+    path there would name a different log from call to call. The log's folder is created if
+    it is missing; the log itself is created by the first record. An existing gate that does
+    not record to that log is refused, not left looking audited.
     """
     from .__main__ import _atomic_write
 
     out = stdout if stdout is not None else sys.stdout
     python = os.path.abspath(python or sys.executable)
+    audit_log = (
+        os.path.abspath(os.path.join(os.path.abspath(project_dir), os.path.expanduser(audit)))
+        if audit is not None
+        else None
+    )
     elsewhere = linked_worktree_hooks_folder(project_dir) if scope == "project" else None
     if elsewhere is not None:
         # a hook written here would never run: Codex reads this worktree's hooks there
@@ -1180,7 +1492,37 @@ def init(
         root = writable_root or "workspace"
         writable_root = os.path.abspath(os.path.join(os.path.abspath(project_dir), root))
 
-    source = gate_source(posture, writable_root)
+    if audit_log is not None:
+        existing_log: Optional[str] = None
+        now = "keeps no audit record"
+        if os.path.isfile(gate):
+            try:
+                with open(gate, encoding="utf-8") as fh:
+                    existing_log = gate_audit_log(fh.read())
+                if existing_log is not None:
+                    now = f"records to {existing_log}"
+            except (OSError, ValueError) as exc:
+                now = f"cannot be read for its audit log ({exc})"
+        same = existing_log is not None and os.path.normcase(
+            os.path.normpath(existing_log)
+        ) == os.path.normcase(audit_log)
+        if os.path.isfile(gate) and not same:
+            # left untouched, it would look audited and record nothing (or elsewhere)
+            out.write(
+                f"REFUSING: a gate exists at {gate} and {now}. It is your policy, so it is "
+                "never overwritten: move it aside (keep a copy of any edits), then run this "
+                "again.\n"
+            )
+            return 1
+        problem = audit_log_problem(audit_log, create_folder=True)
+        if problem is not None:
+            out.write(
+                f"REFUSING: the audit log {audit_log} {problem}; an audited gate would refuse "
+                "every call.\n"
+            )
+            return 1
+
+    source = gate_source(posture, writable_root, audit_log)
     if not _interpreter_ok(python, source):
         out.write(
             f"REFUSING: {python} cannot import recusal or initialize the {posture} gate (-I: no "
@@ -1225,12 +1567,20 @@ def init(
         )
         return 1
 
+    if audit_log is not None:
+        os.makedirs(os.path.dirname(audit_log), exist_ok=True)
+
     if os.path.exists(gate):
         out.write(f"gate exists, left untouched: {gate}\n")
     else:
         os.makedirs(os.path.dirname(gate), exist_ok=True)
         _atomic_write(gate, source, expected="")
         out.write(f"wrote {gate}  (posture: {posture})\n")
+    if audit_log is not None:
+        out.write(
+            f"audited: every decision is put on {audit_log}; a decision that cannot be "
+            "recorded refuses the call\n"
+        )
 
     assert isinstance(hooks_file, dict)
     if pairs:
@@ -1250,6 +1600,11 @@ def init(
         + ". Until then the hook does not run, and `codex exec` does not ask.\n"
         "Check it with: python -m recusal doctor --host codex"
         + (" --scope user" if scope == "user" else "")
+        + (
+            f'\nVerify the record with: python -m recusal audit verify "{audit_log}"'
+            if audit_log is not None
+            else ""
+        )
         + "\nHook contract tested with Codex CLI 0.174.0. Version 0.147.0 ignores onFailure.\n"
     )
     return 0
@@ -1279,6 +1634,7 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
         )
     else:
         findings.append(Finding.ok("codex_gate", message=gate))
+        findings.append(_audit_finding(gate))
     try:
         with open(hooks_path, encoding="utf-8") as fh:
             hooks_file = load_hooks_file(fh.read())

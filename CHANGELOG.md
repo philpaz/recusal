@@ -35,6 +35,20 @@ adapter is a separate distribution on PyPI under its own version and tag.
   for every project. A refusal is the deny JSON on stdout, the reason on stderr and exit code
   2; a clean call writes nothing. `recusal doctor --host codex` checks the registration and
   reads files only. Codex runs the hook only after you trust it.
+- **An audited Codex gate: `recusal init --host codex --audit PATH`** (with `--scope user`
+  too). The gate puts every decision on a hash-chained audit log, and a decision that cannot
+  be recorded refuses the call, with the reason on stderr and exit 2. A relative `PATH` is
+  resolved against `--dir` when `init` runs, and the gate holds the absolute path. Each entry
+  is the answer written to Codex: `decision` (`deny` or `defer`), the input's fingerprint,
+  `decided_by` (`policy`, or the gate's own refusal such as `gate:timed_out` or
+  `gate:malformed_event`), and `execution: "not_reported"`, since Codex reports nothing back
+  to a `PreToolUse` hook once it has the answer. When the gate's time runs out, its refusal
+  is recorded as `gate:timed_out` and the policy's record is kept off the log, or, when that
+  record was already written, followed by the refusal's entry naming it (`supersedes_seq`,
+  `supersedes_hash`). `recusal doctor --host codex` reports whether the gate is audited,
+  where its log is, and whether it can be written, creating nothing. A gate installed
+  without `--audit` is the same, byte for byte, as before. Tested in
+  `tests/test_codex_audited.py`.
 - **The deny-list and the allowlist read Codex file edits** in the Codex gate, which builds
   them with `patch_tool=True` (and the deny-list with `CODEX_READ_ONLY_TOOLS`); the defaults
   read a tool named `apply_patch`, `view_image`, `spawn_agent`, `update_plan` or

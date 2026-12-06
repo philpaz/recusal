@@ -2334,6 +2334,14 @@ def _run(argv: Optional[List[str]] = None) -> int:
         help="Codex only: the interpreter the hook runs the gate with, by absolute path "
         "(default: the one running this command); it must be able to import recusal",
     )
+    p_init.add_argument(
+        "--audit",
+        metavar="PATH",
+        default=None,
+        help="Codex only: write an audited gate that puts every decision on this hash-chained "
+        "audit log; a decision that cannot be recorded refuses the call. A relative PATH is "
+        "resolved against --dir now, and the gate holds the absolute path",
+    )
 
     p_verdict = sub.add_parser(
         "verdict",
@@ -2541,9 +2549,10 @@ def _run(argv: Optional[List[str]] = None) -> int:
                     else args.writable_root,
                     scope=args.scope,
                     python=args.python,
+                    audit=args.audit,
                 )
-            if args.scope != "project" or args.python is not None:
-                parser.error("--scope and --python are for --host codex only")
+            if args.scope != "project" or args.python is not None or args.audit is not None:
+                parser.error("--scope, --python and --audit are for --host codex only")
             if args.repair_launcher:
                 return repair_launcher(args.dir, launcher=args.launcher)
             return init(
