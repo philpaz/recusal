@@ -90,7 +90,6 @@ _EACH = re.compile(
     r"\s{0,8}\|\s{0,8}(?:foreach-object|foreach|%)\s{0,8}(?:-process\s{0,8})?(?=\{)", re.IGNORECASE
 )
 _METHOD = re.compile(r"\.([A-Za-z]{1,32})\(")
-_PROPERTY = re.compile(r"\.[A-Za-z]\w{0,63}(?![\w(])")
 #: the commands that run a block once for each thing piped to them
 _EACHERS = frozenset({"%", "foreach", "foreach-object"})
 #: how many guesses of a variable's value are read
@@ -584,7 +583,8 @@ class _Line:
 
     # -- small things --------------------------------------------------------------------
     def keep(self, value: Value) -> None:
-        """A value worked out in a form that is not read on: what the form may name."""
+        """A value worked out in a form that is not read on: what the form may name. So
+        is a guessed variable's value where a property is read of it (``$_.FullName``)."""
         if self.lenient:
             return  # a variable read as it is written is no value
         for item in _items(value):
@@ -700,23 +700,17 @@ class _Line:
     # -- expressions ---------------------------------------------------------------------
     def inner(self, i: int, end: int) -> Value:
         """What stands between two brackets: ``Join-Path``, or one expression."""
-        self.depth += 1
-        try:
-            if self.depth > MAX_DEPTH:
-                raise TooMuch
-            i = self.blanks(i, end)
-            m = _COMMAND.match(self.s, i, end)
-            if m:
-                if m.group(0).lower() != "join-path":
-                    raise Unread
-                return self.join_path_command(m.end(), end)
-            value, i = self.expression(i, end)
-            if self.blanks(i, end) != end:
-                self.keep(value)
+        i = self.blanks(i, end)
+        m = _COMMAND.match(self.s, i, end)
+        if m:
+            if m.group(0).lower() != "join-path":
                 raise Unread
-            return value
-        finally:
-            self.depth -= 1
+            return self.join_path_command(m.end(), end)
+        value, i = self.expression(i, end)
+        if self.blanks(i, end) != end:
+            self.keep(value)
+            raise Unread
+        return value
 
     def expression(self, i: int, end: int) -> Tuple[Value, int]:
         """``-replace`` and ``-join`` between sums."""
@@ -777,18 +771,27 @@ class _Line:
             _sized(items)
 
     def unary(self, i: int, end: int) -> Tuple[Value, int]:
-        i = self.blanks(i, end)
-        m = _OPERATOR.match(self.s, i, end)
-        if m and m.group(2).lower() == "join" and not m.group(1):
-            value, i = self.unary(m.end(), end)
-            self.worked += 1
-            return "".join(_items(value)), i
-        m = _STRING_CAST.match(self.s, i, end)
-        if m:
-            value, i = self.unary(m.end(), end)
-            return _text(value), i
-        value, i = self.primary(i, end)
-        return self.methods(value, i, end)
+        """One value with what stands before it (``-join``, ``[string]``) and the methods
+        called on it. Every value inside another is read through here, a bracket's and an
+        operator's alike, so here is where the depth is counted."""
+        self.depth += 1
+        try:
+            if self.depth > MAX_DEPTH:
+                raise TooMuch
+            i = self.blanks(i, end)
+            m = _OPERATOR.match(self.s, i, end)
+            if m and m.group(2).lower() == "join" and not m.group(1):
+                value, i = self.unary(m.end(), end)
+                self.worked += 1
+                return "".join(_items(value)), i
+            m = _STRING_CAST.match(self.s, i, end)
+            if m:
+                value, i = self.unary(m.end(), end)
+                return _text(value), i
+            value, i = self.primary(i, end)
+            return self.methods(value, i, end)
+        finally:
+            self.depth -= 1
 
     def primary(self, i: int, end: int) -> Tuple[Value, int]:
         self.step()
@@ -844,12 +847,6 @@ class _Line:
         s = self.s
         while i < end and s[i] in ".[":
             m = _METHOD.match(s, i, end)
-            if not m and self.guess is not None:
-                # a guessed value's property (`$_.FullName`) is read as the value
-                named = _PROPERTY.match(s, i, end)
-                if named:
-                    i = named.end()
-                    continue
             if not m or not isinstance(value, str):
                 self.keep(value)
                 raise Unread
@@ -1440,12 +1437,10 @@ class _Line:
             for item in _items(value):
                 self.note("=", item)
             return end
-        partial = self.partial
         if s[i] == "(" and self.close.get(i, -1) > i:
             # read on inside it; what it may name is written after it closes
             closed = self.close[i]
             names = self.guessed(i, closed + 1) or [spelled(t) for t in self.joined(i + 1, closed)]
-            self.partial = partial
             names = self.kept(names) + names
             for name in names[:1]:
                 self.note("=", name.strip("'\""))
@@ -1465,7 +1460,6 @@ class _Line:
         finally:
             self.lenient = False
         guesses = self.guessed(i, end)
-        self.partial = partial
         guesses = self.kept(guesses) + guesses
         if lone and s[self.blanks(end, n) : self.blanks(end, n) + 1] != "|":
             guesses = []

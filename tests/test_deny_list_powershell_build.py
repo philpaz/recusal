@@ -364,6 +364,20 @@ def test_a_variable_holds_what_the_line_set_it_to():
     # set again to something not worked out, it is no longer what it was
     read = ps.read_line("$a = '.codex'; $a = Get-Thing; Set-Content $a\\hooks.json x")
     assert ".codex\\hooks.json" not in read.text
+    # `$PSItem` is `$_`
+    assert ps.read_line("$_ = 'src'; cd $PSItem").text.endswith("cd src")
+
+
+def test_the_steps_of_a_reading_are_counted():
+    line = "Set-Content ('a'+'b'+'c'+'d') x"
+    budget = [ps.MAX_STEPS]
+    assert ps.read_line(line, budget=budget).text == "Set-Content abcd x"
+    spent = ps.MAX_STEPS - budget[0]
+    assert len(line) < spent < 20 * len(line)
+    # one step short of what it takes, the reading stops: it is never given in part
+    with pytest.raises(ps.TooMuch):
+        ps.read_line(line, budget=[spent - 1])
+    assert ps.read_line(line, budget=[spent]).worked
 
 
 def test_a_line_with_nothing_to_work_out_is_given_back_as_it_stands():
@@ -435,6 +449,8 @@ def test_a_listing_piped_to_a_write_names_the_files_listed():
         "Get-ChildItem home | ForEach-Object { $_.Name } > names.txt",
         "Get-ChildItem home | Out-File listing.txt",
         "Get-ChildItem home; Set-Content notes.txt x",
+        "Get-ChildItem home | Out-Null; Set-Content notes.txt x",
+        "Get-ChildItem home | Out-Null\nSet-Content notes.txt x",
         "Get-Content home\\a.txt | ForEach-Object { Set-Content notes.txt $_ }",
     ):
         assert ps.read_line(line).text == line, line
@@ -518,6 +534,19 @@ TOO_MUCH = {
     "a value that grows": "$a = ('{0}{0}{0}{0}' -f 'xxxxxxxx'); "
     + "$a = ('{0}{0}{0}{0}' -f $a); " * 5,
     "too many variables": "".join(f"$v{k} = 'a'; " for k in range(80)),
+    "strings in commands in strings": "Set-Content " + '"$(Join-Path ' * 100 + "a" + ' b)"' * 100,
+    "operators before a value": "Set-Content (" + "-join " * 100 + "'a') x",
+    "a list of too many items": "Set-Content (" + ",".join(["'a'"] * 300) + " -join '') x",
+    "a value joined past its length": "Set-Content (("
+    + ",".join(["'a'"] * 100)
+    + ") -join '"
+    + "x" * 60
+    + "') y",
+    "copies that are long together": "foreach ($f in "
+    + ",".join(f"'a{k}'" for k in range(60))
+    + ") { Set-Content $f "
+    + "x" * 300
+    + " }",
     "a pattern that would take too long": "Set-Content ('"
     + "a" * 3000
     + "' -replace '"
@@ -535,8 +564,18 @@ def test_a_line_past_a_cap_is_refused_not_read_in_part(box, shape, label):
 
 def test_the_caps_are_the_ones_the_refusal_names(box):
     found = deny_list_policy()("Bash", {"command": TOO_MUCH["too many variables"]})
-    assert str(ps.MAX_VARIABLES) in found[0].message and "PowerShell" in found[0].message
+    assert f"more than {ps.MAX_VARIABLES} variables" in found[0].message
+    assert "PowerShell" in found[0].message
     assert deny_list._POWERSHELL_COPIES == 64 and ps.MAX_DEPTH == 64
+    assert (ps.MAX_VALUE, ps.MAX_ITEMS, ps.MAX_VARIABLES, ps.MAX_STEPS) == (4096, 256, 64, 100000)
+
+
+def test_brackets_that_name_nothing_protected_add_nothing_to_the_line(box, shape):
+    # close to the longest line the gate reads: were every unread form's texts written
+    # after it, the reading would pass that length and the line would be refused for it
+    line = "Write-Host " + "(Get-Thing 'abcdefgh' 'ijklmnop') " * 115
+    assert 3900 < len(line) <= 4096 - 60
+    assert _checks(line, shape) == []
 
 
 def test_a_loop_within_the_caps_is_read(box):
