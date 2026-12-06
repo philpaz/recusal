@@ -26,6 +26,24 @@ def test_a_name_whose_target_cannot_be_read_is_refused(tmp_path, monkeypatch):
     assert deny_list_policy()("Bash", {"command": "ls d/*"}) == []
 
 
+def test_no_reading_is_spent_on_a_line_past_the_limit(monkeypatch):
+    # round 18's guard, held by what it does rather than by a clock: a line too long to
+    # judge is refused, and never expanded
+    calls = []
+    expand = deny_list._long_names
+
+    def spy(command, *args, **kwargs):
+        calls.append(len(command))
+        return expand(command, *args, **kwargs)
+
+    monkeypatch.setattr(deny_list, "_long_names", spy)
+    policy = deny_list_policy()
+    assert policy("Bash", {"command": "a" * 20_000 + "{"})
+    assert calls == []
+    policy("Bash", {"command": "ls a{b,c}"})
+    assert calls
+
+
 def test_an_interpreter_linked_from_inside_the_project_is_inside(tmp_path, monkeypatch):
     # a venv's `bin/python` links to the system interpreter, but the link is the project's
     project = tmp_path / "p"
