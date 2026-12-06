@@ -1076,9 +1076,9 @@ at or under the limit defers to the host's permissions. A longer list refuses wi
 an `ERROR` finding (RETRY), whose message gives the limit so the agent can propose
 fewer records.
 
-A list that is missing, empty, or not a list (text such as `"all"` or `"*"`, or a
-number) refuses with a `CRITICAL` finding, because the policy cannot tell how many
-records would change. Any other tool defers.
+A list that is missing, empty, or not a list (text such as `"all"` or `"*"`, a
+number, or a tuple such as `("R1", "R2")`) refuses with a `CRITICAL` finding, because
+the policy cannot tell how many records would change. Any other tool defers.
 
 The runnable [tested example](../examples/bulk_change_policy.py) and
 [regressions](../tests/test_bulk_change_policy_example.py) cover a list at, under and
