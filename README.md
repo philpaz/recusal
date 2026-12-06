@@ -406,7 +406,10 @@ governed session, the deny-list refuses pip and uv commands that install, reinst
 shadow the `recusal` package; its removal through any Python package manager (pip, uv,
 `uv tool`, pipx, poetry, pdm, pipenv, conda); and `claude plugin` commands that uninstall
 or disable the `recusal-gate` plugin or remove the `recusal` marketplace: managing the
-gate's own runtime is the operator's job, outside the session.) One named residual, stated in full in
+gate's own runtime is the operator's job, outside the session. An agent's attempt to
+install or reinstall the gate (`pip install recusal`, `claude plugin install
+recusal-gate@recusal`) is refused on purpose, because a reinstall can downgrade it, and
+the gate judges only the agent's calls, never what a person types in their own terminal.) One named residual, stated in full in
 [`docs/HOWTO.md`](https://github.com/philpaz/recusal/blob/main/docs/HOWTO.md): hook timeout is **fail-open on Claude Code before 2.1.295**.
 There, a `PreToolUse` command hook canceled at its timeout (600 seconds unless the
 registration sets `timeout`) "doesn't block the tool call" and the call continues through

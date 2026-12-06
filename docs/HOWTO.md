@@ -130,6 +130,14 @@ package rule off. Not read: a removal that names no package (`pipx uninstall-all
 tool uninstall --all`), and npm, brew and the system managers, none of which holds the
 gate (npm's `recusal` is another project's package).
 
+A nested Claude Code started without the gate is refused as a nested Codex is: `claude`
+with `--bare`, `--safe-mode`, `--restricted`, a `--setting-sources` list that leaves out
+`user`, `project` or `local`, or `"disableAllHooks": true` in the line (inline in
+`--settings`, or in a file the same line writes); and `CLAUDE_CONFIG_DIR`,
+`CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_SAFE_MODE` or `HOME` set for the `claude` the same line
+starts, or the first three saved for later sessions. A `--settings` file the line does not
+write is not read.
+
 If another control runs beside this gate at the same hook, `protected_paths` keeps the agent
 out of that control's files, and `protected_tools` refuses the ways to switch it off that
 name no file. The tool below is invented:

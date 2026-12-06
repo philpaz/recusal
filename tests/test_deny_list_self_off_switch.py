@@ -316,3 +316,82 @@ def test_writing_the_plugin_records_is_refused(path):
 def test_reading_the_plugin_records_passes(path):
     assert _checks(DEFAULT, "Bash", {"command": f"cat {path}"}) == set()
     assert DEFAULT("Read", {"file_path": path}) == []
+
+
+# --- a nested Claude Code session started without the gate ----------------------------------
+
+NESTED_OFF = [
+    # the flags of Claude Code 2.1.337's `claude --help` that skip hooks or settings
+    "claude --bare -p hi",
+    "claude --safe-mode",
+    "claude --restricted -p hi",
+    "claude -p hi --setting-sources project",
+    "claude --setting-sources=user -p hi",
+    "claude --setting-sources '' -p hi",
+    "npx @anthropic-ai/claude-code --bare -p hi",
+    "claude.exe --safe-mode",
+    "cl''aude --bare -p hi",
+    "sudo claude --bare -p hi",
+    # every hook switched off in the settings it loads, inline or from a file the line writes
+    """claude --settings '{"disableAllHooks": true}' -p hi""",
+    """claude --settings "{\\"disableAllHooks\\":true}" -p hi""",
+    """echo '{"disableAllHooks": true}' > s.json; claude --settings s.json -p hi""",
+    # another configuration folder, or the modes' own variables, for the Claude it starts
+    "CLAUDE_CONFIG_DIR=/tmp/c claude -p hi",
+    "export CLAUDE_CONFIG_DIR=/tmp/c; claude -p hi",
+    "env CLAUDE_CONFIG_DIR=/tmp/c claude -p hi",
+    "$env:CLAUDE_CONFIG_DIR = 'C:\\x'; claude -p hi",
+    "set CLAUDE_CONFIG_DIR=C:\\x && claude -p hi",
+    "CLAUDE_CODE_SIMPLE=1 claude -p hi",
+    "CLAUDE_CODE_SAFE_MODE=1 claude -p hi",
+    "HOME=/tmp/h claude -p hi",
+    "read CLAUDE_CONFIG_DIR <<< /tmp/c; claude -p hi",
+    # saved for every later session
+    "setx CLAUDE_CONFIG_DIR C:\\x",
+    "setx /M CLAUDE_CODE_SIMPLE 1",
+    "launchctl setenv CLAUDE_CONFIG_DIR /tmp/c",
+    "[Environment]::SetEnvironmentVariable('CLAUDE_CODE_SAFE_MODE', '1', 'User')",
+]
+
+
+@pytest.mark.parametrize("cmd", NESTED_OFF)
+def test_a_nested_claude_without_the_gate_is_refused(cmd):
+    for policy, tool, tool_input in _shapes(cmd):
+        assert "self_protection" in _checks(policy, tool, tool_input), (tool, tool_input)
+        assert decide(tool, tool_input, policy)[0] == "deny"
+
+
+def test_the_nested_claude_refusal_says_why():
+    (found,) = [f for f in DEFAULT("Bash", {"command": "claude --bare -p hi"})]
+    assert found.message.startswith("refusing to start a Claude Code with its hooks or settings")
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "claude -p hi",
+        "claude --dangerously-skip-permissions -p hi",
+        "claude --setting-sources user,project,local -p hi",
+        "claude --setting-sources 'local,project,user' -p hi",
+        """claude --settings '{"disableAllHooks": false}' -p hi""",
+        "claude --settings s.json -p hi",
+        "echo $CLAUDE_CONFIG_DIR; claude -p hi",
+        "export CLAUDE_CONFIG_DIR=/tmp/c",
+        "grep -rn disableAllHooks recusal",
+        "ls ~/.claude --bare",
+        "git --bare init repo.git",
+    ],
+)
+def test_ordinary_claude_work_passes(cmd):
+    for policy, tool, tool_input in _shapes(cmd):
+        assert _checks(policy, tool, tool_input) == set(), (tool, tool_input)
+
+
+def test_the_claude_rule_is_built_from_the_codex_rules_parts():
+    assert deny_list._CLAUDE_ENV_SAVED.pattern == deny_list._env_saved_source(
+        deny_list._CLAUDE_VARIABLES
+    )
+    variables = deny_list._CLAUDE_VARIABLES
+    assert deny_list._CLAUDE_ENV_SET.pattern == deny_list._env_set_source(
+        r"(?:" + variables + r"|home)", variables
+    )

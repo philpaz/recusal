@@ -853,12 +853,22 @@ def test_the_pin_names_a_commit_and_holds_the_gates_own_lines():
 def test_a_ruling_changed_on_purpose_only_adds_and_says_why():
     changed = [r for r in PINNED["rulings"] if "was" in r]
     assert [r["input"] for r in changed] == [
+        "CLAUDE_CODE_SAFE_MODE=1 claude -p hi",
+        "CLAUDE_CODE_SIMPLE=1 claude -p hi",
+        "CLAUDE_CONFIG_DIR=/tmp/c claude -p hi",
+        "HOME=/tmp/h claude -p hi",
+        "claude --bare -p hi",
+        "claude --restricted -p hi",
+        "claude --safe-mode",
+        "claude --setting-sources project -p hi",
+        "claude --settings '{\"disableAllHooks\": true}' -p hi",
         "claude plugin disable recusal-gate@recusal",
         "claude plugin marketplace remove recusal",
         "claude plugin uninstall recusal-gate@recusal",
         "conda remove recusal",
         "echo {} > ~/.claude/plugins/installed_plugins.json",
         "echo {} > ~/.claude/plugins/known_marketplaces.json",
+        "launchctl setenv CLAUDE_CONFIG_DIR /tmp/c",
         "pdm remove recusal",
         "pipenv uninstall recusal",
         "pipx uninstall recusal",
@@ -866,6 +876,7 @@ def test_a_ruling_changed_on_purpose_only_adds_and_says_why():
         "poetry remove recusal",
         "setx /M CODEX_HOME C:\\t",
         "setx /m codex_home C:\\t",
+        "setx CLAUDE_CONFIG_DIR C:\\x",
         "uv tool uninstall recusal",
     ]
     for row in changed:

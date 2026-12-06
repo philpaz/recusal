@@ -1920,6 +1920,82 @@ def _codex_off_reading(command: str) -> bool:
     return _program_off(command, _CODEX_PROGRAM, _CODEX_HOOKS_OFF_OPTION)
 
 
+# The same rule for a nested Claude Code session, built from the same parts. Each flag and
+# variable is read from Claude Code 2.1.337's own `claude --help` and its program:
+# `--bare` skips the hooks of settings and installed plugins (and sets CLAUDE_CODE_SIMPLE),
+# `--safe-mode` starts with hooks and installed plugins off (and sets
+# CLAUDE_CODE_SAFE_MODE), `--restricted` ignores the user, project and local settings
+# files, and `--setting-sources` loads only the sources it lists (user, project, local).
+# `disableAllHooks: true` in `--settings` switches every hook off; CLAUDE_CONFIG_DIR (else
+# ~/.claude) is where the user's settings and plugins are read.
+_CLAUDE_PROGRAM = re.compile(r"(?<![\w.-])claude(?:\.exe|\.cmd|\.ps1)?\b(?![\\/])", re.IGNORECASE)
+_CLAUDE_HOOKS_OFF_OPTION = re.compile(
+    r"(?:"
+    r"--(?:bare|safe-mode|restricted)(?![\w-])"
+    # a list of setting sources that leaves one out: `user,project,local` loads them all
+    r"|--setting-sources(?![\w-])"
+    r"(?![\s=]+['\"]?(?=[\w,]*\buser\b)(?=[\w,]*\bproject\b)(?=[\w,]*\blocal\b)[\w,]+['\"]?"
+    r"(?:\s|$))"
+    r")",
+    re.IGNORECASE,
+)
+#: `"disableAllHooks": true` anywhere in a line that runs Claude Code: inline in
+#: `--settings`, or in a file the same line writes for it. Quotes, escapes and spaces
+#: between the key and its value are read through.
+_CLAUDE_HOOKS_OFF_SETTING = re.compile(r"disableallhooks[\\'\"]*\s*:\s*true\b", re.IGNORECASE)
+#: A line that runs Claude Code: ``claude`` as a command word, not ``.claude`` or
+#: ``CLAUDE_PROJECT_DIR``; ``@anthropic-ai/claude-code`` through ``npx`` too.
+_CLAUDE_RUN = re.compile(
+    r"(?:^|[\s;&|(`'\"/\\])claude(?:\.exe|\.cmd|\.ps1|\.js|-code)?(?=[\s;&|)`'\"@]|$)",
+    re.IGNORECASE,
+)
+#: The variables that move Claude Code's configuration folder or switch its hooks off, and
+#: ``HOME``, where it finds ``~/.claude`` when CLAUDE_CONFIG_DIR is not set.
+_CLAUDE_VARIABLES = r"(?:claude_config_dir|claude_code_simple|claude_code_safe_mode)"
+#: One of them set for the Claude Code the same line starts.
+_CLAUDE_ENV_SET = re.compile(
+    _env_set_source(r"(?:" + _CLAUDE_VARIABLES + r"|home)", _CLAUDE_VARIABLES), re.IGNORECASE
+)
+#: One of them saved for later sessions: the user's next Claude Code would start without a
+#: gate.
+_CLAUDE_ENV_SAVED = re.compile(_env_saved_source(_CLAUDE_VARIABLES), re.IGNORECASE)
+_CLAUDE_ENV_NAME = re.compile(r"(?<!\w)" + _CLAUDE_VARIABLES + r"(?!\w)", re.IGNORECASE)
+
+
+def _names_claude_variable(command: str) -> bool:
+    """One of ``_CLAUDE_VARIABLES`` named other than to read its value, or ``HOME`` set, as
+    :func:`_names_codex_home` reads ``CODEX_HOME``."""
+    return bool(_HOME_SETTER.search(command)) or any(
+        not _CODEX_HOME_READ.search(command[max(0, m.start() - 7) : m.start()])
+        for m in _CLAUDE_ENV_NAME.finditer(command)
+    )
+
+
+def _claude_hooks_off(command: str) -> bool:
+    """A command that starts a Claude Code with its hooks or settings off, or points it at
+    another configuration folder, read in the readings :func:`_codex_hooks_off` reads."""
+    readings = {command, _deobfuscate(command)}
+    if "$'" in command:
+        decoded = _ansi_c_words(command)
+        readings |= {decoded, _deobfuscate(decoded)}
+    if "^" in command:  # cmd.exe's escape
+        readings |= {r.replace("^", "") for r in readings}
+    return any(_claude_off_reading(r) for r in readings)
+
+
+def _claude_off_reading(command: str) -> bool:
+    """One reading of ``_claude_hooks_off``."""
+    if _CLAUDE_ENV_SAVED.search(command):
+        return True
+    if _CLAUDE_RUN.search(command) and (
+        _CLAUDE_ENV_SET.search(command)
+        or _names_claude_variable(command)
+        or _CLAUDE_HOOKS_OFF_SETTING.search(command)
+    ):
+        return True
+    return _program_off(command, _CLAUDE_PROGRAM, _CLAUDE_HOOKS_OFF_OPTION)
+
+
 def _program_off(
     command: str, program: "re.Pattern[str]", off: "re.Pattern[str]", after: bool = False
 ) -> bool:
@@ -3553,6 +3629,22 @@ def deny_list_policy(
             )
         ]
 
+    def claude_off_findings(command: str) -> List[Any]:
+        """A Claude Code started with its hooks or settings off, or with another
+        configuration folder, runs every call it makes unchecked."""
+        if len(command) > _MAX_CMD_LEN:
+            return []  # refused as too long to judge; no reading is spent on it
+        if not _claude_hooks_off(command):
+            return []
+        return [
+            Finding.fail(
+                "self_protection",
+                severity="CRITICAL",
+                message="refusing to start a Claude Code with its hooks or settings turned off, "
+                "or with another configuration folder: every call it makes would skip the gate",
+            )
+        ]
+
     def touched_findings(touched: List[Any], dirs: List[str]) -> List[Any]:
         out: List[Any] = []
         for operation, written in touched:
@@ -3638,6 +3730,7 @@ def deny_list_policy(
             )
         out.extend(shell_patch_findings(command))
         out.extend(codex_off_findings(command))
+        out.extend(claude_off_findings(command))
         return out
 
     def line_findings(command: str) -> List[Any]:
