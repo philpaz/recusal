@@ -11,6 +11,27 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Added
 
+- **`deny_list_policy(protected_tools=...)`: the deny-list refuses switching off another
+  control that runs beside it.** Each `ProtectedTool` names a tool's packages, its plugin
+  names in Claude Code and the Codex CLI, its own programs and the environment variables it
+  reads. A shell command is refused when it removes one of the packages (`npm`, `pnpm`,
+  `yarn`, `bun`, `pip`, `pipx`, `uv`, `poetry`, `conda`, `brew`, `apt`, `winget` and the
+  like), removes or disables the plugin (`claude plugin` / `codex plugin` with `uninstall`,
+  `remove`, `rm`, `disable` or `delete`), runs the tool's own program with an off subcommand
+  (`uninstall`, `disable`, `stop` and the rest of `DEFAULT_OFF_SUBCOMMANDS`, by any path and
+  through `npx`, `node`, `python -m`, `sudo`, `env` or a shell's `-c`), or sets, exports,
+  unsets or overrides one of the variables (bash, fish, cmd and PowerShell forms, `env -u`,
+  `env -i`, `setx`, `reg`, `launchctl`). The line is read as every other line is: quotes,
+  escapes, `$'...'`, `$IFS`, cmd's `^`, and a word held in a variable. Installing or upgrading
+  the package, listing it, a message that mentions it and reading the variable are let
+  through. The default is empty, so nothing changes until you name a tool; the tool's files
+  still go in `protected_paths`. The gate's own package and Codex rules are now built from
+  the same shared parts and rule as before: `tests/fixtures/self_protection_rulings.json`
+  pins 173 of the gate's own lines check by check (`tools/pin_self_protection.py` writes it
+  from the earlier commit's code). Not read: a removal that names no package, a package
+  folder deleted by an unprotected path, a name or command worked out when the line runs,
+  and a setting changed inside the tool's own files. Tested in
+  `tests/test_deny_list_protected_tools.py`; described in `docs/HOWTO.md`.
 - **`tools/bash_check.py`: check the deny-list against your own bash.** It generates shell
   lines that write one small file through quoting, escapes, `$'...'`, braces, wildcards, loop
   items and parameter forms, runs each in your bash inside a throwaway folder of decoy

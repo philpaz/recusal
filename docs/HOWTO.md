@@ -118,6 +118,35 @@ interpreter, reverse-shell, `cd`/variable-indirection, and best-effort symlink c
 is the engine behind `.claude/hooks/recusal_gate.py`, versioned and unit-tested in the
 package (`tests/test_deny_list.py`), so a fix reaches you via `pip install -U`.
 
+If another control runs beside this gate at the same hook, `protected_paths` keeps the agent
+out of that control's files, and `protected_tools` refuses the ways to switch it off that
+name no file. The tool below is invented:
+
+```python
+from recusal.deny_list import DEFAULT_PROTECTED_PATHS, ProtectedTool, deny_list_policy
+
+other = ProtectedTool(
+    name="acme-guard",
+    packages=("acme-guard",),  # npm, pip, pipx, uv, brew ... uninstall or remove
+    plugins=("acme-guard-plugin",),  # claude plugin / codex plugin uninstall, remove, disable
+    commands=("acme-guard",),  # acme-guard uninstall, disable, stop ...
+    env_vars=("ACME_GUARD_POLICY",),  # set, export, unset, env -u, setx, $env:NAME =
+)
+policy = deny_list_policy(
+    protected_paths=DEFAULT_PROTECTED_PATHS + (".acme-guard/",),
+    protected_tools=(other,),
+)
+```
+
+Installing or upgrading the package, listing it, a commit message that mentions it and
+reading the variable are let through. The option is empty by default. Its limits are a
+deny-list's: it does not read a removal that names no package (`pip uninstall -r file`), a
+package folder deleted by a path you have not protected, a name or command a program works
+out when it runs, or a setting changed inside the tool's own files. A quoted text that
+spells out a whole removal command (`npm uninstall acme-guard` inside a message) is refused
+like the command. `env -i` is refused while any variable is protected, since it clears them
+all. Tested in `tests/test_deny_list_protected_tools.py`.
+
 For high-stakes channels, flip to **allowlist mode** (default-deny), shipped as a factory:
 
 ```python

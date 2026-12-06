@@ -193,6 +193,13 @@ def test_a_name_held_in_a_variable_is_read(cmd):
     assert PACKAGE in _refusal(cmd)
 
 
+def test_the_first_sixteen_assignments_of_a_line_are_read():
+    # a stated bound: the reading is of a line's first sixteen assignments
+    before = "".join(f"v{i}=x; " for i in range(15))
+    assert PACKAGE in _refusal(before + "p=acme-guard; npm uninstall $p")
+    assert _refusal(before + "q=x; p=acme-guard; npm uninstall $p") == ""
+
+
 def test_the_removal_is_refused_through_a_command_key_and_an_argv_list():
     for tool_input in (
         {"args": {"Command": "npm uninstall acme-guard"}},
@@ -526,6 +533,7 @@ def test_a_tool_that_names_nothing_refuses_nothing():
 def test_a_long_line_is_judged_quickly():
     lines = (
         "sudo -a b " * 409,
+        "sudo " + "a=1 " * 1000,  # each word an option's value or a word of its own
         "export " + "a.b " * 1022,
         "acme-guard " + "x " * 2042,
         "claude plugin " + "x " * 2041,
