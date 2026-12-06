@@ -96,7 +96,10 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   or `config.fish` and `profile.ps1` written from inside their configuration folder (the
   `.bashrc` and `.zshrc` names are recognized anywhere). It reads
   text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
-  can still reach a protected path. Codex lets the model choose a command's working folder,
+  can still reach a protected path, and so can a variable the line never sets read as empty
+  inside a path (`> .codex/${u}hooks.json`), a replacing form on a variable set empty
+  (`u=; > ${u/#/.codex}/hooks.json`), and a loop inside a loop whose items come from the
+  outer loop's. Codex lets the model choose a command's working folder,
   so the hook refuses, in either posture, a call that can write when it runs inside `.codex`,
   `.claude`, `.git`, `site-packages`, `dist-packages`, the recusal package, Codex's folder or
   the gate's virtual environment, where a bare file name is a control file. A project hook

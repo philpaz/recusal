@@ -570,8 +570,9 @@ each reading is judged on its own, so the 4,096-character limit is the line's ow
 shell computes in other ways, such as a PowerShell pipeline's `$_`, PowerShell's
 `foreach`, zsh's `for x (...)` and its loops without `do`, a `{ ...; }` body holding a `}`
 of its own, `while read`, a loop over `"$@"` or a variable copied from the loop's, is not
-read; a loop's item that is a wildcard is worked out as written, not as the names bash would
-match it to first (`for f in .c?dex; do cp x ${f/\?/X}/hooks.json; done` is not refused); on
+read; a loop's item that is a wildcard is worked out as written and as each name it matches
+in the folder that looks like part of a protected path, not as every name bash would match it
+to (`for f in s*; do cp x ${f/src/.codex}/hooks.json; done` is not refused); on
 Windows `*` is read as PowerShell reads it, reaching dot folders, so a bash line
 such as `(cd */ && npm install)` is refused there where the line as written alone would
 pass),
@@ -600,7 +601,10 @@ reads it (its blocks, groups, assignments and `Invoke-Expression` included), and
 deep rather than pass it unread; a program it does not know, an option value that looks like
 a script, or a shell construct it does not model can still leave a session open. The deny-list reads
 text too: a name built at run time, or a tool that unpacks files (`git apply`, `tar`,
-`unzip`), can still reach a protected path. A project hook does not cover a Codex the agent
+`unzip`), can still reach a protected path, and so can a variable the line never sets read as
+empty inside a path (`> .codex/${u}hooks.json`), a replacing form on a variable set empty
+(`u=; > ${u/#/.codex}/hooks.json`), and a loop inside a loop whose items come from the outer
+loop's. A project hook does not cover a Codex the agent
 starts in another folder (`codex -C`); `--scope user` does. On Windows the hook
 expects PowerShell as Codex's shell; under `cmd` or a bash shell it refuses every call.
 **Status:**

@@ -813,8 +813,12 @@ back out, and failed.
 - Codex channels that never reach the hook: input written to a running shell (`write_stdin`),
   code-mode cells, tool search, hosted web search, and a hook Codex does not trust.
 - A name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`).
-- A loop item that is a wildcard is worked out as written, not as the names bash would match it
-  to first.
+- A loop item that is a wildcard is worked out as written and as each name it matches in the
+  folder that looks like part of a protected path, not as every name bash would match it to
+  (`for f in s*; do cp x ${f/src/.codex}/hooks.json; done` is not refused).
+- A variable the line never sets, read as empty inside a path (`> .codex/${u}hooks.json`); a
+  replacing form on a variable set empty (`u=; > ${u/#/.codex}/hooks.json`); a loop inside a
+  loop whose items come from the outer loop's.
 - A Codex the agent starts in another folder (`codex -C`), when the hook is installed for the
   project. `--scope user` covers it.
 
