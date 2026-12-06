@@ -402,9 +402,14 @@ an installed but not force-enabled gate would not run.
 For production, pin the runtime the gate runs on: a dedicated venv with
 `pip install "recusal==<version>"`, registered explicitly, protected from agent writes.
 `pip install recusal` is the quick start, not the governance deployment. (Inside a
-governed session, the deny-list refuses package-manager commands that uninstall,
-reinstall, or shadow the `recusal` package: managing the gate's own runtime is the
-operator's job, outside the session.) One named residual, stated in full in
+governed session, the deny-list refuses pip and uv commands that install, reinstall, or
+shadow the `recusal` package; its removal through any Python package manager (pip, uv,
+`uv tool`, pipx, poetry, pdm, pipenv, conda); and `claude plugin` commands that uninstall
+or disable the `recusal-gate` plugin or remove the `recusal` marketplace: managing the
+gate's own runtime is the operator's job, outside the session. An agent's attempt to
+install or reinstall the gate (`pip install recusal`, `claude plugin install
+recusal-gate@recusal`) is refused on purpose, because a reinstall can downgrade it, and
+the gate judges only the agent's calls, never what a person types in their own terminal.) One named residual, stated in full in
 [`docs/HOWTO.md`](https://github.com/philpaz/recusal/blob/main/docs/HOWTO.md): hook timeout is **fail-open on Claude Code before 2.1.295**.
 There, a `PreToolUse` command hook canceled at its timeout (600 seconds unless the
 registration sets `timeout`) "doesn't block the tool call" and the call continues through
@@ -731,7 +736,10 @@ ever reads, so a deny-list never earns "cannot be subverted." It also refuses
 package-manager mutation of the enforcement package itself (`pip uninstall recusal` and
 install-time shadowing, across the `pip` / `python -m pip` / `uv` spellings and their
 option, value, and Windows launcher forms), comparing canonical distribution identities
-and refusing a merely name-containing source (`./fake-recusal`) toward safety. Exactly
+and refusing a merely name-containing source (`./fake-recusal`) toward safety. Removing
+the package is refused through every Python package manager it reads (`pipx uninstall
+recusal`, `uv tool uninstall recusal`, `poetry remove recusal` and the like), and so is
+uninstalling or disabling the `recusal-gate` Claude Code plugin. Exactly
 what is and is not covered, form by form: [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md) and
 [`docs/HOWTO.md`](https://github.com/philpaz/recusal/blob/main/docs/HOWTO.md).
 
