@@ -464,7 +464,10 @@ class TestGoogleAdkAudit:
         assert (
             "a tool name of 5015 characters, not shown" in self.by_id(log)["c1"]["action"]["tool"]
         )
-        assert "4111" not in log_path.read_text(encoding="utf-8")
+        # not a bare `4111`: a hex digest on the log holds any four digits now and then; `card`
+        # (an `r` is never hex) catches any piece of the name, `4111-1111` its digits
+        logged = log_path.read_text(encoding="utf-8")
+        assert "card" not in logged and "4111-1111" not in logged
 
     def test_non_mapping_arguments_are_one_recorded_deny(self, example, gate, log):
         tool = gate.FunctionTool(gate.run_sql)
