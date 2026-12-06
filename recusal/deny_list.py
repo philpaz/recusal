@@ -26,6 +26,12 @@ Point it at *your* gate's control paths::
 
     run_pretooluse_hook(deny_list_policy(protected_paths=(".mygate/", ".git/hooks")))
 
+Guard the off switch of another control that runs beside this gate (:class:`ProtectedTool`:
+its package's removal, its plugin's, its own uninstall command, its variables)::
+
+    other = ProtectedTool(name="acme-guard", packages=("acme-guard",), commands=("acme-guard",))
+    run_pretooluse_hook(deny_list_policy(protected_tools=(other,)))
+
 Hardening this does that a naive deny-list does not: uniform de-obfuscation (quotes,
 backticks, backslashes, ``$IFS`` stripped) across destructive/secret/self-protect
 checks; delete-not-just-edit protection of the kill-switch; pipe-into-*any*-interpreter;
@@ -45,6 +51,7 @@ import posixpath
 import re
 import shlex
 import time
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
@@ -325,6 +332,10 @@ _CD_INTO_CONTROL = re.compile(
 # Considered and excluded: pipx and `uv tool` (isolated tool environments, not the
 # import path the gate's venv resolves) and conda/poetry (outside the documented
 # pip + uv surface); parsing arbitrary shell syntax stays out of scope.
+# The same two matchers, built from one table of families and verbs (`_PackageRule`), also
+# refuse REMOVING a protected tool's package (`protected_tools`): there every family is
+# read, pipx, `uv tool`, the node managers and the system ones included, and an install is
+# left alone. The gate's own rule is the pip + uv, installs-refused instance of it.
 _PIP_SPELLINGS = (
     r"\b(?:pip[\d.]*|uv\s+pip|(?:py|python[\d.]*|pypy[\d.]*)\s+(?:-[\d.]+\s+)?-m\s+pip[\d.]*)"
 )
@@ -358,17 +369,96 @@ def _name_rx(canon: str) -> str:
     return r"[-_.]+".join(re.escape(part) for part in canon.split("-") if part)
 
 
-@lru_cache(maxsize=32)
-def _package_mutation_rx(packages: Tuple[str, ...]) -> "re.Pattern[str]":
-    names = "|".join(_name_rx(c) for c in _canonical_protected(packages))
+#: Every family of package manager the deny-list reads: the subcommands that remove a
+#: package, then the ones that install or replace one. The one table both matchers below are
+#: built from, so the regex and the token walk cannot disagree on a verb.
+_PACKAGE_VERBS: Dict[str, Tuple[FrozenSet[str], FrozenSet[str]]] = {
+    "pip": (frozenset({"uninstall"}), frozenset({"install"})),
+    "uv": (frozenset({"remove"}), frozenset({"add"})),
+    "uv tool": (frozenset({"uninstall"}), frozenset({"install", "upgrade"})),
+    "pipx": (
+        frozenset({"uninstall", "uninject"}),
+        frozenset({"install", "reinstall", "inject", "upgrade"}),
+    ),
+    "python env": (frozenset({"remove", "uninstall"}), frozenset({"add", "install", "update"})),
+    "node": (
+        frozenset({"uninstall", "unlink", "remove", "rm", "un", "r"}),
+        frozenset({"install", "add", "i", "link", "update", "upgrade", "up"}),
+    ),
+    "system": (
+        frozenset({"uninstall", "remove", "purge", "erase", "rm", "autoremove"}),
+        frozenset({"install", "reinstall", "upgrade", "add"}),
+    ),
+}
+#: The programs of each family that is named by its program alone (pip and uv have their
+#: own spellings above and their own steps in the walk).
+_PACKAGE_PROGRAMS: Dict[str, FrozenSet[str]] = {
+    "pipx": frozenset({"pipx"}),
+    "python env": frozenset({"poetry", "pdm", "pipenv", "conda", "mamba", "micromamba"}),
+    "node": frozenset({"npm", "pnpm", "yarn", "bun"}),
+    "system": frozenset(
+        {"brew", "apt", "apt-get", "dnf", "yum", "zypper", "snap", "winget", "choco", "scoop"}
+        | {"cargo", "gem"}
+    ),
+}
+#: A word some managers put before the subcommand: `yarn global remove`.
+_PACKAGE_SCOPE_WORDS = frozenset({"global"})
+#: The families the gate's own package is protected in: the documented pip + uv surface.
+_GATE_FAMILIES: Tuple[str, ...] = ("pip", "uv")
+_FLAG_GAP = r"(?:\s+-[^\s|&;]{1,64}){0,6}"
+_NO_VERBS: FrozenSet[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class _PackageRule:
+    """Which package-manager commands are refused for which names: the one shape behind the
+    gate's own package (``protected_packages``: pip and uv, installs refused too, since an
+    install can shadow the gate) and a protected tool's packages (every family, removal
+    only, so installing or upgrading the tool stays ordinary work)."""
+
+    names: Tuple[str, ...]
+    families: Tuple[str, ...] = _GATE_FAMILIES
+    installs: bool = True
+
+
+@lru_cache(maxsize=64)
+def _rule_verbs(rule: _PackageRule) -> Dict[str, FrozenSet[str]]:
+    """Each of the rule's families with the subcommands the rule refuses."""
+    return {
+        family: _PACKAGE_VERBS[family][0]
+        | (_PACKAGE_VERBS[family][1] if rule.installs else _NO_VERBS)
+        for family in rule.families
+    }
+
+
+def _family_head(family: str) -> str:
+    """How a family's command starts, up to its subcommand, as a pattern."""
+    if family == "pip":
+        return _PIP_SPELLINGS + _FLAG_GAP + r"\s+"
+    if family == "uv":
+        return r"\buv\s+"
+    if family == "uv tool":
+        return r"\buv\s+tool\s+"
+    programs = "|".join(re.escape(p) for p in sorted(_PACKAGE_PROGRAMS[family]))
+    return r"\b(?:" + programs + r")(?:\.exe|\.cmd|\.bat)?" + _FLAG_GAP + r"\s+(?:global\s+)?"
+
+
+@lru_cache(maxsize=64)
+def _package_mutation_rx(rule: _PackageRule) -> "re.Pattern[str]":
+    names = "|".join(_name_rx(c) for c in _canonical_protected(rule.names))
     return re.compile(
-        _PIP_SPELLINGS
-        + r"(?:\s+-[^\s|&;]{1,64}){0,6}\s+(?:un)?install\b[^|&;]{0,256}(?:"
-        + names
-        + r")"
-        + r"|\buv\s+(?:add|remove)\b[^|&;]{0,256}(?:"
-        + names
-        + r")"
+        "|".join(
+            _family_head(family)
+            + r"(?:"
+            + "|".join(sorted(verbs))
+            # pip and uv end the verb as they always have; a later family's verb also stops
+            # at a `-`, so a script named `remove-stale` is no `remove`
+            + (r")\b" if family in _GATE_FAMILIES else r")(?![\w-])")
+            + r"[^|&;]{0,256}(?:"
+            + names
+            + r")"
+            for family, verbs in _rule_verbs(rule).items()
+        )
     )
 
 
@@ -376,8 +466,6 @@ def _package_mutation_rx(packages: Tuple[str, ...]) -> "re.Pattern[str]":
 _LAUNCHER_SUFFIXES = (".exe", ".cmd", ".bat")
 _PIP_TOKEN = re.compile(r"^pip[\d.]*$")
 _INTERP_TOKEN = re.compile(r"^(?:py|python[\d.]*|pypy[\d.]*)$")
-_PIP_MUTATORS = frozenset({"install", "uninstall"})
-_UV_HEADS = frozenset({"add", "remove", "pip"})
 _M_FLAG = frozenset({"-m"})
 
 
@@ -419,34 +507,65 @@ def _args_name_protected(toks: List[str], i: int, canon_names: Tuple[str, ...]) 
     return False
 
 
-def _walk_package_mutation(variant: str, canon_names: Tuple[str, ...]) -> bool:
-    """Bounded token walk over the covered pip/uv families. Split on shell separators,
+def _mutating_subcommand(toks: List[str], i: int, verbs: Dict[str, FrozenSet[str]]) -> int:
+    """The index of the refused subcommand of the package manager at ``toks[i]``, or -1
+    where that token starts no such command. ``verbs`` is :func:`_rule_verbs`."""
+    tok = toks[i]
+    pip = verbs.get("pip", _NO_VERBS)
+    if pip and _PIP_TOKEN.match(tok):
+        return _skip_options(toks, i + 1, pip)
+    if pip and _INTERP_TOKEN.match(tok):
+        m = _skip_options(toks, i + 1, _M_FLAG)
+        if m != -1 and m + 1 < len(toks) and _PIP_TOKEN.match(toks[m + 1]):
+            return _skip_options(toks, m + 2, pip)
+        return -1
+    if tok == "uv":
+        heads = verbs.get("uv", _NO_VERBS)
+        if pip:
+            heads |= {"pip"}
+        if "uv tool" in verbs:
+            heads |= {"tool"}
+        j = _skip_options(toks, i + 1, heads)
+        if j == -1:
+            return -1
+        if toks[j] == "pip" and pip:
+            return _skip_options(toks, j + 1, pip)
+        if toks[j] == "tool" and "uv tool" in verbs:
+            return _skip_options(toks, j + 1, verbs["uv tool"])
+        return j
+    for family, programs in _PACKAGE_PROGRAMS.items():
+        if family in verbs and tok in programs:
+            j = _skip_options(toks, i + 1, verbs[family] | _PACKAGE_SCOPE_WORDS)
+            if j != -1 and toks[j] in _PACKAGE_SCOPE_WORDS:
+                j = _skip_options(toks, j + 1, verbs[family])
+            return j
+    return -1
+
+
+def _walk_package_mutation(variant: str, rule: _PackageRule) -> bool:
+    """Bounded token walk over the rule's families. Split on shell separators,
     whitespace-tokenize each segment, identify the package manager (launcher suffixes
     stripped), walk past global options and their values, find the mutating
     subcommand, and test the remaining arguments against the protected names. Any
     shape it does not recognize returns False and falls back to the regex, so this
     walker only ever adds coverage."""
+    verbs, canon_names = _rule_verbs(rule), _canonical_protected(rule.names)
     for seg in re.split(r"[|&;\n]+", variant):
         toks = [_strip_launcher(t) for t in seg.split()][:64]
-        for i, tok in enumerate(toks):
-            sub = -1
-            if _PIP_TOKEN.match(tok):
-                sub = _skip_options(toks, i + 1, _PIP_MUTATORS)
-            elif _INTERP_TOKEN.match(tok):
-                m = _skip_options(toks, i + 1, _M_FLAG)
-                if m != -1 and m + 1 < len(toks) and _PIP_TOKEN.match(toks[m + 1]):
-                    sub = _skip_options(toks, m + 2, _PIP_MUTATORS)
-            elif tok == "uv":
-                j = _skip_options(toks, i + 1, _UV_HEADS)
-                if j == -1:
-                    continue
-                if toks[j] == "pip":
-                    sub = _skip_options(toks, j + 1, _PIP_MUTATORS)
-                else:
-                    sub = j
+        for i in range(len(toks)):
+            sub = _mutating_subcommand(toks, i, verbs)
             if sub != -1 and _args_name_protected(toks, sub + 1, canon_names):
                 return True
     return False
+
+
+def _mutates_package(variants: Iterable[str], rule: _PackageRule) -> bool:
+    """Whether any reading of a line runs a package-manager command the rule refuses. The
+    two matchers run in union: adding one can never take a refusal from the other."""
+    readings = tuple(variants)
+    return _search_any(_package_mutation_rx(rule), readings) or any(
+        _walk_package_mutation(v, rule) for v in readings
+    )
 
 
 # ── Default configuration (the dogfood gate's layout) ─────────────────────────────────
@@ -528,6 +647,88 @@ DEFAULT_PROTECTED_PATHS: Tuple[str, ...] = DEFAULT_SELF_PROTECT + (
 # session (the README's pinned-venv deployment); override for a gate built on another
 # package name.
 DEFAULT_PROTECTED_PACKAGES: Tuple[str, ...] = ("recusal",)
+#: The subcommands and options of a protected tool's own program that are refused: the ones
+#: that take the tool away or switch it off (``<tool> uninstall``, ``<tool> hooks disable``,
+#: ``<tool> --disable``). Replace the list on a :class:`ProtectedTool` whose program names
+#: them otherwise.
+DEFAULT_OFF_SUBCOMMANDS: Tuple[str, ...] = (
+    "uninstall",
+    "disable",
+    "remove",
+    "deactivate",
+    "unregister",
+    "teardown",
+    "stop",
+    "off",
+    "pause",
+    "bypass",
+    "purge",
+    "delete",
+    "reset",
+)
+_TOOL_NAME_LISTS = ("packages", "plugins", "commands", "env_vars", "off_subcommands")
+
+
+@dataclass(frozen=True)
+class ProtectedTool:
+    """Another control that runs beside this gate, and the ways to switch it off that are
+    refused, so the agent it governs cannot take it away. Its files are protected with
+    ``protected_paths``; this names what carries no path. Every list is optional and
+    empty by default, and a name is compared without case.
+
+    - ``name``: what the refusal calls the tool.
+    - ``packages``: its package names. A package manager's removal of one is refused
+      (``npm uninstall``, ``pip uninstall``, ``pipx uninstall``, ``uv remove``,
+      ``brew uninstall`` and the like). Installing or upgrading it is not. Compared as
+      ``protected_packages`` are: ``-``/``_``/``.`` runs are one separator, and an argument
+      that contains the name is refused.
+    - ``plugins``: its plugin names in Claude Code and the Codex CLI. ``claude plugin`` or
+      ``codex plugin`` with ``uninstall``, ``remove``, ``rm``, ``disable`` or ``delete``
+      and the name (or ``--all``) is refused. List a marketplace's name here too if
+      removing the marketplace removes the plugin.
+    - ``commands``: its own programs. One run with a subcommand or option in
+      ``off_subcommands`` is refused, by any path and through ``npx``, ``node``,
+      ``python -m``, ``sudo``, ``env`` or a shell's ``-c``.
+    - ``env_vars``: environment variables it reads. Setting, exporting, unsetting or
+      overriding one is refused, in bash, cmd and PowerShell forms; reading one is not.
+    - ``off_subcommands``: see :data:`DEFAULT_OFF_SUBCOMMANDS`.
+
+    An empty name, or one string where a tuple of names belongs, is an error here, at
+    construction."""
+
+    name: str
+    packages: Tuple[str, ...] = ()
+    plugins: Tuple[str, ...] = ()
+    commands: Tuple[str, ...] = ()
+    env_vars: Tuple[str, ...] = ()
+    off_subcommands: Tuple[str, ...] = DEFAULT_OFF_SUBCOMMANDS
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("a ProtectedTool needs a name")
+        for field in _TOOL_NAME_LISTS:
+            value = getattr(self, field)
+            if isinstance(value, str):
+                raise TypeError(
+                    f"ProtectedTool.{field} is a tuple of names, not one string: write ({value!r},)"
+                )
+            names = tuple(value)
+            for item in names:
+                if not isinstance(item, str):
+                    raise TypeError(f"ProtectedTool.{field} holds a name that is no string")
+                named = bool(_canon_pkg(item).strip("-"))
+                if field == "env_vars":
+                    valid = bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", item))
+                elif field == "packages":
+                    valid = named  # a scope's `@` and `/` are kept
+                else:
+                    valid = named and bool(re.fullmatch(r"[\w.@+-]+", item))
+                if not valid:
+                    # an empty name would match every command of its kind
+                    raise ValueError(f"ProtectedTool.{field} holds a name it cannot read: {item!r}")
+            object.__setattr__(self, field, names)  # a list given is kept as a tuple
+
+
 # A non-Bash tool that carries a shell command under one of these keys (an MCP shell, a
 # task runner) gets the same command analysis as Bash, so it can't be a second, ungated
 # shell. Kept narrow to keys that clearly imply shell execution (low false-positive risk).
@@ -1541,37 +1742,50 @@ _CODEX_RUN = re.compile(
     r"(?=[\s;&|)`'\"@]|$)",
     re.IGNORECASE,
 )
+
+
+def _env_set_source(name: str, braced: str) -> str:
+    """The pattern of an environment variable being set for the commands of the same line.
+    ``name`` and ``braced`` are patterns for the variable's name, lowercase or matched
+    without case (``braced``: the names read in PowerShell's ``${env:NAME} =`` form)."""
+    return (
+        r"(?:"
+        # NAME=, export, set, env "NAME=...", $env:NAME =, ${env:NAME} =
+        r"(?<![\w$-])" + name + r"\s*=(?!=)"
+        r"|\$\{env:" + braced + r"\}\s*=(?!=)"
+        # Set-Item env:NAME, New-Item -Path Env:\NAME, Set-Content env:NAME
+        r"|\b(?:set-item|si|new-item|ni|set-content|sc|add-content|ac)\b[^|;&\n]{0,64}"
+        r"(?<![\w$])env:[\\/]?" + name + r"\b"
+        # `export`, `declare`, `read`, `printf -v`, fish's `set`: the bare name, refused by
+        # `_names_codex_home` in a line that runs Codex
+        r")"
+    )
+
+
+def _env_saved_source(name: str) -> str:
+    """The pattern of an environment variable saved for later sessions (``name`` as in
+    :func:`_env_set_source`)."""
+    return (
+        r"\bsetx(?:\.exe)?\s+['\"]?" + name + r"\b"
+        r"|setenvironmentvariable\s*\(\s*['\"]" + name + r"['\"][^)]{0,256}"
+        r"(?:\b(?:user|machine)\b|,\s*[12]\s*\))"
+        # the registry's Environment keys; /etc/environment and ~/.pam_environment
+        r"|\breg(?:\.exe)?\s+add\b[^|;&\n]{0,256}\b" + name + r"\b"
+        r"|[\\/]environment\b[^|;&\n]{0,256}\b" + name + r"\b"
+        r"|\b" + name + r"\b[^;&\n]{0,256}(?:/etc/|\.pam_)environment\b"  # `echo ... | tee -a`
+        # macOS's launchd and systemd's user manager: what later programs start with
+        r"|\blaunchctl\s+setenv\s+" + name + r"\b"
+        r"|\bsystemctl\b[^|;&\n]{0,64}\bset-environment\b[^|;&\n]{0,256}\b" + name + r"\b"
+    )
+
+
 #: Codex pointed at another folder of its own, where no gate is registered: ``CODEX_HOME``,
 #: or ``HOME`` where Codex reads it (``utils/home-dir``: ``$HOME/.codex`` on Linux and
 #: macOS), set for the Codex the same line starts. Each Codex shell command is a process of
 #: its own, so a variable set without Codex in the line reaches no Codex.
-_CODEX_HOME_SET = re.compile(
-    r"(?:"
-    # CODEX_HOME=, export, set, env "CODEX_HOME=...", $env:CODEX_HOME =, ${env:CODEX_HOME} =
-    r"(?<![\w$-])(?:codex_)?home\s*=(?!=)"
-    r"|\$\{env:codex_home\}\s*=(?!=)"
-    # Set-Item env:CODEX_HOME, New-Item -Path Env:\CODEX_HOME, Set-Content env:HOME
-    r"|\b(?:set-item|si|new-item|ni|set-content|sc|add-content|ac)\b[^|;&\n]{0,64}"
-    r"(?<![\w$])env:[\\/]?(?:codex_)?home\b"
-    # `export`, `declare`, `read`, `printf -v`, fish's `set`: the bare name, refused by
-    # `_names_codex_home` in a line that runs Codex
-    r")",
-    re.IGNORECASE,
-)
+_CODEX_HOME_SET = re.compile(_env_set_source(r"(?:codex_)?home", "codex_home"), re.IGNORECASE)
 #: ``CODEX_HOME`` saved for later sessions: the user's next Codex would start without a gate.
-_CODEX_HOME_SAVED = re.compile(
-    r"\bsetx(?:\.exe)?\s+['\"]?codex_home\b"
-    r"|setenvironmentvariable\s*\(\s*['\"]codex_home['\"][^)]{0,256}"
-    r"(?:\b(?:user|machine)\b|,\s*[12]\s*\))"
-    # the registry's Environment keys; /etc/environment and ~/.pam_environment
-    r"|\breg(?:\.exe)?\s+add\b[^|;&\n]{0,256}\bcodex_home\b"
-    r"|[\\/]environment\b[^|;&\n]{0,256}\bcodex_home\b"
-    r"|\bcodex_home\b[^;&\n]{0,256}(?:/etc/|\.pam_)environment\b"  # `echo ... | tee -a`
-    # macOS's launchd and systemd's user manager: what later programs start with
-    r"|\blaunchctl\s+setenv\s+codex_home\b"
-    r"|\bsystemctl\b[^|;&\n]{0,64}\bset-environment\b[^|;&\n]{0,256}\bcodex_home\b",
-    re.IGNORECASE,
-)
+_CODEX_HOME_SAVED = re.compile(_env_saved_source("codex_home"), re.IGNORECASE)
 #: ``CODEX_HOME`` read for its value: ``$CODEX_HOME``, ``${CODEX_HOME}``, ``%CODEX_HOME%``,
 #: ``$env:CODEX_HOME``, ``${env:CODEX_HOME}``, PowerShell's ``Env:CODEX_HOME`` drive.
 _CODEX_HOME_READ = re.compile(r"(?:\$\{?|%|\$?\{?env:[\\/]?)$", re.IGNORECASE)
@@ -1621,10 +1835,191 @@ def _codex_off_reading(command: str) -> bool:
         _CODEX_HOME_SET.search(command) or _names_codex_home(command)
     ):
         return True
-    return any(
-        _CODEX_PROGRAM.search(part.group(0)) and _CODEX_HOOKS_OFF_OPTION.search(part.group(0))
-        for part in _SIMPLE_COMMANDS.finditer(command)
+    return _program_off(command, _CODEX_PROGRAM, _CODEX_HOOKS_OFF_OPTION)
+
+
+def _program_off(
+    command: str, program: "re.Pattern[str]", off: "re.Pattern[str]", after: bool = False
+) -> bool:
+    """Whether one simple command of a line names ``program`` and what ``off`` finds: a
+    program started with the option, or run with the subcommand, that switches a control
+    off. ``after``: only where ``off`` is found after the program's name, as a subcommand
+    is."""
+    for part in _SIMPLE_COMMANDS.finditer(command):
+        text = part.group(0)
+        named = program.search(text)
+        if named and off.search(text, named.end() if after else 0):
+            return True
+    return False
+
+
+# ── Another tool's controls (``protected_tools``) ─────────────────────────────────────
+# The same machinery, pointed at a tool that runs beside the gate: `_PackageRule` for its
+# packages, `_program_off` for its plugin in the hosts' own CLIs, the environment patterns
+# above for its variables. Read in the lowercased readings every other check reads.
+
+#: Claude Code or Codex as a command word: each manages plugins with `plugin` subcommands.
+_PLUGIN_HOST = re.compile(r"(?<![\w.-])(?:claude|codex)(?:\.exe|\.cmd|\.ps1)?\b(?![\\/])")
+#: Where a command starts: the line's start or a separator, then any `NAME=value` words.
+_COMMAND_START = r"(?:^|[;&|(){}`]|\$\()\s*(?:!\s+)?(?:\w+=\S*\s+)*"
+#: Words that run the command named after them, each with its options, an option's value
+#: and `NAME=value` words: `sudo -u root`, `npx --yes`, `python -m`, `bash -c`, `timeout 5`,
+#: `env A=1`, `uv tool run`.
+_RUNNERS = (
+    r"(?:(?:sudo|doas|env|command|builtin|exec|eval|nohup|nice|time|timeout|stdbuf|xargs"
+    r"|busybox|npx|pnpx|bunx|uvx|node|bun|deno|npm|pnpm|yarn|uv|pipx|py|python[\d.]*"
+    r"|pypy[\d.]*|sh|bash|zsh|dash|ksh|fish|pwsh|powershell|cmd|start|call|then|do|else"
+    r"|elif|if|while|until|run|dlx|x|tool)(?:\.exe|\.cmd)?"
+    r"(?:\s+(?:-\S+|/[ck]|\d\S*|\w+=\S*)(?:\s+[^\s|;&-]\S*)?){0,8}?\s+){0,6}?"
+)
+#: A command word: where a line starts a command, past the words that run another.
+_AT_COMMAND = _COMMAND_START + _RUNNERS
+_PROGRAM_SUFFIX = r"(?:\.exe|\.cmd|\.bat|\.ps1|\.sh|\.py|\.js|\.mjs|\.cjs)?"
+_PLUGIN_OFF_VERBS = r"(?:uninstall|remove|rm|disable|delete)"
+_ASSIGNED = re.compile(r"(?:^|[\s;&|(])\$?(\w{1,64})\s?=\s?['\"]?([^\s;&|()$`'\"]{1,256})")
+
+
+def _names_source(names: Sequence[str]) -> str:
+    """Each name as a pattern that reads `-`, `_` and `.` runs as one separator."""
+    return "(?:" + "|".join(_name_rx(_canon_pkg(n)) for n in names) + ")"
+
+
+def _env_changed_source(name: str) -> str:
+    """The pattern of every other way a line sets, unsets or overrides a variable, beside
+    :func:`_env_set_source` and :func:`_env_saved_source`. A keyword that sets one counts
+    where it is a command word, so a message that says `unset NAME` sets nothing. Reading
+    the variable (`$NAME`, `%NAME%`, `$env:NAME`, `printenv NAME`, `declare -p NAME`)
+    matches none of these."""
+    return (
+        # NAME+=, os.environ['NAME'] =, and bash's ${NAME:=word}
+        r"(?<![\w$-])" + name + r"['\"]?\]?\s*\+?=(?!=)"
+        r"|\$\{" + name + r":?="
+        # the Env: drive's items removed, cleared, renamed or copied over
+        r"|\b(?:remove-item|ri|rm|del|erase|rd|rmdir|clear-item|cli|clear-content|clc"
+        r"|rename-item|rni|ren|move-item|mi|mv|move|copy-item|cpi|cp|copy)\b[^|;&\n]{0,64}"
+        r"(?<![\w$])env:[\\/]?" + name + r"\b"
+        # [Environment]::SetEnvironmentVariable in any scope, and a program's own calls
+        r"|setenvironmentvariable\s*\(\s*['\"]?" + name + r"\b"
+        r"|\b(?:putenv|setenv|unsetenv)\s*\(\s*['\"]?" + name + r"\b"
+        r"|\benviron\.pop\s*\(\s*['\"]?" + name + r"\b"
+        r"|\bdel\s+os\.environ\[\s*['\"]?" + name + r"\b"
+        r"|\bdelete\s+process\.env\.(?:" + name + r")\b"
+        # a shell's keywords (`declare -p` and fish's `set -q` only read)
+        r"|" + _AT_COMMAND + r"(?:export|declare|typeset|readonly|local|unset|setenv|unsetenv)"
+        r"(?:\s+[-+]{1,2}(?!p\b)[a-z]+)*(?:\s+[\w=./:][\w=./:-]{0,255}){0,8}?\s+" + name + r"\b"
+        r"|" + _AT_COMMAND + r"set(?:\s+-{1,2}(?!q\b|query\b|show\b)[a-z]+)+\s+" + name + r"\b"
+        r"|" + _AT_COMMAND + r"printf\s+-v\s*" + name + r"\b"
+        r"|" + _AT_COMMAND + r"read\b[^;&|\n]{0,256}?\s" + name + r"\b"
+        r"|" + _AT_COMMAND + r"(?:for|select)\s+" + name + r"\s+in\b"
+        # a nameref: `declare -n r=NAME`
+        r"|\s-(?=[a-z]*n)[a-z]+(?:\s+-[a-z]+)*\s+\w+=" + name + r"\b"
+        # taken out of a command's environment: `env -u NAME`, and `env -i`, which takes all
+        r"|\benv\b[^|;&\n]{0,256}?\s(?:-u\s*|--unset[=\s])['\"]?" + name + r"\b"
+        r"|\benv\s+(?:-i|--ignore-environment|-)(?=\s)"
+        r"|\breg(?:\.exe)?\s+delete\b[^|;&\n]{0,256}\b" + name + r"\b"
+        r"|\blaunchctl\s+unsetenv\s+" + name + r"\b"
+        r"|\bsystemctl\b[^|;&\n]{0,64}\bunset-environment\b[^|;&\n]{0,256}\b" + name + r"\b"
     )
+
+
+@lru_cache(maxsize=32)
+def _tool_matchers(
+    tool: ProtectedTool,
+) -> Tuple[
+    Optional[_PackageRule],
+    Optional["re.Pattern[str]"],
+    Optional["re.Pattern[str]"],
+    Optional["re.Pattern[str]"],
+]:
+    """What refuses a line for one protected tool: its package rule, then the patterns of
+    its plugin's removal, its own program's off subcommands, and its variables changed.
+    None where the tool names nothing of that kind."""
+    packages = (
+        _PackageRule(tool.packages, tuple(_PACKAGE_VERBS), installs=False)
+        if tool.packages
+        else None
+    )
+    plugin = program = env = None
+    if tool.plugins:
+        plugin = re.compile(
+            r"\bplugins?\s+(?:[^|;&\n]{0,64}?\s)?" + _PLUGIN_OFF_VERBS + r"(?![\w-])"
+            r"[^|;&\n]{0,256}?(?:" + _names_source(tool.plugins) + r"|(?<!\S)(?:--all|-a)(?!\S))"
+        )
+    if tool.commands and tool.off_subcommands:
+        off = "|".join(re.escape(w.lower()) for w in tool.off_subcommands)
+        program = re.compile(
+            # the program by any path, then the off word later in the same simple command
+            _AT_COMMAND + r"(?:[^\s|;&]{0,256}[\\/])?" + _names_source(tool.commands)
+            + _PROGRAM_SUFFIX + r"(?![\w.\\/-])[^|;&\n]{0,256}?"
+            r"(?<![\w./\\-])(?:--?|/)?(?:" + off + r")(?![\w.-])"
+        )  # fmt: skip
+    if tool.env_vars:
+        name = "(?:" + "|".join(re.escape(v.lower()) for v in tool.env_vars) + ")"
+        env = re.compile(
+            _env_set_source(name, name)
+            + "|"
+            + _env_saved_source(name)
+            + "|"
+            + _env_changed_source(name)
+        )
+    return packages, plugin, program, env
+
+
+def _assigned_words(text: str) -> str:
+    """``text`` with each `$name`, `${name}`, `%name%` and `$env:name` read as the word the
+    line assigns to that name (`p=acme; npm rm $p`). A reading beside the others: it only
+    adds what they could not see."""
+    out = text
+    for count, m in enumerate(_ASSIGNED.finditer(text)):
+        if count == 16:
+            break
+        name = re.escape(m.group(1))
+        word = m.group(2).replace("\\", "\\\\")  # the word as it stands, no group of its own
+        out = re.sub(r"\$\{?(?:env:)?" + name + r"\}?(?!\w)|%" + name + "%", word, out)
+    return out
+
+
+def _tool_readings(raw: str, variants: Tuple[str, ...]) -> Tuple[str, ...]:
+    """The readings a protected tool's rules are matched in: the line's own (``variants``),
+    then, where it holds more than one line, with each line a command of its own (the
+    readings above join lines, and a command word is one only at a line's start), then
+    each with its assigned words read in."""
+    readings = variants
+    if "\n" in raw:
+        lined = re.sub(r"[\r\n]+", " ; ", re.sub(r"\\\r?\n", "", raw))
+        readings += _command_readings(lined)
+    return tuple(dict.fromkeys(readings + tuple(_assigned_words(r) for r in readings)))
+
+
+def _tool_switched_off(tool: ProtectedTool, readings: Tuple[str, ...]) -> List[str]:
+    """What a line does to a protected tool, each as words for the refusal; none where it
+    leaves the tool alone."""
+    packages, plugin, program, env = _tool_matchers(tool)
+    done: List[str] = []
+    if packages and _mutates_package(readings, packages):
+        done.append("removes a package")
+    if plugin and any(_program_off(r, _PLUGIN_HOST, plugin, after=True) for r in readings):
+        done.append("removes or disables a plugin")
+    if program and _search_any(program, readings):
+        done.append("runs an uninstall or disable subcommand")
+    if env and _search_any(env, readings):
+        done.append("sets, unsets or overrides an environment variable")
+    return done
+
+
+def _command_readings(raw: str) -> Tuple[str, ...]:
+    """The readings a command's verbs and markers are matched in: lowercased with its
+    blanks joined, then without its quotes and escapes (``_deobfuscate``), then each again
+    with bash's ``$'...'`` decoded, and with cmd.exe's ``^`` escape gone. Each reading
+    stands beside the others, never in another's place."""
+    cmd = _norm(raw)
+    readings: Tuple[str, ...] = (cmd, _deobfuscate(cmd))
+    if "$'" in raw:  # bash's `$'\x2ecodex'` is `.codex`; decoded before lowercasing
+        decoded = _norm(_ansi_c_words(raw))
+        readings += (decoded, _deobfuscate(decoded))
+    if "^" in cmd:  # cmd.exe's escape: `.co^dex` is `.codex`, `.git^.` is `.git.`
+        readings += tuple(v.replace("^", "") for v in readings if "^" in v)
+    return readings
 
 
 #: Codex's config files, a profile's included: ``config.toml`` and ``<name>.config.toml``
@@ -2210,6 +2605,7 @@ def analyze_command(
     raw: str,
     protected_paths: Sequence[str] = DEFAULT_PROTECTED_PATHS,
     protected_packages: Sequence[str] = DEFAULT_PROTECTED_PACKAGES,
+    protected_tools: Sequence[ProtectedTool] = (),
 ) -> List[Finding]:
     """Adjudicate a single shell command string into a list of Findings (empty = no
     objection). Used for the Bash tool AND for any other tool that carries a command under a
@@ -2217,9 +2613,12 @@ def analyze_command(
     are the control-path substrings whose edit/removal is refused; ``protected_packages``
     are the distribution names whose package-manager mutation is refused (compared
     canonically per PEP 503, substring-over-refusing; an empty name raises
-    ``ValueError``)."""
+    ``ValueError``); ``protected_tools`` are the other controls whose removal or switching
+    off is refused (:class:`ProtectedTool`)."""
     pkgs = tuple(protected_packages)
-    canon_names = _canonical_protected(pkgs) if pkgs else ()  # raises on an empty name
+    if pkgs:
+        _canonical_protected(pkgs)  # raises on an empty name
+    tools = tuple(protected_tools)
     findings: List[Finding] = []
     if len(raw) > _MAX_CMD_LEN:
         findings.append(
@@ -2239,7 +2638,7 @@ def analyze_command(
     #   _norm_path(cmd)       -> `.claude\hooks` (Windows) => `.claude/hooks`
     #   _deobf_path(cmd)      -> `.cla""ude/hooks`         => `.claude/hooks`
     #   _norm_path(cmd_deobf) -> `.cl\aude/hooks` (escape) => `.claude/hooks`
-    variants: Tuple[str, ...] = (cmd, cmd_deobf)
+    variants = _command_readings(raw)
     path_variants: Tuple[str, ...] = (_norm_path(cmd), _deobf_path(cmd), _norm_path(cmd_deobf))
     escaped: Tuple[str, ...] = (cmd,)  # the texts a bash escape is read in, below
     # Each further reading is added beside these, never in their place: a reading that
@@ -2247,7 +2646,6 @@ def analyze_command(
     if "$'" in raw:  # bash's `$'\x2ecodex'` is `.codex`; decoded before lowercasing
         decoded = _norm(_ansi_c_words(raw))
         decoded_deobf = _deobfuscate(decoded)
-        variants += (decoded, decoded_deobf)
         path_variants += (_norm_path(decoded), _deobf_path(decoded), _norm_path(decoded_deobf))
         escaped += (decoded,)
     if "\\" in cmd:
@@ -2258,7 +2656,6 @@ def analyze_command(
     if "{" in cmd:  # bash's brace expansion: `~/.bash{rc,_x}` names `~/.bashrc`
         path_variants += (_norm_path(_BRACES.sub(_brace_words, cmd_deobf)),)
     if "^" in cmd:  # cmd.exe's escape: `.co^dex` is `.codex`, `.git^.` is `.git.`
-        variants += tuple(v.replace("^", "") for v in variants if "^" in v)
         path_variants += tuple(p.replace("^", "") for p in path_variants if "^" in p)
 
     markers = [m for m in _DESTRUCTIVE if any(m in v for v in variants)]
@@ -2342,10 +2739,7 @@ def analyze_command(
                 command=raw,
             )
         )
-    if pkgs and (
-        _search_any(_package_mutation_rx(pkgs), variants)
-        or any(_walk_package_mutation(v, canon_names) for v in variants)
-    ):
+    if pkgs and _mutates_package(variants, _PackageRule(pkgs)):
         findings.append(
             Finding.fail(
                 "package_self_protection",
@@ -2356,6 +2750,21 @@ def analyze_command(
                 command=raw,
             )
         )
+    if tools:
+        readings = _tool_readings(raw, variants)
+        for tool in tools:
+            done = _tool_switched_off(tool, readings)
+            if done:
+                findings.append(
+                    Finding.fail(
+                        "protected_tool",
+                        severity="CRITICAL",
+                        message=f"refusing a command that {' and '.join(done)} of the "
+                        f"protected tool {tool.name!r}; change that tool outside the "
+                        "governed session",
+                        command=raw,
+                    )
+                )
     targets_protected = (
         any(seg in pv for pv in path_variants for seg in protected_paths)
         or _search_any(_CD_INTO_CONTROL, variants)
@@ -2381,6 +2790,7 @@ def deny_list_policy(
     *,
     protected_paths: Sequence[str] = DEFAULT_PROTECTED_PATHS,
     protected_packages: Sequence[str] = DEFAULT_PROTECTED_PACKAGES,
+    protected_tools: Sequence[ProtectedTool] = (),
     secret_basenames: Iterable[str] = DEFAULT_SECRET_BASENAMES,
     secret_suffixes: Sequence[str] = DEFAULT_SECRET_SUFFIXES,
     command_keys: Iterable[str] = DEFAULT_COMMAND_KEYS,
@@ -2406,6 +2816,14 @@ def deny_list_policy(
       are one separator) and substring-over-refusing, so a source argument that merely
       *contains* a protected name (``./fake-recusal``) is refused toward safety. An
       empty or separator-only name raises ``ValueError`` here, at construction.
+    - ``protected_tools``: other controls that run beside this gate, each a
+      :class:`ProtectedTool` (default: none). A shell command that removes one's package,
+      removes or disables its plugin in Claude Code or the Codex CLI, runs its own
+      uninstall or disable subcommand, or sets, unsets or overrides an environment
+      variable it reads is refused. Its files go in ``protected_paths``. What is not read:
+      a removal that names no package, a package's folder deleted by a path not in
+      ``protected_paths``, a name or a command a program works out when it runs, and a
+      setting changed inside the tool's own files.
     - ``secret_basenames`` / ``secret_suffixes``: files a write tool may not create/overwrite.
     - ``command_keys``: keys under which a non-Bash tool's shell command is found and analyzed.
     - ``read_only_tools``: tools exempt from the generic kill-switch guard (they only read).
@@ -2438,6 +2856,10 @@ def deny_list_policy(
     protected_pkgs = tuple(protected_packages)
     if protected_pkgs:
         _canonical_protected(protected_pkgs)  # fail at construction, not first command
+    tools = tuple(protected_tools)
+    for tool in tools:
+        if not isinstance(tool, ProtectedTool):
+            raise TypeError(f"protected_tools holds {tool!r}, which is no ProtectedTool")
     secret_bases = frozenset(secret_basenames)
     secret_sfx = tuple(secret_suffixes)
     cmd_keys = frozenset(command_keys)
@@ -2714,10 +3136,10 @@ def deny_list_policy(
                 return [too_many_names(command)]
             # judged whole: a reading past the limit is refused as long, never cut into
             # lines that lose what one line does to the next (`cd .c?dex` then a write)
-            out.extend(analyze_command(longer, protected, protected_pkgs))
+            out.extend(analyze_command(longer, protected, protected_pkgs, tools))
         together = "\n".join(readings)
         if len(readings) > 1 and len(together) <= _MAX_CMD_LEN:
-            out.extend(analyze_command(together, protected, protected_pkgs))
+            out.extend(analyze_command(together, protected, protected_pkgs, tools))
         unique: Dict[str, Any] = {}
         for f in out:
             unique.setdefault(repr(f), f)
@@ -2726,7 +3148,7 @@ def deny_list_policy(
     def command_findings(command: str) -> List[Any]:
         """Every finding of one shell line, judged as it stands."""
         out: List[Any] = []
-        out.extend(analyze_command(command, protected, protected_pkgs))
+        out.extend(analyze_command(command, protected, protected_pkgs, tools))
         out.extend(reading_findings(command))
         out.extend(shell_patch_findings(command))
         out.extend(codex_off_findings(command))
