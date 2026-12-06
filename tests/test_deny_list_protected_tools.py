@@ -823,11 +823,12 @@ def test_the_gates_own_rules_are_instances_of_the_shared_ones():
 
 
 def test_the_gates_own_package_rule_is_not_widened_by_a_tool():
-    # the gate's rule stays the documented pip + uv one, and still refuses an install
+    # the gate's rule refuses an install through pip + uv, and a removal through every
+    # Python manager (tests/test_deny_list_self_off_switch.py); a tool beside it adds none
     for tools in ((), (ACME,)):
         installed = analyze_command("pip install -U recusal", protected_tools=tools)
         assert "package_self_protection" in [f.check for f in installed]
-        assert analyze_command("pipx uninstall recusal", protected_tools=tools) == []
+        assert analyze_command("pipx upgrade recusal", protected_tools=tools) == []
         assert analyze_command("npm uninstall recusal", protected_tools=tools) == []
 
 
@@ -851,7 +852,22 @@ def test_the_pin_names_a_commit_and_holds_the_gates_own_lines():
 
 def test_a_ruling_changed_on_purpose_only_adds_and_says_why():
     changed = [r for r in PINNED["rulings"] if "was" in r]
-    assert [r["input"] for r in changed] == ["setx /M CODEX_HOME C:\\t", "setx /m codex_home C:\\t"]
+    assert [r["input"] for r in changed] == [
+        "claude plugin disable recusal-gate@recusal",
+        "claude plugin marketplace remove recusal",
+        "claude plugin uninstall recusal-gate@recusal",
+        "conda remove recusal",
+        "echo {} > ~/.claude/plugins/installed_plugins.json",
+        "echo {} > ~/.claude/plugins/known_marketplaces.json",
+        "pdm remove recusal",
+        "pipenv uninstall recusal",
+        "pipx uninstall recusal",
+        "pipx uninstall recusal-langchain",
+        "poetry remove recusal",
+        "setx /M CODEX_HOME C:\\t",
+        "setx /m codex_home C:\\t",
+        "uv tool uninstall recusal",
+    ]
     for row in changed:
         assert row["why"]
         for name in ("default", "codex"):

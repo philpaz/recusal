@@ -33,9 +33,9 @@ adapter is a separate distribution on PyPI under its own version and tag.
   mentions any of it are let through. The default is empty, so nothing changes until you
   name a tool; the tool's files still go in `protected_paths`. The gate's own package and
   Codex rules are now built from the same shared parts and rule as before:
-  `tests/fixtures/self_protection_rulings.json` pins 176 of the gate's own lines check by
-  check (`tools/pin_self_protection.py` writes it from the earlier commit's code, with the
-  two rulings changed on purpose below named in it). Not read: a removal that names no
+  `tests/fixtures/self_protection_rulings.json` pins 196 of the gate's own lines check by
+  check (`tools/pin_self_protection.py` writes it from the earlier commit's code, with each
+  ruling changed on purpose named in it). Not read: a removal that names no
   package, a package manager it does not list, a package folder deleted by an unprotected
   path, a name or command worked out when the line runs, an off word later than the first
   word that is no option, and a setting changed inside the tool's own files; a heredoc's
@@ -211,6 +211,22 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Changed
 
+- **The default deny-list refuses more ways to remove the gate itself.** Removing the
+  `recusal` package, or an adapter whose name contains it (`recusal-langchain` and the
+  others), is now refused through `uv tool`, pipx, poetry, pdm, pipenv, conda, mamba and
+  micromamba as well as pip and uv (`pipx uninstall recusal`, `uv tool uninstall recusal`,
+  `poetry remove recusal`). New `protected_plugins` (default `("recusal-gate",
+  "recusal")`): `claude plugin` or `codex plugin` with `uninstall`, `remove`, `rm`,
+  `disable` or `delete` and the `recusal-gate` plugin or the `recusal` marketplace (or
+  `--all`) is refused under the check `plugin_self_protection`, read as a protected tool's
+  plugins are. Writes to Claude Code's `.claude/plugins/installed_plugins.json` and
+  `.claude/plugins/known_marketplaces.json` are refused as protected paths. Installs are
+  refused as before, through pip and uv only. npm, brew and the system managers are not
+  read for the gate's package: none holds it, and npm's `recusal` is another project's
+  package. Not read: a removal that names no package (`pipx uninstall-all`, `uv tool
+  uninstall --all`). Every earlier refusal stands. The self-protection pin holds 20 more
+  lines: 12 now refused, and 8 ruled as before. Tested in
+  `tests/test_deny_list_self_off_switch.py`.
 - **Eight adapters require `recusal` 0.19.0**, the first kernel whose audit log says deny where
   a sink failed and the call was denied: `recusal-crewai` 0.2.5, `recusal-google-adk` 0.2.6,
   `recusal-langchain` 0.2.2, `recusal-langgraph` 0.3.2, `recusal-openai` 0.2.6,

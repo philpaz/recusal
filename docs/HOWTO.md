@@ -118,6 +118,18 @@ interpreter, reverse-shell, `cd`/variable-indirection, and best-effort symlink c
 is the engine behind `.claude/hooks/recusal_gate.py`, versioned and unit-tested in the
 package (`tests/test_deny_list.py`), so a fix reaches you via `pip install -U`.
 
+It also guards its own off switch where no path is named. Removing the `recusal` package
+(or an adapter, `recusal-*`) is refused through pip, uv, `uv tool`, pipx, poetry, pdm,
+pipenv and conda; installing or shadowing it is refused through pip and uv, as before.
+Uninstalling or disabling the `recusal-gate` plugin, or removing the `recusal`
+marketplace, with `claude plugin` or `codex plugin` is refused, and so are writes to
+Claude Code's `installed_plugins.json` and `known_marketplaces.json`. The plugin rule
+does not refuse installing, listing, enabling or updating the plugin.
+`protected_plugins=()` turns the plugin rule off; `protected_packages=()` turns the
+package rule off. Not read: a removal that names no package (`pipx uninstall-all`, `uv
+tool uninstall --all`), and npm, brew and the system managers, none of which holds the
+gate (npm's `recusal` is another project's package).
+
 If another control runs beside this gate at the same hook, `protected_paths` keeps the agent
 out of that control's files, and `protected_tools` refuses the ways to switch it off that
 name no file. The tool below is invented:
