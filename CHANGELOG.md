@@ -33,6 +33,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
   page, with two changes beside them: `recusal-langchain` requires `recusal-langgraph` 0.3.1, and
   `recusal-llamaindex` has a clearer reason where none of the arguments' names can be shown. What
   is refused does not change.
+- **The docs describe what Recusal does, what was tested, and its known limits.** The FAQ,
+  [`docs/WHY.md`](docs/WHY.md), [`docs/REFERENCES.md`](docs/REFERENCES.md) and the README
+  say where Recusal sits and what it works with, and the comparison page `docs/LANDSCAPE.md` is
+  retired. No code or behaviour changes.
 
 ### Fixed
 

@@ -664,8 +664,8 @@ that holds. "Independent" means the verdict is produced outside the model's deci
 deployment isolation (who owns the config, the file permissions, the runtime) remains the
 adopter's responsibility.
 
-The published evidence (models faking passing tests, benchmarks gamed by intercepting the
-evaluator, and the stated limits of Anthropic's own same-family safety layer) is laid out
+The published evidence (models faking passing tests, and benchmarks gamed by intercepting
+the evaluator) is laid out
 in [`docs/WHY.md`](https://github.com/philpaz/recusal/blob/main/docs/WHY.md), every source verified in
 [`docs/REFERENCES.md`](https://github.com/philpaz/recusal/blob/main/docs/REFERENCES.md).
 
@@ -957,9 +957,8 @@ Everything is indexed in [`docs/`](https://github.com/philpaz/recusal/blob/main/
 <!-- documentation:start -->
 | To | Read | What it is |
 |---|---|---|
-| **Decide whether you need it** | [`docs/FAQ.md`](https://github.com/philpaz/recusal/blob/main/docs/FAQ.md) | The questions people ask before adopting: do I need this, doesn't Claude already do it, is it ready. |
+| **Decide whether you need it** | [`docs/FAQ.md`](https://github.com/philpaz/recusal/blob/main/docs/FAQ.md) | The questions people ask before adopting: do I need this, does it replace Claude Code's permission modes, is it ready. |
 |  | [`docs/WHY.md`](https://github.com/philpaz/recusal/blob/main/docs/WHY.md) | The long-form case, for the people who own the decision to run agents that take real actions. |
-|  | [`docs/LANDSCAPE.md`](https://github.com/philpaz/recusal/blob/main/docs/LANDSCAPE.md) | Where Recusal sits among frameworks, guardrails, evals and its closest peers. |
 | **Use it** | [`docs/HOWTO.md`](https://github.com/philpaz/recusal/blob/main/docs/HOWTO.md) | The integration paths: Claude Code hook, Messages API loop, Managed Agents, direct adjudication, audit. |
 |  | [`docs/FRAMEWORKS.md`](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md) | Each framework gate in detail: where it attaches, what it refuses, what it cannot see. |
 |  | [`adapters/README.md`](https://github.com/philpaz/recusal/blob/main/adapters/README.md) | The nine adapter packages, which build on another, and how each is released. |
