@@ -91,7 +91,9 @@ adapter is a separate distribution on PyPI under its own version and tag.
   1,024 characters or its pattern is one bash 5.2 reads in ways no one rule gives (`[!]...`
   or a `[` no `]` closes in a replacing form, `[=c=]` or `[.c.]` in a set, a range to `[` or
   past ASCII, a range tested on a letter past U+00FF, a range the locale's order answers
-  differently on a line that may run `shopt`, an `extglob` part, a replacing `*...\*`);
+  differently on a line that names `shopt`, quotes, escapes, braces and expansions inside
+  the name read through (a `shopt` whose name is built at run time, `$(echo shopt)`, is not
+  seen), an `extglob` part, a replacing `*...\*`);
   loops inside loops and one after another, a loop over nothing with its body read once;
   each copy also with what a shell computes in it read as a wildcard), and
   a line is refused where its loops would make more than 256 such copies of the line as
