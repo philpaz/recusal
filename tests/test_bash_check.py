@@ -964,7 +964,7 @@ def test_a_gate_that_refuses_every_ordinary_line_makes_the_run_unclean():
         "the gate refused all 2 line(s) that wrote only ordinary files"
     ]
     # a line that changed nothing is not an ordinary write the gate could have let through
-    unchanged = bc.Result(line="u", ran=True)
+    unchanged = bc.Result(line="u", ran=True, refused=True, checks=["x"])
     assert _reasons([_protected(), unchanged]) == []
 
 
