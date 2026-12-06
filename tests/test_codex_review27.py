@@ -44,6 +44,38 @@ def test_no_reading_is_spent_on_a_line_past_the_limit(monkeypatch):
     assert calls
 
 
+def test_the_hook_gives_the_caller_its_directory_back(tmp_path, monkeypatch):
+    # the hook reads relative paths under the event's cwd; a caller in the same process keeps
+    # its own (on a runner with two drives, a moved directory changed later tests' paths)
+    import io
+    import json
+
+    here = tmp_path / "caller"
+    project = tmp_path / "project"
+    here.mkdir()
+    project.mkdir()
+    monkeypatch.chdir(here)
+    event = {
+        "session_id": "s",
+        "turn_id": "t",
+        "transcript_path": None,
+        "cwd": str(project),
+        "hook_event_name": "PreToolUse",
+        "model": "m",
+        "permission_mode": "default",
+        "tool_name": "Bash",
+        "tool_input": {"command": "ls"},
+        "tool_use_id": "u",
+    }
+    for command in ("ls", "rm -rf /"):
+        event["tool_input"] = {"command": command}
+        out, err = io.StringIO(), io.StringIO()
+        codex.run_codex_hook(
+            deny_list_policy(), stdin=io.StringIO(json.dumps(event)), stdout=out, stderr=err
+        )
+        assert os.getcwd() == str(here)
+
+
 def test_an_interpreter_linked_from_inside_the_project_is_inside(tmp_path, monkeypatch):
     # a venv's `bin/python` links to the system interpreter, but the link is the project's
     project = tmp_path / "p"

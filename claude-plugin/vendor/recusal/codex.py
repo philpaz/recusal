@@ -291,6 +291,10 @@ def run_codex_hook(
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     watchdog = _Watchdog(stdout, stderr) if own_stdin and fail_closed else None
     try:
+        caller_cwd: Optional[str] = os.getcwd()
+    except OSError:  # a directory since removed
+        caller_cwd = None
+    try:
         return _run_codex_hook(
             policy,
             fail_closed,
@@ -307,6 +311,13 @@ def run_codex_hook(
     finally:
         if watchdog is not None:
             watchdog.cancel()
+        # the hook moved into the event's cwd to read its relative paths; a caller in the
+        # same process (a test, a library) gets its own directory back
+        if caller_cwd is not None:
+            try:
+                os.chdir(caller_cwd)
+            except OSError:
+                pass
 
 
 #: Seconds the gate process may take to judge a call, well inside Codex's 60-second

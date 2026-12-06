@@ -363,13 +363,14 @@ def test_a_handler_that_only_mentions_the_gate_is_not_the_gate(tmp_path, python)
         }
     ]
     path.write_text(json.dumps(hooks), encoding="utf-8")
-    failed = {
-        f.check: f.severity.value for f in codex.doctor_findings(str(tmp_path)) if not f.passed
-    }
+    failed: dict = {}
+    for f in codex.doctor_findings(str(tmp_path)):
+        if not f.passed:
+            failed.setdefault(f.check, set()).add(f.severity.value)
     # PowerShell's pipe is no plain command, so nothing starts the gate; a POSIX shell reads
     # `echo <gate>` as words, and `echo` is not an interpreter file
     check = "codex_registration" if os.name == "nt" else "codex_interpreter"
-    assert failed.get(check) == "CRITICAL"
+    assert "CRITICAL" in failed.get(check, set())
 
 
 @pytest.mark.parametrize("matcher", ["*", "", None, ".*", "^.*$"])
