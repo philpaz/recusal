@@ -640,8 +640,8 @@ computes in it read as a wildcard), and a line is
 refused where its loops would make more than 256 such copies of the line as written, of it
 with its quotes joined, or of its loose reading, or a copy longer than 4,096 characters;
 each reading is judged on its own, so the 4,096-character limit is the line's own; what a
-shell computes in other ways, such as a PowerShell pipeline's `$_`, PowerShell's
-`foreach`, zsh's `for x (...)` and its loops without `do`, a `{ ...; }` body holding a `}`
+shell computes in other ways, such as zsh's `for x (...)` and its loops without `do`
+(PowerShell's loops are read: see *Paths PowerShell builds* below), a `{ ...; }` body holding a `}`
 of its own, `while read`, a loop over `"$@"` or a variable copied from the loop's, is not
 read; a loop's item that is a wildcard is worked out as written and as each name it matches
 in the folder that looks like part of a protected path, not as every name bash would match it
@@ -665,6 +665,34 @@ input taken from any of them (`bash <&2`, `python3 /dev/stderr`) is refused too,
 pager or a screen editor anywhere in a pipeline (`git diff | less`), which reads its keys
 from the terminal, and a pager named again for a program Codex starts with `PAGER=cat`
 (`GIT_PAGER=less git log`).
+
+**Paths PowerShell builds.** The deny-list reads a line once more as PowerShell puts its
+paths together, and judges that reading beside the line as written, never in its place. It
+works out quoted strings and here-strings, `+`, `-f`, `-join`, `-replace` (`-ireplace`,
+`-creplace`), `.Replace()`, `.ToLower()`, `.ToUpper()`, `.Substring()`, `.Trim()`,
+`.TrimStart()`, `.TrimEnd()`, `Join-Path`, `[IO.Path]::Combine`, parentheses and `$(...)`;
+a variable the line sets (`$d = '.co'+'dex'`), also from another variable; each item of
+`foreach ($f in ...) { }` and of `... | ForEach-Object { }` (`foreach`, `%`, with `$_` or
+`$PSItem`); `New-Item -Path X -Name Y` as the one file it makes; the files of a folder that
+`Get-ChildItem` (`gci`, `ls`, `dir`) pipes into a command that writes, clears, removes,
+moves or renames them, or into a `ForEach-Object` block or a `foreach` loop; and the script
+given to `powershell -Command`, `pwsh -c` or `Invoke-Expression`. A form it does not work
+out is left as written, and when the quoted texts and bare words inside it, joined as they
+stand or as the parts of a path, name something protected, that name is judged as a word of
+the line (`Set-Content (Join-Path (Resolve-Path '.codex') 'hooks.json') x` is refused). A
+line is refused when its loops would make more than 64 copies of it, a loop holds more than
+256 items, it sets more than 64 variables, a value passes 4,096 characters, its brackets
+nest deeper than 64, or working it out takes more than 100,000 steps.
+`tools/pwsh_check.py` ran 9,000 generated lines in Windows PowerShell 5.1 (seeds 1 to 5):
+PowerShell wrote a protected path on 6,715 of them and the deny-list refused every one (run
+`python tools/pwsh_check.py --count 2000 --seed 2` for one of the five). Not worked out, so
+a protected path built this way can still be written: a `-replace` pattern with a group, an
+alternative (`|`) or anything past single characters, sets, `\d`, `\w`, `\s`, `^`, `$` and
+counts; a character made from its number (`[char]46`), an index or a range, `-split`, a
+hashtable, a function or a script block's parameter, `Set-Variable`, a value piped to
+`Set-Location`; a variable the line never sets, an environment variable among them; and a
+piece a command or another method supplies, where the texts around it do not spell the
+protected name.
 
 **What this hook cannot see.** Codex routes only some tools through `PreToolUse`. Input
 written to a shell that is already running (`write_stdin`), code-mode cells, tool search and

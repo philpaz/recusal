@@ -94,7 +94,18 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   reaches every later command and every later Codex. A startup file named without its
   folder is not recognized when the folder is the working one: `cd && echo x >> .profile`,
   or `config.fish` and `profile.ps1` written from inside their configuration folder (the
-  `.bashrc` and `.zshrc` names are recognized anywhere). It reads
+  `.bashrc` and `.zshrc` names are recognized anywhere). It reads the paths a PowerShell
+  line builds (`+`, `-f`, `-join`, `-replace`, `.Replace()`, `.ToLower()`, `.ToUpper()`,
+  `.Substring()`, `.Trim()`, `Join-Path`, `[IO.Path]::Combine`, a variable the line sets, a
+  `foreach` or `ForEach-Object` item, `New-Item -Path X -Name Y`, `Get-ChildItem` piped into
+  a write, the script given to `powershell -Command`), and where it does not work a form
+  out it judges the texts inside it, joined, as a word of the line; it refuses a line past
+  64 copies from its loops, 256 items in a loop, 64 variables, a 4,096-character value,
+  brackets 64 deep or 100,000 steps. Not worked out in PowerShell: a `-replace` pattern
+  with a group or an alternative, a character made from its number (`[char]46`), an index,
+  `-split`, a hashtable, a function or a script block's parameter, `Set-Variable`, a value
+  piped to `Set-Location`, an environment variable, and a piece a command or another method
+  supplies where the texts around it do not spell the protected name. Beyond that it reads
   text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
   can still reach a protected path, and so can a variable the line never sets read as empty
   inside a path (`> .codex/${u}hooks.json`), a replacing form on a variable set empty

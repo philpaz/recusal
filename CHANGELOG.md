@@ -58,6 +58,23 @@ adapter is a separate distribution on PyPI under its own version and tag.
   line in five, or the gate refused every line that wrote only ordinary files), with the
   reasons printed. The summary names the bash, the system and the seed. Tested in
   `tests/test_bash_check.py`.
+- **`tools/pwsh_check.py`: check the deny-list against your own PowerShell.** The same
+  comparison as `tools/bash_check.py`, made the same way, for the shell a coding agent uses
+  on Windows. It generates PowerShell lines that write one small file (`Set-Content`,
+  `Add-Content`, `Out-File`, `>`, `>>`, `New-Item`, `Copy-Item`) to a path spelled with
+  quotes, here-strings, backticks, wildcards, variables, loop items, `Set-Location`,
+  `Get-ChildItem` and the expressions that build a path (`+`, `-f`, `-join`, `-replace`,
+  `.Replace()`, `.ToLower()`, `.ToUpper()`, `.Substring()`, `Join-Path`,
+  `[IO.Path]::Combine`), runs each in Windows PowerShell (or PowerShell 7 with
+  `--shell pwsh`) inside a throwaway folder of decoy protected files, and counts every line
+  where PowerShell wrote a protected path and the deny-list passed it. Standard library
+  only; `--count`, `--seed`, `--shell`, `--show-misses` and `--json`; the exit status is 1
+  when there is a miss. On Windows PowerShell 5.1.26100 under Windows 11, before the fix
+  listed under Fixed, `python tools/pwsh_check.py --count 1000 --seed 1` counted 161 misses
+  among the 754 lines that wrote a protected path, `--count 2000 --seed 2` counted 387
+  among 1,516 and `--count 2000 --seed 3` counted 340 among 1,480. With the fix the same
+  three commands, and `--count 2000 --seed 4` and `--count 2000 --seed 5` (1,475 and 1,490
+  lines that wrote a protected path), each count 0. Tested in `tests/test_pwsh_check.py`.
 - **A `NOTICE` file.** The repository root and each adapter now carry a `NOTICE` with the
   copyright line, and every package lists it in `license-files` beside `LICENSE`, so each wheel
   ships it in `dist-info/licenses/`. `tests/test_adapter_packages.py` pins every copy to the
@@ -176,8 +193,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   each copy also with what a shell computes in it read as a wildcard), and
   a line is refused where its loops would make more than 256 such copies of the line as
   written, of it with its quotes joined, or of its loose reading, or a copy longer than
-  4,096 characters; what a shell computes in other ways, such as a PowerShell pipeline's
-  `$_`, PowerShell's `foreach`, zsh's `for x (...)` and its loops without `do`, a
+  4,096 characters; what a shell computes in other ways, such as zsh's `for x (...)` and
+  its loops without `do` (PowerShell's loops are read: see the entry under Fixed), a
   `{ ...; }` body holding a `}` of its own, `while read`, a loop over `"$@"` or a variable
   copied from the loop's, is not read; a loop's item that is a wildcard is worked out as
   written, not as the names bash would match it to first (`for f in .c?dex; do cp x
@@ -287,6 +304,42 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Fixed
 
+- **The deny-list passed lines where PowerShell builds the protected path it writes**, found
+  by `tools/pwsh_check.py`:
+  - a path made by `+`, `-f`, `-join`, `-replace`, `.Replace()`, `.ToLower()`, `.ToUpper()`,
+    `.Substring()`, `.Trim()`, `Join-Path` or `[IO.Path]::Combine`
+    (`Set-Content ('.co'+'dex\hooks.json') x`), or by several of them together;
+  - a variable set to such a value, or to a here-string
+    (`$d = ('.cod{0}' -f 'ex'); Set-Content $d\hooks.json x`);
+  - a loop's item as the folder or the file: `foreach ($f in '.codex') { ... $f\hooks.json }`
+    and `'.codex' | ForEach-Object { ... $_\hooks.json }` (`foreach`, `%`, `$PSItem`);
+  - a file named apart from its folder: `New-Item -Path .codex -Name hooks.json`;
+  - the files of a folder that is protected or holds a protected file, listed into a
+    command that writes: `Get-ChildItem home -File | Set-Content -Value x` (`gci`, `ls`,
+    `dir`), also into a `ForEach-Object` block or a `foreach` loop;
+  - `Set-Location` (`cd`, `sl`, `chdir`, `Push-Location`) to a folder named by one of
+    these forms, then a write to a bare file name;
+  - a copy into a control folder whose name is written with a quote inside it
+    (`cpi .\seed.txt .\recu'sal'`);
+  - the same forms inside the script given to `powershell -Command`, `pwsh -c` or
+    `Invoke-Expression`.
+  A new module, `recusal/_powershell.py`, works these forms out and gives the line with
+  each value written where its form stood; the deny-list judges that reading beside the
+  line as written, never in its place, and reads PowerShell's loops out with the helper
+  that reads bash's. A form it does not work out is left as written, and the texts inside
+  it, joined, are judged as a word of the line when they name something protected. A line
+  is refused past 64 copies from its loops, 256 items in a loop, 64 variables, a
+  4,096-character value, brackets 64 deep or 100,000 steps of working out, and a
+  `-replace` pattern is matched in steps bounded by its size. Each line is refused now as
+  a Bash command, by the Codex policy and under another tool's command key, with the lines
+  of ordinary work that still pass and 4,096-character lines timed in a child process, in
+  `tests/test_deny_list_powershell_build.py`. The tool's count of over-refusals (lines
+  refused after which no protected path differed) went from 28, 60 and 71 to 35, 80 and 90
+  on seeds 1, 2 and 3: the added lines each aim at a protected path that Windows PowerShell
+  5.1 did not reach (a `` `u{...} `` escape, which PowerShell 7 reads and 5.1 does not; a
+  listing of a protected folder through a wildcard or a quoted name; a folder named with a
+  quote or a trailing dot). The README and `SECURITY.md` state the forms that are still
+  not worked out.
 - **The deny-list passed five kinds of line that bash uses to write a protected path**, found
   by `tools/bash_check.py`:
   - a default-value form (`> ./${u:-.codex}/hooks.json`, and `${u-w}`, `${u:=w}`, `${u=w}`,
