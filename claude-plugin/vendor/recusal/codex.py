@@ -958,43 +958,35 @@ def audit_protected_paths(audit_log: str, gate_file: str) -> Tuple[str, ...]:
     governs must not append to it, truncate, move or delete it, or its ``.lock`` file. Each
     entry is a spelling of the log's path without a trailing ``/``, so the deny-list's
     substring match also covers ``<log>.lock`` and any file named after the log. The
-    spellings: the absolute path (and the real one, when a link differs); a Windows path also
-    as Git Bash and WSL write it (``/c/...``); relative to the project (the folder above
-    ``.codex``), when the log is inside it; and under the user's home as ``~``, ``$HOME``,
-    ``$env:USERPROFILE`` and ``%USERPROFILE%`` name it. Each is lowercased with ``/``
-    separators, as a command is read, and once more with each run of blanks as one, as a
-    shell line is read. A path that names the log in none of these ways (a bare name after a
-    ``cd`` into its folder) is not seen: a deny-list reads what is written."""
+    spellings: the absolute path, and a Windows one also as Git Bash and WSL write it
+    (``/c/...``); relative to the project (the folder above ``.codex``), when the log is
+    inside it; and under the user's home as ``~``, ``$HOME``, ``$env:USERPROFILE`` and
+    ``%USERPROFILE%`` name it. Each is lowercased with ``/`` separators, as a command is read,
+    and also with each run of blanks as one, as a shell line is read. A path that names the
+    log in none of these ways (a bare name after a ``cd`` into its folder) is not seen by the
+    deny-list, which reads what is written."""
     from .deny_list import _folded_path
 
-    def form(path: str) -> List[str]:
-        low = re.sub(r"/+", "/", path.lower().replace("\\", "/"))
-        return [_folded_path(low), _folded_path(re.sub(r"\s+", " ", low))]
-
     full = os.path.abspath(audit_log)
-    found: List[str] = []
-    for path in (full, os.path.realpath(full)):
-        found += form(path)
-        drive, rest = os.path.splitdrive(path)
-        if len(drive) == 2 and drive[1] == ":":
-            found += form("/" + drive[0] + rest)  # /c/Users/..., also inside /mnt/c/Users/...
+    drive, rest = os.path.splitdrive(full)
+    names = [full]
+    if len(drive) == 2 and drive[1] == ":":
+        names.append("/" + drive[0] + rest)  # /c/Users/..., also inside /mnt/c/Users/...
     project = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(gate_file))))
     home = os.path.abspath(os.path.expanduser("~"))
-    home_names = ("~", "$home", "${home}", "$env:userprofile", "${env:userprofile}")
-    for folder, prefixes in (
-        (project, ("",)),
-        (home, tuple(name + "/" for name in home_names + ("%userprofile%",))),
-    ):
-        if os.path.dirname(folder) == folder:
-            continue  # a filesystem root: every path is under it
+    home_names = ("~/", "$home/", "${home}/", "$env:userprofile/", "${env:userprofile}/")
+    for folder, prefixes in ((project, ("",)), (home, home_names + ("%userprofile%/",))):
         try:
             rel = os.path.relpath(full, folder)
         except ValueError:  # another drive
             continue
-        if rel != os.curdir and not rel.startswith(os.pardir):
-            for prefix in prefixes:
-                found += form(prefix + rel)
-    return tuple(dict.fromkeys(entry for entry in found if entry.strip("/")))
+        if not rel.startswith(os.pardir):
+            names += [prefix + rel for prefix in prefixes]
+    found: List[str] = []
+    for name in names:
+        low = re.sub(r"/+", "/", name.lower().replace("\\", "/"))
+        found += [_folded_path(low), _folded_path(re.sub(r"\s+", " ", low))]
+    return tuple(dict.fromkeys(found))
 
 
 def codex_home() -> str:

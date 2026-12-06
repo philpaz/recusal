@@ -487,7 +487,7 @@ def allowlist_policy(
       the built-in vetting for that tool (your predicate is the whole decision).
     - ``protected_paths``: path substrings, as the deny-list's are, that no write tool or
       patch may touch even under ``writable_root`` (the audited Codex gate names its own
-      log). Each file is read as written and as its absolute and real path.
+      log). Each file is read as written and as its absolute path.
 
     Everything else, unlisted tools, MCP tools, anything unnamed, is refused. Plug the
     result into :func:`run_pretooluse_hook`. A vetted call still *defers* to Claude Code's
@@ -503,11 +503,10 @@ def allowlist_policy(
             return False
         from .deny_list import _names_protected
 
-        try:
-            forms = (path, os.path.abspath(path), os.path.realpath(path))
-        except (OSError, ValueError):
-            return True  # a path that cannot be resolved cannot be shown to miss them
-        return any(_names_protected(form.lower(), protected) for form in forms)
+        # as written, and from the call's folder: `recusal.jsonl` in the log's own folder
+        return any(
+            _names_protected(form.lower(), protected) for form in (path, os.path.abspath(path))
+        )
 
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
         def refuse(reason: str) -> List[Any]:

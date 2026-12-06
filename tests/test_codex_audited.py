@@ -595,10 +595,11 @@ def test_a_deny_is_recorded_in_the_words_codex_is_given(tmp_path):
 # --- the gate protects its own log, wherever it is ------------------------------------------
 
 #: where an audited gate's log is put, both outside `.codex/hooks`: inside the project, and an
-#: absolute path outside it with a space in a folder and in the name
+#: absolute path outside it with two blanks in a folder (a shell line is read with one) and
+#: one in the name
 _LOG_PLACES = {
     "in the project": lambda tmp: tmp / "project" / "audit" / "recusal.jsonl",
-    "outside, with spaces": lambda tmp: tmp / "audit logs" / "recusal audit.jsonl",
+    "outside, with spaces": lambda tmp: tmp / "audit  logs" / "recusal audit.jsonl",
 }
 
 
@@ -727,6 +728,55 @@ def test_only_an_audited_gate_names_its_log_as_protected(tmp_path, posture):
     assert "audit_protected_paths" not in codex.gate_source(posture, root)
     source = codex.gate_source(posture, root, str(tmp_path / "a.jsonl"))
     assert source.count("audit_protected_paths(AUDIT_LOG, __file__)") == 1
+
+
+@pytest.mark.parametrize(
+    "guarded", [("allowlist", "in the project")], indirect=True, ids=["allowlist"]
+)
+def test_the_allowlist_reads_a_file_tools_path_from_the_calls_folder(guarded, python):
+    # the bare name in the log's own folder is the log: a file path is resolved where the
+    # call runs (a shell line is refused by the allowlist's own rules before any path is read)
+    project, gate, log = guarded
+    for tool in ("Write", "apply_patch"):
+        event = _write_event(project, tool, log.name, "u-bare")
+        event["cwd"] = str(log.parent)
+        _refused_as_protected(_run(python, gate, event))
+
+
+def test_the_log_is_protected_by_each_name_it_has(tmp_path, monkeypatch):
+    home = tmp_path / "Home  Dir"
+    project = home / "Project"
+    gate = project / ".codex" / "hooks" / codex.GATE_FILENAME
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    log = project / "Audit" / "Recusal.jsonl"
+    forms = codex.audit_protected_paths(str(log), str(gate))
+    full = str(log).lower().replace("\\", "/")
+    expected = [full, full.replace("  ", " ")]
+    if WINDOWS:
+        git_bash = "/" + full[0] + full[2:]
+        expected += [git_bash, git_bash.replace("  ", " ")]
+    expected.append("audit/recusal.jsonl")
+    for name in (
+        "~",
+        "$home",
+        "${home}",
+        "$env:userprofile",
+        "${env:userprofile}",
+        "%userprofile%",
+    ):
+        expected.append(name + "/project/audit/recusal.jsonl")
+    assert forms == tuple(expected)
+    # outside the project and the home folder, only its absolute names
+    elsewhere = tmp_path / "logs" / "a.jsonl"
+    elsewhere_full = str(elsewhere).lower().replace("\\", "/")
+    found = codex.audit_protected_paths(str(elsewhere), str(gate))
+    assert found[0] == elsewhere_full and not any(".." in f for f in found)
+    assert len(found) == (2 if WINDOWS else 1)
+    if WINDOWS:  # on another drive no relative name exists
+        other = "Q:" if not str(tmp_path).upper().startswith("Q:") else "R:"
+        far = codex.audit_protected_paths(other + r"\logs\a.jsonl", str(gate))
+        assert far == (other.lower() + "/logs/a.jsonl", "/" + other[0].lower() + "/logs/a.jsonl")
 
 
 # --- doctor ---------------------------------------------------------------------------------
