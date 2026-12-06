@@ -17,7 +17,7 @@ function's history is in that file's.
 
 from collections.abc import Mapping
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, List, Optional, Tuple
 
 from .authorization import fingerprint as _strict_fingerprint
 from .evidence import Finding, Verdict, compute_verdict
@@ -66,6 +66,9 @@ _INPUT_BINDING_ERROR = "RECUSAL_INPUT_BINDING_ERROR"
 _AUDIT_UNAVAILABLE = "RECUSAL_AUDIT_UNAVAILABLE"
 _MALFORMED_EVENT = "RECUSAL_MALFORMED_EVENT"
 _INVALID_EVIDENCE = "RECUSAL_INVALID_EVIDENCE"
+
+#: ``decided_by`` on a Codex record whose deny came from a record that could not be written.
+_AUDIT_UNAVAILABLE_BY = "gate:audit_unavailable"
 
 
 def _error_detail(exc: BaseException, *, code: str, safe_errors: bool) -> str:
@@ -256,7 +259,13 @@ def _reset_control_identity(policy: Policy) -> None:
 class _Receipt:
     """What one append left on record before it raised: the log that committed an entry, its
     ``seq`` and ``hash`` (None for none), and the sinks that took it. A caller that must correct
-    the record sets :data:`_RECEIPT` around the append, and ``correcting`` for the correction."""
+    the record sets :data:`_RECEIPT` around the append, and ``correcting`` for the correction.
+
+    ``guard``, when set, is called with each entry the append is about to commit and returns a
+    context manager held around the step that commits it (the line written to the file, or
+    the entry added to an in-memory log). It may raise to keep the entry off the record: the
+    Codex hook's watchdog uses it so that no record of the policy's decision is committed once
+    the watchdog has answered Codex itself."""
 
     def __init__(self) -> None:
         self.log: Any = None
@@ -264,6 +273,7 @@ class _Receipt:
         self.hash: Optional[str] = None
         self.reached: List["AuditSink"] = []
         self.correcting = False
+        self.guard: Optional[Callable[[Dict[str, Any]], ContextManager[Any]]] = None
 
 
 _RECEIPT: ContextVar[Optional[_Receipt]] = ContextVar("recusal_audit_receipt", default=None)
@@ -284,13 +294,17 @@ def _record(
     actor: Optional[str],
     fail_closed: bool,
     safe_errors: bool = False,
+    guard: Optional[Callable[[Dict[str, Any]], ContextManager[Any]]] = None,
 ) -> Tuple[str, str]:
     """Append one adjudication to ``audit``: the ONE recording path for every surface.
 
     Returns the final ``(decision, reason)``: unchanged when the entry is written; a deny
     when it cannot be and ``fail_closed`` (the record is part of the control); unchanged
     when it cannot be and the caller chose fail-open. A deny that follows a committed entry
-    saying otherwise (a sink failed after the local write) is put on record as well."""
+    saying otherwise (a sink failed after the local write) is put on record as well; on a
+    record that says who decided (``decided_by``, the Codex hook's), a committed deny is
+    followed too, since its reason and who reached it are no longer the answer given.
+    ``guard`` is set on the append's :class:`_Receipt` (see there)."""
     action: Dict[str, Any] = {
         "surface": surface,
         "tool": tool_name,
@@ -302,6 +316,7 @@ def _record(
     action.update(event_ids)
     action["control"] = _control_identity(policy, control)
     receipt = _Receipt()
+    receipt.guard = guard
     token = _RECEIPT.set(receipt)
     try:
         audit.append(verdict, action=action, actor=actor)
@@ -312,7 +327,9 @@ def _record(
                 f"Recusal failed closed: audit log unavailable ({detail}); "
                 "the record is part of the control"
             )
-            if receipt.seq is not None and decision != "deny":
+            # one line, as a hook writes it: the correction records the words the caller gives
+            refused = " ".join(refused.split())
+            if receipt.seq is not None and (decision != "deny" or "decided_by" in action):
                 _correct(audit, receipt, action, actor, refused, detail)
             return "deny", refused
     finally:
@@ -343,6 +360,9 @@ def _correct(
         # the number starts again in a log renamed meanwhile: the hash is the entry's own
         "supersedes_hash": receipt.hash,
     }
+    if "decided_by" in action:
+        # a record that says who decided (the Codex hook's) names this deny as the gate's own
+        corrected["decided_by"] = _AUDIT_UNAVAILABLE_BY
     receipt.correcting = True
     try:
         audit.append(verdict, action=corrected, actor=actor)

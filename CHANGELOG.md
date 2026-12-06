@@ -11,6 +11,41 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Added
 
+- **`deny_list_policy(protected_tools=...)`: the deny-list refuses switching off another
+  control that runs beside it.** Each `ProtectedTool` names a tool's packages, its plugin
+  names in Claude Code and the Codex CLI, its own programs and the environment variables it
+  reads. A shell command is refused when it removes one of the packages (`npm`, `pnpm`,
+  `yarn`, `bun`, `pip`, `pipx`, `uv`, `poetry`, `conda`, `brew`, `apt`, `dpkg`, `rpm`,
+  `pacman`, `apk`, `nix`, `winget` and the others `_PACKAGE_VERBS` lists), removes or
+  disables the plugin (`claude plugin` / `codex plugin` with `uninstall`, `remove`, `rm`,
+  `disable` or `delete`), runs the tool's own program with an off word as its first word
+  that is no option or as an option (`uninstall`, `--disable`, `stop` and the rest of
+  `DEFAULT_OFF_SUBCOMMANDS`; a phrase such as `"hooks disable"` may be added), by any path
+  and through `npx`, `node`, `python -m`, `sudo`, `env`, `timeout`, `Start-Process`, `iex`,
+  a shell's `-c` and the other words that run a command, or sets, exports, unsets or
+  overrides one of the variables (bash, fish, cmd and PowerShell forms, `env -u`, `env -i`
+  and its other spellings, `setx`, `reg`, `launchctl`). The line is read as every other
+  line is: quotes, escapes, `$'...'`, `$IFS`, cmd's `^`, redirections and `NAME=value` words
+  before the command, and a word held in a variable for the line's first 16 assignments;
+  past them, a line that reads a variable beside a word that may remove or switch off is
+  refused. A line these rules cannot judge is refused. Installing or upgrading the package,
+  listing it, reading the variable and a quoted `git commit` or `gh pr` message that
+  mentions any of it are let through. The default is empty, so nothing changes until you
+  name a tool; the tool's files still go in `protected_paths`. The gate's own package and
+  Codex rules are now built from the same shared parts and rule as before:
+  `tests/fixtures/self_protection_rulings.json` pins 176 of the gate's own lines check by
+  check (`tools/pin_self_protection.py` writes it from the earlier commit's code, with the
+  two rulings changed on purpose below named in it). Not read: a removal that names no
+  package, a package manager it does not list, a package folder deleted by an unprotected
+  path, a name or command worked out when the line runs, an off word later than the first
+  word that is no option, and a setting changed inside the tool's own files; a heredoc's
+  body is read as commands. Tested in `tests/test_deny_list_protected_tools.py`, including
+  a time limit for each long line; described in `docs/HOWTO.md`.
+- **The deny-list refuses two more ways around the gate's own rules.** `setx /M CODEX_HOME
+  ...` (a switch before the name, which saves the variable for the whole machine) is
+  refused like `setx CODEX_HOME ...`. And a program under a command key with its argument
+  list beside it, the shape an MCP server's launch takes (`{"command": "pip", "args":
+  ["uninstall", "recusal"]}`), is also judged as the joined command line.
 - **`tools/bash_check.py`: check the deny-list against your own bash.** It generates shell
   lines that write one small file through quoting, escapes, `$'...'`, braces, wildcards, loop
   items and parameter forms, runs each in your bash inside a throwaway folder of decoy
@@ -39,6 +74,33 @@ adapter is a separate distribution on PyPI under its own version and tag.
   for every project. A refusal is the deny JSON on stdout, the reason on stderr and exit code
   2; a clean call writes nothing. `recusal doctor --host codex` checks the registration and
   reads files only. Codex runs the hook only after you trust it.
+- **An audited Codex gate: `recusal init --host codex --audit PATH`** (with `--scope user`
+  too). The gate records its decisions to a hash-chained audit log, and a call whose decision
+  cannot be recorded is refused, with the reason on stderr and exit 2; when that refusal
+  cannot be recorded either (the gate's time ran out and the log stayed locked), stderr
+  says it is not on record. A relative `PATH` is
+  resolved against `--dir` when `init` runs, and the gate holds the absolute path. Each entry
+  is the answer written to Codex: `decision` (`deny` or `defer`), the input's fingerprint,
+  `decided_by` (`policy`, or the gate's own refusal such as `gate:timed_out` or
+  `gate:malformed_event`), and `execution: "not_reported"`, since Codex reports nothing back
+  to a `PreToolUse` hook once it has the answer. When the gate's time runs out, its refusal
+  is recorded as `gate:timed_out` and the policy's record is kept off the log, or, when that
+  record was already written, followed by the refusal's entry naming it (`supersedes_seq`,
+  `supersedes_hash`). `recusal doctor --host codex` reports whether the gate is audited,
+  where its log is, and whether it can be written, creating nothing. A gate installed
+  without `--audit` is the same, byte for byte, as before. The gate protects its own log
+  wherever it is, in either posture: a write, truncation, move or delete of the log or its
+  `.lock` file, through the shell or a file tool, is refused when it names the log by its
+  absolute path, from the project folder or from the home folder, and reading it stays
+  allowed. The deny-list also reads a line's words under each folder it moves into (`cd`,
+  `pushd`, `Set-Location`) and with each variable the line sets read as its value, for
+  every deny-list user, and in an audited gate refuses moving or removing the log's folder
+  or a folder between it and the project. A path a program computes (`python -c` joining
+  its parts) is not seen by the deny-list; the allowlist posture covers it. Keeping the log
+  under `.codex/hooks` is recommended. A stall inside the write of a policy deny gives Codex
+  the timeout's reason, and a gate ended during a slow write can leave a part-written last
+  line, which refuses every later call until `recusal audit repair`; the README states both.
+  Tested in `tests/test_codex_audited.py`.
 - **The deny-list and the allowlist read Codex file edits** in the Codex gate, which builds
   them with `patch_tool=True` (and the deny-list with `CODEX_READ_ONLY_TOOLS`); the defaults
   read a tool named `apply_patch`, `view_image`, `spawn_agent`, `update_plan` or

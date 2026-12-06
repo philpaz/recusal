@@ -61,12 +61,13 @@ import re
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import (
     Any,
     BinaryIO,
     Callable,
+    ContextManager,
     Dict,
     Iterator,
     List,
@@ -438,6 +439,15 @@ def _decoded(line: str) -> Dict[str, Any]:
     return copy
 
 
+def _commit_guard(entry: Dict[str, Any]) -> ContextManager[Any]:
+    """What the caller's :class:`recusal._adjudicate._Receipt` holds around the step that
+    commits ``entry``, if it set a guard; nothing otherwise. A guard that raises keeps the
+    entry off the record."""
+    receipt = _RECEIPT.get()
+    guard = receipt.guard if receipt is not None else None
+    return guard(entry) if guard is not None else nullcontext()
+
+
 def _summarize(verdict: Verdict) -> Dict[str, Any]:
     return {
         "decision": verdict.decision.value,
@@ -619,7 +629,8 @@ class AuditLog:
                 return _decoded(line) if self._retain else entry  # its own copy either way
             entry = self._build(verdict, self._next_seq, self.last_hash, action, actor, ts)
             line = _line(entry)
-            self._committed(entry)
+            with _commit_guard(entry):
+                self._committed(entry)
             self._deliver(line)
             return _decoded(line)
 
@@ -665,8 +676,9 @@ class AuditLog:
                 if fh.seek(0, os.SEEK_END):
                     raise OSError(f"another writer created {path!r} first; refusing to fork it")
             entry = built
-            fh.write(boundary + line.encode("utf-8") + newline)
-            fh.flush()
+            with _commit_guard(built):
+                fh.write(boundary + line.encode("utf-8") + newline)
+                fh.flush()
             if self._fsync:
                 os.fsync(fh.fileno())
                 if created:
