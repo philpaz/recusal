@@ -67,6 +67,7 @@ from typing import (
     Tuple,
 )
 
+from . import _powershell
 from ._sessions import ANSI_C_WORD, ansi_c
 from .codex import patch_files
 from .evidence import Finding
@@ -1597,6 +1598,33 @@ def _loop_words(
         ]
         return list(dict.fromkeys(readings))
 
+    def readings(s: str) -> Optional[Tuple[int, int, List[str]]]:
+        loop = first_loop(s)
+        if loop is None:
+            return None
+        start, end, items, spelled, body = loop
+        # a loop over nothing runs its body never, but where it ends is not always plain
+        # (cmd's runs to the end of the line, and may hold the next loop): its body is
+        # read once, the variable empty, so nothing after it is lost
+        return start, end, [r for i in items or [""] for r in put(spelled, i, body)]
+
+    return _loop_copies(cmd, readings, deadline, counts)
+
+
+def _loop_copies(
+    cmd: str,
+    first_loop: Callable[[str], Optional[Tuple[int, int, List[str]]]],
+    deadline: float = float("inf"),
+    counts: Optional[List[int]] = None,
+    most: int = _LOOP_ITEMS,
+) -> List[str]:
+    """``cmd`` with every loop read out, whatever shell's loops ``first_loop`` finds: it
+    gives a line's first loop as where it starts, where it ends and each text to read in
+    its place (one for each item), or None for a line with none left. Each copy is read
+    for its next loop in turn. ``counts`` (copies made, loops expanded) may be shared
+    between calls. Raises :class:`_TooManyNames` past ``most`` copies, ``_LOOP_STEPS``
+    loops, ``deadline``, or a copy longer than a line may be; ``[cmd]`` when it holds no
+    loop."""
     counts = counts if counts is not None else [0, 0]
     out: Dict[str, None] = {}
     todo = [cmd]
@@ -1608,25 +1636,72 @@ def _loop_words(
                 out[s] = None
                 counts[0] += 1
         else:
-            start, end, items, spelled, body = loop
+            start, end, copies = loop
             counts[1] += 1
-            # a loop over nothing runs its body never, but where it ends is not always plain
-            # (cmd's runs to the end of the line, and may hold the next loop): its body is
-            # read once, the variable empty, so nothing after it is lost
-            todo += [
-                s[:start] + reading + s[end:]
-                for i in items or [""]
-                for reading in put(spelled, i, body)
-            ]
-            if counts[1] > _LOOP_STEPS or len(todo) > _LOOP_ITEMS or time.monotonic() > deadline:
+            todo += [s[:start] + reading + s[end:] for reading in copies]
+            if counts[1] > _LOOP_STEPS or len(todo) > most or time.monotonic() > deadline:
                 raise _TooManyNames
             if any(len(t) > _MAX_CMD_LEN for t in todo):
                 # an item put in a body that names it many times: a copy past the length
                 # limit is refused, never read (its readings would grow with its length)
                 raise _TooManyNames
-        if counts[0] > _LOOP_ITEMS:
+        if counts[0] > most:
             raise _TooManyNames
     return list(out)
+
+
+#: the most readings of a line its PowerShell loops are read into, and the most letters
+#: those readings may hold together: each is judged whole, so their sum is the work
+_POWERSHELL_COPIES = 64
+_POWERSHELL_CHARS = 4 * _MAX_CMD_LEN
+#: what a line holds when PowerShell may build a path in it: a variable, a bracket, a
+#: here-string, a pipe, or a file named apart from its folder
+_POWERSHELL_FORM = re.compile(r"[$(@|]|\s-na", re.IGNORECASE)
+
+
+def _powershell_words(
+    cmd: str,
+    deadline: float = float("inf"),
+    named: Optional[Callable[[str], bool]] = None,
+) -> List[str]:
+    """``cmd`` read again as PowerShell builds its paths (:mod:`recusal._powershell`): each
+    reading is the line with a value written where the form that makes it stood
+    (``('.co'+'dex')``, ``-f``, ``-join``, ``-replace``, ``Join-Path``,
+    ``[IO.Path]::Combine``, a string's method, a variable the line set), a file named
+    apart from its folder written whole (``New-Item -Path X -Name Y``), and the files of
+    a folder ``Get-ChildItem`` lists into a command that writes written as a wildcard. A
+    loop (``foreach ($f in ...) { }``, ``... | ForEach-Object { }``) is read as one copy
+    of the line to an item, by :func:`_loop_copies`, as bash's loops are. Each reading is
+    judged whole beside the line as written, never in its place. A form the reader does
+    not work out is left as written, with the texts it holds joined after it where
+    ``named`` keeps them (the names a policy protects, or their parts): a path built in a
+    way that is not read still names what it is built from. None where nothing was worked
+    out. Raises :class:`_TooManyNames`, refusing the line, past
+    ``_POWERSHELL_COPIES`` readings, ``_POWERSHELL_CHARS`` letters in them, or a cap of the
+    reader's own (the steps all the copies may take together, a value's length, the
+    variables set, the depth of brackets)."""
+    if len(cmd) > _MAX_CMD_LEN or not _POWERSHELL_FORM.search(cmd):
+        return []
+    read: Dict[str, str] = {}
+    # every copy is read from its start, and all of them from one budget of steps
+    budget = [_powershell.MAX_STEPS]
+
+    def first_loop(s: str) -> Optional[Tuple[int, int, List[str]]]:
+        found = _powershell.read_line(s, named, budget)
+        if isinstance(found, _powershell.Loop):
+            return found.start, found.end, found.copies
+        if found.worked or s != cmd:
+            read[s] = found.text
+        return None
+
+    try:
+        copies = _loop_copies(cmd, first_loop, deadline, most=_POWERSHELL_COPIES)
+    except _powershell.TooMuch:
+        raise _TooManyNames from None
+    out = list(dict.fromkeys(read[c] for c in copies if c in read and read[c] != cmd))
+    if sum(len(reading) for reading in out) > _POWERSHELL_CHARS:
+        raise _TooManyNames
+    return out
 
 
 #: the rest of a word after a computed piece, to the next blank, quote or operator
@@ -3327,7 +3402,10 @@ def analyze_command(
         markers.append("git push --force")
     if _search_any(_GIT_HOOK_REDIRECT, variants):
         markers.append("git hooksPath redirect")
-    if _search_any(_CONTROL_DIR_OP, variants):
+    # also in the path readings: a quote inside the name beside a Windows separator
+    # (`cpi x .\recu'sal'`) is read by none of the others, which keep the quote or drop
+    # the backslash with it (`.recusal`)
+    if _search_any(_CONTROL_DIR_OP, variants + path_variants):
         markers.append("control-directory move/remove")
     if _search_any(_EXTRA_DESTRUCTIVE, variants):
         markers.append("destructive")
@@ -3678,6 +3756,16 @@ def deny_list_policy(
             or under_home(found)
         )
 
+    def names_part(text: str) -> bool:
+        """A text that holds a protected path, or a part of one as a part of its own
+        (`.codex`, `hooks`): what a PowerShell form that was not worked out may be building."""
+        folded = _one_folder(text.lower())
+        return (
+            any(part in names for part in folded.split("/"))
+            or any(seg in folded for seg in protected)
+            or bool(_CODEX_CONFIG_FILE.search(folded.rstrip("/")))
+        )
+
     #: when the call being judged began; :func:`policy` sets it, every value of the call reads it
     call: Dict[str, float] = {"started": 0.0}
 
@@ -3775,6 +3863,19 @@ def deny_list_policy(
             f"than one way, hold more than {_LOOP_STEPS} default forms (`${{u:-w}}`), or lie "
             "under a device path the gate does not read as a drive: the "
             "gate reads what they match before it judges a call",
+            command=command[:120],
+        )
+
+    def too_much_powershell(command: str) -> Any:
+        return Finding.fail(
+            "too_many_names",
+            severity="CRITICAL",
+            message="refusing a command whose PowerShell loops and expressions are past what "
+            f"the gate works out: more than {_POWERSHELL_COPIES} copies of the line from its "
+            f"loops or {_POWERSHELL_CHARS} characters in them, a value longer than "
+            f"{_powershell.MAX_VALUE} characters, more than {_powershell.MAX_VARIABLES} "
+            f"variables, or brackets nested deeper than {_powershell.MAX_DEPTH}: the gate "
+            "reads the paths a line builds before it judges a call",
             command=command[:120],
         )
 
@@ -4016,6 +4117,11 @@ def deny_list_policy(
             others = _default_words(command)
         except _TooManyNames:
             return out + [too_many_names(command)]
+        try:
+            started = call["started"] or time.monotonic()
+            others += _powershell_words(command, started + _READ_SECONDS, names_part)
+        except _TooManyNames:
+            return out + [too_much_powershell(command)]
         for other in others:
             failed = {f.check for f in out}
             out.extend(f for f in command_findings(other) if f.check not in failed)
