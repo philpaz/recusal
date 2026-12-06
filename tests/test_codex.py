@@ -218,11 +218,13 @@ def test_the_allowlist_gate_names_an_absolute_root(tmp_path, python):
 
 @pytest.mark.parametrize("posture", ["deny-list", "allowlist"])
 def test_a_gate_that_cannot_start_refuses_by_itself(tmp_path, posture):
-    """No ``onFailure`` needed: exit 2 with a reason refuses in every Codex that has hooks."""
+    """No ``onFailure`` needed: exit 2 with a reason refuses in every Codex that has hooks.
+    ``-S`` keeps site-packages off the path, so recusal cannot import even where the test's
+    own interpreter has it installed."""
     gate = tmp_path / "gate.py"
     gate.write_text(codex.gate_source(posture, str(tmp_path)), encoding="utf-8")
     ran = subprocess.run(
-        [sys.executable, "-I", str(gate)], input=b"{}", capture_output=True, cwd=tmp_path
+        [sys.executable, "-I", "-S", str(gate)], input=b"{}", capture_output=True, cwd=tmp_path
     )
     assert ran.returncode == 2 and b"could not start" in ran.stderr
 
