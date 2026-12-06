@@ -965,6 +965,7 @@ Everything is indexed in [`docs/`](https://github.com/philpaz/recusal/blob/main/
 |  | [`adapters/README.md`](https://github.com/philpaz/recusal/blob/main/adapters/README.md) | The nine adapter packages, which build on another, and how each is released. |
 |  | [`docs/COOKBOOK.md`](https://github.com/philpaz/recusal/blob/main/docs/COOKBOOK.md) | Copy-paste policies for the actions people actually gate. |
 |  | [`docs/EXAMPLE.md`](https://github.com/philpaz/recusal/blob/main/docs/EXAMPLE.md) | One complete configuration for a real use case, end to end. |
+|  | [`docs/EXAMPLE-SUPPORT.md`](https://github.com/philpaz/recusal/blob/main/docs/EXAMPLE-SUPPORT.md) | A customer-support agent that checks record updates and email destinations before simulated tools run. |
 |  | [`docs/MCP.md`](https://github.com/philpaz/recusal/blob/main/docs/MCP.md) | MCP governance in full: pinning, verification, the call-time gate, every named residual. |
 |  | [`docs/CLI.md`](https://github.com/philpaz/recusal/blob/main/docs/CLI.md) | Every command and flag of the command line, kept complete by a test that reads the parser. |
 |  | [`docs/EXTENDING.md`](https://github.com/philpaz/recusal/blob/main/docs/EXTENDING.md) | Write your own checks, bundle policies, gate an agent loop of your own. |
