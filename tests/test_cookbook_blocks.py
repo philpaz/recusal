@@ -149,7 +149,7 @@ def _recipe_namespace(recipe, tmp_path, monkeypatch):
     return block, _execute(block, tmp_path, monkeypatch)
 
 
-@pytest.mark.parametrize("recipe", [1, 2, 3, 4, 5, 6, 8, 9, 11, 12])
+@pytest.mark.parametrize("recipe", [1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 27])
 def test_policy_recipe_verdicts(recipe, tmp_path, monkeypatch):
     block, namespace = _recipe_namespace(recipe, tmp_path, monkeypatch)
     if recipe == 6:
@@ -190,6 +190,10 @@ def test_policy_recipe_verdicts(recipe, tmp_path, monkeypatch):
             12: (
                 ("mcp__github__deleteRepository", {"repo": "philpaz/recusal"}),
                 ("mcp__github__create_issue", {"repo": "philpaz/recusal", "title": "x"}),
+            ),
+            27: (
+                ("delete_records", {"ids": [f"R{n}" for n in range(26)]}),
+                ("delete_records", {"ids": ["R1"]}),
             ),
         }
         check = namespace["policy"]

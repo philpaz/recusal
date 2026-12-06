@@ -1066,3 +1066,37 @@ thresholds to your system, and add the evidence *your* actions actually need. Th
 that makes them trustworthy is the same one the whole library is built on: the verdict
 has no model in the decision path, so the same normalized evidence and policy inputs,
 under the same recusal version, get the same answer, including the **no**.
+
+## 27. Cap how many records one call changes
+
+A single call such as `delete_records` with a long list of ids can change thousands
+of records, and recipe 7 counts calls, not records. This recipe reads the list that
+one call names. Name each limited tool and the argument that holds its list; a list
+at or under the limit defers to the host's permissions. A longer list refuses with
+an `ERROR` finding (RETRY), whose message gives the limit so the agent can propose
+fewer records.
+
+A list that is missing, empty, or not a list (text such as `"all"` or `"*"`, or a
+number) refuses with a `CRITICAL` finding, because the policy cannot tell how many
+records would change. Any other tool defers.
+
+The runnable [tested example](../examples/bulk_change_policy.py) and
+[regressions](../tests/test_bulk_change_policy_example.py) cover a list at, under and
+over the limit, each unreadable value, and an unlimited tool.
+
+```python
+from examples.bulk_change_policy import make_bulk_limit
+
+policy = make_bulk_limit(
+    tools={"delete_records": "ids", "update_records": "ids"},
+    limit=25,
+)
+# policy('delete_records', {'ids': ['C1001']})  # [] = defer, not auto-allow
+```
+
+Run `python examples/bulk_change_policy.py` from a clone for an offline demonstration.
+
+This recipe does not count calls. An agent can still make many calls, each naming
+few records. Use recipe 7 (cap runaway action volume) to cap the number of actions,
+and use the two together. A clean result defers to the host's existing permissions;
+it does not authorize the change.
