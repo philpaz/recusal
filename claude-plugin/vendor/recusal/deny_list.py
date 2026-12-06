@@ -816,6 +816,33 @@ def _fold(ch: str) -> str:
     return _bash_case(ch, False)
 
 
+def _class_member(known: Callable[[str], bool]) -> Callable[[str, str], bool]:
+    """A set's class member: tested on the letter as written (bash 5.2 with `nocasematch`)."""
+
+    def test(ch: str, low: str) -> bool:
+        return known(ch)
+
+    return test
+
+
+def _range_member(lo: str, hi: str, collation: bool) -> Callable[[str, str], bool]:
+    """A set's range member: tested on the letter as folded (see :func:`_in_range`)."""
+
+    def test(ch: str, low: str) -> bool:
+        return _in_range(low, lo, hi, collation)
+
+    return test
+
+
+def _letter_member(c: str) -> Callable[[str, str], bool]:
+    """A set's single-letter member: compared with the letter as folded."""
+
+    def test(ch: str, low: str) -> bool:
+        return low == c
+
+    return test
+
+
 def _bracket(
     pattern: str,
     i: int,
@@ -855,7 +882,7 @@ def _bracket(
         if cls:
             # a class bash does not know (`[[:Alpha:]]`) matches nothing, as in bash 5.2
             known = _CLASS_TESTS.get(cls.group(1), lambda ch: False)
-            tests.append(lambda ch, low, known=known: known(ch))
+            tests.append(_class_member(known))
             j += cls.end()
             continue
         if pattern[j : j + 2] in ("[=", "[.", "[:"):
@@ -874,12 +901,10 @@ def _bracket(
                 # a range to or from a `[`, or past ASCII, where bash compares letters by
                 # the locale's collation (`[ǅ-z]` holds `Q`): refused rather than read one way
                 raise _TooManyNames
-            tests.append(
-                lambda ch, low, lo=lower(c), hi=lower(hi): _in_range(low, lo, hi, collation)
-            )
+            tests.append(_range_member(lower(c), lower(hi), collation))
             j += 3
             continue
-        tests.append(lambda ch, low, c=lower(c): low == c)
+        tests.append(_letter_member(lower(c)))
         j += 1
     return None, i
 
@@ -895,7 +920,12 @@ def _glob_tokens(
     lower = _fold if fold else (lambda x: x)
 
     def letter(c: str) -> Callable[[str], bool]:
-        return lambda ch, c=lower(c): lower(ch) == c
+        want = lower(c)
+
+        def test(ch: str) -> bool:
+            return lower(ch) == want
+
+        return test
 
     i = 0
     while i < len(pattern):
