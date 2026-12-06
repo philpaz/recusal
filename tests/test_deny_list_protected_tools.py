@@ -626,6 +626,20 @@ def test_a_commit_message_is_text_for_the_command_alone_too():
 @pytest.mark.parametrize(
     "cmd",
     [
+        # the policy's other readings take the quotes away: a loop's copies, a wildcard read
+        'git commit -m "set ACME_GUARD_POLICY=x"; for f in a b; do echo $f; done',
+        'git commit -m "set ACME_GUARD_POLICY=x" .c?dex',
+    ],
+)
+def test_a_commit_message_is_text_in_the_other_readings_too(cmd, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".codex").mkdir()
+    assert POLICY("Bash", {"command": cmd}) == []
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
         # a message a shell expands, or a commit run through another word, is still read
         'git commit -m "$(acme-guard uninstall)"',
         'git commit -m "`acme-guard uninstall`"',
