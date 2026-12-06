@@ -130,4 +130,26 @@ def test_a_long_path_is_read_in_time(project):
     path = "../" * 100_000 + "x/notes.txt"
     started = time.monotonic()
     _findings(None, tool="Write", payload={"file_path": path, "content": "x"})
-    assert time.monotonic() - started < 4
+    # a bound to stop a hang, not a measure: a shared runner can be slow (the measure is the
+    # count of readings below)
+    assert time.monotonic() - started < deny_list._JUDGE_SECONDS
+
+
+def test_a_long_path_is_normalized_once_not_once_per_protected_name(project, monkeypatch):
+    # each reading of the path is worked out once per check that reads it, not again for
+    # every protected name: before, one Write of this path normalized it 272 times, now 8
+    path = "../" * 2_000 + "x/notes.txt"
+    counts = {"norm": 0, "deobf": 0}
+    norm, deobf = deny_list._norm_path, deny_list._deobf_path
+
+    def counted(name, real):
+        def reading(p):
+            counts[name] += len(p) > 4_000
+            return real(p)
+
+        return reading
+
+    monkeypatch.setattr(deny_list, "_norm_path", counted("norm", norm))
+    monkeypatch.setattr(deny_list, "_deobf_path", counted("deobf", deobf))
+    _findings(None, tool="Write", payload={"file_path": path, "content": "x"})
+    assert 0 < counts["norm"] + counts["deobf"] < len(deny_list.DEFAULT_PROTECTED_PATHS) // 2

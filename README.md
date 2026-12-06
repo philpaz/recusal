@@ -423,7 +423,8 @@ rather than read, and a call is refused once its reading from disk passes 15 sec
 reading and judging pass 30, all the commands it carries together. On Codex, the gate
 process, when it reads the call itself and fails closed, as the gate `init` writes does,
 refuses a call whose policy and audit record have not finished in 45 seconds and ends,
-inside Codex's 60-second hook limit; it acts between the interpreter's steps, so one long
+inside Codex's 60-second hook limit (an audited gate spends at most 5 more seconds putting
+that refusal on its log); it acts between the interpreter's steps, so one long
 call into C code (a regex match, a read from a hung disk) delays it until that call returns,
 and the deny-list keeps each such call short (a command value over 4,096 characters is
 refused before any reading of it; a path or other string is read in full, each of its
@@ -519,6 +520,73 @@ stderr, and exit code `2`; Codex honors either of the first two. A clean call wr
 and exits `0`, so Codex's own approvals and sandbox apply as before; Recusal never answers
 `allow`. A gate that cannot start refuses by itself, and `"onFailure": "block"` makes Codex
 refuse a call when the gate crashes or times out.
+
+**An audited gate.** To keep a record of the gate's decisions, install with an audit log:
+
+```bash
+python -m recusal init --host codex --audit .codex/hooks/recusal-audit.jsonl
+python -m recusal init --host codex --scope user --audit ~/recusal-codex.jsonl
+```
+
+A relative path is resolved against the project folder (`--dir`) when `init` runs, and the
+gate holds the absolute path: the gate moves into each call's own folder before it judges
+it, and a user-scope gate serves every project. `init` refuses a log it cannot write, and
+refuses to leave in place an existing gate that does not record to that log (the gate is
+your policy, so it is never overwritten: move it aside first). `python -m recusal doctor
+--host codex` reports whether the gate is audited, where its log is, and whether the log can
+be written, without creating it. `python -m recusal audit verify PATH` checks the log's
+hash chain. The gate protects its own log wherever it is, in either posture: an agent's
+write, truncation, move or delete of the log or its `.lock` file is refused when a command
+or a file tool names it by its absolute path, from the project folder or from the home
+folder (`~`), and reading it stays allowed. The deny-list also reads a command's words
+under each folder it moves into with `cd`, `pushd` or `Set-Location`, with each variable
+the line sets read as its value, and from the folder the call runs in (`cd audit && rm
+recusal.jsonl`, `D=audit; rm $D/recusal.jsonl`), and it refuses moving or removing the
+log's folder or a folder between it and the project. What it cannot see is a path a
+program computes (`python -c` joining the name from parts): the deny-list reads what is
+written, and the allowlist posture, which refuses such a program, covers it. Keep the log
+under `.codex/hooks`, which every gate protects, as the first example does.
+
+Each entry is one decision, and it is the answer written to Codex. `action.decision` is
+`deny` (the deny JSON and exit `2`) or `defer` (no output and exit `0`: Codex's own
+approvals and sandbox decide); `action.input_sha256` is the fingerprint of the call judged,
+with `tool_use_id` and `turn_id` from the event; `action.decided_by` says who reached the
+decision: `policy`, or the gate's own refusal, `gate:timed_out`, `gate:malformed_event`,
+`gate:policy_error`, `gate:policy_did_not_finish`, `gate:input_not_fingerprinted`,
+`gate:audit_unavailable`, or the rule of a refusal the gate makes before any policy, such
+as `gate:codex_protected_cwd`. **Codex reports nothing back to a `PreToolUse` hook once it
+has the answer**, so `action.execution` is always `not_reported`: an entry says what was
+decided, never that the call ran, and a `defer` can still be stopped by Codex's own
+approvals.
+
+When the gate's time runs out (45 seconds) before the policy's record is written, the
+policy's record is kept off the log and the refusal is recorded as `gate:timed_out`. When
+the policy's record was already written and the gate stalled after it, the refusal's
+entry follows it and names it in `supersedes_seq` and `supersedes_hash`, the same way a
+correction does; treat an entry a later one names as replaced. The refusal is never held
+back for its record, since an older Codex lets a call run when its hook times out. If the
+refusal cannot be recorded within 5 seconds, the call is still refused and stderr says
+so; when the entry it would have followed is a policy deny, Codex is given that deny's
+own reason, so the log still states the answer. A write that failed is not taken as on
+the log: the refusal neither names it nor gives Codex its reason.
+
+Three cases remain, and stderr names each. A policy's entry that let the call run, then a
+stall holding the log's lock (a sink that hangs, a disk that does not return) for more
+than those 5 seconds: stderr says the last entry for the call is not the answer Codex was
+given. A stall inside the step that writes a policy deny's line: Codex is given the
+timeout's reason, not the deny's, and the deny's line may still land. And the gate ends at
+once when it answers, so a slow write cut off then can leave a part-written last line:
+every later record is then refused, so every call is refused, and `recusal audit verify`
+fails, until `recusal audit repair` mends the log.
+
+**A record that cannot be written refuses the call** (fail closed): a full disk, a log or
+folder the gate cannot write, a sink that fails. The reason, `audit log unavailable
+(...)`, is in the deny JSON and on stderr, and the gate exits `2`. Where a record had
+already been written before the failure (a sink that fails after the local write), a
+second entry with the deny follows it, `decided_by: gate:audit_unavailable`, naming the
+first. A log locked by another process for longer than the gate's 45 seconds ends in the
+gate's own refusal, whose record waits for the same lock: the call is refused, and stderr
+says the refusal is not on record.
 
 A file edit is judged by the files it names: the deny-list refuses a patch that adds,
 changes, deletes or moves onto a protected path (`.codex/hooks`, Codex's `config.toml`,
