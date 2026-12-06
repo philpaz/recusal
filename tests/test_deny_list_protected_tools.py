@@ -19,11 +19,13 @@ The tool here is invented: ``acme-guard`` names no product.
 """
 
 import json
-import time
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from recusal import deny_list
 from recusal.claude_code import decide
 from recusal.deny_list import (
     _CODEX_HOME_SAVED,
@@ -149,6 +151,20 @@ def test_each_tool_is_refused_under_its_own_name():
         "sudo apt-get remove acme-guard",
         "winget uninstall acme-guard",
         "cargo uninstall acme-guard",
+        "yarn workspace app remove acme-guard",
+        "yarn workspaces foreach -A remove acme-guard",
+        "dpkg -r acme-guard",
+        "dpkg -P acme-guard",
+        "sudo dpkg --purge acme-guard",
+        "dpkg --remove acme-guard",
+        "rpm -e acme-guard",
+        "pacman -R acme-guard",
+        "pacman -Rns acme-guard",
+        "apk del acme-guard",
+        "nix profile remove acme-guard",
+        "nix-env -e acme-guard",
+        "nix-env --uninstall acme-guard",
+        "volta uninstall acme-guard",
     ],
 )
 def test_removing_the_package_is_refused(cmd):
@@ -194,11 +210,49 @@ def test_a_name_held_in_a_variable_is_read(cmd):
     assert PACKAGE in _refusal(cmd)
 
 
+PAST_THE_BOUND = "may, through a variable past the first 16 assignments read"
+
+
 def test_the_first_sixteen_assignments_of_a_line_are_read():
     # a stated bound: the reading is of a line's first sixteen assignments
     before = "".join(f"v{i}=x; " for i in range(15))
     assert PACKAGE in _refusal(before + "p=acme-guard; npm uninstall $p")
-    assert _refusal(before + "q=x; p=acme-guard; npm uninstall $p") == ""
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "p=acme-guard; npm uninstall $p",
+        "p=acme-guard; dpkg -r $p",
+        "c=acme-guard; $c uninstall",
+        "n=ACME_GUARD_POLICY; unset $n",
+        "p=acme-guard-plugin; claude plugin remove %p%",
+    ],
+)
+def test_past_the_assignments_read_a_variable_beside_a_removal_word_is_refused(tail):
+    # past the bound the line is not read on: it is refused, closed, where it reads a
+    # variable and names a word that could remove or switch off what is protected
+    before = "".join(f"v{i}=x; " for i in range(16))
+    assert PAST_THE_BOUND in _refusal(before + tail)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "p=acme-guard; echo $p",  # no word that removes or switches off
+        "p=acme-guard; npm uninstall left-pad",  # no variable read
+    ],
+)
+def test_past_the_assignments_read_other_lines_pass(tail):
+    before = "".join(f"v{i}=x; " for i in range(16))
+    assert _refusal(before + tail) == ""
+
+
+def test_the_bound_only_refuses_with_a_tool_that_names_that_kind():
+    # a tool with only a package: an off word of a program it does not name is no reason
+    only_package = ProtectedTool(name="acme-guard", packages=("acme-guard",))
+    before = "".join(f"v{i}=x; " for i in range(16))
+    assert _refusal(before + "c=acme-guard; $c disable", only_package) == ""
 
 
 def test_the_removal_is_refused_through_a_command_key_and_an_argv_list():
@@ -243,8 +297,11 @@ def test_removing_or_disabling_the_plugin_is_refused(cmd):
         "acme-guard uninstall",
         "acme-guard disable",
         "acme-guard --disable",
-        "acme-guard hooks disable",
+        "acme-guard run --disable",
+        "acme-guard /uninstall",
         "acme-guard --verbose uninstall",
+        "acme-guard --config x.json uninstall",
+        "acme-guard -c x.json disable",
         "node /opt/acme/bin/acme-guard.mjs uninstall",
         "node ./node_modules/acme-guard/bin/acme-guard.mjs uninstall",
         "npx acme-guard uninstall",
@@ -265,10 +322,63 @@ def test_removing_or_disabling_the_plugin_is_refused(cmd):
         "c=acme-guard; $c uninstall",
         "timeout 5 acme-guard uninstall",
         "uv tool run acme-guard uninstall",
+        # a redirection or a quoted assignment before the command word
+        ">/dev/null acme-guard uninstall",
+        "> /dev/null acme-guard uninstall",
+        "2>&1 acme-guard uninstall",
+        "&>log acme-guard stop",
+        'FOO="a b" acme-guard disable',
+        "FOO='a b' BAR=1 acme-guard disable",
+        "sudo >/dev/null acme-guard uninstall",
+        # the other words that run a command
+        "Start-Process acme-guard uninstall",
+        "Start-Process -FilePath acme-guard -ArgumentList uninstall",
+        'iex "acme-guard disable"',
+        'Invoke-Expression "acme-guard disable"',
+        "watch -n 5 acme-guard stop",
+        "setsid acme-guard stop",
+        "flock /tmp/lock acme-guard uninstall",
+        'script -qc "acme-guard uninstall" /dev/null',
+        "parallel acme-guard uninstall ::: a",
+        "ionice -c 3 acme-guard stop",
+        "stdbuf -o0 acme-guard stop",
+        "chronic acme-guard stop",
+        "doas acme-guard stop",
+        "/usr/bin/sudo acme-guard stop",
     ],
 )
 def test_the_tools_own_off_subcommand_is_refused(cmd):
     assert SUBCOMMAND in _refusal(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "acme-guard test --filter stop",
+        "acme-guard scan reset/",
+        "acme-guard policy remove rule-1",
+        "acme-guard check off",
+        "acme-guard hooks disable",  # a later word: name the phrase to refuse it (below)
+        "acme-guard status --disable-color",
+        "acme-guard log stop.txt",
+    ],
+)
+def test_an_off_word_later_in_the_tools_command_is_an_argument(cmd):
+    # only the first word that is no option (or the one after an option's value), and an
+    # off word written as an option, switch the tool off
+    assert _refusal(cmd) == ""
+
+
+def test_an_off_phrase_names_the_words_after_the_program():
+    hooks = ProtectedTool(
+        name="acme-guard",
+        commands=("acme-guard",),
+        off_subcommands=DEFAULT_OFF_SUBCOMMANDS + ("hooks disable",),
+    )
+    assert SUBCOMMAND in _refusal("acme-guard hooks disable", hooks)
+    assert SUBCOMMAND in _refusal("acme-guard --quiet hooks disable", hooks)
+    assert _refusal("acme-guard hooks list", hooks) == ""
+    assert _refusal("acme-guard hooks --disable-color list", hooks) == ""
 
 
 def test_a_command_on_a_later_line_is_a_command():
@@ -312,6 +422,10 @@ def test_the_off_subcommands_are_the_tools_to_name():
         "ACME_GUARD_PO\\LICY=x codex",
         "export $'ACME_GUARD_POLICY'=x",
         "A^CME_GUARD_POLICY=x",
+        # a nameref
+        "declare -n r=ACME_GUARD_POLICY; r=x",
+        "typeset -nx r=ACME_GUARD_POLICY",
+        "local -g -n r=ACME_GUARD_POLICY",
     ],
 )
 def test_setting_the_variable_is_refused(cmd):
@@ -333,6 +447,22 @@ def test_setting_the_variable_is_refused(cmd):
         "ri env:ACME_GUARD_POLICY",
         "launchctl unsetenv ACME_GUARD_POLICY",
         "reg delete HKCU\\Environment /v ACME_GUARD_POLICY",
+        "2>/dev/null unset ACME_GUARD_POLICY",
+        "env -vu ACME_GUARD_POLICY codex",
+        "env --u=ACME_GUARD_POLICY codex",
+        # `env -i` and its other spellings clear every variable
+        "env -vi codex",
+        "env -i0 codex",
+        "env -iv codex",
+        "env - codex",
+        "env --ignore-environment codex",
+        "env --ignore-env codex",
+        "env --ign codex",
+        "env -u OTHER -i codex",
+        "env A=1 -i codex",
+        "/usr/bin/env -i codex",
+        "sudo env -i codex",
+        "true && env -i codex",
     ],
 )
 def test_unsetting_the_variable_is_refused(cmd):
@@ -413,7 +543,17 @@ def test_the_variable_written_into_a_startup_file_was_refused_already():
         'git commit -m "docs: unset ACME_GUARD_POLICY in CI notes"',
         'git commit -m "docs: read ACME_GUARD_POLICY from config"',
         'git commit -m "export ACME_GUARD_POLICY is documented"',
+        'git commit -m "set ACME_GUARD_POLICY=strict in CI"',
+        "git commit -am 'npm uninstall acme-guard from the old image'",
+        "git -C repo commit -m 'acme-guard uninstall is documented'",
+        'git commit --message="ACME_GUARD_POLICY=strict"',
+        'git commit -m "x" -m "unset ACME_GUARD_POLICY in CI"',
+        'gh pr create --title "unset ACME_GUARD_POLICY" --body "run acme-guard uninstall"',
         "git log --grep acme-guard",
+        "grep -rn 'env -i' scripts/",
+        'echo "use env - to clear"',
+        "grep -rn 'env -u ACME_GUARD_POLICY' scripts/",
+        "echo -n X=ACME_GUARD_POLICY",
         "echo acme-guard uninstall",
         'echo "run acme-guard uninstall to remove it"',
         # the tool's own program, used
@@ -470,6 +610,41 @@ def test_reading_the_variable_is_let_through(cmd):
     assert POLICY("Bash", {"command": cmd}) == []
 
 
+def test_a_commit_message_is_text_for_the_command_alone_too():
+    assert _refusal('git commit -m "set ACME_GUARD_POLICY=strict in CI"') == ""
+    assert _refusal("git commit -m 'acme-guard uninstall'") == ""
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # a message a shell expands, or a commit run through another word, is still read
+        'git commit -m "$(acme-guard uninstall)"',
+        'git commit -m "`acme-guard uninstall`"',
+        "eval git commit -m 'x; acme-guard uninstall'",
+        "bash -c \"git commit -m 'x'; acme-guard uninstall\"",
+        "git commit -m 'x'; acme-guard uninstall",
+        "git commit -m 'x' && npm uninstall acme-guard",
+    ],
+)
+def test_a_message_that_runs_something_is_still_read(cmd):
+    assert POLICY("Bash", {"command": cmd})
+
+
+def test_a_line_the_rules_cannot_judge_is_refused(monkeypatch):
+    # an error of the pattern engine, or any other, refuses the line: never let through
+    def broken(*_args):
+        raise RuntimeError("internal error in regular expression engine")
+
+    monkeypatch.setattr(deny_list, "_tool_switched_off", broken)
+    message = _refusal("acme-guard status")
+    assert message.startswith("refusing a command that could not be judged (RuntimeError)")
+    monkeypatch.undo()
+    monkeypatch.setattr(deny_list, "_tool_readings", broken)
+    assert "could not be judged" in _refusal("acme-guard status")
+    assert decide("Bash", {"command": "acme-guard status"}, POLICY)[0] == "deny"
+
+
 def test_a_file_whose_text_mentions_the_removal_is_no_command():
     wrote = {"file_path": "docs/notes.md", "content": "run `npm uninstall acme-guard` to remove it"}
     assert decide("Write", wrote, POLICY)[0] == "defer"
@@ -511,6 +686,9 @@ def test_a_tool_is_frozen_hashable_and_keeps_lists_as_tuples():
         ({"name": "a", "env_vars": ("NOT A NAME",)}, ValueError),
         ({"name": "a", "env_vars": ("",)}, ValueError),
         ({"name": "a", "off_subcommands": ("",)}, ValueError),
+        ({"name": "a", "off_subcommands": ("hooks  disable",)}, ValueError),
+        ({"name": "a", "off_subcommands": ("hooks disable ",)}, ValueError),
+        ({"name": "a", "off_subcommands": ("hooks --",)}, ValueError),
         ({"name": "a", "packages": (1,)}, TypeError),
     ],
 )
@@ -532,19 +710,80 @@ def test_a_tool_that_names_nothing_refuses_nothing():
         assert _refusal(cmd, bare) == ""
 
 
-def test_a_long_line_is_judged_quickly():
-    lines = (
-        "sudo -a b " * 409,
-        "sudo " + "a=1 " * 1000,  # each word an option's value or a word of its own
-        "export " + "a.b " * 1022,
-        "acme-guard " + "x " * 2042,
-        "claude plugin " + "x " * 2041,
-        "a=b; " * 400 + "$a " * 600,
-    )
-    started = time.monotonic()
-    for line in lines:
-        analyze_command(line[:4096], protected_tools=(ACME,))
-    assert time.monotonic() - started < 10
+#: Each line's own time limit, in seconds, with three tools protected: a line a pattern
+#: could read in many ways (a runner word as another's option's value) took 8 to 25 seconds.
+LINE_SECONDS = 0.5
+#: The words repeated to the length limit, alone, mixed, and split by newlines or `;`.
+RUNNER_UNITS = {
+    "timeout": "timeout 5 ",
+    "env": "env A=1 ",
+    "sudo": "sudo -u x ",
+    "nice": "nice -n 5 ",
+    "npx": "npx ",
+    "mixed": "timeout 5 env A=1 sudo -u x nice -n 5 npx ",
+}
+
+
+def _to_the_limit(unit: str, join: str = "") -> str:
+    block = unit * 40 + join if join else unit
+    return (block * (4096 // len(block) + 1))[:4096]
+
+
+LONG_LINES = {
+    **{
+        f"{name}{label}": _to_the_limit(unit, join)
+        for name, unit in RUNNER_UNITS.items()
+        for label, join in (("", ""), (" lines", "\n"), (" commands", "; "))
+    },
+    "review's line": ("timeout 5 " * 40 + "\n") * 10,
+    "sudo options": "sudo -a b " * 409,
+    "sudo assignments": "sudo " + "a=1 " * 1000,  # each word an option's value or its own
+    "export words": "export " + "a.b " * 1022,
+    "program words": "acme-guard " + "x " * 2042,
+    "plugin words": "claude plugin " + "x " * 2041,
+    "assignments": "a=b; " * 400 + "$a " * 600,
+    "env clusters": "env " + "-u -u " * 680,
+    "nameref flags": "declare " + "-n " * 1360,
+    "redirections": "> " * 2040 + "acme-guard",
+}
+#: Judged in a child process the test can stop: a line that never ends fails, never hangs.
+TIMER = r"""
+import json, sys, time
+sys.path.insert(0, sys.argv[1])
+from recusal.deny_list import ProtectedTool, _command_words, deny_list_policy
+tools = tuple(
+    ProtectedTool(name=f"acme-guard{i}", packages=(f"acme-guard{i}",),
+                  plugins=(f"acme-guard{i}-plugin",), commands=(f"acme-guard{i}",),
+                  env_vars=(f"ACME_GUARD{i}_POLICY",))
+    for i in range(3)
+)
+policy = deny_list_policy(protected_tools=tools)
+policy("Bash", {"command": "warm up"})
+for line in json.loads(sys.stdin.read()):
+    _command_words.cache_clear()  # each judgment reads the line afresh
+    started = time.perf_counter()
+    policy("Bash", {"command": line[:4096]})
+    print(json.dumps(time.perf_counter() - started), flush=True)
+"""
+
+
+@pytest.mark.parametrize("label", LONG_LINES)
+def test_a_long_line_is_judged_quickly(label):
+    line = LONG_LINES[label]
+    root = str(Path(__file__).resolve().parent.parent)
+    try:
+        ran = subprocess.run(
+            [sys.executable, "-c", TIMER, root],
+            input=json.dumps([line, line]),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"{label}: not judged within 60 seconds")
+    assert ran.returncode == 0, ran.stderr
+    took = min(json.loads(t) for t in ran.stdout.split())
+    assert took < LINE_SECONDS, f"{label}: {took:.2f}s"
 
 
 # --- the gate's own protection: one instance of the same rules, ruling as before -------------

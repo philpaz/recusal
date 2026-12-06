@@ -138,14 +138,38 @@ policy = deny_list_policy(
 )
 ```
 
-Installing or upgrading the package, listing it, a commit message that mentions it and
-reading the variable are let through. The option is empty by default. Its limits are a
-deny-list's: it does not read a removal that names no package (`pip uninstall -r file`), a
-package folder deleted by a path you have not protected, a name or command a program works
-out when it runs, or a setting changed inside the tool's own files. A quoted text that
-spells out a whole removal command (`npm uninstall acme-guard` inside a message) is refused
-like the command. `env -i` is refused while any variable is protected, since it clears them
-all. Tested in `tests/test_deny_list_protected_tools.py`.
+Installing or upgrading the package, listing it, reading the variable, and a quoted
+`git commit` or `gh pr` message, title or body that mentions any of it are let through. The
+tool's own program is refused where its first word that is no option is an off word
+(`acme-guard uninstall`, `acme-guard --config f uninstall`) or an off word is written as an
+option (`acme-guard --disable`); a later word is an argument (`acme-guard test --filter
+stop` passes). Where the off word comes after a word of the tool's own, name both as one
+entry: `off_subcommands=DEFAULT_OFF_SUBCOMMANDS + ("hooks disable",)`. `env -i` and its
+other spellings are refused as a command while any variable is protected, since they clear
+them all. A line the rules cannot judge (an error raised while reading it) is refused.
+
+The option is empty by default. Its limits are a deny-list's:
+
+- It does not read a removal that names no package (`pip uninstall -r file`), a package
+  manager it does not list, a package folder deleted by a path you have not protected, a
+  name or command a program works out when it runs (`xargs` reading a name from a file),
+  or a setting changed inside the tool's own files.
+- A name held in a variable is read for a line's first 16 assignments. Past them, a line
+  that reads a variable and names a word that may remove or switch off what the tool
+  names (`uninstall`, `rm`, an off word, `unset`, `export` and the like) is refused, not
+  read on.
+- Quoted text other than a commit's or a pull request's message is read like the rest of
+  the line. A package's removal is refused wherever the line spells it out, quoted or not
+  (`echo "npm uninstall acme-guard"` is refused like the command). The tool's own off
+  command and a variable's keywords count only as a command word, so `echo "run
+  acme-guard uninstall"` and `grep -rn 'env -i' scripts/` pass, while the same text run by
+  a shell's `-c` or `eval` is refused. A commit message a shell expands (`-m "$(...)"`) is
+  read too. A heredoc's body is read as commands, so a heredoc that only writes text
+  naming an off command is refused.
+- Its off words are read in lower case, as the whole line is: `dpkg -P` (purge) and
+  `dpkg -p` (print) are one spelling to it, and both are refused.
+
+Tested in `tests/test_deny_list_protected_tools.py`.
 
 For high-stakes channels, flip to **allowlist mode** (default-deny), shipped as a factory:
 
