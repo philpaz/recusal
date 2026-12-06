@@ -33,14 +33,19 @@ adapter is a separate distribution on PyPI under its own version and tag.
   mentions any of it are let through. The default is empty, so nothing changes until you
   name a tool; the tool's files still go in `protected_paths`. The gate's own package and
   Codex rules are now built from the same shared parts and rule as before:
-  `tests/fixtures/self_protection_rulings.json` pins 174 of the gate's own lines check by
-  check (`tools/pin_self_protection.py` writes it from the earlier commit's code). Not
-  read: a removal that names no
+  `tests/fixtures/self_protection_rulings.json` pins 176 of the gate's own lines check by
+  check (`tools/pin_self_protection.py` writes it from the earlier commit's code, with the
+  two rulings changed on purpose below named in it). Not read: a removal that names no
   package, a package manager it does not list, a package folder deleted by an unprotected
   path, a name or command worked out when the line runs, an off word later than the first
   word that is no option, and a setting changed inside the tool's own files; a heredoc's
   body is read as commands. Tested in `tests/test_deny_list_protected_tools.py`, including
   a time limit for each long line; described in `docs/HOWTO.md`.
+- **The deny-list refuses two more ways around the gate's own rules.** `setx /M CODEX_HOME
+  ...` (a switch before the name, which saves the variable for the whole machine) is
+  refused like `setx CODEX_HOME ...`. And a program under a command key with its argument
+  list beside it, the shape an MCP server's launch takes (`{"command": "pip", "args":
+  ["uninstall", "recusal"]}`), is also judged as the joined command line.
 - **`tools/bash_check.py`: check the deny-list against your own bash.** It generates shell
   lines that write one small file through quoting, escapes, `$'...'`, braces, wildcards, loop
   items and parameter forms, runs each in your bash inside a throwaway folder of decoy

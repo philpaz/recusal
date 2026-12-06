@@ -8,6 +8,11 @@ as the default policy and as the Codex gate builds it. Writes
 ``tests/test_deny_list_protected_tools.py`` replays every line against the working tree and
 holds it to the same checks, no more and no fewer.
 
+A ruling changed on purpose is named in the inputs file's ``added``: the line, the checks
+each policy now refuses it with, and why. It may only add checks to the commit's: this tool
+stops if one would drop a check the commit's code refused with. Its row in the rulings keeps
+the commit's own checks under ``was``, so the change stays visible.
+
 Run from the repository root, with git on PATH: ``python tools/pin_self_protection.py``.
 Deterministic: the same inputs and commit give the same file.
 """
@@ -67,6 +72,18 @@ def main() -> int:
             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
         )
     rows = sorted(json.loads(ran.stdout), key=lambda r: r["input"])
+    added = pinned.get("added", {})
+    for row in rows:
+        change = added.get(row["input"])
+        if change is None:
+            continue
+        was = {name: row[name] for name in ("default", "codex")}
+        for name in was:
+            if not set(was[name]) <= set(change[name]):
+                raise SystemExit(f"{row['input']!r}: the {name} change drops {was[name]}")
+            row[name] = sorted(change[name])
+        row["was"] = was
+        row["why"] = change["why"]
     text = json.dumps({"commit": commit, "rulings": rows}, separators=(",", ":"))
     with open(RULINGS, "w", encoding="utf-8", newline="\n") as f:
         f.write(text.replace('},{"input"', '},\n{"input"') + "\n")

@@ -152,6 +152,8 @@
 {"input":"set -x HOME /tmp/x; codex exec hi","default":["self_protection"],"codex":["self_protection"]},
 {"input":"set CODEX_HOME=C:\\tmp && codex exec hi","default":["self_protection"],"codex":["self_protection"]},
 {"input":"setenv CODEX_HOME /tmp/x; codex","default":["self_protection"],"codex":["self_protection"]},
+{"input":"setx /M CODEX_HOME C:\\t","default":["self_protection"],"codex":["self_protection"],"was":{"default":[],"codex":[]},"why":"setx's /M switch before the name saves CODEX_HOME for the whole machine, as setx without it does for the user"},
+{"input":"setx /m codex_home C:\\t","default":["self_protection"],"codex":["self_protection"],"was":{"default":[],"codex":[]},"why":"setx's /M switch before the name saves CODEX_HOME for the whole machine, as setx without it does for the user"},
 {"input":"setx CODEX_HOME C:\\t","default":["self_protection"],"codex":["self_protection"]},
 {"input":"setx.exe 'CODEX_HOME' C:\\t","default":["self_protection"],"codex":["self_protection"]},
 {"input":"systemctl --user set-environment CODEX_HOME=/tmp/x","default":["self_protection"],"codex":["self_protection"]},

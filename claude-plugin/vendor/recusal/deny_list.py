@@ -1822,7 +1822,8 @@ def _env_saved_source(name: str) -> str:
     """The pattern of an environment variable saved for later sessions (``name`` as in
     :func:`_env_set_source`)."""
     return (
-        r"\bsetx(?:\.exe)?\s+['\"]?" + name + r"\b"
+        # `setx /M NAME`: setx's switches before the name (the machine's scope)
+        r"\bsetx(?:\.exe)?(?:\s+/[a-z]+)*\s+['\"]?" + name + r"\b"
         r"|setenvironmentvariable\s*\(\s*['\"]" + name + r"['\"][^)]{0,256}"
         r"(?:\b(?:user|machine)\b|,\s*[12]\s*\))"
         # the registry's Environment keys; /etc/environment and ~/.pam_environment
@@ -2949,20 +2950,38 @@ def _iter_strings(obj: Any) -> List[str]:
     return out
 
 
+#: Keys an argument list sits under beside a program's command key.
+_ARGV_KEYS = frozenset({"args", "argv", "arguments"})
+
+
+def _joined_argv(argv: Sequence[Any]) -> str:
+    """An argument list as one shell line's words, as a command key's list is read."""
+    return " ".join(str(x) for x in argv if isinstance(x, (str, int, float)))
+
+
 def _iter_command_values(obj: Any, command_keys: FrozenSet[str]) -> List[str]:
     """Every value that sits under a command-like key (``command``/``cmd``/``shell``/
     ``script``, case-insensitive) anywhere in a tool_input, as a shell string. A list
     value is treated as an argv vector and joined, so ``{"command": ["rm","-rf","/repo"]}``
     is adjudicated exactly like ``"rm -rf /repo"``. This is what stops an MCP shell from
-    smuggling a command past the gate via casing (``Command``) or nesting (``args.command``)."""
+    smuggling a command past the gate via casing (``Command``) or nesting (``args.command``).
+    A program under a command key with its argument list beside it (``{"command": "npm",
+    "args": ["uninstall", "x"]}``, the shape an MCP server's launch takes) is also read as
+    the two joined: the program alone first, then the program with its arguments."""
     out: List[str] = []
     if isinstance(obj, dict):
+        argvs = [
+            _joined_argv(v)
+            for k, v in obj.items()
+            if isinstance(k, str) and k.lower() in _ARGV_KEYS and isinstance(v, (list, tuple))
+        ]
         for k, v in obj.items():
             if isinstance(k, str) and k.lower() in command_keys:
                 if isinstance(v, str) and v:
                     out.append(v)
+                    out.extend(f"{v} {argv}" for argv in argvs if argv.strip())
                 elif isinstance(v, (list, tuple)):
-                    joined = " ".join(str(x) for x in v if isinstance(x, (str, int, float)))
+                    joined = _joined_argv(v)
                     if joined.strip():
                         out.append(joined)
                 else:

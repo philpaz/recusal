@@ -259,8 +259,14 @@ def test_the_removal_is_refused_through_a_command_key_and_an_argv_list():
     for tool_input in (
         {"args": {"Command": "npm uninstall acme-guard"}},
         {"command": ["npm", "uninstall", "-g", "acme-guard"]},
+        # an MCP server's launch: the program under `command`, its words under `args`
+        {"command": "npm", "args": ["uninstall", "acme-guard"]},
+        {"server": {"Command": "npm", "ARGV": ["uninstall", "acme-guard"]}},
     ):
         assert decide("mcp__runner__execute", tool_input, POLICY)[0] == "deny"
+    # the program alone and its harmless arguments are let through
+    launch = {"command": "npx", "args": ["-y", "acme-guard", "status"]}
+    assert POLICY("mcp__runner__execute", launch) == []
 
 
 # --- its plugin in the hosts' own CLIs -------------------------------------------------------
@@ -474,6 +480,8 @@ def test_unsetting_the_variable_is_refused(cmd):
     [
         "setx ACME_GUARD_POLICY x",
         'setx "ACME_GUARD_POLICY" x',
+        "setx /M ACME_GUARD_POLICY off",
+        "setx /m ACME_GUARD_POLICY off",
         "set ACME_GUARD_POLICY=x",
         'set "ACME_GUARD_POLICY=x"',
         "$env:ACME_GUARD_POLICY = 'x'",
@@ -809,6 +817,15 @@ def test_the_gates_own_package_rule_is_not_widened_by_a_tool():
         assert analyze_command("npm uninstall recusal", protected_tools=tools) == []
 
 
+def test_the_gates_own_package_is_read_through_an_mcp_launchs_arguments():
+    # added refusals only: the program under `command`, its words under `args`
+    for tools in ((), (ACME,)):
+        policy = deny_list_policy(protected_tools=tools)
+        launch = {"command": "pip", "args": ["uninstall", "-y", "recusal"]}
+        assert "package_self_protection" in [f.check for f in policy("mcp__x__run", launch)]
+        assert policy("mcp__x__run", {"command": "pip", "args": ["list"]}) == []
+
+
 def test_the_pin_names_a_commit_and_holds_the_gates_own_lines():
     rulings = PINNED["rulings"]
     assert len(PINNED["commit"]) == 40 and len(rulings) >= 150
@@ -816,6 +833,15 @@ def test_the_pin_names_a_commit_and_holds_the_gates_own_lines():
     assert sum("package_self_protection" in r["default"] for r in rulings) >= 40
     assert sum("self_protection" in r["default"] for r in rulings) >= 80
     assert len(rulings) - len(refused) >= 20  # lines the gate lets through are held too
+
+
+def test_a_ruling_changed_on_purpose_only_adds_and_says_why():
+    changed = [r for r in PINNED["rulings"] if "was" in r]
+    assert [r["input"] for r in changed] == ["setx /M CODEX_HOME C:\\t", "setx /m codex_home C:\\t"]
+    for row in changed:
+        assert row["why"]
+        for name in ("default", "codex"):
+            assert set(row["was"][name]) < set(row[name])
 
 
 @pytest.mark.parametrize("row", PINNED["rulings"], ids=range(len(PINNED["rulings"])))

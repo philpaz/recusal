@@ -171,9 +171,15 @@
 "setenv CODEX_HOME /tmp/x; codex",
 "setx CODEX_HOME C:\\t",
 "setx.exe 'CODEX_HOME' C:\\t",
+"setx /M CODEX_HOME C:\\t",
+"setx /m codex_home C:\\t",
 "systemctl --user set-environment CODEX_HOME=/tmp/x",
 "typeset -n r=HOME; r=/tmp/h; codex exec x",
 "typeset -nx r=HOME; r=/tmp/x; codex exec hi",
 "typeset -x CODEX_HOME; codex"
-]
+],
+"added": {
+"setx /M CODEX_HOME C:\\t": {"default": ["self_protection"], "codex": ["self_protection"], "why": "setx's /M switch before the name saves CODEX_HOME for the whole machine, as setx without it does for the user"},
+"setx /m codex_home C:\\t": {"default": ["self_protection"], "codex": ["self_protection"], "why": "setx's /M switch before the name saves CODEX_HOME for the whole machine, as setx without it does for the user"}
+}
 }
