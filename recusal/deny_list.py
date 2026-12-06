@@ -1923,7 +1923,12 @@ def _long_names(
             entries[2] -= 1
             if entries[2] < 0 or time.monotonic() > entries[3]:
                 raise _TooManyNames
-            reals[f] = os.path.realpath(f)
+            try:
+                reals[f] = os.path.realpath(f)
+            except (OSError, ValueError):
+                # a name whose target cannot be read (`/proc/<pid>/fd/0`): where it leads
+                # is unknown, so the line is refused
+                raise _TooManyNames from None
         return reals[f]
 
     def expand(match: "re.Match[str]") -> str:

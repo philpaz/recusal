@@ -959,11 +959,20 @@ _INSIDE_PROJECT = (
 
 
 def _inside(path: str, folder: str) -> bool:
-    try:
-        rel = os.path.relpath(os.path.realpath(path), os.path.realpath(folder))
-    except ValueError:  # another drive
-        return False
-    return rel != os.pardir and not rel.startswith(os.pardir + os.sep)
+    """``path`` as written or where it leads is inside ``folder``. A venv's `bin/python` is a
+    link to an interpreter elsewhere, but the link itself is in the project, where the agent
+    can replace it."""
+    for p, f in (
+        (os.path.abspath(path), os.path.abspath(folder)),
+        (os.path.realpath(path), os.path.realpath(folder)),
+    ):
+        try:
+            rel = os.path.relpath(p, f)
+        except ValueError:  # another drive
+            continue
+        if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
+            return True
+    return False
 
 
 class _Object(dict):
