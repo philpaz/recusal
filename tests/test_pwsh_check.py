@@ -1216,12 +1216,14 @@ def _alive(pid):
 def test_a_line_that_does_not_end_is_killed(tmp_path):
     box = tmp_path / "box"
     pc.build_sandbox(box)
-    script = _SAY + "Say ([string]$PID); [Console]::Out.Flush(); while ($true) { }"
-    # long enough for a PowerShell that starts slowly to say its number first
-    out, timed_out = pc.run_shell(SHELL, script, box, 20.0)
+    # The number goes to a file, not to the output: a killed shell's output can be lost on
+    # Windows, and a slow start must not be read as a kill that did not happen.
+    script = "[IO.File]::WriteAllText((Join-Path $PWD 'pid.txt'), [string]$PID); while ($true) { }"
+    _out, timed_out = pc.run_shell(SHELL, script, box, 45.0)
     assert timed_out
-    ((_tag, pid),) = pc.read_answers(out)
-    assert not _alive(int(pid))
+    said = box / "pid.txt"
+    assert said.is_file(), "PowerShell did not start the line within 45 seconds"
+    assert not _alive(int(said.read_text(encoding="utf-8")))
 
 
 def _fake_version(monkeypatch, stdout, returncode=0):
