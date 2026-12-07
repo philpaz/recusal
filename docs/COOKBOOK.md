@@ -16,7 +16,7 @@ The mental model is the same everywhere: **a proposed action → findings → a 
 
 ## Wiring (do this once)
 
-Every recipe below is a `policy(tool_name, tool_input)` that returns findings. Two ways to
+Every recipe below is a `policy(tool_name, tool_input)` that returns findings. Three ways to
 run one, pick your surface, then drop any recipe's body in:
 
 **Claude Code, `PreToolUse` hook** (`.claude/hooks/my_gate.py`, registered in
@@ -33,6 +33,12 @@ def policy(tool_name, tool_input):
 
 run_pretooluse_hook(policy)  # a clean verdict defers; a non-clean one denies
 ```
+
+**Codex CLI, `PreToolUse` hook** (`.codex/hooks/recusal_gate.py`, scaffolded by
+`recusal init --host codex` and registered in `.codex/hooks.json`): the gate script ends
+with `sys.exit(run_codex_hook(policy))` (from `recusal.codex`), so a recipe body goes in the
+`policy` it passes there. Codex names a file edit `apply_patch`, with the patch text under
+`command`, so a recipe that matches Claude Code's `Write` or `Edit` needs that name too.
 
 **Any agent loop** (tested and coming runtimes are listed under
 [Works with](../README.md#works-with)):

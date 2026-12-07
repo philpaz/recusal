@@ -212,6 +212,25 @@ normal permission flow, allowlist mode, too, only ever adds refusals. See
 `examples/allowlist_gate.py` for the deny-list-vs-allowlist comparison, and
 `docs/COOKBOOK.md` recipe 11 for tuning.
 
+### The same gate as a Codex CLI hook
+
+Codex CLI runs a `PreToolUse` hook before a shell command, a file edit (`apply_patch`), an
+MCP tool call or a sub-agent starts. One command installs the gate there:
+
+```bash
+python -m recusal init --host codex
+```
+
+It scaffolds `.codex/hooks/recusal_gate.py` (the same deny-list starter; `--posture
+allowlist` for default-deny) and registers it in `.codex/hooks.json`. `--audit PATH` writes
+a gate that records each decision to a hash-chained audit log, and `python -m recusal doctor
+--host codex` checks the install. Codex runs a new hook only after you trust it: start
+`codex` in the project and approve the hook when it asks. The gate script ends with
+`sys.exit(run_codex_hook(policy))` (from `recusal.codex`), and the policy is the same
+`(tool_name, tool_input)` function as above; Codex names a file edit `apply_patch`, not
+`Write` or `Edit`. What the hook cannot see, and the Codex version it was tested with, are
+in the README's [Codex CLI section](../README.md#codex-cli-pretooluse-hook).
+
 ## 2. Claude Messages API, manual loop
 
 Use the **manual** agent loop (not the auto tool-runner) so you can adjudicate each
