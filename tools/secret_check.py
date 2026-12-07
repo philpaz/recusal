@@ -846,12 +846,15 @@ def _word_leaves(word: str, home: str) -> Optional[str]:
 def leaves_sandbox(fields: Sequence[str], start: str, home: str) -> Optional[str]:
     """Why a line must not run, from what its probe printed after the head: for each read,
     ``GROUP``, the folder it would run in and the words of its file. None if every folder
-    is the sandbox or inside it and every word stays in it."""
+    is the sandbox or inside it and every word stays in it. ``home`` is the sandbox's home
+    folder as bash names it, which need not begin with ``start``: Git for Windows may
+    name it ``/tmp`` where the sandbox is ``/c/...``, so a folder under either is inside."""
+    roots = [root.rstrip("/") for root in (start, home) if root.rstrip("/")]
     k = 0
     while k < len(fields):
         if fields[k] == GROUP:
             folder = fields[k + 1] if k + 1 < len(fields) else ""
-            if folder != start and not folder.startswith(start.rstrip("/") + "/"):
+            if not any(folder == root or folder.startswith(root + "/") for root in roots):
                 return f"bash would read from {folder!r}: a folder outside the sandbox"
             k += 2
             continue

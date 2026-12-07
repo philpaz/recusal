@@ -1240,14 +1240,27 @@ def test_a_read_from_a_folder_outside_the_sandbox_is_named():
         assert reason and "outside the sandbox" in reason, folder
     # a line whose read never runs (a `cd` that failed before `&&`) has nothing to check
     assert sc.leaves_sandbox([], START, HOME) is None
+    # the home folder under another name than the sandbox's (Git for Windows may call it
+    # `/tmp`): a folder under it is inside, one beside it is not
+    for folder in ("/tmp", "/tmp/.azure", "/tmp/.aws/cli/cache"):
+        assert sc.leaves_sandbox([sc.GROUP, folder, "./x"], "/c/t/box", "/tmp") is None, folder
+    for folder in ("/tmpx", "/c/t", "/c/t/boxx", "/", ""):
+        assert sc.leaves_sandbox([sc.GROUP, folder, "./x"], "/c/t/box", "/tmp"), folder
+    # a home or a start that is the root, or empty, makes nothing inside
+    for folder in ("/", "/etc", ""):
+        assert sc.leaves_sandbox([sc.GROUP, folder, "x"], "/c/t/box", "/"), folder
+        assert sc.leaves_sandbox([sc.GROUP, folder, "x"], "/", "/tmp"), folder
+        assert sc.leaves_sandbox([sc.GROUP, folder, "x"], "", ""), folder
 
 
-#: lines the guard passes, the word bash makes of each, and why the probe keeps it from bash
+#: lines the guard passes, the word bash makes of each, and why the probe keeps it from bash.
+#: The last word is what bash makes of `$HOME` and `x`: it ends in `x` whatever the home
+#: folder is called
 PROBE_STOPS = [
     ("n=.; cat ./.$n/x", "./../x", "`..`"),
     ("d=.; cat ~/$d./x", "/../x", "`..`"),
     ("for f in .; do cat ./home/$f./x; done", "./home/../x", "`..`"),
-    ("p=x; cat $HOME$p", "homex", "absolute path"),
+    ("p=x; cat $HOME$p", "x': an absolute path", "absolute path"),
 ]
 
 
