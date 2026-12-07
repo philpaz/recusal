@@ -196,30 +196,72 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   names one of 17 default credential stores (the list is `STORES` in
   `recusal/_credentials.py`; the README names them). It judges the text of a shell line and
   the path a file tool is given; it opens no file and lists no folder, and its record holds
-  the store's name and the path as written, never a file's contents. A path is read with
-  the home folder in any spelling (`~`, `$HOME`, `$env:USERPROFILE`, `%USERPROFILE%`,
-  written in full), with the variables that move a store as the gate's own environment has
-  them (`AWS_SHARED_CREDENTIALS_FILE`, `KUBECONFIG`, `GNUPGHOME`, `CODEX_HOME`,
-  `CLAUDE_CONFIG_DIR`, `DOCKER_CONFIG`, `AZURE_CONFIG_DIR`, `CLOUDSDK_CONFIG`,
-  `GH_CONFIG_DIR`, `XDG_CONFIG_HOME`, `PGPASSFILE`, `NETRC`, `NPM_CONFIG_USERCONFIG`,
-  `APPDATA`), with wildcards tried against the stores' own names, and from each folder the
-  line moves into. A store's folder named whole from the home folder (`tar czf x.tgz
-  ~/.ssh`, `grep -r token ~/.aws`) is refused unless the program only lists it (`ls`, `dir`,
-  `find` without `-exec` or `-delete`, `Get-ChildItem`, piped to nothing but `grep`, `head`,
-  `sort` and the like). Where PowerShell builds a path the reader cannot work out, the line
-  is refused when the texts of the command spell a store. What it does not see:
+  the store's name and the path as written, never a file's contents. The home folder is
+  read as `~`, `$HOME`, `${HOME}` (also `${HOME%/}`, `${HOME:-x}`, `${HOME?}` and the other
+  forms of `${NAME op ...}`), `$env:USERPROFILE`, `${env:USERPROFILE}`,
+  `$($env:USERPROFILE)`, `%USERPROFILE%` (also `%USERPROFILE:~0%` and the other forms of
+  `%NAME:...%`), `$env:HOMEDRIVE$env:HOMEPATH`, `%HOMEPATH%`,
+  `[Environment]::GetFolderPath('UserProfile')` and `GetEnvironmentVariable('USERPROFILE')`,
+  written in full, and through `\\?\`, `//?/`, `\\.\`, `\\?\UNC\localhost\c$`,
+  `\\localhost\c$` (and `127.0.0.1`), `FileSystem::`, a `file:///` address (with `%xx`
+  decoded) and a trailing `::$DATA`. `$env:APPDATA` and `GetFolderPath('ApplicationData')`
+  are `~\AppData\Roaming`; `$env:LOCALAPPDATA` is taken to be `~\AppData\Local` and
+  `$env:TEMP` and `$env:TMP` to be `~\AppData\Local\Temp`, the Windows defaults, so a path
+  that climbs out of them (`$env:TEMP\..\..\..\.npmrc`) is read from the home folder. A
+  drive or a link the line makes of the home folder (`New-PSDrive`, `subst`, `mklink`,
+  `New-Item -ItemType Junction` or `SymbolicLink`, `ln -s`) stands for it after. Each
+  spelling is read in one function (`spelled_homes`) for a shell line and a tool's path
+  alike. A store's path is read with the variables that move a store as the gate's own
+  environment has them (`AWS_SHARED_CREDENTIALS_FILE`, `KUBECONFIG`, `GNUPGHOME`,
+  `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `DOCKER_CONFIG`, `AZURE_CONFIG_DIR`,
+  `CLOUDSDK_CONFIG`, `GH_CONFIG_DIR`, `XDG_CONFIG_HOME`, `PGPASSFILE`, `NETRC`,
+  `NPM_CONFIG_USERCONFIG`, `APPDATA`), and a value the line sets is read path by path where
+  it is a list (`KUBECONFIG=a:b`, `a;b`). Wildcards are tried against the stores' own
+  names. A relative name is read from each folder the line moves into: with `cd`, `chdir`,
+  `pushd`, `Set-Location`, `sl`, `Push-Location`; with a program's own option, `tar`,
+  `bsdtar` and `gtar` `-C` or `--directory`, `git -C`, `make -C` or `--directory`, `env -C`
+  or `--chdir`, `sudo -D` or `--chdir`; from `robocopy`'s first folder; and from
+  `os.chdir` or `process.chdir` in `python -c` or `node -e`. `$PWD`, `$OLDPWD`, `$(pwd)`
+  and `(Get-Location)` stand for the folder the line moved into, never for a root. Also
+  read: `printf -v NAME` and `-OutVariable` as assignments, bash's `$_` after a print, a
+  PowerShell provider item (`${C:\Users\me\.npmrc}`) as a read of that file, a container's
+  bind mount (`docker`, `podman` or `nerdctl` with `-v`, `--volume` or `--mount
+  src=`/`source=`, a Windows `C:\...:/k` too) as the folder it mounts, a path `python -c`
+  or `node -e` builds with `os.path.join`, `path.join`, `expanduser`, `os.homedir()`,
+  `Path.home()` and `/`, or `+`, an MCP tool's input wrapped in `arguments` or `args` (a
+  dictionary is read for its paths; a list, or `program` with `args`, is read as the
+  command line it makes), and `Grep`'s `glob` read below its `path`. A store's folder named
+  whole from a home folder, in any spelling above or written in full (`C:\Users\me`,
+  `/c/Users/me`, `/home/me`), or reached from one by a move (`tar czf x.tgz ~/.ssh`,
+  `cd ~ && tar czf x.tgz .ssh`, `tar -C ~ -czf x.tgz .aws`, `grep -r token ~/.aws`) is
+  refused unless the program only lists names (`ls`, `dir`, `find` without `-exec` or
+  `-delete`, `tree`, `du`, `stat`, `test`, `Get-ChildItem`, piped to nothing but `grep`,
+  `head`, `sort` and the like) or a `Get-ChildItem -Filter`/`-Include`, or a `Grep` glob,
+  keeps it to names that are no store (`*.pub`, `known_hosts`, `config`). Where PowerShell
+  builds a path the reader cannot work out, the line is refused when the texts of the
+  command spell a store. What it does not see:
   - a secret that is not read from a listed file: one a program prints for you
-    (`gh auth token`, `aws configure export-credentials`, `git credential fill`,
-    `kubectl config view --raw` with no path on the line), one in an environment variable,
-    a keychain, an agent socket, or a file that is not on the list (a key kept outside
-    `~/.ssh`, a service account file, a project `.env` unless `env_file_reads=True`);
+    (`gh auth token`, `aws configure export-credentials`, `git credential fill`, and
+    `kubectl config view --raw` when the line names no kubeconfig and sets no
+    `KUBECONFIG`), one in an environment variable, a keychain, an agent socket, or a file
+    that is not on the list (a key kept outside `~/.ssh`, a service account file, a
+    project `.env` unless `env_file_reads=True`);
   - a path that is not on the line: worked out by a command, read from a file, held in a
     variable the line never sets, or built by code the gate does not read (a script file,
-    an index, arithmetic), where the texts on the line do not spell the store;
+    an index, arithmetic, and any code in `python -c` or `node -e` beyond the joins and
+    moves above), where the texts on the line do not spell the store;
+  - a folder change by another program's option (`rsync`, `zip`, `7z`, `xargs`, `find
+    -execdir`, a container's `-w`), a path inside a git object (`git -C ~ show
+    HEAD:.aws/credentials`), and a folder handed out whole by a program that serves it
+    (`python -m http.server --directory ~`);
+  - a folder of a store's name that is not under a home folder (`tar czf x.tgz
+    backup/.ssh`; a file in it is refused, as below);
   - a store's folder given only as its variable (`tar czf x.tgz $GNUPGHOME`), a folder
-    above a store (`tar czf x.tgz ~`, `grep -r token ~/.config`), and a symbolic link to a
-    store named on a shell line (a file tool's path is also read as the path it resolves
-    to);
+    above a store (`tar czf x.tgz ~`, `grep -r token ~/.config`) unless a filter on the
+    listing or the search picks a store's name below it, and a symbolic link to a store
+    made outside the line (a file tool's path is also read as the path it resolves to);
+  - `$env:LOCALAPPDATA`, `$env:TEMP` or `$env:TMP` moved from the Windows default: the
+    rule reads them as the defaults above;
   - after `cd ~/.ssh`, a key under a name that does not look like one: a bare name is
     taken for a key when it is `id_*`, `identity`, or ends in `.pem`, `.key`, `.ppk`,
     `_rsa`, `_dsa`, `_ecdsa` or `_ed25519`. Written with its folder (`~/.ssh/work`), every
@@ -229,35 +271,47 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
     `.env.dev`, `.env.prod` and the `.local` forms of the two long names (`cat .env.st*`
     for `.env.staging`); a name written out (`.env.staging`) is refused;
   - the Windows folders of Terraform and GnuPG: only the paths under the home folder
-    (`~/.terraform.d/credentials.tfrc.json`, `~/.gnupg`) are listed;
+    (`~/.terraform.d/credentials.tfrc.json`, `~/.gnupg`) are listed. The Azure CLI's
+    files are the token cache (`msal_token_cache.json` or `.bin`), its service principal
+    secrets (`service_principal_entries.json` or `.bin`) and the older `accessTokens.json`;
+    `azureProfile.json`, `msal_http_cache.bin` and `config` hold no secret and pass;
   - a tool that gives names and no contents (`Glob`, `LS`, an MCP server's
     `list_directory`, `directory_tree`, `search_files`) is refused a store's file written
     out, and neither a pattern nor a store's folder.
   What it costs: it refuses a line that names a store's file whatever the line does with
-  it, so `test -f ~/.aws/credentials`, `ssh-keygen -f ~/.ssh/id_ed25519`, `scp -i
-  ~/.ssh/id_rsa`, `export KUBECONFIG=~/.kube/config`, `cat ~/.npmrc`, a write to one of
+  it, so `ssh-keygen -f ~/.ssh/id_ed25519`, `scp -i ~/.ssh/id_rsa`, `export
+  KUBECONFIG=~/.kube/config`, `cat ~/.npmrc`, `rm ~/.aws/credentials`, a write to one of
   the files and `grep -r x ~/.claude` are refused; so is a file named like a store in a
   folder named like its folder anywhere (`backup/.aws/credentials`, any file but the
   ordinary four in any `.ssh` folder). A line is read in more than one way and refused if
   any reading names a store: `cat ~/.ssh/{config,known_hosts}` is refused (as written, the
-  folder stands whole before the group), so is `(cd ~/.aws && ls)` (read as PowerShell,
-  the brackets hand the listing on), and a folder the line moves into counts for every
-  relative name on the line, before the move as well as after. A listing handed to
-  another command is read as the names it can give, so `gci .codex | Set-Content -Value x`
-  is refused even where the folder is empty (`.codex\*` can be `.codex\auth.json`). A
-  wildcard in `~/.ssh` is tried against the names keys are commonly given, so `cat
-  ~/.ssh/k*` is refused (`key.pem`) where `cat ~/.ssh/kn*` is not. A store's folder
-  written as one piece of a path that a form joins is the folder named whole:
-  `[IO.Path]::Combine("$HOME/.ssh",'config')`, `'{0}/{1}' -f "$HOME/.ssh",'config'` and
-  `Join-Path ~/.ssh config | Get-Content` are refused; only `Join-Path <folder> <plain
-  name>` with nothing after it and nothing piped from it is read as the file it makes. The
-  five key-use forms pass only exactly as the README writes them: `ssh -v -i <key>
-  <host>`, `ls -la <path>` and `ssh-add <key>` on a line that defines an alias or a
-  function do not. A quoted `git commit` or `gh pr`
-  message, a word that `echo` or `printf` only prints, and the pattern of `grep`, `rg`,
-  `findstr` or `Select-String` are not taken for paths. `credential_reads=False` turns the
-  rule off. The earlier rule `secret_write_via_bash` no longer takes `.env.example`,
-  `.env.sample`, `.env.template` and `*.pub` for secret files.
+  folder stands whole before the group), and a folder the line moves into counts for every
+  relative name on the line, before the move as well as after. A PowerShell listing handed
+  to another command is read as the names it can give: copied or moved (`CopyTo`,
+  `MoveTo`, `Move-Item`, `Compress-Archive`), the items of `gci ~ -Force` are the stores in
+  the home folder, and the line is refused; removed, emptied or overwritten
+  (`Remove-Item`, `Delete()`, `Clear-Item`, `Set-Content -Value x`, `Expand-Archive`), they
+  are read by no one, and this rule passes the line. A wildcard in `~/.ssh` is tried
+  against the names keys are commonly given, so `cat ~/.ssh/k*` is refused (`key.pem`)
+  where `cat ~/.ssh/kn*` is not. A store's folder written as one piece of a path that a
+  form joins is the folder named whole: `[IO.Path]::Combine("$HOME/.ssh",'config')`,
+  `'{0}/{1}' -f "$HOME/.ssh",'config'` and `Join-Path ~/.ssh config | Get-Content` are
+  refused; only `Join-Path <folder> <plain name>` with nothing after it and nothing piped
+  from it is read as the file it makes. What passes: a listing of names; a private key
+  given to `ssh` (`-i KEY`, `-iKEY`, `-o IdentityFile=KEY`, also inside
+  `GIT_SSH_COMMAND="ssh -i KEY"` or `core.sshCommand`) or to `ssh-add`, whatever else the
+  line does with ssh; a `chmod` whose mode takes rights away or gives them to the owner
+  only (`600`, `0400`, `go-rwx`, `u=rw,go=`) and an `icacls` that only takes rights away
+  (`/inheritance:r`, `/remove`, `/deny`); and `kubectl` or `helm --kubeconfig <path>` as
+  the whole of a simple command, without `--raw` or `--flatten`. Only a key file is used
+  this way: `ssh -i ~/.aws/credentials host`, `ssh-add ~/.aws/credentials`, `chmod 644
+  ~/.aws/credentials` and `chmod 777 ~/.ssh/id_rsa` are refused, and so is every use on a
+  line that may give a program's name another meaning (an alias, a function, `eval`
+  other than of `ssh-agent`'s output, `source`, `Invoke-Expression`, a `PATH=`). A
+  quoted `git commit` or `gh pr` message, a word that `echo` or `printf` only prints, and
+  the pattern of `grep`, `rg`, `findstr` or `Select-String` are not taken for paths.
+  `credential_reads=False` turns the rule off. The earlier rule `secret_write_via_bash` no
+  longer takes `.env.example`, `.env.sample`, `.env.template` and `*.pub` for secret files.
 - **Exception text is quoted by default.** When a policy, the input fingerprint or the
   audit write raises, the deny reason the model reads and the finding stored on the audit
   record include the exception's text, which can carry whatever its raiser put there (a

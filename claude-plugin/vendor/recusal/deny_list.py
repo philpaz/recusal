@@ -3423,19 +3423,63 @@ _NAMES_ONLY_SUFFIXES = (
 
 
 def _iter_path_values(obj: Any, command_keys: FrozenSet[str]) -> List[str]:
-    """Every string of a tool_input that is not a shell command or its argument list:
-    what a tool may take as a path."""
+    """Every string of a tool_input that is not a shell command's text: what a tool may
+    take as a path, an argument list's items and a wrapper's values among them."""
     out: List[str] = []
     if isinstance(obj, str):
         out.append(obj)
     elif isinstance(obj, dict):
         for k, v in obj.items():
-            if isinstance(k, str) and (k.lower() in command_keys or k.lower() in _ARGV_KEYS):
+            # a command's text and an argument list are read as lines (`_argv_lines`);
+            # the values of a wrapper (`{"args": {"path": ...}}`) as paths
+            if isinstance(k, str) and (
+                k.lower() in command_keys
+                or (k.lower() in _ARGV_KEYS and isinstance(v, (list, tuple)))
+            ):
                 continue
             out.extend(_iter_path_values(v, command_keys))
     elif isinstance(obj, (list, tuple)):
         for v in obj:
             out.extend(_iter_path_values(v, command_keys))
+    return out
+
+
+#: keys that name the program an argument list beside them is given to
+_PROGRAM_KEYS = frozenset({"program", "executable", "exe", "binary", "bin"})
+
+
+def _argv_lines(obj: Any, command_keys: FrozenSet[str]) -> List[str]:
+    """Each argument list of a tool_input (under ``args``, ``argv`` or ``arguments``)
+    as the shell line it makes: the program named beside it (under a command key, or
+    ``program``, ``executable`` and the like) first, then each item, one in quotes where
+    it holds a blank. A list with no program beside it is a line of its own."""
+    out: List[str] = []
+    if isinstance(obj, dict):
+        program = next(
+            (
+                v
+                for k, v in obj.items()
+                if isinstance(k, str)
+                and (k.lower() in command_keys or k.lower() in _PROGRAM_KEYS)
+                and isinstance(v, str)
+            ),
+            "",
+        )
+        for k, v in obj.items():
+            if isinstance(k, str) and k.lower() in _ARGV_KEYS and isinstance(v, (list, tuple)):
+                items = [
+                    ("'" + str(x) + "'") if re.search(r"\s", str(x)) else str(x)
+                    for x in v
+                    if isinstance(x, (str, int, float))
+                ]
+                line = " ".join(([program] if program else []) + items)
+                if line.strip():
+                    out.append(line)
+            else:
+                out.extend(_argv_lines(v, command_keys))
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            out.extend(_argv_lines(v, command_keys))
     return out
 
 
@@ -3762,10 +3806,12 @@ def deny_list_policy(
       (``credential_read``; the stores are :data:`recusal._credentials.STORES`): a shell
       line one of whose words lands on a store, read as written, with the variables the
       line sets, from the folders it moves into, and as the paths a PowerShell line
-      builds; and a tool given such a path. Four uses of a key that show none of it
-      pass, each only as the whole of a simple command (``ssh -i KEY HOST``, ``ssh-add
-      KEY``, ``chmod MODE KEY``, ``ls -l PATH``, ``kubectl`` or ``helm --kubeconfig
-      PATH``). The finding names the store and the path as written, never a file's
+      builds; and a tool given such a path. Uses of a store that show none of it pass:
+      a key file given to ``ssh`` (``-i KEY``, ``-o IdentityFile=KEY``) or ``ssh-add``,
+      a store a ``chmod`` narrows (``600``, ``go-rwx``) or ``icacls`` takes rights
+      from, ``kubectl`` or ``helm --kubeconfig PATH`` as the whole of a simple command,
+      and a listing of names (``ls``, ``Get-ChildItem``, ``stat``, ``test``) piped to
+      nothing that reads. The finding names the store and the path as written, never a file's
       contents: the gate opens none. Not seen: a path a program computes when it runs,
       a secret already in an environment variable, a tool that prints a stored secret
       without naming a file, and a secret under a name not on the list.
@@ -4296,16 +4342,31 @@ def deny_list_policy(
         )
 
     def credential_findings(command: str) -> List[Any]:
-        """A shell line that names a credential store (:mod:`recusal._credentials`). Its
-        key-use commands are left out; then the line is read as written, as each copy its
-        loops make, with each default form read as its word, and as each reading
-        PowerShell's forms work out to. One finding at most: the first store named."""
+        """A shell line that names a credential store (:mod:`recusal._credentials`). The
+        stores it uses and shows none of are left out (:func:`without_key_use`); then the
+        line is read as written and as its other reading (:func:`line_readings`: the home
+        folder's other spellings, ``$PWD``, ``printf -v``, paths code builds, links, drives
+        and mounts), each as each copy its loops make, with each default form read as its
+        word, and as each reading PowerShell's forms work out to. One finding at most: the
+        first store named."""
         if not credential_reads or len(command) > _MAX_CMD_LEN:
             return []
         # a commit's or a pull request's quoted message is text, not a path a line reads
-        judged = _credentials.without_key_use(_without_messages(command))
-        if not judged.strip():
-            return []
+        spoken = _without_messages(command)
+        unread = False
+        for line in [spoken] + _credentials.line_readings(spoken):
+            judged = _credentials.without_key_use(line)
+            if not judged.strip():
+                continue
+            found, missed = credential_reading(judged)
+            if found is not None:
+                return [credential_finding(found)]
+            unread = unread or missed
+        return [credential_finding(_credentials.TOO_MANY)] if unread else []
+
+    def credential_reading(judged: str) -> Tuple[Any, bool]:
+        """The store one reading of a line names, or None; and whether it spells more
+        store names than the PowerShell reading writes."""
         deadline = (call["started"] or time.monotonic()) + _READ_SECONDS
         try:
             copies = _loop_words(judged, deadline)
@@ -4358,6 +4419,17 @@ def deny_list_policy(
             texts.append((judged, looped + given, formats))
         texts += [(copy, given, formats) for copy in copies]
         known = _credentials.places()
+        # A line whose listings go only to commands that show nothing of an item (remove,
+        # empty, overwrite) reads no store: the names a reading added for its listings
+        # (`~\*`) are no file it reads. A name the line writes itself is still judged.
+        own = {word for copy in copies for word in copy.split(" ")}
+        silent = all(_credentials.reads_nothing(copy) for copy in copies)
+
+        def quiet(reading: str) -> str:
+            if not silent:
+                return reading
+            return " ".join(w for w in reading.split(" ") if "*" not in w or w in own)
+
         for other in worked:
             # the names a listing gives, where the listing is piped only to programs
             # that pass names on: the reading added them to the line, and nothing reads
@@ -4372,8 +4444,8 @@ def deny_list_policy(
                 ]
                 other = copy + " ".join(kept)
                 break
-            texts.append((other, (), False))
-        texts += [(reading, given, True) for reading in spelled]
+            texts.append((quiet(other), (), False))
+        texts += [(quiet(reading), given, True) for reading in spelled]
         try:
             here = os.getcwd()
         except OSError:
@@ -4393,8 +4465,8 @@ def deny_list_policy(
                 seen[reading] = None
                 found = _credentials.named(reading, known, here, env_file_reads, held, formats)
                 if found is not None:
-                    return [credential_finding(found)]
-        return [credential_finding(_credentials.TOO_MANY)] if unread else []
+                    return found, unread
+        return None, unread
 
     def tool_credential_findings(tool_name: str, tool_input: dict) -> List[Any]:
         """A tool given a path that names a credential store: any string it carries that
@@ -4410,15 +4482,27 @@ def deny_list_policy(
         else:
             text_keys = _TEXT_KEYS if low == "glob" else _TEXT_KEYS | {"pattern"}
             values = _iter_path_values(tool_input, cmd_keys | text_keys)
+            # an argument list is the line it makes with its program: read as a line, so
+            # a key it only uses (`ssh-add KEY`) passes as it does in a shell
+            for line in _argv_lines(tool_input, cmd_keys):
+                found_in_line = credential_findings(line)
+                if found_in_line:
+                    return found_in_line
         known = _credentials.places()
         try:
             here = os.getcwd()
         except OSError:
             here = ""
         folders = low not in _NAMES_ONLY_TOOLS and not low.endswith(_NAMES_ONLY_SUFFIXES)
+        # Grep's `glob` is read below its own `path`, down the folders as the search goes:
+        # the folder is then judged by the names the glob takes, not whole
+        glob = tool_input.get("glob") if low == "grep" else None
+        within = [glob] if isinstance(glob, str) and glob else []
+        searched = tool_input.get("path") if within else None
         for value in values:
             if not value or len(value) > _credentials.MAX_WORD or "\n" in value:
                 continue
+            filters = within if value == searched else []
             paths = [value]
             try:
                 full = os.path.abspath(_native(value))
@@ -4428,7 +4512,9 @@ def deny_list_policy(
             except (OSError, ValueError):
                 pass
             for path in paths:
-                found = _credentials.named_path(path, known, here, env_file_reads, folders)
+                found = _credentials.named_path(
+                    path, known, here, env_file_reads, folders, filters, deep=True
+                )
                 if found is not None:
                     return [credential_finding(found._replace(path=value))]
         return []

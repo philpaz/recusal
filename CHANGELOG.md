@@ -15,28 +15,36 @@ adapter is a separate distribution on PyPI under its own version and tag.
   (Beta).** A CRITICAL finding for a shell line (read as bash and as PowerShell) or a file
   tool's path that names one of 17 default stores: the AWS shared credentials file and the
   AWS CLI's caches, Google Cloud's application default credentials, gcloud's credential
-  store, the Azure CLI's token cache, OpenSSH private keys, `.netrc`, `.pgpass`, Git's
-  stored credentials, the GitHub CLI's `hosts.yml`, the user's `.npmrc`, `.pypirc`,
-  Docker's `config.json`, the kubeconfig, Terraform's `credentials.tfrc.json`, GnuPG's
-  private keys, the Codex CLI's `auth.json` and Claude Code's `.credentials.json`. The
-  rule judges names and opens no file; the record holds the store and the path as written,
-  never a file's contents. Five key-use forms pass exactly as written (`ssh -i <key>
-  <host>`, `ssh-add <key>`, `chmod <mode> <key>`, `ls -l <path>`, `--kubeconfig <path>`),
-  and `*.pub`, `~/.ssh/config`, `known_hosts`, `authorized_keys`, `~/.gitconfig`,
-  `.env.example`, `.env.sample` and `.env.template` are never refused by it. Project
-  `.env` files are off by default: `deny_list_policy(env_file_reads=True)` adds them, and
-  `credential_reads=False` turns the rule off. It refuses more than reads (`test -f
-  ~/.aws/credentials`, `ssh-keygen -f ~/.ssh/id_ed25519`, `cat ~/.npmrc`), and it does not
-  see a secret a program prints, a secret in an environment variable, a file that is not
-  on the list, or a path the line works out only when it runs; the Windows folders of
-  Terraform and GnuPG under `%APPDATA%` are not listed. The full list of limits is in
-  `SECURITY.md`. Tested in `tests/test_deny_list_credentials.py`.
+  store, the Azure CLI's token cache and service principal secrets, OpenSSH private keys,
+  `.netrc`, `.pgpass`, Git's stored credentials, the GitHub CLI's `hosts.yml`, the user's
+  `.npmrc`, `.pypirc`, Docker's `config.json`, the kubeconfig, Terraform's
+  `credentials.tfrc.json`, GnuPG's private keys, the Codex CLI's `auth.json` and Claude
+  Code's `.credentials.json`. The rule judges names and opens no file; the record holds the
+  store and the path as written, never a file's contents. It reads the home folder in the
+  spellings `SECURITY.md` lists, the folders a line moves into (also `tar -C`, `git -C`,
+  `env -C`, `$PWD`), `printf -v`, bash's `$_`, a PowerShell provider item, a container's
+  bind mount, a path `python -c` or `node -e` joins, a `KUBECONFIG` list, an MCP tool's
+  `arguments` or `args`, and `Grep`'s `glob` below its `path`. A listing of names passes;
+  so does a private key given to `ssh` or `ssh-add`, a `chmod` or `icacls` that narrows a
+  store's rights, and `--kubeconfig <path>` as a whole command. A non-key file given to
+  `ssh -i` and a `chmod` that widens a store's mode are refused. `*.pub`, `~/.ssh/config`,
+  `known_hosts`, `authorized_keys`, `~/.gitconfig`, `.env.example`, `.env.sample` and
+  `.env.template` are never refused by it. Project `.env` files are off by default:
+  `deny_list_policy(env_file_reads=True)` adds them, and `credential_reads=False` turns the
+  rule off. It refuses more than reads (`ssh-keygen -f ~/.ssh/id_ed25519`, `cat ~/.npmrc`,
+  `rm ~/.aws/credentials`), and it does not see a secret a program prints, a secret in an
+  environment variable, a file that is not on the list, or a path the line works out only
+  when it runs; the Windows folders of Terraform and GnuPG under `%APPDATA%` are not
+  listed. The full list of limits is in `SECURITY.md`. Tested in
+  `tests/test_deny_list_credentials.py`.
 - **`tools/secret_check.py`: measure credential reads on your own machine.** It writes
   decoy stores into a throwaway folder, generates reads of them in bash, in Windows
   PowerShell and through the file tools, runs each one there with the home folder and the
   stores' variables pointed into that folder, and counts the reads that showed a decoy and
   that the deny-list passed (`MISSES`), together with the ordinary and key-use lines it
-  refused. `--seed N` repeats a run, `--json` writes the cases, `--env-files` asks the
+  refused. Forms no shell here may be given (a provider item, a bind mount, a home folder
+  spelled another way, an MCP wrapper) are judged and never run, and one the deny-list
+  passes counts as a miss too (`judged reads`). `--seed N` repeats a run, `--json` writes the cases, `--env-files` asks the
   deny-list with `env_file_reads=True`. Tested in `tests/test_secret_check.py`.
 - **`deny_list_policy(protected_tools=...)`: the deny-list refuses switching off another
   control that runs beside it.** Each `ProtectedTool` names a tool's packages, its plugin

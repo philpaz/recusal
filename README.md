@@ -846,22 +846,36 @@ what is and is not covered, form by form: [`SECURITY.md`](https://github.com/phi
 **Credential stores (Beta).** The deny-list refuses a call that names one of 17 default
 credential stores, whatever program is given the name (`credential_read`): the AWS shared
 credentials file and the AWS CLI's caches, Google Cloud's application default credentials,
-gcloud's credential store, the Azure CLI's token cache, OpenSSH private keys, `.netrc`,
-`.pgpass`, Git's stored credentials, the GitHub CLI's `hosts.yml`, the user's `.npmrc`,
-`.pypirc`, Docker's `config.json`, the kubeconfig, Terraform's `credentials.tfrc.json`,
-GnuPG's private keys, the Codex CLI's `auth.json` and Claude Code's `.credentials.json`.
-It reads a shell line as bash and as PowerShell (quotes, wildcards, a variable the line
-sets, `cd`, loops, brace groups, `Join-Path`, `-f`, `+`, `[IO.Path]::Combine`) and the
-path given to a file tool (`Read`, `NotebookRead`, `Grep`, `Glob`, `LS`, an MCP server's
-`read_file`, `read_text_file`, `read_multiple_files` and `list_directory`). The record
-names the store and the path as it was written, never anything in the file.
+gcloud's credential store, the Azure CLI's token cache and service principal secrets,
+OpenSSH private keys, `.netrc`, `.pgpass`, Git's stored credentials, the GitHub CLI's
+`hosts.yml`, the user's `.npmrc`, `.pypirc`, Docker's `config.json`, the kubeconfig,
+Terraform's `credentials.tfrc.json`, GnuPG's private keys, the Codex CLI's `auth.json` and
+Claude Code's `.credentials.json`. It reads a shell line as bash and as PowerShell
+(quotes, wildcards, a variable the line sets, `printf -v`, bash's `$_`, `cd` and `$PWD`
+after it, a program's own move into a folder such as `tar -C` or `git -C`, a container's
+bind mount, loops, brace groups, `Join-Path`, `-f`, `+`, `[IO.Path]::Combine`, a
+PowerShell provider item `${C:\...}`, and a path `python -c` or `node -e` joins) and the
+path given to a file tool (`Read`, `NotebookRead`, `Grep` with its `glob` read below its
+`path`, `Glob`, `LS`, an MCP server's `read_file`, `read_text_file`, `read_multiple_files`
+and `list_directory`, and an MCP tool's `arguments` or `args`). The home folder is read in
+each spelling [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md)
+lists (`\\?\`, `\\localhost\c$`, `FileSystem::`, `file:///`, `$env:HOMEDRIVE$env:HOMEPATH`,
+`[Environment]::GetFolderPath`, a drive or a link the line makes of it, among others). The
+record names the store and the path as it was written, never anything in the file.
 
-It is a rule on names, so it refuses more than reads: `test -f ~/.aws/credentials`,
-`ssh-keygen -f ~/.ssh/id_ed25519`, `scp -i ~/.ssh/id_rsa`, `export
-KUBECONFIG=~/.kube/config` and `cat ~/.npmrc` are refused too. Five forms pass, each only
-exactly as written: `ssh -i <key> <host>`, `ssh-add <key>`, `chmod <mode> <key>`,
-`ls -l <path>` and `kubectl`/`helm --kubeconfig <path> ...` (without `--raw` or
-`--flatten`). Never refused by it: `*.pub`, `~/.ssh/config`, `known_hosts`,
+It is a rule on names, so it refuses more than reads: `ssh-keygen -f ~/.ssh/id_ed25519`,
+`scp -i ~/.ssh/id_rsa`, `export KUBECONFIG=~/.kube/config`, `rm ~/.aws/credentials` and
+`cat ~/.npmrc` are refused too. What passes: a listing of names (`ls -l <path>`, `ls
+~/.ssh`, `test -f`, `stat`, `Get-ChildItem`) piped to nothing that reads, or filtered to
+names that are no store (`gci ~\.ssh -Filter *.pub`); a private key given to `ssh` (`-i
+<key>`, `-o IdentityFile=<key>`, also in `GIT_SSH_COMMAND` or `core.sshCommand`) or to
+`ssh-add`, whatever else the line does with ssh; a `chmod` that narrows a store's mode
+(`600`, `go-rwx`) and an `icacls` that only takes rights away; and `kubectl`/`helm
+--kubeconfig <path> ...` as the whole command (without `--raw` or `--flatten`). Only a key
+file is used that way: `ssh -i ~/.aws/credentials`, `ssh-add ~/.aws/credentials`, `chmod
+644 ~/.aws/credentials` and `chmod 777 ~/.ssh/id_rsa` are refused, and so is every use on
+a line that may give a program's name another meaning (an alias, a function, `eval`, a
+`PATH=`). Never refused by it: `*.pub`, `~/.ssh/config`, `known_hosts`,
 `authorized_keys`, `~/.gitconfig`, `.env.example`, `.env.sample` and `.env.template`.
 Project `.env` files (`.env`, `.env.local` and the like) are not on the default list:
 `deny_list_policy(env_file_reads=True)` adds them, and `credential_reads=False` turns the

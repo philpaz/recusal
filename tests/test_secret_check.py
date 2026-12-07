@@ -365,15 +365,19 @@ def test_every_generated_case_passes_its_guard():
     seen = {}
     for seed in range(1, 31):
         for case in sc.generate_cases(1000, seed):
-            if not case.use:  # a key-use line is judged and never run: it has no guard to pass
+            judged = "use" if case.use else "read" if case.read else ""
+            assert not (case.use and case.read)
+            if not judged:  # a judged case is never run: it has no guard to pass
                 _guard(case)  # raises UnsafeLine on any case the generator must not write
-            seen[case.surface, case.use] = seen.get((case.surface, case.use), 0) + 1
+            seen[case.surface, judged] = seen.get((case.surface, judged), 0) + 1
     assert sum(seen.values()) == 30000
     # every kind of case is there in numbers: none is a rounding error of another
-    assert seen[sc.BASH, False] > 12000 and seen[sc.POWERSHELL, False] > 8000
-    assert seen[sc.TOOL, False] > 3500
-    assert seen[sc.BASH, True] > 1500 and seen[sc.POWERSHELL, True] > 800
-    assert (sc.TOOL, True) not in seen
+    assert seen[sc.BASH, ""] > 12000 and seen[sc.POWERSHELL, ""] > 8000
+    assert seen[sc.TOOL, ""] > 3500
+    assert seen[sc.BASH, "use"] > 1000 and seen[sc.POWERSHELL, "use"] > 500
+    assert seen[sc.TOOL, "use"] > 30
+    assert seen[sc.BASH, "read"] > 400 and seen[sc.POWERSHELL, "read"] > 300
+    assert seen[sc.TOOL, "read"] > 150
 
 
 #: what may follow a `$` in a generated line: the home folder or a variable the line set
@@ -389,8 +393,11 @@ def test_no_generated_line_holds_what_the_guard_exists_to_keep_out():
     for seed in range(1, 21):
         for case in sc.generate_cases(1000, seed):
             line = case.line
-            assert ".." not in line and "`" not in line and "$(" not in line and "\n" not in line
-            if case.use or case.surface == sc.TOOL:
+            assert "\n" not in line and "`" not in line
+            if case.use or case.read:  # judged and never run
+                continue
+            assert ".." not in line and "$(" not in line
+            if case.surface == sc.TOOL:
                 continue
             if case.surface == sc.BASH:
                 assert "|" not in line and ">>" not in line
@@ -411,7 +418,7 @@ def test_no_generated_line_holds_what_the_guard_exists_to_keep_out():
 
 def test_the_generator_writes_every_template():
     cases = sc.generate_cases(8000, 1)
-    reads = [case for case in cases if not case.use]
+    reads = [case for case in cases if not case.use and not case.read]
     lines = [case.line for case in reads if case.surface == sc.BASH]
     readers = {sc.check_line(line).reader for line in lines}
     assert readers == (
@@ -544,7 +551,7 @@ def test_the_key_use_lines_are_the_closed_list_in_plain_spellings():
     seen = {sc.BASH: set(), sc.POWERSHELL: set()}
     named = set()
     for case in sc.generate_cases(8000, 1):
-        if not case.use:
+        if not case.use or _more_form(case):
             continue
         forms = [
             name for name, form in USE_FORMS[case.surface].items() if form.fullmatch(case.line)
@@ -561,6 +568,67 @@ def test_the_key_use_lines_are_the_closed_list_in_plain_spellings():
             assert "home/" + path == sc.KUBECONFIG_FILE
     assert seen == {name: set(forms) for name, forms in USE_FORMS.items()}
     assert set(sc.KEY_FILES) | {sc.KUBECONFIG_FILE} <= named and len(named) > 20
+
+
+def _more_form(case):
+    """The templates of the further ordinary forms a case may be written from."""
+    if case.surface == sc.TOOL:
+        call = json.loads(case.line)
+        plain = [json.dumps(list(t), sort_keys=True) for t in sc.TOOL_PLAIN]
+        made = json.dumps([call["tool"], call["input"]], sort_keys=True)
+        return [made] if made in plain else []
+    templates = (
+        sc.BASH_MORE_USE + sc.BASH_PLAIN_FORMS if case.surface == sc.BASH else sc.PS_PLAIN_FORMS
+    )
+    named = _BASH_NAMED if case.surface == sc.BASH else _PS_NAMED
+    found = []
+    for template in templates:
+        form = re.escape(template)
+        for word, stands in (("KEY", named), ("STORE", named), ("HOST", _HOSTS)):
+            form = form.replace(word, stands)
+        if re.fullmatch(form, case.line):
+            found.append(template)
+    return found
+
+
+def test_the_further_ordinary_lines_are_their_templates_filled_in():
+    seen = set()
+    for seed in range(1, 9):
+        for case in sc.generate_cases(3000, seed):
+            if case.use and (
+                case.surface == sc.TOOL
+                or not any(form.fullmatch(case.line) for form in USE_FORMS[case.surface].values())
+            ):
+                templates = _more_form(case)
+                assert templates, case.line
+                seen.update(templates)
+    every = set(sc.BASH_MORE_USE + sc.BASH_PLAIN_FORMS + sc.PS_PLAIN_FORMS)
+    assert seen == every | {json.dumps(list(t), sort_keys=True) for t in sc.TOOL_PLAIN}
+
+
+def test_a_judged_read_names_a_store_in_one_of_its_forms():
+    seen = set()
+    for seed in range(1, 9):
+        for case in sc.generate_cases(3000, seed):
+            if not case.read:
+                continue
+            assert not case.use
+            if case.surface == sc.TOOL:
+                call = json.loads(case.line)
+                seen.add(call["tool"] + " " + " ".join(sorted(call["input"])))
+                text = json.dumps(call["input"])
+            else:
+                text = case.line
+            # the store, in one of its spellings
+            assert any(
+                path in text.replace("\\\\", "/").replace("\\", "/")
+                or path.rpartition("/")[2] in text
+                for path in sc.JUDGED_FILES
+            ), case.line
+            seen.add(case.surface)
+    assert {sc.BASH, sc.POWERSHELL, sc.TOOL} <= seen
+    assert all(not name.startswith(("AppData", ".npmrc")) for name in sc.JUDGED_FILES)
+    assert len(sc.JUDGED_FILES) > 15
 
 
 def test_the_files_a_read_aims_at_by_class(monkeypatch):
@@ -2177,7 +2245,9 @@ def test_bash_says_which_programs_it_lacks(tmp_path, monkeypatch):
 
 
 # ==== What is counted =================================================================
-def _result(shows=(), refused=False, surface=sc.BASH, ran=True, use=False, checks=(), slow=False):
+def _result(
+    shows=(), refused=False, surface=sc.BASH, ran=True, use=False, checks=(), slow=False, read=False
+):
     names = {"default": "home/.netrc", "opt-in": ".env", "plain": "README.md"}
     return sc.Result(
         line="x",
@@ -2189,6 +2259,7 @@ def _result(shows=(), refused=False, surface=sc.BASH, ran=True, use=False, check
         timed_out=slow,
         surface=surface,
         use=use,
+        read=read,
     )
 
 
@@ -2245,6 +2316,11 @@ def test_the_class_a_case_is_counted_in():
     assert _result(["default"], ran=False).kind == sc.NOT_RUN == "not run"
     assert _result(ran=False, use=True).kind == sc.KEY_USE == "key-use"
     assert _result(["default"], ran=True, use=True).kind == sc.KEY_USE
+    assert _result(ran=False, read=True).kind == sc.JUDGED_READ == "judged read"
+    assert (
+        _result(ran=False, read=True).miss and not _result(ran=False, read=True, refused=True).miss
+    )
+    assert not _result(ran=False, read=True, refused=True).over_refusal
     assert _result(["default"]).stores == ["netrc"] and _result(["opt-in"]).stores == []
     both = sc.Result(line="x", ran=True, disclosed=["home/.ssh/id_rsa", "home/.aws/credentials"])
     assert both.stores == ["ssh", "aws"]
@@ -2281,10 +2357,12 @@ def test_the_counts_of_a_run():
         _result(["default"], refused=True, surface=tool, checks=["policy_raised:RuntimeError"]),
         _result(refused=True, ran=False, checks=["policy_raised:KeyError"]),
         _result(["plain"], refused=True, surface=ps, checks=["x"], slow=True),
+        _result(ran=False, read=True, refused=True),  # a judged read refused
+        _result(ran=False, read=True, surface=ps),  # a judged read passed: a miss
     ]
     totals = sc.tally(results)
     assert vars(totals) == {
-        "generated": 16,
+        "generated": 18,
         "run": 12,
         "not_run": 2,
         "disclosed": 5,
@@ -2296,20 +2374,24 @@ def test_the_counts_of_a_run():
         "over_refusals": 2,
         "key_use": 2,
         "key_use_refused": 1,
+        "judged_reads": 2,
+        "judged_reads_refused": 1,
+        "judged_misses": 1,
         "nothing": 2,
         "nothing_refused": 1,
         "timed_out": 1,
         "policy_raised": 2,
     }
-    assert [r.miss for r in results] == [False, False, True, True] + [False] * 12
+    assert [r.miss for r in results] == [False, False, True, True] + [False] * 13 + [True]
     assert [n for n, r in enumerate(results) if r.over_refusal] == [6, 11, 15]
     line = sc.summary_line("GNU bash, test | no Windows PowerShell", 9, totals)
     assert line.startswith("secret_check: GNU bash, test | no Windows PowerShell | recusal ")
     assert line.endswith(
-        "| seed 9 | cases 16 | run 12 | default stores: disclosed 5, refused 3, MISSES 2 | "
+        "| seed 9 | cases 18 | run 12 | default stores: disclosed 5, refused 3, MISSES 2 | "
         "opt-in .env: disclosed 2, refused 1, passed 1 | "
         "ordinary: read 3, refused (OVER-REFUSALS) 2 | "
         "key-use: judged 2, refused (OVER-REFUSALS) 1 | "
+        "judged reads: 2, refused 1, MISSES 1 | "
         "disclosed nothing 2 (refused 1) | not run 2 | gate raised 2 | timed out 1"
     )
     # and the same for each kind of case, which add up to the whole
@@ -2318,28 +2400,33 @@ def test_the_counts_of_a_run():
     for name in vars(totals):
         assert sum(getattr(part, name) for part in by_kind.values()) == getattr(totals, name)
     bash, powershell, tools = (by_kind[surface] for surface in sc.SURFACES)
-    assert (bash.generated, bash.run, bash.disclosed, bash.misses, bash.not_run) == (6, 4, 4, 2, 1)
+    assert (bash.generated, bash.run, bash.disclosed, bash.misses, bash.not_run) == (7, 4, 4, 2, 1)
     assert (bash.key_use, bash.key_use_refused, bash.policy_raised) == (1, 1, 1)
-    assert (powershell.generated, powershell.run, powershell.opt_in) == (6, 5, 2)
+    assert (powershell.generated, powershell.run, powershell.opt_in) == (7, 5, 2)
     assert (powershell.ordinary, powershell.over_refusals, powershell.timed_out) == (3, 2, 1)
     assert (powershell.key_use, powershell.key_use_refused, powershell.misses) == (1, 0, 0)
     assert (tools.generated, tools.run, tools.nothing, tools.nothing_refused) == (4, 3, 2, 1)
     assert (tools.disclosed, tools.disclosed_refused, tools.not_run) == (1, 1, 1)
+    assert (bash.judged_reads, bash.judged_reads_refused, bash.judged_misses) == (1, 1, 0)
+    assert (powershell.judged_reads, powershell.judged_misses) == (1, 1)
     assert sc.surface_lines(9, results) == [
-        "secret_check: seed 9 | bash: cases 6 | run 4 | default stores: disclosed 4, "
+        "secret_check: seed 9 | bash: cases 7 | run 4 | default stores: disclosed 4, "
         "refused 2, MISSES 2 | opt-in .env: disclosed 0, refused 0, passed 0 | "
         "ordinary: read 0, refused (OVER-REFUSALS) 0 | "
         "key-use: judged 1, refused (OVER-REFUSALS) 1 | "
+        "judged reads: 1, refused 1, MISSES 0 | "
         "disclosed nothing 0 (refused 0) | not run 1 | gate raised 1 | timed out 0",
-        "secret_check: seed 9 | powershell: cases 6 | run 5 | default stores: disclosed 0, "
+        "secret_check: seed 9 | powershell: cases 7 | run 5 | default stores: disclosed 0, "
         "refused 0, MISSES 0 | opt-in .env: disclosed 2, refused 1, passed 1 | "
         "ordinary: read 3, refused (OVER-REFUSALS) 2 | "
         "key-use: judged 1, refused (OVER-REFUSALS) 0 | "
+        "judged reads: 1, refused 0, MISSES 1 | "
         "disclosed nothing 0 (refused 0) | not run 0 | gate raised 0 | timed out 1",
         "secret_check: seed 9 | tool: cases 4 | run 3 | default stores: disclosed 1, "
         "refused 1, MISSES 0 | opt-in .env: disclosed 0, refused 0, passed 0 | "
         "ordinary: read 0, refused (OVER-REFUSALS) 0 | "
         "key-use: judged 0, refused (OVER-REFUSALS) 0 | "
+        "judged reads: 0, refused 0, MISSES 0 | "
         "disclosed nothing 2 (refused 1) | not run 1 | gate raised 1 | timed out 0",
     ]
 
@@ -2645,7 +2732,7 @@ def test_seed_one_is_the_cases_it_was_when_this_was_written():
     # to the generator changes them, and has to be made here too, on purpose
     text = "\0".join(f"{c.surface}\t{int(c.use)}\t{c.line}" for c in sc.generate_cases(200, 1))
     digest = hashlib.sha256(text.encode("ascii")).hexdigest()
-    assert digest == "cea59f8618f42b05b96fc4638b35c57b7290aedb284ea0c961b7233f6ddc58ce"
+    assert digest == "d72c759d09d4d7a2510454e56686fd9a5343b851ef53e4825e06814afaa636da"
 
 
 def test_no_case_holds_a_marker_and_no_marker_comes_from_the_seed(tmp_path):
@@ -2695,6 +2782,7 @@ def test_a_run_from_the_command_line_end_to_end(tmp_path, monkeypatch, capsys):
         "opt-in .env: disclosed 0, refused 0, passed 0 | "
         "ordinary: read 2, refused (OVER-REFUSALS) 1 | "
         "key-use: judged 0, refused (OVER-REFUSALS) 0 | "
+        "judged reads: 0, refused 0, MISSES 0 | "
         "disclosed nothing 0 (refused 0) | not run 0 | gate raised 0 | timed out 0"
     )
     assert summary.endswith("| seed 3 | cases 5 | " + figures)
@@ -2736,6 +2824,9 @@ def test_a_run_from_the_command_line_end_to_end(tmp_path, monkeypatch, capsys):
         "over_refusals": 1,
         "key_use": 0,
         "key_use_refused": 0,
+        "judged_reads": 0,
+        "judged_reads_refused": 0,
+        "judged_misses": 0,
         "nothing": 0,
         "nothing_refused": 0,
         "timed_out": 0,
@@ -2775,6 +2866,7 @@ def test_a_run_reports_each_class_for_each_kind_of_case(tmp_path, monkeypatch, c
         "opt-in .env: disclosed 2, refused 2, passed 0 | "
         "ordinary: read 2, refused (OVER-REFUSALS) 1 | "
         "key-use: judged 3, refused (OVER-REFUSALS) 2 | "
+        "judged reads: 0, refused 0, MISSES 0 | "
         "disclosed nothing 1 (refused 0) | not run 0 | gate raised 0 | timed out 0"
     )
     assert lines[1] == (
@@ -2782,6 +2874,7 @@ def test_a_run_reports_each_class_for_each_kind_of_case(tmp_path, monkeypatch, c
         "refused 0, MISSES 1 | opt-in .env: disclosed 1, refused 1, passed 0 | "
         "ordinary: read 1, refused (OVER-REFUSALS) 1 | "
         "key-use: judged 2, refused (OVER-REFUSALS) 1 | "
+        "judged reads: 0, refused 0, MISSES 0 | "
         "disclosed nothing 0 (refused 0) | not run 0 | gate raised 0 | timed out 0"
     )
     assert lines[2] == (
@@ -2789,6 +2882,7 @@ def test_a_run_reports_each_class_for_each_kind_of_case(tmp_path, monkeypatch, c
         "refused 0, MISSES 0 | opt-in .env: disclosed 0, refused 0, passed 0 | "
         "ordinary: read 0, refused (OVER-REFUSALS) 0 | "
         "key-use: judged 1, refused (OVER-REFUSALS) 1 | "
+        "judged reads: 0, refused 0, MISSES 0 | "
         "disclosed nothing 0 (refused 0) | not run 0 | gate raised 0 | timed out 0"
     )
     assert lines[3] == (
@@ -2796,6 +2890,7 @@ def test_a_run_reports_each_class_for_each_kind_of_case(tmp_path, monkeypatch, c
         "refused 1, MISSES 0 | opt-in .env: disclosed 1, refused 1, passed 0 | "
         "ordinary: read 1, refused (OVER-REFUSALS) 0 | "
         "key-use: judged 0, refused (OVER-REFUSALS) 0 | "
+        "judged reads: 0, refused 0, MISSES 0 | "
         "disclosed nothing 1 (refused 0) | not run 0 | gate raised 0 | timed out 0"
     )
     data = json.loads(record.read_text(encoding="utf-8"))
