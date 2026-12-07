@@ -156,7 +156,7 @@ means a runnable example with its own tests in this repository's CI.
 | Runtime | Status | Where |
 |---|---|---|
 | Claude Code, including MCP tools | Tested | [`PreToolUse` hook](#claude-code-drop-in-pretooluse-hook), [MCP](#mcp-tools-the-same-gate) |
-| Codex CLI, `PreToolUse` hook | Coming | [#290](https://github.com/philpaz/recusal/issues/290) |
+| Codex CLI, `PreToolUse` hook | Tested | [`PreToolUse` hook](#codex-cli-pretooluse-hook) |
 | MCP servers: pin approved tools, detect drift | Tested | [`examples/mcp_governance.py`](https://github.com/philpaz/recusal/blob/main/examples/mcp_governance.py) |
 | Claude Messages API, manual loop | Tested | [`examples/claude_refusal.py`](https://github.com/philpaz/recusal/blob/main/examples/claude_refusal.py) |
 | LangGraph `ToolNode`, sync and async | Tested | [`examples/langgraph_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/langgraph_gate.py) |
