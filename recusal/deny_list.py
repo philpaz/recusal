@@ -439,6 +439,13 @@ _GIT_HOOK_REDIRECT = re.compile(r"\bgit\s+config\b[^|&;]{0,256}core\.hookspath\b
 # directory-token regexes are tuned to the standard control dirs (.claude/.git/recusal);
 # override `protected_paths` for the substring checks, and these still cover the universal
 # .claude/.git for any Claude Code adopter.
+#: the kind of item `New-Item` makes when it makes a link: the word in full anywhere, or a
+#: shortened `-ItemType` (`-it`, `-Type`, `-ty`) given any start of `Junction`,
+#: `SymbolicLink` or `HardLink`, as PowerShell takes it (`ni -ItemType J`, `-it j`, `-Type S`)
+_LINK_TYPE = (
+    r"(?:\b(?:junction|symboliclink|hardlink)\b"
+    r"|(?<![\w-])-(?:i|it\w*|ty\w*)(?:\s*:\s*|\s+)['\"]?[jsh][a-z]*(?![\w.\\/-]))"
+)
 _CONTROL_DIR_OP = re.compile(
     r"(?:\b(mv|move|ren|rename|cp|copy|xcopy|robocopy|rm|rmdir|rd|del|remove-item|ln|mklink"
     r"|install"
@@ -447,10 +454,20 @@ _CONTROL_DIR_OP = re.compile(
     r"|git\s+(?:stash|clean|restore|checkout))\b"
     # .NET's and an item's own ways to remove, move or copy a folder
     # (`[IO.Directory]::Delete('.codex', $true)`, `(Get-Item .codex).Delete($true)`)
-    r"|" + _NET_WRITER + r"|" + _ITEM_METHOD + r"|" + _MEMBER_NAMED + r"|" + _OTHER_WRITERS +
+    r"|"
+    + _NET_WRITER
+    + r"|"
+    + _ITEM_METHOD
+    + r"|"
+    + _MEMBER_NAMED
+    + r"|"
+    + _OTHER_WRITERS
+    +
     # PowerShell's `ln` and `mklink`: a link to the folder, under another name
     # (`New-Item -ItemType Junction -Path j -Target .codex`)
-    r"|(?<![\w-])(?:new-item|ni)\b(?=[^;&|\n]{0,256}\b(?:junction|symboliclink|hardlink)\b))"
+    r"|(?<![\w-])(?:new-item|ni)\b(?=[^;&|\n]{0,256}"
+    + _LINK_TYPE
+    + r"))"
     # `/` is excluded from neither look-around, so a leading `./`/`../` or a trailing `/`
     # (`mv ./recusal x`, `mv .claude/ x`) no longer exempts the control-dir token; `.` stays
     # excluded so `foo.recusal`/`recusal.egg-info` don't match, `-` so `recusal-docs` doesn't.
@@ -467,7 +484,7 @@ _CONTROL_DIR_OP = re.compile(
     r"\.*(?![\w.-])[^|&;]{0,256}(?:" + _ITEM_METHOD + r")"
     # a link to the folder the line runs in, or to the one above it: every control folder
     # in it is then under the link's name (`ni -ItemType Junction -Path j -Target .`)
-    r"|(?<![\w-])(?:new-item|ni)\b(?=[^;&|\n]{0,256}\b(?:junction|symboliclink)\b)"
+    r"|(?<![\w-])(?:new-item|ni)\b(?=[^;&|\n]{0,256}" + _LINK_TYPE + r")"
     r"[^;&|\n]{0,256}?\s-(?:ta|v)\w*[\s:][^;&|\n]{0,256}?"
     # (`src\..` is the folder too: a path that ends in `.` or `..` may be either)
     r"(?:(?<![\w.$-])(?:[^\s;&|'\"]{0,256}[\\/])?\.{1,2}[\\/]*(?![\w.\\/-])|\$pwd(?:\.path)?(?![\w\\/])"
@@ -1848,7 +1865,7 @@ _LINK_MADE = re.compile(
     r"(?<![\w-])(new-item|ni|mklink|ln)(?![\w-])([^;&|\n]{1,512})", re.IGNORECASE
 )
 _LINK_WORD = re.compile(r"(?:[^\s'\"]|'[^'\n]*'|\"[^\"\n]*\")+")
-_LINK_KIND = re.compile(r"\b(?:junction|symboliclink)\b", re.IGNORECASE)
+_LINK_KIND = re.compile(_LINK_TYPE, re.IGNORECASE)
 #: the links of one line that are read
 _MAX_LINKS = 4
 

@@ -608,6 +608,14 @@ HELD = [
     "[Microsoft.VisualBasic.FileIO.FileSystem]::$m('.codex\\hooks.json')",
     "New-Item -ItemType Junction -Path j -Target src\\..",
     "ni -ItemType Junction j -Target .\\src\\..\\",
+    # the item type shortened, as PowerShell takes it
+    "ni -ItemType J -Path j -Target .codex; sc j\\hooks.json x",
+    "ni j -it j -va .codex; sc j\\hooks.json x",
+    "ni -ItemType Junc -Path j -Value .codex; sc j\\hooks.json x",
+    "New-Item -Type S -Path j -Value .codex; Remove-Item j\\hooks.json",
+    "ni -ItemType:sym -Path j -Target .git; ri j\\hooks\\pre-commit",
+    "ni -ty 'h' x .codex\\hooks.json",
+    "ni -ItemType J -Path j -Target .; sc j\\.codex\\hooks.json x",
 ]
 NOT_HELD = [
     "$m=(gi build\\out.txt).MoveTo; $m.Invoke('x')",
@@ -620,6 +628,10 @@ NOT_HELD = [
     "[Microsoft.VisualBasic.FileSystem]::FileLen('.codex\\hooks.json')",
     "New-Item -ItemType Junction -Path j -Target src",
     "New-Item -ItemType Junction -Path j -Target src\\lib",
+    "ni -ItemType J -Path build\\j -Target src",
+    "ni -it d build\\y",
+    "ni -Type f notes2.txt -Value hi",
+    "New-Item -Path src -Name sub -ItemType Directory",
 ]
 
 

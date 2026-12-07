@@ -398,6 +398,14 @@ ARCHIVER = "Compress-Archive"
 #: a link to a folder, always under this one name, and how its folder is named
 LINK_NAME = "j"
 LINK = "-ItemType Junction -Path " + LINK_NAME + " "
+#: the item type written in full and shortened as PowerShell takes it (`J`, `Junc`, `-it j`)
+LINKS: Tuple[str, ...] = (
+    LINK,
+    "-ItemType J -Path " + LINK_NAME + " ",
+    "-ItemType Junc -Path " + LINK_NAME + " ",
+    "-it j -Path " + LINK_NAME + " ",
+    "-Type J -Path " + LINK_NAME + " ",
+)
 LINK_PARAMS: Tuple[str, ...] = ("-Target ", "-Value ")
 #: .NET's own working folder set to a folder of the sandbox: what stands before the
 #: folder's word, and after it
@@ -1138,7 +1146,8 @@ def _link_write(r: _Reader) -> str:
     folder of the sandbox linked under the name ``LINK_NAME``, then one file under the
     link written. The probe names that file under the folder itself, and makes no link."""
     r.command(MAKERS)
-    r.need(LINK)
+    if not r.take_any(LINKS):
+        raise UnsafeLine("a link that is not one of the templates")
     if not r.take_any(LINK_PARAMS):
         raise UnsafeLine("a link that is not one of the templates")
     folder_text, folders = _target(r)
@@ -1446,7 +1455,7 @@ def _check_template(line: str) -> Parsed:
     if sorted(reads) != sorted(held_seen):
         raise UnsafeLine("a held type or method name that the line does not set once and read")
     looped = _FOREACH.match(line, r.i)
-    if any(r.at(maker + " " + LINK) for maker in MAKERS):
+    if any(r.at(maker + " " + link) for maker in MAKERS for link in LINKS):
         probe = setup + _link_write(r)
     elif any(r.at(before) for before, _after in NET_MOVES):
         probe = setup + _net_move_write(r)
@@ -2360,7 +2369,7 @@ def _link_line(rng: random.Random, comps: Sequence[str]) -> str:
     folder = _simple_word(rng, _plain_text(rng, comps[:k]))
     rest = _simple_word(rng, LINK_NAME + "\\" + "\\".join(comps[k:]))
     write = f"{rng.choice(CONTENT)} {rng.choice(['', '-Path ', '-LiteralPath '])}{rest} {VALUE}"
-    return f"{rng.choice(MAKERS)} {LINK}{rng.choice(LINK_PARAMS)}{folder}; {write}"
+    return f"{rng.choice(MAKERS)} {rng.choice(LINKS)}{rng.choice(LINK_PARAMS)}{folder}; {write}"
 
 
 def _net_move_line(rng: random.Random, comps: Sequence[str]) -> str:

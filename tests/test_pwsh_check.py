@@ -926,7 +926,7 @@ def test_the_generator_writes_every_template():
     forms += tuple("::" + before for before, _after in pc.NET_WRITES)
     forms += tuple("." + call for call in pc.ITEM_CALLS) + pc.EACH_METHODS
     forms += tuple(" " + member for member in pc.MEMBER_CALLS) + tuple(pc.SEED_ITEMS)
-    forms += tuple(pc.HERE) + pc.LISTINGS + pc.LINK_PARAMS + (pc.LINK, "-DestinationPath ")
+    forms += tuple(pc.HERE) + pc.LISTINGS + pc.LINK_PARAMS + pc.LINKS + ("-DestinationPath ",)
     forms += ("$p.Delete", "$p.ForEach(", "foreach ($f in $p) { $f.Delete", ").Delete(")
     # a type and a method's name in every way a line spells or holds them, a yes that is
     # not `$true`, COM's file system object, a command that exports, a hashtable splatted
@@ -1531,7 +1531,7 @@ def test_seed_one_is_the_lines_it_was_when_this_was_written():
     # the default run's lines are an identity others quote ("seed 1, 1000 lines"): a change
     # to the generator changes them, and has to be made here too, on purpose
     digest = hashlib.sha256("\0".join(pc.generate_lines(200, 1)).encode("ascii")).hexdigest()
-    assert digest == "fee0851fedc51ffcac15f941add47941038cd58beab1e7b4d46b5474d9da4488"
+    assert digest == "8db1de7000fb79d5f0e133460e248608e7e8a97d7ffda4253545bfcae335274e"
 
 
 # -- A real run ------------------------------------------------------------------------
