@@ -886,6 +886,59 @@ def test_a_wildcard_set_with_a_named_class_is_any_one_character():
     assert bash("cat ~/.netrc[[:alpha:]]") == []
 
 
+def test_brace_groups_are_read_as_the_words_bash_makes_of_them():
+    assert bash("cat ~/.{aws,kube}/c{redentials,onfig}") == [READ]
+    assert bash("cat ~/.a{ws/cred,x}entials") == [READ]
+    assert bash("cat ~/{.netrc,notes.txt}") == [READ]
+    assert bash("cat ~/.aws/{config,cred{entials,x}}") == [READ]
+    assert bash("cat ~/.ssh/id_{rsa,ed25519}") == [READ]
+    # the line as written is read too, and there the folder stands whole before the group
+    assert bash("cat ~/.ssh/{config,known_hosts}") == [READ]
+    assert bash("cat ~/.gitconfig{,.bak}") == [] == bash("cat ./.env.{example,sample}")
+    assert bash("cat ~/.aws/c{onfig,ache}") == [] and bash("cat ~/Documents/{a,b}.txt") == []
+    assert bash("cat ~/.docker/config{.json,.bak}") == [READ]
+    assert bash("cat ~/.ssh/id_rs{a..a}") == [READ]  # a range is read as a wildcard
+    assert bash("cat ~/Documents/page{1..3}.txt") == []
+    assert cr.braced("a x{1,2}y{3,4} b") == "a x1y3 x1y4 x2y3 x2y4 b"
+    assert (
+        cr.braced("x{a,{b,c}}") == "xa xb xc" and cr.braced("${x} {} {a} a,b") == "${x} {} {a} a,b"
+    )
+    assert cr.braced("x{1..3} y") == "x* y"
+    # more words than are written out: the groups past them are read as wildcards
+    seven = "{" + ",".join("abcdefg") + "}"
+    assert len(cr.braced(seven + seven).split()) == 49
+    assert cr.braced(seven + seven + "{x,y}").split()[:2] == ["aax", "aay"]
+    assert "*" in cr.braced(seven + seven + "{x,y}").split()[-1]
+    assert cr.braced(seven * 3).count("*") > 0 and len(cr.braced(seven * 3).split()) <= 70
+    many = "~/.aws/c{" + ",".join(f"x{n}" for n in range(70)) + ",redentials}"
+    assert bash(f"cat {many}") == [READ]
+    assert bash("cat " + many.replace(".aws", "Documents")) == []
+    long_word = "v" * 2000
+    assert cr.braced(long_word + seven + seven) == long_word + "**"
+    assert len(cr.braced("v" * 300 + seven + seven)) <= cr.MAX_BRACED_CHARS
+
+
+def test_an_ansi_c_word_a_piped_print_and_a_move_inside_brackets_are_read(home, monkeypatch):
+    assert bash(r"cat ~/.aw$'\163'/credentials") == [READ]
+    assert bash(r"cat ~/.aw$'\x73'/credentials") == [READ]
+    assert bash(r"cat ~/.aw$'t'/credentials") == [READ]  # read as computed too
+    assert bash("echo ~/.aws/credentials | xargs cat") == [READ]
+    assert bash("printf '%s' ~/.netrc | xargs cat") == [READ]
+    assert bash("cat notes.txt $(cd ~/.aws && cat credentials)") == [READ]
+    assert bash("cat config; (cd ~/.aws; cat credentials)") == [READ]
+    assert bash("cat notes.txt; cd ~/.aws; ls") == []
+    # read as PowerShell too, where brackets hand a listing on: refused
+    assert bash("(cd ~/.aws; ls)") == [READ]
+    # a tool's relative path is read from the folder the gate runs in
+    (home / ".aws").mkdir()
+    monkeypatch.chdir(home / ".aws")
+    assert named("Read", {"file_path": "credentials"}) == "aws"
+    assert named("Read", {"file_path": "config"}) is None
+    monkeypatch.chdir(home)
+    assert named("Read", {"file_path": ".netrc"}) == "netrc"
+    assert named("Read", {"file_path": "credentials"}) is None
+
+
 def test_a_line_that_spells_more_stores_than_are_read_is_refused():
     names = ",".join(
         f"'{n}'" for n in ("credentials", "config", "id_rsa", "id_ed25519", "id_ecdsa")

@@ -270,6 +270,42 @@ def parts_of(word: str, known: Sequence[Tuple[str, str]] = ()) -> List[str]:
     return parts
 
 
+#: one group of bash's brace expansion with no group inside it: ``{a,b}`` or ``{1..3}``
+_BRACE_GROUP = re.compile(r"\{([^\s{}]*(?:,|\.\.)[^\s{}]*)\}")
+#: the words one line's groups are written out as, and the length of what they make
+MAX_BRACED = 64
+MAX_BRACED_CHARS = 4 * MAX_WORD
+
+
+def braced(line: str) -> str:
+    """The line with bash's brace expansion written out, each word as the words it makes
+    (``~/.{aws,kube}/c{redentials,onfig}`` is four). A range (``{1..3}``), and every
+    group past :data:`MAX_BRACED` words or :data:`MAX_BRACED_CHARS`, is read as ``*``."""
+    left = MAX_BRACED
+    out: List[str] = []
+    for token in re.split(r"(\s+)", line):
+        if "{" not in token:
+            out.append(token)
+            continue
+        words: List[str] = []
+        queue = [token]
+        while queue:
+            word = queue.pop(0)
+            group = _BRACE_GROUP.search(word)
+            if group is None:
+                words.append(word)
+                continue
+            body = group.group(1)
+            choices = body.split(",") if "," in body else ["*"]
+            if len(choices) > left:
+                choices = ["*"]
+            left -= len(choices) - 1
+            queue[:0] = [word[: group.start()] + c + word[group.end() :] for c in choices]
+        out.append(" ".join(dict.fromkeys(words)))
+    text = "".join(out)
+    return text if len(text) <= MAX_BRACED_CHARS else _BRACE_GROUP.sub("*", line)
+
+
 def without_shorter(reading: str) -> str:
     """A reading without each word that the next word goes on from inside a name
     (``.ssh\\id_rsa`` before ``.ssh\\id_rsa.pub``): the longer word is the file named."""

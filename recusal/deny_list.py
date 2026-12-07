@@ -4380,7 +4380,7 @@ def deny_list_policy(
             if "$'" in text:
                 readings.append(_ansi_c_words(text))
             if "{" in text:
-                readings.append(_BRACES.sub(_brace_words, text))
+                readings.append(_credentials.braced(text))
             if "^" in text:
                 readings.append(text.replace("^", ""))
             for reading in readings:
