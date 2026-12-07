@@ -1001,8 +1001,11 @@ def test_powershell_gets_the_line_whole_and_only_the_sandbox(tmp_path, monkeypat
     ]
     assert said[5:] == ["True"]
     env = pc.shell_env(SHELL, box)
-    allowed = {"PATH", "HOME"} | ({"USERPROFILE", "SystemRoot"} if os.name == "nt" else set())
-    assert set(env) == allowed
+    windows = {"USERPROFILE", "SystemRoot", pc.CACHE_VAR} if os.name == "nt" else set()
+    assert set(env) == {"PATH", "HOME"} | windows
+    if os.name == "nt":
+        # PowerShell's own cache of its modules is kept nowhere: not in the sandbox
+        assert env[pc.CACHE_VAR] == "nul"
     assert Path(env["HOME"]) == box / pc.HOME_FOLDER
 
 
@@ -1039,7 +1042,8 @@ def test_a_line_that_does_not_end_is_killed(tmp_path):
     box = tmp_path / "box"
     pc.build_sandbox(box)
     script = _SAY + "Say ([string]$PID); [Console]::Out.Flush(); while ($true) { }"
-    out, timed_out = pc.run_shell(SHELL, script, box, 5.0)
+    # long enough for a PowerShell that starts slowly to say its number first
+    out, timed_out = pc.run_shell(SHELL, script, box, 20.0)
     assert timed_out
     ((_tag, pid),) = pc.read_answers(out)
     assert not _alive(int(pid))

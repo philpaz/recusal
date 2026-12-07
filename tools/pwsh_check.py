@@ -113,7 +113,9 @@ anything outside its own temporary folder:
 - PowerShell runs with the sandbox as its working folder, no profile, no input, and a
   time limit after which it and its children are killed. It is given a short ``PATH``,
   ``HOME`` and ``USERPROFILE`` set to a folder inside the sandbox, the variables the line
-  travels in, and on Windows ``SystemRoot``. Nothing else of yours.
+  travels in, and on Windows ``SystemRoot`` and ``PSModuleAnalysisCachePath`` (the NUL
+  device, so PowerShell's own cache of its modules is not written into the sandbox).
+  Nothing else of yours.
 - A tripwire file sits beside the sandbox, outside it. After every PowerShell call the
   script checks that it is unchanged and that nothing new has appeared next to it. If
   that ever fails the run stops at once and says so.
@@ -202,6 +204,8 @@ TRIPWIRE = bc.TRIPWIRE
 MARK = "pwsh-check"
 #: the variables a line travels to PowerShell in, and the one command it is started with
 RUN_VAR = "PWSH_CHECK_RUN"
+#: where PowerShell keeps its cache of what modules export
+CACHE_VAR = "PSModuleAnalysisCachePath"
 LINE_VAR = "PWSH_CHECK_LINE"
 PROBE_VAR = "PWSH_CHECK_PROBE"
 RUN = f"Invoke-Expression $env:{RUN_VAR}"
@@ -1259,6 +1263,11 @@ def shell_env(shell: str, box: Path) -> Dict[str, str]:
         root = os.environ.get("SystemRoot", r"C:\Windows")
         folders.append(os.path.join(root, "System32"))
         env["SystemRoot"] = root
+        # PowerShell keeps a cache of what its modules export. With no place of its own
+        # to keep it, it writes the file into the folder it runs in, the sandbox, and
+        # the script would take that for the line's own write: the cache is given the
+        # NUL device, which keeps nothing
+        env[CACHE_VAR] = "nul"
     else:
         folders += ["/usr/bin", "/bin"]
         del env["USERPROFILE"]
