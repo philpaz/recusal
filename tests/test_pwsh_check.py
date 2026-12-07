@@ -572,6 +572,9 @@ UNSAFE_LINES = {
     ],
     "a line too long": [f"Set-Content {'a' * 400} {V}"],
     "a .NET call that is not one of the templates": [
+        # after .NET's working folder is set, only a .NET write of a file follows, never COM's
+        "[Environment]::CurrentDirectory = (Resolve-Path a); "
+        "(New-Object -ComObject Scripting.FileSystemObject).DeleteFile('x')",
         "[IO.Directory]::Delete('x')",
         "[IO.Directory]::Delete('x', $false)",
         "[IO.Directory]::Delete('x', 0)",
@@ -622,6 +625,7 @@ UNSAFE_LINES = {
         "$m = 'Delete'; [IO.File]::Delete('x')",
         "$t = [IO.File]; $t = [IO.File]; $t::Delete('x')",
         "$u = [IO.Directory]; $t::Delete('x')",
+        "$t = [IO.Path]; $t::Delete('x')",
     ],
     "(a COM call|a hashtable value|a folder added to the working folder|is not at)": [
         "(New-Object -ComObject Scripting.FileSystemObject).MoveFile('x', 'y')",

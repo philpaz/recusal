@@ -254,6 +254,38 @@ def test_a_deep_listing_stops_at_the_cap_and_refuses(folders, monkeypatch):
     assert _refused("gci a -Force -Recurse -Filter *.pyc | ri")
 
 
+def test_a_deep_listing_lists_a_hidden_item_only_with_force(folders, monkeypatch):
+    # an item a listing hides is neither named nor entered unless hidden ones are asked for:
+    # beside the start of a protected name, and anywhere below it
+    (folders / "a" / ".git" / "hooks").mkdir(parents=True)
+    (folders / "a" / ".git" / "hooks" / "pre-commit").write_text("x")
+    (folders / "a" / ".git" / "hooks" / "hidden-hook").write_text("x")
+    monkeypatch.setattr(deny_list, "_listing_hides", lambda name, info, by: name == "hooks")
+    assert not _refused("gci a -Recurse -Filter pre-commit | ri")
+    assert _refused("gci a -Force -Recurse -Filter pre-commit | ri")
+    monkeypatch.setattr(
+        deny_list, "_listing_hides", lambda name, info, by: name.startswith("hidden")
+    )
+    assert not _refused("gci a -Recurse -Filter hidden-hook | ri")
+    assert _refused("gci a -Force -Recurse -Filter hidden-hook | ri")
+
+
+def test_a_deep_listing_enters_only_what_a_protected_name_begins(folders):
+    # an ordinary folder beside where a protected name would be is not walked for it
+    (folders / "a" / "lib").mkdir(parents=True)
+    (folders / "a" / "lib" / "hooks.json").write_text("x")
+    assert not _refused("gci a -Force -Recurse -Filter hooks.json | ri")
+
+
+def test_a_deep_listing_counts_every_entry_it_reads_below(folders, monkeypatch):
+    (folders / "a" / ".codex" / "deep").mkdir(parents=True)
+    for n in range(12):
+        (folders / "a" / ".codex" / "deep" / ("f%d.txt" % n)).write_text("x")
+    assert not _refused("gci a -Force -Recurse -Filter *.pyc | ri")
+    monkeypatch.setattr(deny_list, "_MAX_ENTRIES", 8)
+    assert _refused("gci a -Force -Recurse -Filter *.pyc | ri")
+
+
 def _lists(seen):
     def listed(folder, pattern, files, dirs, hidden, deep=False):
         seen.append((folder, pattern, files, dirs, hidden, deep))
@@ -346,7 +378,12 @@ WRITERS = [
     "Save-Help -DestinationPath {}",
     "New-ModuleManifest {}",
     "New-FileCatalog -Path x -CatalogFilePath {}",
+    "New-FileCatalog -Path x {}",
+    "Some-Thing -CatalogFilePath {}",
     "Start-BitsTransfer -Source http://x -Destination {}",
+    "Start-BitsTransfer http://x {}",
+    "irm http://x -OutF {}",
+    "Invoke-WebRequest http://x -OutF {}",
     "Set-AuthenticodeSignature {} $cert",
     "Unblock-File {}",
     "Remove-ItemProperty {} -Name x",
@@ -400,6 +437,9 @@ LOOKED_UP = [
     "(gcm recusal).Source; gc .codex\\hooks.json",
     "$x.(gcm) ; gc .codex\\hooks.json",
     "gcm recusal -All; gc .codex\\hooks.json",
+    # `rp` is a writer's alias only as a word of its own
+    "cat recusal\\deny_list.py | sls interpreter",
+    "Get-Help interpret; gc recusal\\deny_list.py",
 ]
 
 
@@ -498,6 +538,11 @@ RECURSIVE = [
     "$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.DeleteFile($d)",
     "$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.MoveFile((f), 'x')",
     "$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.CopyFile('a', $truest)",
+    # COM's file system object given a path this policy cannot read
+    "(New-Object -ComObject Scripting.FileSystemObject).MoveFolder(('a'+'b'), 'x')",
+    "(New-Object -ComObject Scripting.FileSystemObject).CreateTextFile(('a'+'b'), $true)",
+    "(New-Object -ComObject Scripting.FileSystemObject).OpenTextFile(('a'+'b'), 2)",
+    "(New-Object -ComObject Scripting.FileSystemObject).CreateFolder(('a'+'b'))",
 ]
 NOT_RECURSIVE = [
     "(gi build\\out.txt).Delete.Invoke()",
@@ -521,6 +566,13 @@ NOT_RECURSIVE = [
     "$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.CopyFile('a', 'b', $true)",
     "$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.FileExists($p)",
     "$x = 'Scripting.FileSystemObject'; $y.Exists($d)",
+    # `-ArgumentList` makes a removal recursive only for `Delete`
+    "gi build | % -MemberName MoveTo -ArgumentList y",
+    "gi build | % -ArgumentList y -MemberName CopyTo",
+    # a method of COM's name on any other object, given a variable, is no COM call
+    "$o.MoveFile($a, 'x')",
+    "$h.DeleteFile($d)",
+    "$sb.CreateFolder((Get-Date))",
 ]
 
 
@@ -541,6 +593,7 @@ HELD = [
     "gi .codex\\hooks.json | % -MemberName $m",
     "gi .codex\\hooks.json | % -ArgumentList x -MemberName MoveTo",
     "gi .codex\\hooks.json | % -ErrorAction Stop -ArgumentList x,y -MemberName:MoveTo",
+    "gi .codex\\hooks.json | % -ErrorAction:Stop MoveTo x",
     "(f)::Delete('.codex\\hooks.json')",
     "$t::Delete('.codex\\hooks.json')",
     "$t::$m('.codex\\hooks.json')",
