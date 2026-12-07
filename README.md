@@ -671,7 +671,10 @@ judges each reading beside the line as written, never in its place.
 
 First it works values out: quoted strings and here-strings, backtick escapes (a backtick
 before a newline joins two lines), `+`, `-f`, `-join`, `-replace` (`-ireplace`,
-`-creplace`), a character from its number (`[char]46`), `.Replace()`, `.ToLower()`,
+`-creplace`), a character from its number (`[char]46`), letters from a list of numbers
+(cast to `[char[]]` or passed through `ForEach-Object { [char]$_ }`, then joined by
+`-join`, `[string]::new`, `[string]::Join` or `[string]::Concat`; or a `[byte[]]` list given
+to `[Text.Encoding]::ASCII.GetString` or `UTF8.GetString`), `.Replace()`, `.ToLower()`,
 `.ToUpper()`, `.Substring()`, `.Remove()`, `.Insert()`, `.Trim()`, `.TrimStart()`,
 `.TrimEnd()`, `Join-Path`, `[IO.Path]::Combine`, `[string]::Concat`, `[string]::Join`,
 parentheses, `@()` and `$(...)`; `$null` as a text that adds nothing; a variable the line
@@ -679,8 +682,11 @@ sets (`$d = '.co'+'dex'`, `+=`, `New-Variable`, `Set-Variable`), also from anoth
 variable or built up in a loop
 (`foreach (...) { $d += $p }`); each item of `foreach ($f in ...) { }`, of
 `... | ForEach-Object { }` (`foreach`, `%`, with `-Process` or `-InputObject`, `$_` or
-`$PSItem`), of `(...).ForEach({ })` and of `switch (...) { }`; and
-`New-Item -Path X -Name Y` as the one file it makes.
+`$PSItem`), of `(...).ForEach({ })` and of `switch (...) { }`;
+`New-Item -Path X -Name Y` as the one file it makes; a function the line defines whose
+block is one value (`function f { '.co'+'dex' }`), read where the line calls it as `(f)`
+or `$(f)`; and what a call is given in its brackets
+(`$f.CopyTo('.co'+'dex\hooks.json', $true)`).
 
 Then, whatever was or was not worked out, it takes the quoted texts and bare words of each
 command (its words, its brackets, what is piped to it, the variables it uses, the loop it
@@ -701,7 +707,41 @@ the listing is judged as a wildcard instead. A folder that is not there where th
 reads (the gate may be asked from another folder than the line runs in) lists the protected
 names that begin with it: `$files = gci .codex; $files | Set-Content -Value x` is refused
 from any folder. A folder the line moves into through a wildcard
-(`cd ve?v/lib/site-pa?kages`) is read as the folder the wildcard names.
+(`cd ve?v/lib/site-pa?kages`) is read as the folder the wildcard names. The folder the line
+runs in is read as that folder where a listing names it another way: `(pwd)`,
+`(Get-Location)`, `$PWD`, `(Get-Item .)`, `(Resolve-Path .)`,
+`[Environment]::CurrentDirectory`. A .NET listing (`[IO.Directory]::GetFiles`,
+`GetDirectories`, the `Enumerate` calls, and the same methods on an item) is judged as a
+wildcard under each folder written in its brackets. A listing filtered by a Windows short
+name (`-Filter CODEX~1`) is taken to find any item.
+
+**Other ways PowerShell writes.** A protected path is refused where the command is one that
+writes or removes. Beside the commands, the deny-list takes these for one, and no others:
+
+- a static call on `[IO.File]` or `[IO.Directory]` (with or without `System.`) whose
+  method's name begins with `Delete`, `Copy`, `Move`, `Replace`, `Create`, `Write`,
+  `Append`, `Encrypt`, `Decrypt`, `Set` or `Open` (but not `OpenRead` or `OpenText`);
+  `IO.StreamWriter` and `IO.FileStream` wherever they are named; every method of
+  `[IO.Compression.ZipFile]`; and the same method names on Visual Basic's
+  `FileIO.FileSystem`;
+- a method called on an item: `.Delete()`, `.CopyTo()`, `.MoveTo()`, `.Create()`,
+  `.CreateText()`, `.AppendText()`, `.OpenWrite()`, `.Open()`, `.Encrypt()`, `.Decrypt()`,
+  `.SetAccessControl()`, `.CreateSubdirectory()` and `.CreateAsSymbolicLink()`, called on
+  the item, on a variable or on `$_`, or named for each item (`% Delete`,
+  `ForEach-Object -MemberName Delete`, `.ForEach('Delete')`); a method called on what a
+  listing finds is judged as a write of what it lists
+  (`gci -Force -Directory | % { $_.Delete($true) }`);
+- `Compress-Archive`, `Expand-Archive`, `Clear-Item` and `Set-Item` (`cli`, `si`; not
+  `Set-Item env:` and the other session drives);
+- `New-Item` with `-ItemType Junction`, `SymbolicLink` or `HardLink` on a line that names a
+  protected folder, refused as `ln` and `mklink` are, and a junction or symbolic link to the
+  folder the line runs in (`-Target .`, `(pwd)`, `$PWD`); the name of a link the line makes
+  (by `New-Item`, `mklink` or `ln`, up to four of them) is also read as the folder it is
+  to, so `ni -ItemType Junction -Path j -Target home; sc j\.bashrc x` is judged as a write
+  of `home\.bashrc`;
+- `[Environment]::CurrentDirectory` set, or `[IO.Directory]::SetCurrentDirectory` called:
+  read as a change of folder, so `[IO.File]::WriteAllText('hooks.json','x')` after it is
+  judged under that folder.
 
 What this costs. A line that writes anywhere and whose texts spell a protected name is
 refused though it writes somewhere else, as a line that writes and names a protected path
@@ -721,11 +761,12 @@ reading it takes more than 100,000 steps.
 
 `tools/pwsh_check.py` ran 13,000 generated lines in Windows PowerShell 5.1 (seed 1 with
 `--count 1000`, seeds 2 to 7 with `--count 2000`): PowerShell wrote a protected path on
-9,707 of them and the deny-list refused every one (run
-`python tools/pwsh_check.py --count 2000 --seed 2` for one of the seven). The lines a review
-ran in Windows PowerShell 5.1 are kept with PowerShell's answer to each in
-`tests/fixtures/powershell_review_cases.json`: 282 wrote a protected file and each is
-refused; 48 are ordinary work in a git repository and each passes.
+9,628 of them and the deny-list refused every one (run
+`python tools/pwsh_check.py --count 2000 --seed 2` for one of the seven). About one of its
+lines in five writes or removes by one of the other ways above. The lines two reviews ran
+in Windows PowerShell 5.1 are kept with PowerShell's answer to each in
+`tests/fixtures/powershell_review_cases.json`: 473 wrote a protected file and each is
+refused; 59 are ordinary work in a git repository and each passes.
 
 What is still not seen. The name has to be on the line: worked out by the forms above, or
 spelled by texts written on the line. A protected path can still be written when it is
@@ -741,30 +782,23 @@ neither:
 - a script that is not a string the line runs: text decoded by .NET calls and then run
   (`[Convert]::FromBase64String`), a script file written by one command and run by a later
   one, an encoded command given to anything but `powershell` or `pwsh`;
-- a listing made by anything but `Get-ChildItem` or `Get-Item` (`[IO.Directory]::GetFiles`,
-  `cmd /c dir`);
+- a listing made by anything but `Get-ChildItem`, `Get-Item` or the .NET listings above
+  (`cmd /c dir`);
 - names other than the policy's protected ones: only those are looked for in the texts.
 
 And a protected path spelled in full is refused only where the deny-list takes the command
-for one that writes or removes. It does not yet take these for one, so each passes with the
-path written out on the line:
+for one that writes or removes: the commands, and the set under *Other ways PowerShell
+writes*. These are outside it, so each passes with the path written out on the line:
 
-- a delete made by a .NET call (`[IO.File]::Delete('.codex\hooks.json')`,
-  `[IO.Directory]::Delete('.codex', $true)`); a copy or a move made by one
-  (`[IO.File]::Copy`, `[IO.File]::Move`) is refused in the plain spellings tried and is not
-  relied on in others;
-- a method called on an item: `.Delete()`, `.CopyTo()`, `.MoveTo()`
-  (`(Get-Item .codex\hooks.json).Delete()`), also through `ForEach-Object` and `.ForEach()`
-  (`gci .codex | ForEach-Object { $_.Delete() }`);
-- `Compress-Archive` with a protected file as its `-DestinationPath`;
-- a link made by `New-Item` (`-ItemType Junction`, `SymbolicLink`) to a protected folder,
-  then a write through the link (`Set-Content j\hooks.json x`);
-- `[Environment]::CurrentDirectory` set to a protected folder before a .NET call writes a
-  relative path;
-- a value returned by a function the line defines
-  (`function f { '.codex' }; Set-Content "$(f)\hooks.json" x`);
-- `-join` over numbers cast to `[char[]]`: the numbers 46, 99, 111, 100, 101 and 120,
-  cast and joined, are `.codex`.
+- a method of any other .NET type that writes a file (a `Net.WebClient` download to a
+  file), and a method reached by reflection or through `.PSObject.Methods`;
+- a file's `.Replace()` called on an item held in a variable or piped: `.Replace()` is a
+  string's method on most lines, and is read as a file's only on an item got in brackets
+  (`(Get-Item a).Replace('b', $null)`) or cast to `[IO.FileInfo]`;
+- a property set on an item (`.Attributes`, `.LastWriteTime`);
+- a hard link made by `fsutil`;
+- numbers that are worked out before they are letters: a sum inside the list of numbers
+  (`45+1` for 46), a text split into numbers.
 
 **What this hook cannot see.** Codex routes only some tools through `PreToolUse`. Input
 written to a shell that is already running (`write_stdin`), code-mode cells, tool search and

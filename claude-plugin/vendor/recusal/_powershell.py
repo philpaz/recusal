@@ -101,9 +101,27 @@ _EACH_METHOD = re.compile(r"\.foreach\(\s*(?=\{)", re.IGNORECASE)
 _SWITCH = re.compile(r"switch\s*(?:-[a-z]+\s*)*(?=\()", re.IGNORECASE)
 _METHOD = re.compile(r"\.([A-Za-z]+)\(")
 _STATIC = re.compile(
-    r"\[(?:system\.)?(io\.path|string)\]::(combine|join|new|concat)\(", re.IGNORECASE
+    r"\[(?:system\.)?(io\.path|string|text\.encoding)\]::"
+    r"(combine|join|new|concat|(?:ascii|utf8|default)\.getstring)\(",
+    re.IGNORECASE,
 )
 _STRING_CAST = re.compile(r"\[string\]\s*", re.IGNORECASE)
+_CHARS_CAST = re.compile(r"\[char\[\]\]\s*", re.IGNORECASE)
+_CHAR_OF = re.compile(r"\[char\]\s*(?=[$(])", re.IGNORECASE)
+#: a cast that leaves numbers the numbers they are (`[byte[]](46,99)`)
+_NUMBERS_CAST = re.compile(r"\[(?:byte|int|int32)\[\]\]\s*", re.IGNORECASE)
+#: `NUMBERS -as [char[]]`, and `NUMBERS | % { [char]$_ }` to the end of a bracket
+_AS_CHARS = re.compile(r"-as\s*\[char\[\]\]", re.IGNORECASE)
+_EACH_CHAR = re.compile(
+    r"\|\s*(?:foreach-object|foreach|%)\s*\{\s*\[char\]\s*\(?\s*\$(?:_|psitem)\s*\)?\s*\}\s*",
+    re.IGNORECASE,
+)
+_HEX = re.compile(r"0x([0-9a-f]{1,8})(?![\w.])", re.IGNORECASE)
+#: `function NAME {`, `filter NAME {`: the name, with the block's brace next
+_FUNCTION = re.compile(
+    r"(?:function|filter)\s+(?:(?:script|global|local|private):)?([A-Za-z_][\w-]*)\s*(?=\{)",
+    re.IGNORECASE,
+)
 _CHAR_CAST = re.compile(r"\[char\]\s*(?:0x([0-9a-f]{1,6})|(\d{1,7}))(?![\w.])", re.IGNORECASE)
 _OPERATOR = re.compile(r"-([ic]?)(replace|join|f)(?![\w-])", re.IGNORECASE)
 _PARAMETER = re.compile(r"-([A-Za-z][\w-]*)(:?)")
@@ -120,6 +138,16 @@ _PLAIN = re.compile(r"[\w.\\/~*?\[\]:+=@%!-]+")
 
 #: the commands whose first word is a folder and whose ``-Name`` is a file in it
 _MAKERS = frozenset({"new-item", "ni"})
+#: The methods of a file or a folder (.NET's ``FileInfo`` and ``DirectoryInfo``) that
+#: write, move or remove it, in small letters: a closed list. A line that calls one of
+#: them on what it lists or gets is read as a command that writes what it is given
+#: (``gci -Force | % Delete``), and the deny-list takes each for a writer.
+ITEM_WRITERS = (
+    "delete", "copyto", "moveto", "create", "createtext", "appendtext", "openwrite", "open",
+    "encrypt", "decrypt", "setaccesscontrol", "createsubdirectory", "createassymboliclink",
+)  # fmt: skip
+#: the commands that run a block, or a member by its name, for each item they are given
+_EACH_NAMES = frozenset({"foreach-object", "foreach", "%"})
 #: the commands that list a folder's files
 _LISTERS = frozenset({"get-childitem", "gci", "ls", "dir"})
 _JOIN_PATH = {"path": True, "childpath": True, "additionalchildpath": True, "resolve": False}
@@ -222,6 +250,10 @@ def _text(value: Value) -> str:
 
 def _items(value: Value) -> List[str]:
     return [value] if isinstance(value, str) else list(value)
+
+
+class _Chars(List[str]):
+    """Letters made of numbers (``[char[]](46,99)``): given to a call they are one text."""
 
 
 def _sized(value: Value) -> Value:
@@ -575,6 +607,8 @@ class _Line:
         self.n = len(text)
         self.close = _pairs(text)
         self.env: Dict[str, Value] = {}
+        #: each function the line defines whose block is one value: the value
+        self.functions: Dict[str, Value] = {}
         self.lenient = False  #: a variable not known is read as it is written
         self.worked = 0
         self.depth = 0
@@ -711,7 +745,12 @@ class _Line:
         i = self.blanks(i, end)
         m = _COMMAND.match(self.s, i, end)
         if m:
-            if m.group(0).lower() != "join-path":
+            name = m.group(0).lower()
+            if name in self.functions and self.blanks(m.end(), end) == end:
+                # a function of the line, called with nothing: its block's value
+                self.worked += 1
+                return self.functions[name]
+            if name != "join-path":
                 raise Unread
             return self.join_path_command(m.end(), end)
         single, self.single = self.single, False  # inside brackets a comma makes a list
@@ -719,6 +758,10 @@ class _Line:
             value, i = self.expression(i, end)
         finally:
             self.single = single
+        each = _EACH_CHAR.match(self.s, self.blanks(i, end), end)
+        if each and each.end() == end:
+            self.worked += 1
+            return self.letters(_items(value))  # `(46,99 | % { [char]$_ })`
         if self.blanks(i, end) != end:
             self.keep(value)
             raise Unread
@@ -728,6 +771,11 @@ class _Line:
         """``-replace`` and ``-join`` between sums."""
         value, i = self.sum(i, end)
         while True:
+            cast = _AS_CHARS.match(self.s, self.blanks(i, end), end)
+            if cast:
+                value, i = self.letters(value), cast.end()
+                self.worked += 1
+                continue
             m = _OPERATOR.match(self.s, self.blanks(i, end), end)
             if not m or m.group(2).lower() == "f":
                 return value, i
@@ -800,6 +848,17 @@ class _Line:
             if m:
                 value, i = self.unary(m.end(), end)
                 return _text(value), i
+            m = _NUMBERS_CAST.match(self.s, i, end)
+            if m:
+                value, i = self.unary(m.end(), end)
+                if not all(item.isdigit() for item in _items(value)):
+                    raise Unread
+                return value, i
+            m = _CHARS_CAST.match(self.s, i, end)
+            if m:
+                value, i = self.unary(m.end(), end)
+                self.worked += 1
+                return self.letters(value), i
             m = _CHAR_CAST.match(self.s, i, end)
             if m:
                 code = int(m.group(1), 16) if m.group(1) else int(m.group(2))
@@ -807,6 +866,14 @@ class _Line:
                     raise Unread
                 self.worked += 1
                 return self.methods(chr(code), m.end(), end)
+            m = _CHAR_OF.match(self.s, i, end)
+            if m:
+                # `[char]$n`, `[char](40+6)`: of a number this module works out
+                value, i = self.unary(m.end(), end)
+                if not isinstance(value, str) or not value.isdigit():
+                    raise Unread
+                self.worked += 1
+                return self.letters(value)[0], i
             value, i = self.primary(i, end)
             return self.methods(value, i, end)
         finally:
@@ -847,10 +914,26 @@ class _Line:
             made = self.static(m.group(1).lower(), m.group(2).lower(), parts)
             self.worked += 1
             return self.methods(_sized(made), e + 1, end)
+        m = _HEX.match(s, i, end)
+        if m:
+            return str(int(m.group(1), 16)), m.end()
         m = _NUMBER.match(s, i, end)
         if m:
             return m.group(0), m.end()
         raise Unread
+
+    @staticmethod
+    def letters(value: Value) -> Value:
+        """``[char[]]`` of a value: each number is the letter with that code
+        (``[char[]](46,99,111)`` is ``.``, ``c``, ``o``), and a text is its letters."""
+        if isinstance(value, str) and not value.isdigit():
+            return _Chars(value)
+        made = _Chars()
+        for item in _items(value):
+            if not item.isdigit() or not 0 < int(item) <= 0xFFFF:
+                raise Unread
+            made.append(chr(int(item)))
+        return made
 
     def static(self, kind: str, name: str, args: List[str]) -> str:
         """``[IO.Path]::Combine``, ``[IO.Path]::Join``, ``[string]::new`` (a letter, so
@@ -861,6 +944,13 @@ class _Line:
             return "".join(args)
         if kind == "string" and name == "join" and args:
             return args[0].join(args[1:])
+        if kind == "text.encoding" and len(args) == 1:
+            # `[Text.Encoding]::ASCII.GetString([byte[]](46,99))`: the letters
+            return "".join(self.letters(args[0].split()))
+        if kind == "text.encoding":
+            raise Unread
+        if kind == "string" and name == "new" and len(args) == 1:
+            return args[0]  # of letters (`[string]::new([char[]](46,99))`): the text
         if kind == "string" and name == "new" and len(args) == 2:
             if len(args[0]) == 1 and args[1].isdigit() and int(args[1]) <= MAX_VALUE:
                 return args[0] * int(args[1])
@@ -877,7 +967,7 @@ class _Line:
             while True:
                 self.step()
                 value, i = self.expression(i, end)
-                found.append(_text(value))
+                found.append("".join(value) if isinstance(value, _Chars) else _text(value))
                 i = self.blanks(i, end)
                 if i == end:
                     return found
@@ -1265,6 +1355,11 @@ class _Line:
             self.put(s[i : m.end()])
             self.at_command = True
             return m.end()
+        m = _FUNCTION.match(s, i)
+        if m and m.end() in self.close:
+            done = self.function(m)
+            if done is not None:
+                return done
         m = _ASSIGN.match(s, i)
         if m:
             return self.assignment(m)
@@ -1299,6 +1394,32 @@ class _Line:
         # a program by its path is the program (`C:\...\powershell.exe`)
         self.command = (re.split(r"[\\/]", s[i:j].lower())[-1], [])
         return j
+
+    def function(self, m: "re.Match[str]") -> Optional[int]:
+        """``function NAME { value }``: where the block is one value this module works
+        out, a call of the name with nothing (``$(NAME)``, ``(NAME)``) is read as that
+        value from here on. Returns where the reading goes on, or None for any other
+        block: it is read on as the commands it holds, and the name is no value."""
+        s = self.s
+        name = m.group(1).lower()
+        brace = m.end()
+        stop = self.close[brace]
+        self.functions.pop(name, None)
+        partial, worked = self.partial, self.worked
+        self.partial = []
+        try:
+            value = self.inner(brace + 1, stop)
+        except Unread:
+            self.worked = worked
+            return None
+        finally:
+            self.partial = partial
+        if len(self.functions) >= MAX_VARIABLES:
+            raise TooMuch
+        self.functions[name] = value
+        self.put(s[m.start() : brace + 1] + " " + spelled(value) + " }")
+        self.at_command = True
+        return stop + 1
 
     def gathered(self, i: int, brace: int, item: str, items: List[str]) -> Optional[int]:
         """A loop at ``s[i]`` whose block (at ``s[brace]``) does one thing, add to a
@@ -1449,6 +1570,39 @@ class _Line:
         value = value.replace("\r", " ").replace("\n", " ")
         return "'" + value + "'" if "'" not in value else spelled(value)
 
+    def call_in(self, i: int, end: int) -> Optional[int]:
+        """Where the brackets of the call that ends the word ``s[i:end]`` open
+        (`$f.CopyTo(` ... `)`), or None where the word does not end in a call's."""
+        s = self.s
+        if s[i] == "(" or s[end - 1] != ")":
+            return None
+        for opened in range(i + 1, end - 1):
+            self.step()
+            if s[opened] == "(" and self.close.get(opened) == end - 1:
+                if s[opened - 1].isalnum() or s[opened - 1] == "_":
+                    return opened
+                return None
+        return None
+
+    def called_with(self, i: int, end: int) -> Optional[str]:
+        """What the call whose brackets are ``s[i:end]`` is given, each argument worked
+        out and written with commas between, or None where they are not arguments that
+        can be read (they are then read on as any other word)."""
+        if self.close.get(i) != end - 1:
+            return None
+        for lenient in (False, True):
+            self.lenient = lenient
+            try:
+                given = self.arguments(i + 1, end - 1)
+            except Unread:
+                continue
+            finally:
+                self.lenient = False
+            for item in given:
+                self.note("=", item)
+            return ",".join(spelled(item) for item in given)
+        return None
+
     def argument(self, i: int) -> int:
         """One word of a command at ``s[i]``: written as its value where one was worked
         out, else with the variables this module knows written in it, else as it stands
@@ -1464,9 +1618,24 @@ class _Line:
             self.put(s[i])
             return i + 1
         self.partial = []
+        if s[i] == "(" and i and (s[i - 1].isalnum() or s[i - 1] in "_]"):
+            # a call's brackets: the commas in them part its arguments before anything
+            # else is read (`.CopyTo('.co'+'dex', $true)` is given two)
+            given = self.called_with(i, end)
+            if given is not None:
+                if given:
+                    # read without their quotes, and as words of their own: a path among
+                    # them is judged as any path a command is given
+                    self.worked += 1
+                    given = " " + given + " "
+                self.put("(" + given + ")")
+                return end
+        called = self.call_in(i, end)
         for lenient in (False, True):
             # then with each variable this module does not know left as it is written
             # (`Join-Path $PWD .codex` is `$PWD\.codex`)
+            if lenient and called is not None:
+                break  # a call not worked out: what it is given is read on its own, below
             before = self.worked
             self.lenient = lenient
             try:
@@ -1477,7 +1646,12 @@ class _Line:
                 self.lenient = False
             if lenient and self.worked == before:
                 break
-            self.put(spelled(value) if self.worked > before else s[i:end])
+            made = spelled(value) if self.worked > before else s[i:end]
+            if made != s[i:end] and s[i] == "(" and i and (s[i - 1].isalnum() or s[i - 1] in "_]"):
+                # a call's arguments (`[IO.Directory]::Delete($d, $true)`): a word of
+                # their own, apart from the name of what is called
+                made = " " + made
+            self.put(made)
             for item in _items(value):
                 self.note("=", item)
             return end
@@ -1491,6 +1665,12 @@ class _Line:
             self.put(self.kept() + "(")
             self.at_command = True
             return i + 1
+        if called is not None:
+            # a call not worked out (`$f.CopyTo('.co'+'dex', $true)`): what it is given
+            # is read on as a word of its own
+            self.put(self.kept() + s[i:called])
+            self.note("=", s[i:called])
+            return called
         self.put(self.kept() + s[i:end])
         self.note("=", s[i:end])
         return end
@@ -1534,6 +1714,18 @@ _READERS = frozenset({"get-variable", "gv"})
 _MOVERS = frozenset(
     {"cd", "chdir", "sl", "set-location", "pushd", "push-location", "popd", "pop-location"}
 )
+#: the commands that give the folder the line runs in, and what .NET and PowerShell call it
+_WHERE = frozenset({"pwd", "gl", "get-location"})
+_WHERE_NAMED = ("currentdirectory", "currentlocation")
+#: .NET's own listings of a folder: `[IO.Directory]::GetFiles(X)`, `(Get-Item X).GetDirectories()`
+_NET_LISTER = re.compile(
+    r"(?:::|\.)(?:get|enumerate)(?:files|directories|filesystementries|filesysteminfos)$",
+    re.IGNORECASE,
+)
+#: `$PWD.Path`: the folder still
+_PWD_PATH = re.compile(r"\.(?:provider)?path(?![\w.(])", re.IGNORECASE)
+#: how a path names the file system it is on (`FileSystem::.codex`)
+_PROVIDER = re.compile(r"(?:microsoft\.powershell\.core\\)?filesystem::", re.IGNORECASE)
 #: the commands and keywords that only read what they are given: a listing piped or
 #: looped into one of them is no name of something it writes. Any other command, and one
 #: started by a variable, may write what it is given
@@ -1603,7 +1795,7 @@ class _Command(_Bag):
 
     __slots__ = (
         "name", "words", "at", "parts", "plain", "open", "first", "more", "given", "value",
-        "inner", "called",
+        "inner", "called", "here", "lists",
     )  # fmt: skip
 
     def __init__(self) -> None:
@@ -1622,6 +1814,11 @@ class _Command(_Bag):
         self.value = True  #: nothing in it calls anything: no `&`, no bracket, no block
         self.inner = False  #: it stands in brackets: an expression, its texts its parts
         self.called = False  #: its first word is a bare word: a command's name, no part
+        #: it reads the folder the line runs in (`$PWD`, `(Get-Location)`, `(Get-Item .)`,
+        #: `[Environment]::CurrentDirectory`): a folder it lists that is not worked out
+        #: may be that one
+        self.here = False
+        self.lists = False  #: it calls one of .NET's listings of a folder (`_NET_LISTER`)
 
 
 class _Script:
@@ -1816,6 +2013,16 @@ class _Names:
             self.vars.setdefault(name, []).append(cmd)
         name, words = cmd.name or "", cmd.words
         plain = [text for kind, text in words[1:] if kind in "=,"]
+        if (
+            name in _WHERE
+            or (name in _GETTERS and plain and all(t.rstrip("\\/") == "." for t in plain))
+            or words == [("=", ".")]
+        ):
+            cmd.here = True  # `$PWD` and `"$PWD"` are read as `.`
+        if name == "join-path" and any(text.strip("\\/.") for text in plain):
+            cmd.here = False  # a folder under it (`Join-Path (pwd) src`): not the folder
+        if cmd.here and isinstance(up, _Command):
+            up.here = True
         if name in _MOVERS:
             self.moved = True
         elif name in _SETTERS:
@@ -1827,6 +2034,19 @@ class _Names:
             cmd.sources.extend((id(cmd), "item", text, "", True, True, True) for text in plain)
         elif name in _LISTERS:
             self.listing(cmd)
+        if cmd.lists:
+            # .NET's listing of a folder: each text in its brackets may be the folder, and
+            # so may the one the line runs in where it reads that; at any depth, as the
+            # call may ask
+            inside = [
+                text
+                for bag in cmd.bags
+                if isinstance(bag, _Command) and bag.inner
+                for kind, text in bag.words
+                if kind in "=," and text
+            ]
+            for folder in dict.fromkeys(inside[:MAX_ITEMS] + (["."] if cmd.here else [])):
+                cmd.sources.append((id(cmd), "tree", folder, "*", True, True, True))
         for k, (kind, text) in enumerate(words[:-1]):
             if kind not in "-:" or words[k + 1][0] != "=":
                 continue
@@ -1871,6 +2091,7 @@ class _Names:
         taking: Optional[str] = None
         slot = ""
         unknown = False
+        nowhere = False  #: a folder it is given is not worked out
         deep = False  #: the folders under each folder are listed too
         for kind, text in cmd.words[1:]:
             if kind in "-:":
@@ -1900,10 +2121,16 @@ class _Names:
                 slot, taking = taking, None
             if kind == "?":
                 unknown = unknown or slot in ("path", "literalpath", "filter", "include")
+                nowhere = nowhere or slot in ("path", "literalpath")
             elif slot in ("path", "literalpath"):
-                folders.append(text)
+                folders.append(_PROVIDER.sub("", text, 1) if "::" in text else text)
             elif slot in ("filter", "include"):
                 patterns.append(text)
+        if nowhere and (
+            cmd.here
+            or any(getattr(b, "here", False) for ref, _ in cmd.refs for b in self.vars.get(ref, ()))
+        ):
+            folders.append(".")  # not worked out, and read from the folder the line runs in
         if unknown:
             patterns = []
             if not folders:
@@ -2020,9 +2247,16 @@ class _Names:
                 # a block is given what its command holds; one kept for later (a function,
                 # a block set to a variable) may be given anything on the line
                 kept = targets or (cmd.name or "") in _DEFINERS
-                self.statements(
-                    sc, i + 1, e, self.all if kept else cmd, feeds + targets, None, depth
-                )
+                into = feeds + targets
+                if (cmd.name or "") in _DEFINERS and len(cmd.words) > 1 and cmd.words[1][1]:
+                    # a function's block: what it holds reaches each command that names
+                    # the function (:meth:`gathered`)
+                    defined = cmd.words[1][1].lower()
+                    for scope in _SCOPES:
+                        if defined.startswith(scope):
+                            defined = defined[len(scope) :]
+                    into = into + ["function:" + defined]
+                self.statements(sc, i + 1, e, self.all if kept else cmd, into, None, depth)
                 i = e + 1
             elif c == "$" or (c == "@" and (two[1:].isalpha() or two[1:] == "_")):
                 m = _VARIABLE.match(s, i, end) if c == "$" else _SPLAT.match(s, i, end)
@@ -2039,14 +2273,19 @@ class _Names:
                 cmd.refs.append((name, context))
                 if not cmd.open and not cmd.words and cmd.first is None and not cmd.texts:
                     cmd.first = name
+                i = m.end()
+                if name == "executioncontext" or (name == "pwd" and cmd.open):
+                    cmd.here = True
                 if name == "pwd" and not cmd.open:
                     cmd.parts.append(".")  # the folder the line runs in
+                    path = _PWD_PATH.match(s, i, end)
+                    if path:
+                        i = path.end()  # `$PWD.Path`
                 else:
                     cmd.plain = False
                 cmd.open = True
                 if lead is not None:
                     lead.append(name)
-                i = m.end()
             elif c == "=":
                 if lead:
                     targets = targets + lead
@@ -2092,6 +2331,10 @@ class _Names:
                         lead = None  # `$a.b = ...` still sets `$a`
                     if cmd.name is None and not cmd.open and not cmd.texts and not cmd.refs:
                         cmd.called = True
+                    if any(named in word.lower() for named in _WHERE_NAMED):
+                        cmd.here = True
+                    if _NET_LISTER.search(word):
+                        cmd.lists = True
                     self.text(cmd, word)
                 i = j
         self.finish(sc, cmd, end, targets, feeds, up, context, depth)
@@ -2153,16 +2396,21 @@ class _Names:
                     self.holds(cmd, "".join(seg))
                     raw.append("".join(seg))
                     seg = []
-                cmd.plain = False
                 if m:
                     name = (m.group(1) or m.group(2)).lower()
                     for scope in _SCOPES:
                         if name.startswith(scope):
                             name = name[len(scope) :]
                     cmd.refs.append((name, context))
-                    raw.append(m.group(0))
+                    if name == "pwd":
+                        # the folder the line runs in: `"$PWD\src"` is `.\src`
+                        raw.append(".")
+                    else:
+                        cmd.plain = False
+                        raw.append(m.group(0))
                     k = m.end()
                 else:
+                    cmd.plain = False
                     self.statements(sc, k + 2, opened, context, feeds, cmd, depth)
                     raw.append(s[k : opened + 1])
                     k = opened + 1
@@ -2190,10 +2438,15 @@ class _Names:
         while stack:
             self.step()
             b = stack.pop()
+            more = list(b.bags)
             for t in b.texts:
                 texts[t] = None
+                called = "function:" + t.lower()
+                if called in self.vars and called not in names:
+                    # a function of the line, named: what its block holds
+                    names.add(called)
+                    more.extend(self.vars[called])
             sources.extend(b.sources)
-            more = list(b.bags)
             for name, context in b.refs:
                 if name in self.vars and name not in _GIVEN:
                     if name not in names:
@@ -2349,7 +2602,10 @@ class _Names:
         items listed into it."""
         texts, sources = self.gathered(cmd)
         given: List[str] = []
-        if (cmd.name or "") in _ONLY_READ or (cmd.first is not None and cmd.value):
+        member = (cmd.name or "") in _EACH_NAMES and any(
+            kind in "=," and text.lower() in ITEM_WRITERS for kind, text in cmd.words[1:]
+        )  # `% Delete`: the method that removes each item it is given
+        if ((cmd.name or "") in _ONLY_READ and not member) or (cmd.first is not None and cmd.value):
             sources = []  # a variable and its properties alone (`$_.Name`) write nothing
         for origin, kind, path, pattern, files, dirs, hidden in dict.fromkeys(sources):
             if origin == id(cmd):

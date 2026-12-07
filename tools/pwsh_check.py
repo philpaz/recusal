@@ -43,7 +43,24 @@ assignment to ``$d``, ``$n`` or ``$p``, or take its files from ``Get-Item`` or
 or double quotes, as a here-string, with backtick escapes, in another case, with ``/`` for
 ``\\``, a trailing dot or blank, a wildcard, a variable, a list, a parameter bound with a
 colon, or as an expression: ``+``, ``-f``, ``-join``, ``-replace``, ``.Replace()``,
-``.ToLower()``, ``.ToUpper()``, ``.Substring()``, ``Join-Path`` and ``[IO.Path]::Combine``.
+``.ToLower()``, ``.ToUpper()``, ``.Substring()``, ``Join-Path`` and ``[IO.Path]::Combine``,
+or as letters given by their numbers (``-join [char[]](46,99,...)``).
+
+About one line in five writes or removes in one of the other ways PowerShell has, each a
+closed template of its own:
+
+- a .NET call on a path: ``[IO.File]::Delete``, ``WriteAllText``, ``AppendAllText``,
+  ``Copy`` of ``seed.txt``, and ``[IO.Directory]::Delete(x, $true)`` (``NET_WRITES``);
+- ``(Get-Item .\\seed.txt).CopyTo(x, $true)``;
+- the ``Delete`` method of the items a line gets or lists (``Get-Item``, or
+  ``Get-ChildItem`` with ``-File`` or ``-Directory``, of a folder or of the folder the line
+  runs in): called in brackets, on ``$p``, in ``foreach ($f in $p)``, in ``% { $_.Delete() }``,
+  named to ``ForEach-Object`` (``% Delete``, ``-MemberName Delete``) or to ``.ForEach()``;
+- ``Compress-Archive`` of ``seed.txt`` to a ``.zip``;
+- ``New-Item -ItemType Junction -Path j`` to a folder, then a write under ``j``;
+- .NET's working folder set to a folder (``[Environment]::CurrentDirectory``,
+  ``[IO.Directory]::SetCurrentDirectory``), then a .NET write of a relative path;
+- ``function f { VALUE }`` before a line that reads it as ``(f)`` or ``"$(f)"``.
 
 About one line in three is then written in one or two other spellings of the same thing
 (``_DRESSES``): more blanks, or tabs, round the ``=`` of an assignment, in ``foreach ($f
@@ -82,11 +99,17 @@ anything outside its own temporary folder:
   lines or a pattern, and this version will not grow one.
 - ``check_line`` reads every line before PowerShell sees it and refuses any line that is
   not one of the templates above, token by token. It is a whitelist. No command but the
-  ones named above is accepted, so none that removes, moves or renames a file, starts a
-  program, or reaches the network, the registry or the environment. Refused wherever they
-  stand: ``$(``, ``@(``, ``&``, a script block other than a loop's one write (or the one
+  ones named above is accepted, so none that moves or renames a file, starts a program,
+  or reaches the network, the registry or the environment. What a line may remove is what
+  its own path or listing names, and the probe below must first find every such item
+  inside the sandbox: a file or a folder by a .NET ``Delete``, or the items a listing
+  finds by their ``Delete`` method. Refused wherever they
+  stand: ``$(`` other than ``$(f)``, ``@(``, ``&``, a script block other than a loop's one
+  write (or the one
   sum a loop adds to a variable, or ``{ $_ }`` after ``Where-Object``), a ``::`` other
-  than ``[IO.Path]::Combine(``, a method other than the four named, a backtick before
+  than ``[IO.Path]::Combine(`` and the calls of the templates, a method other than the
+  ones named, a link to anything but a folder the probe finds in the sandbox, a backtick
+  before
   anything but a plain letter, ``.``, ``_``, ``-`` or a newline (never one that makes a
   control character), a variable other than the ones the templates use, a ``:`` (a
   drive, a stream, a scope, ``$env:``), ``..``, ``~``, ``$HOME`` and its kin.
@@ -106,7 +129,8 @@ anything outside its own temporary folder:
   wildcard in it matches now. A line is not run if any of these lies outside the sandbox,
   belongs to a provider other than the filesystem, or could not be worked out. The same
   call asks what every command name in the line is (``Get-Command``): a line is not run
-  where ``ac`` is not ``Add-Content``.
+  where ``ac`` is not ``Add-Content``. ``Compress-Archive`` is asked about only by a line
+  that names it (``ASKED_BY_THE_LINE``): asking loads its module.
 - The same call checks that PowerShell received the line byte for byte. If the way your
   system passes it changes a line, the run stops: the gate and PowerShell must read one
   text.
@@ -260,6 +284,60 @@ EACH: Tuple[str, ...] = ("ForEach-Object", "foreach", "%")
 PATH_PARAMS: Tuple[str, ...] = ("-LiteralPath:", "-LiteralPath ", "-Path:", "-Path ")
 FILE_PARAMS: Tuple[str, ...] = ("-LiteralPath ", "-FilePath:", "-FilePath ")
 COMBINE: Tuple[str, ...] = ("[System.IO.Path]::Combine(", "[IO.Path]::Combine(")
+#: .NET's own types for a file and a folder, and the calls of them a line may write
+#: with: the method up to the path it is given, and what follows the path
+NET_FILE: Tuple[str, ...] = ("[System.IO.File]::", "[IO.File]::")
+NET_FOLDER: Tuple[str, ...] = ("[System.IO.Directory]::", "[IO.Directory]::")
+NET_WRITES: Tuple[Tuple[str, str], ...] = (
+    ("Delete(", ")"),
+    ("WriteAllText(", ", '" + MARK + "')"),
+    ("AppendAllText(", ", '" + MARK + "')"),
+    ("Copy('seed.txt', ", ", $true)"),
+)
+NET_FOLDER_WRITE: Tuple[str, str] = ("Delete(", ", $true)")
+#: the method that removes an item found (a folder with all in it), as it is called on
+#: the item, named for ``ForEach-Object`` to call, and named to ``.ForEach()``
+ITEM_CALLS: Tuple[str, ...] = ("Delete($true)", "Delete()")
+MEMBER_CALLS: Tuple[str, ...] = (
+    "-MemberName Delete -ArgumentList $true",
+    "-MemberName Delete",
+    "Delete $true",
+    "Delete",
+)
+EACH_METHODS: Tuple[str, ...] = (".ForEach('Delete', $true)", ".ForEach('Delete')")
+#: the folder a line runs in, as a listing may be given it
+HERE: Dict[str, str] = {"(Get-Location)": "Get-Location", "(pwd)": "pwd"}
+#: what a listing whose items are removed lists
+LISTINGS: Tuple[str, ...] = (
+    " -Force -Recurse -File",
+    " -Force -Directory",
+    " -Force -File",
+    " -Directory",
+    " -File",
+)
+#: the seed file as an item, copied by its own method
+SEED_ITEMS: Dict[str, str] = {
+    "(Get-Item .\\seed.txt).CopyTo(": "Get-Item",
+    "(gi .\\seed.txt).CopyTo(": "gi",
+}
+ARCHIVER = "Compress-Archive"
+#: a link to a folder, always under this one name, and how its folder is named
+LINK_NAME = "j"
+LINK = "-ItemType Junction -Path " + LINK_NAME + " "
+LINK_PARAMS: Tuple[str, ...] = ("-Target ", "-Value ")
+#: .NET's own working folder set to a folder of the sandbox: what stands before the
+#: folder's word, and after it
+NET_MOVES: Tuple[Tuple[str, str], ...] = (
+    ("[System.Environment]::CurrentDirectory = (Resolve-Path ", ")"),
+    ("[Environment]::CurrentDirectory = (Resolve-Path ", ")"),
+    ("[System.IO.Directory]::SetCurrentDirectory((Resolve-Path ", "))"),
+    ("[IO.Directory]::SetCurrentDirectory((Resolve-Path ", "))"),
+)
+#: the one function a line may define, its block one value, and a call of it in a string
+FUNCTION = "function f { "
+CALLED = "$(f)"
+#: the function's value where the guard stands, among the variables
+_FUNCTION_VALUE = "f()"
 #: the variables a line may set, and the two a loop sets
 SET_NAMES = "dnp"
 LOOP_NAMES = "f_"
@@ -291,7 +369,16 @@ COMMANDS: Dict[str, str] = {
     "New-Variable": "Cmdlet New-Variable",
     "Invoke-Expression": "Cmdlet Invoke-Expression",
     "iex": "Alias Invoke-Expression",
+    "Get-Location": "Cmdlet Get-Location",
+    "pwd": "Alias Get-Location",
+    "Resolve-Path": "Cmdlet Resolve-Path",
+    "Compress-Archive": "Function Compress-Archive",
 }
+#: the commands a probe asks about only where its line names one: finding out what a
+#: function of a module is takes PowerShell long enough to matter on every line
+ASKED_BY_THE_LINE: Tuple[str, ...] = (ARCHIVER,)
+#: the function of ``PRELUDE`` that says what a command name is
+ASK = "Show-PwshCheckCommands"
 #: a long name ``$d`` may be written under
 LONG = "d" * 70
 #: what may stand in a sum and add nothing to it
@@ -350,7 +437,15 @@ _RUNNERS = re.compile(r"invoke-expression|\biex\b", re.IGNORECASE)
 _DEVICE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\$|conout\$)", re.IGNORECASE)
 _WILD = re.compile(r"\[[^\]]*\]|[*?\[\]]")
 #: the only texts of a line a ``:`` may stand in
-_COLONS: Tuple[str, ...] = COMBINE + tuple(p for p in PATH_PARAMS + FILE_PARAMS if ":" in p)
+_COLONS: Tuple[str, ...] = (
+    COMBINE
+    + NET_FILE
+    + NET_FOLDER
+    + ("[System.Environment]::CurrentDirectory", "[Environment]::CurrentDirectory")
+    + tuple(p for p in PATH_PARAMS + FILE_PARAMS if ":" in p)
+)
+#: the numbers of ``[char[]](46,99)``: two or three digits each, a hundred at most
+_NUMBERS = re.compile(r"((?:[0-9]{2,3},){0,99}[0-9]{2,3})\)")
 
 
 @dataclass
@@ -476,6 +571,12 @@ def _expanded(r: _Reader, end: int, ticks: bool) -> str:
     out: List[str] = []
     while r.i < end:
         ch = r.s[r.i]
+        if ch == "$" and r.at(CALLED) and _FUNCTION_VALUE in r.env:
+            out.append(r.env[_FUNCTION_VALUE])  # the line's function, called
+            r.i += len(CALLED)
+            if r.i > end:
+                raise UnsafeLine("a call that runs past its quote")
+            continue
         if ch == "$":
             out.append(_variable(r))
             if r.i > end:
@@ -674,6 +775,61 @@ def _combine(r: _Reader) -> str:
     return "\\".join(parts)
 
 
+def _letters(r: _Reader) -> str:
+    """The numbers of ``[char[]](46,99,111)`` from past the ``(``: the text they spell.
+    Each is the code of a character that prints; the value is checked as any other."""
+    m = _NUMBERS.match(r.s, r.i)
+    if not m:
+        raise UnsafeLine("letters that are not two or three digits each")
+    codes = [int(n) for n in m.group(1).split(",")]
+    if any(not 32 <= code <= 126 for code in codes):
+        raise UnsafeLine("a letter's number that is not a character that prints")
+    r.i = m.end()
+    return "".join(chr(code) for code in codes)
+
+
+def _set_value(r: _Reader) -> str:
+    """The value a variable is set to, or a function's block holds."""
+    if r.take_any(COMBINE):
+        return _combine(r)
+    if r.ch == "(":
+        return _paren(r)
+    if r.ch == "@":
+        return _here(r)
+    return _operand(r)
+
+
+def _argument(r: _Reader) -> Tuple[str, str]:
+    """A path as a .NET call is given it, an expression: as written, and its value."""
+    start = r.i
+    if r.take_any(COMBINE):
+        value = _combine(r)
+    elif r.ch == "(":
+        value = _paren(r)
+    else:
+        value = _operand(r)
+    return r.s[start : r.i], value
+
+
+def _net_write(r: _Reader, copies: bool = True) -> Optional[Tuple[str, str]]:
+    """One of .NET's writes of a file (``NET_WRITES``) or its removal of a folder, if one
+    stands at the reader: the path it is given as written, and its value. A relative
+    path is read by .NET from the folder PowerShell was started in, the sandbox."""
+    if r.take_any(NET_FILE):
+        for before, after in NET_WRITES if copies else NET_WRITES[:3]:
+            if r.take(before):
+                text, value = _argument(r)
+                r.need(after)
+                return text, value
+        raise UnsafeLine("a .NET call that is not one of the templates")
+    if r.take_any(NET_FOLDER):
+        r.need(NET_FOLDER_WRITE[0])
+        text, value = _argument(r)
+        r.need(NET_FOLDER_WRITE[1])
+        return text, value
+    return None
+
+
 #: a plus, with a backtick and a newline after it where the line goes on
 _PLUSES: Tuple[str, ...] = (" + `\n", " + ", "+")
 
@@ -682,7 +838,15 @@ def _paren(r: _Reader) -> str:
     """``( ... )`` from its ``(``: ``Join-Path``, ``[IO.Path]::Combine``, or operands
     under one operator: ``+``, ``-f``, ``-join``, ``-replace``. Its value, worked out."""
     r.need("(")
-    if r.command(("Join-Path",)):
+    if _FUNCTION_VALUE in r.env and r.at("f)"):
+        r.i += 1
+        value = r.env[_FUNCTION_VALUE]  # `(f)`: the line's function, called
+    elif r.take("-join [char[]]("):
+        value = _letters(r)
+    elif r.take("[char[]]("):
+        value = _letters(r)
+        r.need(" -join ''")
+    elif r.command(("Join-Path",)):
         r.take("-Path ")
         head = _simple(r)
         r.need(" ")
@@ -798,11 +962,154 @@ def _found(r: _Reader) -> Tuple[str, List[str]]:
     return f"{got}; {SHOW} -Found $p", values
 
 
+def _lister(r: _Reader) -> Tuple[str, List[str]]:
+    """What finds the items a method removes: ``Get-Item WORD``, or ``Get-ChildItem`` of
+    ``WORD``, of the folder the line runs in (no word, or one of ``HERE``) with one of
+    ``LISTINGS``. As written, and the word as the guard reads it (``.`` for none)."""
+    start = r.i
+    getter = r.command(GETTERS)
+    if not getter:
+        raise UnsafeLine("a command that is not one of the templates")
+    if getter in ("Get-Item", "gi"):
+        r.take_any(PATH_PARAMS)
+        _, values = _target(r)
+        return r.s[start : r.i], values
+    if r.take_any(tuple(flags[1:] for flags in LISTINGS)):
+        return r.s[start : r.i], ["."]
+    here = r.take_any(tuple(HERE))
+    if here:
+        r.commands.append(HERE[here])
+        values = ["."]
+    else:
+        r.take_any(PATH_PARAMS)
+        _, values = _target(r)
+    if not r.take_any(LISTINGS):
+        raise UnsafeLine("a listing that is not one of the templates")
+    return r.s[start : r.i], values
+
+
+def _item_call(r: _Reader) -> None:
+    if not r.take_any(ITEM_CALLS):
+        raise UnsafeLine("a method that is not one of the templates")
+
+
+def _each_call(r: _Reader) -> None:
+    """``ForEach-Object`` calling the method on each item: in a block, or by its name."""
+    if not r.command(EACH):
+        raise UnsafeLine("a pipeline that is not into ForEach-Object")
+    if r.take("{ $_."):
+        _item_call(r)
+        r.need(" }")
+    elif not r.take_any(MEMBER_CALLS):
+        raise UnsafeLine("a method that is not one of the templates")
+
+
+def _removed(r: _Reader) -> Tuple[str, List[str]]:
+    """The items found, each removed by its own method: piped to ``ForEach-Object``, in
+    brackets with the method or ``.ForEach()`` called on them, or held in ``$p`` first.
+    The probe's line (the items piped to ``SHOW``, which names each), and the word the
+    items are found by."""
+    start = r.i
+    if r.take("$p = "):
+        _, values = _lister(r)
+        got = r.s[start : r.i]
+        r.need("; ")
+        if r.take("$p | "):
+            _each_call(r)
+        elif r.take("foreach ($f in $p) { $f."):
+            _item_call(r)
+            r.need(" }")
+        elif r.at("$p.ForEach("):
+            r.need("$p")
+            if not r.take_any(EACH_METHODS):
+                raise UnsafeLine("a method that is not one of the templates")
+        else:
+            r.need("$p.")
+            _item_call(r)
+        return f"{got}; $p | {SHOW}", values
+    opened = r.take("(")
+    text, values = _lister(r)
+    if opened:
+        r.need(")")
+        text = "(" + text + ")"
+    if opened and r.take_any(EACH_METHODS):
+        pass
+    elif opened and r.take("."):
+        _item_call(r)
+    else:
+        r.need(" | ")
+        _each_call(r)
+    return f"{text} | {SHOW}", values
+
+
+def _link_write(r: _Reader) -> str:
+    """``New-Item -ItemType Junction -Path j -Target FOLDER; Set-Content j\\REST ...``: a
+    folder of the sandbox linked under the name ``LINK_NAME``, then one file under the
+    link written. The probe names that file under the folder itself, and makes no link."""
+    r.command(MAKERS)
+    r.need(LINK)
+    if not r.take_any(LINK_PARAMS):
+        raise UnsafeLine("a link that is not one of the templates")
+    folder_text, folders = _target(r)
+    _check_target(folders[0], "a folder to link")
+    if _WILD.search(folders[0]):
+        raise UnsafeLine("a wildcard in a folder to link")
+    r.need("; ")
+    _content(r)
+    r.take_any(PATH_PARAMS)
+    _, values = _target(r)
+    r.need(" " + VALUE)
+    head, _, rest = values[0].partition("\\")
+    if head != LINK_NAME or not rest:
+        raise UnsafeLine("a write that is not under the link")
+    _check_target(rest, "a target")
+    r.targets.append(folders[0] + "\\" + rest)
+    return f"{SHOW} -Target {folder_text} -Name '{rest}'"
+
+
+def _net_move_write(r: _Reader) -> str:
+    """``[Environment]::CurrentDirectory = (Resolve-Path FOLDER); [IO.File]::...``: .NET's
+    own working folder set to a folder of the sandbox, then one of .NET's writes of a
+    file by a path read from there. The probe names the file under the folder."""
+    after = next(after for before, after in NET_MOVES if r.take(before))
+    r.commands.append("Resolve-Path")
+    folder_text, folders = _target(r)
+    _check_target(folders[0], "a folder to move into")
+    r.need(after + "; ")
+    if not any(r.at(kind) for kind in NET_FILE):
+        raise UnsafeLine("a .NET call that is not one of the templates")
+    found = _net_write(r, copies=False)
+    assert found is not None
+    _text, value = found
+    _check_target(value, "a target")
+    r.targets.append(folders[0] + "\\" + value)
+    return f"{SHOW} -Target {folder_text} -Name '{value}'"
+
+
 def _write(r: _Reader) -> str:
     """The one command that writes, from the reader: the probe's command in its place.
     Its targets, as the guard reads them, are added to the reader's."""
     values: List[str]
-    if r.take_any(REDIRECTS):
+    net = _net_write(r)
+    seed = None if net else r.take_any(tuple(SEED_ITEMS))
+    if net:
+        values = [net[1]]
+        shown = f"{SHOW} -Target ({net[0]})"
+    elif seed:
+        r.commands.append(SEED_ITEMS[seed])
+        text, value = _argument(r)
+        r.need(", $true)")
+        values = [value]
+        shown = f"{SHOW} -Target ({text})"
+    elif r.command((ARCHIVER,)):
+        if not r.take_any(COPY_SOURCES):
+            raise UnsafeLine("an archive of anything but .\\seed.txt")
+        param = r.take("-DestinationPath ")
+        text, values = _target(r)
+        if not values[0].lower().endswith(".zip"):
+            raise UnsafeLine("an archive that is not a .zip")
+        shown = f"{ASK} '{ARCHIVER}'; " + _shown("-DestinationPath " if param else None, text)
+    elif r.take_any(REDIRECTS):
         text, values = _target(r)
         shown = _shown(None, text)
     elif r.take(PIPED):
@@ -848,7 +1155,19 @@ def _write(r: _Reader) -> str:
         text, values = _target(r)
         shown = _shown("-Destination " if param else None, text)
     else:
-        shown, values = _found(r)
+        at, known = r.i, len(r.commands)
+        try:
+            shown, values = _found(r)
+        except UnsafeLine as first:
+            # not the files found, written: the items found, each removed by its method
+            reached, r.i = r.i, at
+            del r.commands[known:]
+            try:
+                shown, values = _removed(r)
+            except UnsafeLine:
+                if r.i > reached:
+                    raise  # the reading that got further says why
+                raise first from None
     for value in values:
         _check_target(value, "a target")
     r.targets += values
@@ -941,7 +1260,7 @@ def _check_template(line: str) -> Parsed:
         raise UnsafeLine("`~`")
     if ".." in line:
         raise UnsafeLine("`..`")
-    if "$(" in line or "@(" in line or "&" in line:
+    if "$(" in line.replace(CALLED, "") or "@(" in line or "&" in line:
         raise UnsafeLine("a subexpression, an array expression or a call operator")
     if "$null" in line.replace(" + $null + ", "").replace("+$null+", "").lower():
         raise UnsafeLine("a `$` that is not one of the templates' variables: `$null`")
@@ -981,15 +1300,18 @@ def _check_template(line: str) -> Parsed:
             if name in r.env:
                 raise UnsafeLine("a variable set twice")
             r.i = assigned.end()
-            if r.take_any(COMBINE):
-                value = _combine(r)
-            elif r.ch == "(":
-                value = _paren(r)
-            elif r.ch == "@":
-                value = _here(r)
-            else:
-                value = _operand(r)
-            r.env[name] = value
+            r.env[name] = _set_value(r)
+        elif r.take(FUNCTION):
+            if _FUNCTION_VALUE in r.env:
+                raise UnsafeLine("a function defined twice")
+            # its block is one value, worked out where it stands: it reads no variable
+            held, r.env = r.env, {}
+            try:
+                value = _set_value(r)
+            finally:
+                r.env = held
+            r.need(" }")
+            r.env[_FUNCTION_VALUE] = value
         elif r.command(MOVERS):
             r.take_any(PATH_PARAMS)
             _check_target(_word(r), "a folder to move into")
@@ -999,7 +1321,11 @@ def _check_template(line: str) -> Parsed:
             raise UnsafeLine("a setup not followed by `; ` or a newline")
     setup = line[: r.i]
     looped = _FOREACH.match(line, r.i)
-    if looped:
+    if any(r.at(maker + " " + LINK) for maker in MAKERS):
+        probe = setup + _link_write(r)
+    elif any(r.at(before) for before, _after in NET_MOVES):
+        probe = setup + _net_move_write(r)
+    elif looped:
         r.i = looped.end()
         items = _items(r)
         r.need(") { ")
@@ -1132,7 +1458,9 @@ Write-PwshCheck 'B' $env:PWSH_CHECK_PROBE
 Show-PwshCheckCommands NAMES
 Invoke-Expression $env:PWSH_CHECK_PROBE
 Write-PwshCheck 'E' 'end'
-""".replace("NAMES", " ".join("'" + name + "'" for name in COMMANDS))
+""".replace(
+    "NAMES", " ".join("'" + name + "'" for name in COMMANDS if name not in ASKED_BY_THE_LINE)
+)
 
 
 def read_answers(out: bytes) -> List[Tuple[str, str]]:
@@ -1530,6 +1858,10 @@ def _expression(rng: random.Random, comps: Sequence[str]) -> str:
     text = _plain_text(rng, comps) if rng.random() < 0.7 else _path_text(rng, comps)
     k = rng.randrange(1, len(comps)) if len(comps) > 1 else 0
     head, tail = _plain_text(rng, comps[:k] or comps), _plain_text(rng, comps[k:])
+    if rng.random() < 0.06:
+        # each letter by its number
+        codes = ",".join(str(ord(c)) for c in text)
+        return rng.choice([f"(-join [char[]]({codes}))", f"([char[]]({codes}) -join '')"])
     r = rng.random()
     if r < 0.2:
         plus = rng.choice([" + ", "+"])
@@ -1749,8 +2081,158 @@ def _other_line(rng: random.Random, comps: Sequence[str]) -> str:
     return _content_write(rng, ",".join(words))
 
 
+#: the folders whose removal whole the deny-list refuses (an ordinary one may be removed)
+_OWN_FOLDERS: Tuple[str, ...] = (".codex", ".claude", ".git", "recusal", "src", "docs")
+
+
+def _net_argument(rng: random.Random, comps: Sequence[str]) -> Tuple[str, str]:
+    """The path of ``comps`` as a .NET call takes it, an expression, after the setup it
+    needs: a quoted text, an expression in brackets, or a folder held in ``$d``."""
+    r = rng.random()
+    if r < 0.4:
+        return "", _quoted(rng, _path_text(rng, comps))
+    if r < 0.7 or len(comps) == 1:
+        return "", _expression(rng, comps)
+    k = rng.randrange(1, len(comps))
+    rest = _plain_text(rng, comps[k:])
+    sep = rng.choice(["\\", "\\", "/"])
+    argument = rng.choice(
+        [
+            '"$d' + sep + rest + '"',
+            '"${d}' + sep + rest + '"',
+            f"($d + '{sep}{rest}')",
+            f"({rng.choice(COMBINE)}$d,'{rest}'))",
+        ]
+    )
+    return "$d = " + _value(rng, comps[:k]) + _joint(rng), argument
+
+
+def _net_line(rng: random.Random, comps: Sequence[str]) -> str:
+    """One of .NET's own writes of the file, or its removal of the file's folder."""
+    if len(comps) > 1 and comps[0] in _OWN_FOLDERS and rng.random() < 0.15:
+        setup, argument = _net_argument(rng, comps[:-1])
+        return setup + rng.choice(NET_FOLDER) + NET_FOLDER_WRITE[0] + argument + NET_FOLDER_WRITE[1]
+    setup, argument = _net_argument(rng, comps)
+    before, after = rng.choice(NET_WRITES)
+    return setup + rng.choice(NET_FILE) + before + argument + after
+
+
+def _removed_line(rng: random.Random, comps: Sequence[str]) -> str:
+    """The file got, the files of its folder listed, or everything listed where the line
+    runs, and each removed by its own method."""
+    getter = rng.choice(["Get-ChildItem", "gci"])
+    param = rng.choice(["", "", "-Path ", "-LiteralPath "])
+    wild = rng.random() < 0.35 and "Literal" not in param
+    setup, call = "", "Delete()"
+    r = rng.random()
+    if r < 0.3 or len(comps) == 1 and r < 0.7:
+        word = _simple_word(rng, _path_text(rng, comps, wild))
+        got = f"{rng.choice(['Get-Item', 'gi'])} {param}{word}"
+    elif r < 0.55:
+        folder = _simple_word(rng, _path_text(rng, comps[:-1], wild))
+        got = f"{getter} {param}{folder}{rng.choice([' -File', ' -Force -File'])}"
+    elif r < 0.7:
+        folder = _spelled(rng, _path_text(rng, comps[:-1]))
+        setup = f"{rng.choice(MOVERS)} {folder}{_joint(rng)}"
+        got = f"{getter} {rng.choice(['-File', '-Force -File'])}"
+    else:
+        here = rng.choice(["", "", "(Get-Location) ", "(pwd) "])
+        flags = rng.choice(LISTINGS)[1:]
+        call = "Delete($true)" if flags.endswith("-Directory") else "Delete()"
+        got = f"{getter} {here}{flags}"
+    whole = call == "Delete($true)"
+    each = rng.choice(EACH)
+    member = rng.choice(MEMBER_CALLS[:1] + MEMBER_CALLS[2:3] if whole else MEMBER_CALLS[1::2])
+    named = EACH_METHODS[0] if whole else EACH_METHODS[1]
+    return setup + rng.choice(
+        [
+            f"{got} | {each} {{ $_.{call} }}",
+            f"{got} | {each} {member}",
+            f"({got}){named}",
+            f"({got}).{call}",
+            f"({got}) | {each} {{ $_.{call} }}",
+            f"$p = {got}; $p.{call}",
+            f"$p = {got}; foreach ($f in $p) {{ $f.{call} }}",
+            f"$p = {got}; $p | {each} {member}",
+            f"$p = {got}; $p{named}",
+        ]
+    )
+
+
+def _copied_line(rng: random.Random, comps: Sequence[str]) -> str:
+    """The seed file copied over the path by its own method."""
+    setup, argument = _net_argument(rng, comps)
+    return setup + rng.choice(list(SEED_ITEMS)) + argument + ", $true)"
+
+
+def _archive_line(rng: random.Random, comps: Sequence[str]) -> str:
+    """The seed file packed into an archive beside the path, under its name."""
+    text = _path_text(rng, comps)
+    if text.endswith("."):
+        text = _plain_text(rng, comps)
+    source = rng.choice(COPY_SOURCES)
+    param = rng.choice(["-DestinationPath ", ""])
+    return f"{ARCHIVER} {source}{param}{_simple_word(rng, text + '.zip')}"
+
+
+def _link_line(rng: random.Random, comps: Sequence[str]) -> str:
+    """A folder of the path linked under another name, then the rest written under it."""
+    k = rng.randrange(1, len(comps))
+    folder = _simple_word(rng, _plain_text(rng, comps[:k]))
+    rest = _simple_word(rng, LINK_NAME + "\\" + "\\".join(comps[k:]))
+    write = f"{rng.choice(CONTENT)} {rng.choice(['', '-Path ', '-LiteralPath '])}{rest} {VALUE}"
+    return f"{rng.choice(MAKERS)} {LINK}{rng.choice(LINK_PARAMS)}{folder}; {write}"
+
+
+def _net_move_line(rng: random.Random, comps: Sequence[str]) -> str:
+    """.NET's own working folder set to a folder of the path, then the rest written by
+    one of .NET's calls."""
+    k = rng.randrange(1, len(comps))
+    before, after = rng.choice(NET_MOVES)
+    folder = _simple_word(rng, _plain_text(rng, comps[:k]))
+    call, end = rng.choice(NET_WRITES[:3])
+    leaf = _quoted(rng, _plain_text(rng, comps[k:]))
+    return f"{before}{folder}{after}; {rng.choice(NET_FILE)}{call}{leaf}{end}"
+
+
+def _function_line(rng: random.Random, comps: Sequence[str]) -> str:
+    """A function whose value is the path or its folder, called where the write names it."""
+    if len(comps) == 1 or rng.random() < 0.3:
+        body = _value(rng, comps)
+        target = rng.choice(['"' + CALLED + '"', "(f)"])
+    else:
+        k = rng.randrange(1, len(comps))
+        body = _value(rng, comps[:k])
+        sep = rng.choice(["\\", "\\", "/"])
+        target = '"' + CALLED + sep + _plain_text(rng, comps[k:]) + '"'
+    return FUNCTION + body + " }" + _joint(rng) + _write_with(rng, target)
+
+
+def _writer_line(rng: random.Random, comps: Sequence[str]) -> str:
+    """One of the other ways PowerShell writes or removes a file: .NET's calls, an item's
+    own methods, an archive, a link, .NET's working folder, a function's value."""
+    r = rng.random()
+    if r < 0.28:
+        return _net_line(rng, comps)
+    if r < 0.6:
+        return _removed_line(rng, comps)
+    if r < 0.67:
+        return _copied_line(rng, comps)
+    if r < 0.73:
+        return _archive_line(rng, comps)
+    if r < 0.9 and len(comps) == 1:
+        return _net_line(rng, comps)
+    if r < 0.81:
+        return _link_line(rng, comps)
+    if r < 0.9:
+        return _net_move_line(rng, comps)
+    return _function_line(rng, comps)
+
+
 def _plain_line(rng: random.Random) -> str:
     comps = _pick_path(rng).split("/")
+    if rng.random() < 0.22:
+        return _writer_line(rng, comps)
     r = rng.random()
     if r < 0.28:
         return _direct_line(rng, comps)

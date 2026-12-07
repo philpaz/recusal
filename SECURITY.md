@@ -116,15 +116,24 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   where what is left does not spell the name; a piece from outside the line (a command's
   output, a file, an environment variable, a variable the line never sets); a script that is
   not a string the line runs (decoded by .NET calls, or written to a file and run later);
-  and a listing made by anything but `Get-ChildItem` or `Get-Item`. A protected path
+  and a listing made by anything but `Get-ChildItem`, `Get-Item` or a .NET listing
+  (`[IO.Directory]::GetFiles` and its kin). A protected path
   spelled in full is refused only where the command is taken for one that writes or
-  removes; not yet taken for one: a .NET delete (`[IO.File]::Delete`,
-  `[IO.Directory]::Delete`) and, in some spellings, a .NET copy or move; a method called on
-  an item (`.Delete()`, `.CopyTo()`, `.MoveTo()`, also through `ForEach-Object` and
-  `.ForEach()`); `Compress-Archive`; a link made by `New-Item` (`Junction`,
-  `SymbolicLink`) and a write through it; `[Environment]::CurrentDirectory` set before a
-  relative write; a value returned by a function the line defines; and `-join` over numbers
-  cast to `[char[]]`. Beyond that it reads
+  removes. Beside the commands that is a closed set: a static call on `[IO.File]` or
+  `[IO.Directory]` whose method's name begins with `Delete`, `Copy`, `Move`, `Replace`,
+  `Create`, `Write`, `Append`, `Encrypt`, `Decrypt`, `Set` or `Open` (not `OpenRead` or
+  `OpenText`), `IO.StreamWriter`, `IO.FileStream`, `[IO.Compression.ZipFile]` and Visual
+  Basic's `FileIO.FileSystem`; an item's `.Delete()`, `.CopyTo()`, `.MoveTo()`,
+  `.Create()`, `.CreateText()`, `.AppendText()`, `.OpenWrite()`, `.Open()`, `.Encrypt()`,
+  `.Decrypt()`, `.SetAccessControl()`, `.CreateSubdirectory()` and
+  `.CreateAsSymbolicLink()`, also named to `ForEach-Object` or `.ForEach()`;
+  `Compress-Archive`, `Expand-Archive`, `Clear-Item` and `Set-Item`; a link made by
+  `New-Item` (`Junction`, `SymbolicLink`, `HardLink`); and
+  `[Environment]::CurrentDirectory` or `[IO.Directory]::SetCurrentDirectory`, read as a
+  change of folder. Outside the set, and passed with the path written out: a method of
+  any other .NET type, one reached by reflection, a file's `.Replace()` on an item held in
+  a variable or piped, a property set on an item, a hard link made by `fsutil`, and
+  numbers worked out before they are letters. Beyond that it reads
   text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
   can still reach a protected path, and so can a variable the line never sets read as empty
   inside a path (`> .codex/${u}hooks.json`), a replacing form on a variable set empty

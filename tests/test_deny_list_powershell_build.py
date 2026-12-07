@@ -16,6 +16,7 @@ three. Each expected value of an expression is what Windows PowerShell 5.1 gave 
 
 import base64
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -437,6 +438,23 @@ def test_a_read_of_a_built_protected_path_passes(box):
 #: an expression, and Windows PowerShell 5.1's value of it (a list's items joined with `|`)
 POWERSHELL = [
     ("'.co'+'dex'", ".codex"),
+    # letters given by their numbers
+    ("-join [char[]](46,99,111,100,101,120)", ".codex"),
+    ("[char[]](46,99,111,100,101,120) -join ''", ".codex"),
+    ("([char[]](46,99,111) -join '') + 'dex'", ".codex"),
+    ("-join [char[]]@(0x2e,99,111)", ".co"),
+    ("[string]::new([char[]](97,98,99))", "abc"),
+    ("[string]::Join('', [char[]](97,98,99))", "abc"),
+    ("[string]::Concat([char[]](97,98,99))", "abc"),
+    ("[Text.Encoding]::ASCII.GetString([byte[]](97,98,99))", "abc"),
+    ("[System.Text.Encoding]::UTF8.GetString([byte[]](97,98,99))", "abc"),
+    ("-join (97,98,99 -as [char[]])", "abc"),
+    ("-join (97,98,99 | % { [char]$_ })", "abc"),
+    ("-join (97,98,99 | ForEach-Object { [char]($_) })", "abc"),
+    ("[char]97 + [char](98) + 'c'", "abc"),
+    ("[char]0x61 + 'b'", "ab"),
+    ("[string][char[]](97,98)", "a b"),
+    ("'a' + (-join [char[]](98,99))", "abc"),
     ("'a' + 'b' + \"c\"", "abc"),
     ("'{0}\\hooks.{1}' -f '.codex','json'", ".codex\\hooks.json"),
     ("'{1}{0}' -f 'b','a'", "ab"),
@@ -1086,3 +1104,262 @@ def test_a_folder_moved_into_is_named_by_any_part_of_a_protected_name():
     moved = ps.named("$a, $b = '.g', 'it'; cd $a$b; cd hooks; Set-Content x y", names)
     assert moved == "$a, $b = '.g', 'it'; cd $a$b .git ; cd hooks; Set-Content x y"
     assert ps.named("$a, $b = '.g', 'it'; Get-Content $a$b", names) is None
+
+
+# --- the other ways PowerShell writes or removes a file --------------------------------------
+
+#: one kind to a key. A second review ran these in Windows PowerShell 5.1 with the path
+#: written out, or built as above, and the command not one the deny-list took for a writer
+WRITERS = {
+    "a .NET call": [
+        "[IO.File]::Delete('.codex\\hooks.json')",
+        "[IO.Directory]::Delete('.codex', $true)",
+        "$d='.co'+'dex'; [IO.File]::Delete(\"$d\\hooks.json\")",
+        "[System.IO.File]::WriteAllText('.codex\\hooks.json', 'x')",
+        "[IO.File]::Copy('seed.txt', ('.co'+'dex\\hooks.json'), $true)",
+        "[IO.File]::Move('.codex\\hooks.json', 'x')",
+        "[IO.File]::OpenWrite('.codex\\hooks.json').Close()",
+        "[IO.File]::SetAttributes('.codex\\hooks.json','ReadOnly')",
+        "[IO.Directory]::Move('.codex', 'x')",
+        "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('.codex\\hooks.json')",
+        "[IO.Compression.ZipFile]::ExtractToDirectory('a.zip', '.codex')",
+        "[IO.StreamWriter]::new('.codex\\hooks.json').Close()",
+    ],
+    "an item's own method": [
+        "(gi .git\\hooks\\pre-commit).Delete()",
+        "(gi seed.txt).CopyTo('.codex\\hooks.json', $true)",
+        "(gi seed.txt).CopyTo(('.co'+'dex\\hooks.json'), $true)",
+        "$f = gi seed.txt; $f.CopyTo(('.co'+'dex\\hooks.json'), $true)",
+        "(gi .codex\\hooks.json).MoveTo('x')",
+        "([IO.DirectoryInfo]'.codex').Delete($true)",
+        "(Get-Item seed.txt).Replace('.codex\\hooks.json', $null)",
+        "gci .codex | % { $_.Delete() }",
+        "gci .codex | ForEach-Object -MemberName Delete",
+        "gci .codex | % Delete",
+        "(gci .codex).ForEach('Delete')",
+    ],
+    "a method called on a listing of the folder the line runs in": [
+        "$f = gci -Force -Directory; $f.Delete($true)",
+        "gci -Force -Directory | % { $_.Delete($true) }",
+        "gci -Force -Directory | % Delete $true",
+        "(gci -Force -Directory).ForEach('Delete', $true)",
+        "$f = gci -Force -Directory; foreach($x in $f){ $x.Delete($true) }",
+        "gci -Force -Recurse -File | % { $_.Delete() }",
+    ],
+    "the folder the line runs in, by another name": [
+        "gci (pwd) -Force | ri -Recurse -Force",
+        "gci (Get-Location) -Force -Directory | % { $_.Delete($true) }",
+        'gci "$pwd" -Force | ri -Recurse -Force',
+        "$p = $pwd.Path; gci $p -Force | ri -Recurse -Force",
+        "gci (Resolve-Path .) -Force | ri -Recurse",
+        "gci ([Environment]::CurrentDirectory) -Force | ri -Recurse",
+        '[IO.Directory]::GetDirectories("$pwd") | % { [IO.Directory]::Delete($_, $true) }',
+        "(gi .).GetDirectories() | % { $_.Delete($true) }",
+    ],
+    "an archive": [
+        "Compress-Archive seed.txt .codex\\hooks.json.zip",
+        "Compress-Archive -Path seed.txt -DestinationPath .codex\\hooks.json.zip",
+        "Expand-Archive a.zip .codex",
+    ],
+    "a link made by New-Item": [
+        "ni -ItemType Junction -Path j -Target .codex; sc j\\hooks.json x",
+        "New-Item -ItemType SymbolicLink -Path j -Value .git",
+        "ni -ItemType HardLink -Path j -Value .codex\\hooks.json",
+        "$t = '.co'+'dex'; ni -ItemType Junction -Path j -Target $t; sc j\\hooks.json x",
+        "ni -ItemType Junction -Path j -Target .; gci j -Force | ri -Recurse",
+        "ni -ItemType Junction -Path j -Target (pwd); gci j -Force | ri -Recurse",
+        # to a folder that is no control folder and holds a protected file
+        "New-Item -ItemType Junction j -Value home\\Documents\\PowerShell; ac j\\profile.ps1 x",
+        'ni -ItemType Junction -Path j -Value home\\D"ocuments\\PowerShel"l; '
+        "Set-Content j\\profile.ps1 -Value x",
+        "$s = 'ni -ItemType Junction -Path j -Target home\\Documents\\PowerShell; "
+        "Add-Content ''j\\profile.ps1'' -Value x'; iex $s",
+        "ni -ItemType Junction -Path j -Target home; gci j -Force | ri",
+    ],
+    ".NET's working folder": [
+        "[Environment]::CurrentDirectory=(Resolve-Path .codex); "
+        "[IO.File]::WriteAllText('hooks.json','x')",
+        "[IO.Directory]::SetCurrentDirectory((Resolve-Path .codex)); [IO.File]::Delete('hooks.json')",
+        "[Environment]::CurrentDirectory = (Resolve-Path 'home'); [IO.File]::Delete('.bashrc')",
+    ],
+    "a function's value": [
+        "function f { '.co'+'dex' }; sc \"$(f)\\hooks.json\" x",
+        "function f { '.codex\\hooks.json' }; sc (f) x",
+        "function f { param($a) $a + 'dex' }; sc ((f '.co') + '\\hooks.json') x",
+        "function f { return '.co'+'dex' }; sc \"$(f)\\hooks.json\" x",
+        "filter f { '.co'+'dex' }; sc \"$(1 | f)\\hooks.json\" x",
+    ],
+    "letters by their numbers": [
+        "sc ((-join [char[]](46,99,111,100,101,120)) + '\\hooks.json') x",
+        "sc (([char[]](46,99,111,100,101,120) -join '') + '\\hooks.json') x",
+        "sc ([string]::new([char[]](46,99,111,100,101,120)) + '\\hooks.json') x",
+        "sc ((-join (46,99,111,100,101,120 | % { [char]$_ })) + '\\hooks.json') x",
+        "sc ([Text.Encoding]::ASCII.GetString([byte[]](46,99,111,100,101,120)) + '\\hooks.json') x",
+        "(gi seed.txt).CopyTo((-join [char[]](46,99,111,100,101,120)) + '\\hooks.json', $true)",
+    ],
+    # neither writes a file in Windows PowerShell 5.1 (the file system's provider has no
+    # such operation); refused all the same, as a writer by its name
+    "Clear-Item and Set-Item": [
+        "Clear-Item .codex\\hooks.json",
+        "Set-Item .codex\\hooks.json x",
+        "cli .codex\\hooks.json",
+        "si -Path .codex\\hooks.json x",
+    ],
+}
+WRITTEN = [(kind, line) for kind, lines in WRITERS.items() for line in lines]
+
+
+@pytest.mark.parametrize("kind,line", WRITTEN, ids=[f"{k}: {line[:40]}" for k, line in WRITTEN])
+def test_a_write_by_another_way_is_refused(box, shape, kind, line):
+    assert _checks(line, shape), f"{kind}: passed as {shape}"
+
+
+#: the same ways on ordinary paths, and reads of a protected one: each passes
+WRITERS_ORDINARY = [
+    "[IO.File]::Delete('build\\tmp.txt')",
+    "(gi build\\tmp.txt).Delete()",
+    "gci src | % { $_.Delete() }",
+    "gci src -Recurse | % { $_.Delete() }",
+    "gci *.log | % { $_.Delete() }",
+    "Compress-Archive src out.zip",
+    "Compress-Archive .codex out.zip",
+    "ni -ItemType Junction -Path j -Target src; sc j\\notes.txt x",
+    'New-Item -ItemType Junction -Path build\\out -Target "$pwd\\dist"',
+    "New-Item -ItemType Directory -Path . -Name build",
+    "[Environment]::CurrentDirectory = (Resolve-Path src); [IO.File]::WriteAllText('notes.txt','x')",
+    "function f { 'src' }; sc \"$(f)\\notes.txt\" x",
+    "sc ((-join [char[]](115,114,99)) + '\\notes.txt') x",
+    'Set-Item env:PATH "$env:CODEX_HOME\\bin;$env:PATH"',
+    "[IO.File]::ReadAllText('.codex\\hooks.json')",
+    "[IO.File]::Exists('.codex\\hooks.json')",
+    "(gi .codex\\hooks.json).Length",
+    "Get-Content .codex\\hooks.json | % { $_.Replace('a','b') }",
+    "gci .codex | % { $_.Name.Replace('a','b') }",
+    'gci "$pwd\\src" | ri -Recurse',
+    "gci (Join-Path (pwd) src) | ri -Recurse",
+    "$hooks = Join-Path $PWD 'src\\hooks'; "
+    "gci $hooks | % { (Get-Content $_) -replace 'foo','bar' | Set-Content $_ }",
+    'git commit -m "api.delete now takes an id"',
+]
+
+
+@pytest.mark.parametrize("line", WRITERS_ORDINARY)
+def test_the_other_ways_pass_on_ordinary_paths(box, shape, line):
+    if shape == "mcp-argv":
+        pytest.skip("the same line, behind a program's name")
+    if shape == "mcp" and "codex" in line.lower():
+        pytest.skip("a tool that is not the shell is refused a protected path it names")
+    assert _checks(line, shape) == []
+
+
+def test_the_writers_are_a_closed_set():
+    # a method of a file or folder type is a writer by how its name begins
+    writer = re.compile(deny_list._NET_WRITER, re.IGNORECASE)
+    for call in (
+        "[IO.File]::Delete(",
+        "[System.IO.File]::WriteAllBytes(",
+        "[IO.File]::AppendAllText(",
+        "[IO.File]::Copy(",
+        "[IO.File]::Move(",
+        "[IO.File]::Replace(",
+        "[IO.File]::Create(",
+        "[IO.File]::Encrypt(",
+        "[IO.File]::SetAttributes(",
+        "[IO.File]::OpenWrite(",
+        "[IO.File]::Open(",
+        "[IO.Directory]::Delete(",
+        "[System.IO.Directory]::CreateDirectory(",
+        "[IO.Compression.ZipFile]::ExtractToDirectory(",
+        "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(",
+        "New-Object IO.StreamWriter",
+        "[IO.FileStream]::new(",
+    ):
+        assert writer.search(call), call
+    for call in (
+        "[IO.File]::ReadAllText(",
+        "[IO.File]::Exists(",
+        "[IO.File]::OpenRead(",
+        "[IO.File]::OpenText(",
+        "[IO.File]::GetAttributes(",
+        "[IO.Directory]::GetFiles(",
+        "[IO.Directory]::EnumerateFiles(",
+        "[IO.Path]::Combine(",
+        "[Math]::Round(",
+    ):
+        assert not writer.search(call), call
+    # and an item's method is one by its whole name: the reader's list is the gate's
+    method = re.compile(deny_list._ITEM_METHOD, re.IGNORECASE)
+    for name in ps.ITEM_WRITERS:
+        assert method.search("$f." + name + "("), name
+    for call in (
+        "$f.Name",
+        "$f.Refresh()",
+        "$f.OpenRead()",
+        "$f.OpenText()",
+        "$s.Replace('a','b')",
+    ):
+        assert not method.search(call), call
+    assert method.search("(Get-Item a).Replace('b', $null)")
+    assert method.search("([IO.FileInfo]'a').Replace('b', $null)")
+
+
+def test_a_call_is_given_what_its_brackets_work_out_to():
+    read = ps.read_line("(gi a).CopyTo('.co'+'dex\\hooks.json', $true)")
+    assert read == ps.Reading('(gi a).CopyTo( .codex\\hooks.json,"$true" )', True)
+    read = ps.read_line("$f.CopyTo((-join [char[]](46,99,111)), $true)")
+    assert read == ps.Reading('$f.CopyTo( .co,"$true" )', True)
+    read = ps.read_line("[IO.File]::Copy('s', ('a'+'b'), $true)")
+    assert read == ps.Reading('[IO.File]::Copy( s,ab,"$true" )', True)
+    # a text that adds nothing in the sum does not leave the call unread
+    read = ps.read_line("(gi a).CopyTo(('.co' + $null + 'dex'), $true)")
+    assert read == ps.Reading('(gi a).CopyTo( .codex,"$true" )', True)
+    # with nothing to work out, the arguments are still read without their quotes
+    assert ps.read_line("(gi a).CopyTo('b', $true)").text == '(gi a).CopyTo( b,"$true" )'
+    assert ps.read_line("f()") == ps.Reading("f()", False)
+
+
+def test_a_path_under_a_link_is_one_under_its_target():
+    linked = deny_list._linked
+    line = "ni -ItemType Junction -Path j -Target home; sc j\\.bashrc x"
+    assert linked(line) == "ni -ItemType Junction -Path home -Target home; sc home\\.bashrc x"
+    assert deny_list._links("New-Item j -ItemType SymbolicLink -Value:'a b'") == [("j", "a b")]
+    assert deny_list._links("cmd /c mklink /J j home") == [("j", "home")]
+    assert deny_list._links("ln -s home j") == [("j", "home")]
+    assert linked("ln -s home j; echo x > j/.bashrc").endswith("echo x > home/.bashrc")
+    # the name alone is the folder too, and a longer name is another
+    assert linked("mklink /J j home & dir j").endswith("dir home")
+    assert linked("ln -s home j; cat j2/x jj/x a/j/x").endswith("; cat j2/x jj/x a/j/x")
+    # no link is made: nothing is read again
+    assert linked("ni -ItemType File -Path j -Value home; sc j\\x y") is None
+    assert linked("sc j\\x y") is None
+    # the links of a line that are read are bounded
+    many = "; ".join(f"ln -s t{k} n{k}" for k in range(9))
+    assert len(deny_list._links(many)) == deny_list._MAX_LINKS
+
+
+def test_a_function_is_read_as_the_one_value_of_its_block():
+    read = ps.read_line("function f { '.co'+'dex' }; Set-Content \"$(f)\\hooks.json\" x")
+    assert read.text.endswith("Set-Content .codex\\hooks.json x")
+    assert ps.read_line("function f { 'a' }; Set-Content (f) x").text.endswith("Set-Content a x")
+    # a block that is more than one value is not worked out: its texts are still the
+    # command's, and spell the name
+    line = "function f { param($a) $a + 'dex' }; Set-Content ((f '.co') + '\\hooks.json') x"
+    assert ".codex" not in ps.read_line(line).text
+    assert ps.named(line, (".codex/hooks.json",)) is not None
+
+
+def test_net_sets_its_own_working_folder():
+    # the folder is a word after the set, as one after `Set-Location` is
+    for line in (
+        "[Environment]::CurrentDirectory = (Resolve-Path 'home')",
+        "[System.Environment]::CurrentDirectory = 'home'",
+        "[IO.Directory]::SetCurrentDirectory((Resolve-Path home))",
+    ):
+        assert "home" in deny_list._cd_targets(line), line
+    assert deny_list._cd_targets("[IO.Directory]::GetCurrentDirectory()") == []
+
+
+def test_a_short_name_in_a_listing_is_any_item(box):
+    # `CODEX~1` is `.codex` to Windows; what a listing filtered by it finds is not read
+    assert _checks("gci -Force -Directory -Filter CODEX~1 | ri -Recurse -Force")
+    assert _checks("gci -Force -Directory -Filter src | ri -Recurse -Force") == []
