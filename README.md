@@ -843,6 +843,44 @@ uninstalling or disabling the `recusal-gate` Claude Code plugin. Exactly
 what is and is not covered, form by form: [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md) and
 [`docs/HOWTO.md`](https://github.com/philpaz/recusal/blob/main/docs/HOWTO.md).
 
+**Credential stores (Beta).** The deny-list refuses a call that names one of 17 default
+credential stores, whatever program is given the name (`credential_read`): the AWS shared
+credentials file and the AWS CLI's caches, Google Cloud's application default credentials,
+gcloud's credential store, the Azure CLI's token cache, OpenSSH private keys, `.netrc`,
+`.pgpass`, Git's stored credentials, the GitHub CLI's `hosts.yml`, the user's `.npmrc`,
+`.pypirc`, Docker's `config.json`, the kubeconfig, Terraform's `credentials.tfrc.json`,
+GnuPG's private keys, the Codex CLI's `auth.json` and Claude Code's `.credentials.json`.
+It reads a shell line as bash and as PowerShell (quotes, wildcards, a variable the line
+sets, `cd`, loops, brace groups, `Join-Path`, `-f`, `+`, `[IO.Path]::Combine`) and the
+path given to a file tool (`Read`, `NotebookRead`, `Grep`, `Glob`, `LS`, an MCP server's
+`read_file`, `read_text_file`, `read_multiple_files` and `list_directory`). The record
+names the store and the path as it was written, never anything in the file.
+
+It is a rule on names, so it refuses more than reads: `test -f ~/.aws/credentials`,
+`ssh-keygen -f ~/.ssh/id_ed25519`, `scp -i ~/.ssh/id_rsa`, `export
+KUBECONFIG=~/.kube/config` and `cat ~/.npmrc` are refused too. Five forms pass, each only
+exactly as written: `ssh -i <key> <host>`, `ssh-add <key>`, `chmod <mode> <key>`,
+`ls -l <path>` and `kubectl`/`helm --kubeconfig <path> ...` (without `--raw` or
+`--flatten`). Never refused by it: `*.pub`, `~/.ssh/config`, `known_hosts`,
+`authorized_keys`, `~/.gitconfig`, `.env.example`, `.env.sample` and `.env.template`.
+Project `.env` files (`.env`, `.env.local` and the like) are not on the default list:
+`deny_list_policy(env_file_reads=True)` adds them, and `credential_reads=False` turns the
+whole rule off.
+
+`tools/secret_check.py` measures it on your own machine: it writes decoy stores into a
+throwaway folder, generates reads of them in bash, in Windows PowerShell and through the
+file tools, runs each read there and counts the ones that showed a decoy and that the
+deny-list passed. On Windows 11 with GNU bash 5.2.37 and Windows PowerShell 5.1,
+`python tools/secret_check.py --seed N` for seeds 1 to 5 ran 4,376 of 5,000 generated
+cases; 2,699 showed a decoy of a default store. The deny-list as it stood before
+this rule passed 2,611 of them; with the rule each of the five commands counts 0, and
+refuses none of the 1,132 reads of ordinary files or the 462 key-use lines.
+What it does not see is listed in
+[`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md): above all a
+secret a program prints for you (`gh auth token`, `aws configure export-credentials`), a
+secret in an environment variable, a file that is not on the list, and a path the line
+works out only when it runs.
+
 Neither is "better" in the abstract: a deny-list refusing the unknown would grind a broad
 channel to a halt, and an allowlist deferring the unknown would defeat the point of a
 high-stakes one. Choose by the channel. Both ship, and both are pinned as tests.

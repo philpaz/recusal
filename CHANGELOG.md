@@ -11,6 +11,33 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Added
 
+- **`credential_read`: the default deny-list refuses a call that names a credential store
+  (Beta).** A CRITICAL finding for a shell line (read as bash and as PowerShell) or a file
+  tool's path that names one of 17 default stores: the AWS shared credentials file and the
+  AWS CLI's caches, Google Cloud's application default credentials, gcloud's credential
+  store, the Azure CLI's token cache, OpenSSH private keys, `.netrc`, `.pgpass`, Git's
+  stored credentials, the GitHub CLI's `hosts.yml`, the user's `.npmrc`, `.pypirc`,
+  Docker's `config.json`, the kubeconfig, Terraform's `credentials.tfrc.json`, GnuPG's
+  private keys, the Codex CLI's `auth.json` and Claude Code's `.credentials.json`. The
+  rule judges names and opens no file; the record holds the store and the path as written,
+  never a file's contents. Five key-use forms pass exactly as written (`ssh -i <key>
+  <host>`, `ssh-add <key>`, `chmod <mode> <key>`, `ls -l <path>`, `--kubeconfig <path>`),
+  and `*.pub`, `~/.ssh/config`, `known_hosts`, `authorized_keys`, `~/.gitconfig`,
+  `.env.example`, `.env.sample` and `.env.template` are never refused by it. Project
+  `.env` files are off by default: `deny_list_policy(env_file_reads=True)` adds them, and
+  `credential_reads=False` turns the rule off. It refuses more than reads (`test -f
+  ~/.aws/credentials`, `ssh-keygen -f ~/.ssh/id_ed25519`, `cat ~/.npmrc`), and it does not
+  see a secret a program prints, a secret in an environment variable, a file that is not
+  on the list, or a path the line works out only when it runs; the Windows folders of
+  Terraform and GnuPG under `%APPDATA%` are not listed. The full list of limits is in
+  `SECURITY.md`. Tested in `tests/test_deny_list_credentials.py`.
+- **`tools/secret_check.py`: measure credential reads on your own machine.** It writes
+  decoy stores into a throwaway folder, generates reads of them in bash, in Windows
+  PowerShell and through the file tools, runs each one there with the home folder and the
+  stores' variables pointed into that folder, and counts the reads that showed a decoy and
+  that the deny-list passed (`MISSES`), together with the ordinary and key-use lines it
+  refused. `--seed N` repeats a run, `--json` writes the cases, `--env-files` asks the
+  deny-list with `env_file_reads=True`. Tested in `tests/test_secret_check.py`.
 - **`deny_list_policy(protected_tools=...)`: the deny-list refuses switching off another
   control that runs beside it.** Each `ProtectedTool` names a tool's packages, its plugin
   names in Claude Code and the Codex CLI, its own programs and the environment variables it
@@ -264,6 +291,14 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Changed
 
+- **`secret_write_via_bash` no longer takes four ordinary names for secret files.** A line
+  that copies or writes beside `.env.example`, `.env.sample`, `.env.template` or a public
+  key (a name or a pattern that ends in `.pub`) was refused as a write that names a secret
+  file (`cp .env.example ./out.txt`, `cp ~/.ssh/id_ed25519.pub ./copy.txt`). It now passes
+  unless the line also holds a secret-looking name that is none of those four
+  (`cp .env.example .env` is refused as before, and so are `.env.example.bak` and
+  `id_rsa.pub.bak`). A redirection to one of them (`> .env.example`) is judged by
+  `secret_redirect`, which is unchanged. Tested in `tests/test_deny_list_credentials.py`.
 - **The default deny-list refuses more ways to remove the gate itself.** Removing the
   `recusal` package, or an adapter whose name contains it (`recusal-langchain` and the
   others), is now refused through `uv tool`, pipx, poetry, pdm, pipenv, conda, mamba and
