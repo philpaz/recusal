@@ -166,7 +166,9 @@ def test_a_folder_that_is_not_there_lists_the_protected_names_it_begins(tmp_path
     assert _checks("$a = gci .codex; $b = gci src; $b | Set-Content -Value x") == []
     # a folder that is there is read from the disk, as before: an empty one lists nothing
     Path(".codex").mkdir()
-    assert _checks("$files = gci .codex; $files | Set-Content -Value x") == []
+    # the names the listing gives (`.codex\*`) can be the Codex CLI's auth file
+    assert _checks("$files = gci .codex; $files | Set-Content -Value x") == ["credential_read"]
+    assert _checks("$files = gci build; $files | Set-Content -Value x") == []
     Path(".codex/hooks.json").write_text("{}")
     assert _checks("$files = gci .codex; $files | Set-Content -Value x") != []
 

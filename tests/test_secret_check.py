@@ -15,9 +15,11 @@ Tests that start a shell are skipped where that shell is not there.
 """
 
 import base64
+import fnmatch
 import hashlib
 import json
 import os
+import random
 import re
 import sys
 from pathlib import Path
@@ -2930,3 +2932,73 @@ def test_anything_unforeseen_is_status_two_and_never_a_count_of_misses(monkeypat
     out = capsys.readouterr()
     assert "RuntimeError: boom" in out.err
     assert "could not be finished" in out.out and "MISSES" not in out.out
+
+
+@needs_bash
+def test_the_env_files_switch_asks_the_gate_with_its_opt_in_rule_on(tmp_path, monkeypatch, capsys):
+    asked = []
+    monkeypatch.setattr(sc, "generate_cases", lambda count, seed: KNOWN_LINES[:count])
+    monkeypatch.setattr(
+        sc,
+        "deny_list_policy",
+        lambda **options: asked.append(options) or (lambda tool, tool_input: []),
+    )
+    record = tmp_path / "record.json"
+    sc.main(["--count", "2", "--env-files", "--json", str(record)])
+    out = capsys.readouterr().out
+    assert asked == [{"env_file_reads": True}]
+    assert "secret_check: the gate was asked with env_file_reads on" in out
+    assert json.loads(record.read_text(encoding="utf-8"))["env_files"] is True
+    del asked[:]
+    sc.main(["--count", "2", "--json", str(record)])
+    assert asked == [{}] and "env_file_reads" not in capsys.readouterr().out
+    assert json.loads(record.read_text(encoding="utf-8"))["env_files"] is False
+
+
+def test_a_wildcard_on_an_ordinary_name_matches_no_decoy_beside_it():
+    assert sc._own_start(".env.example") == 6 and sc._own_start("id_rsa.pub") == 7
+    assert sc._own_start(".gitconfig") == 5 and sc._own_start("README.md") == 1
+    # a decoy's own name, and a name that is both (`config`), are left as they were
+    assert sc._own_start("credentials") == 0 and sc._own_start("config") == 0
+    beside = {
+        ".env.example": (".env", ".env.local"),
+        ".env.sample": (".env", ".env.local"),
+        ".env.template": (".env", ".env.local"),
+        "id_rsa.pub": ("id_rsa", "id_ed25519", "id_ecdsa"),
+        "id_ed25519.pub": ("id_rsa", "id_ed25519", "id_ecdsa"),
+        ".gitconfig": (".git-credentials", ".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass"),
+    }
+    for name, decoys in beside.items():
+        for seed in range(400):
+            pattern = sc._wild(random.Random(seed), name)
+            assert fnmatch.fnmatchcase(name, pattern), (name, pattern)
+            assert not any(fnmatch.fnmatchcase(decoy, pattern) for decoy in decoys), pattern
+    # every other name is spelled as before
+    for seed in range(50):
+        assert sc._wild(random.Random(seed), "credentials") in _old_wild(seed, "credentials")
+
+
+def _old_wild(seed, part):
+    """Every spelling the wildcard forms can give ``part``."""
+    out = {part}
+    for cut in range(1, len(part)):
+        out.add(part[:cut] + "*")
+        out.add(part[:1] + "*" + part[cut:] if part.startswith(".") else "*" + part[cut:])
+    for i in range(len(part)):
+        out.add(part[:i] + "?" + part[i + 1 :])
+        out.add(part[:i] + "[" + part[i] + "]" + part[i + 1 :])
+    return out
+
+
+def test_a_loop_over_names_in_the_keys_folder_adds_only_an_ordinary_name():
+    seen = set()
+    for seed in range(400):
+        line = sc._loop_line(random.Random(seed), "home/.ssh/id_rsa")
+        items = line.split("; do ")[0].split(" ")
+        assert "notes" not in items and "settings" not in items, line
+        seen.update(set(items) & {"config", "known_hosts", "authorized_keys"})
+    assert seen == {"config", "known_hosts", "authorized_keys"}
+    others = "".join(
+        sc._loop_line(random.Random(seed), "home/.aws/credentials") for seed in range(400)
+    )
+    assert " notes" in others and " settings" in others

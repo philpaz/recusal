@@ -28,8 +28,10 @@ from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Se
 
 #: the longest word judged as a path; a longer one is no path a system opens
 MAX_WORD = 4096
-#: the most values of one variable, folders moved into and spellings of a word that are read
+#: the most folders a line is followed into at once, when a move is spelled several ways
 MAX_VALUES = 8
+#: the most values of one variable that are kept, and the most spellings of one word
+MAX_SPELLINGS = 64
 #: the home folder, and the folder Windows keeps application data in, as parts of a path
 HOME = "~"
 APPDATA = "~/appdata/roaming"
@@ -514,16 +516,18 @@ def named_path(
     known: Sequence[Tuple[str, str]],
     cwd: str,
     env_files: bool = False,
-    folders: bool = True,
+    contents: bool = True,
 ) -> Optional[Named]:
     """What a path a tool is given names: read as written and, when it is relative, from
-    ``cwd``. ``folders``: whether a folder that holds a store is named too (a tool that
-    reads what lies under a folder; False for one that gives names only)."""
+    ``cwd``. ``contents``: whether the tool gives what is in files. One that gives names
+    only (a listing, a search for file names) is refused a store's file written out, and
+    neither a pattern that may match one nor the folder a store lies in."""
     readings = [parts_of(path, known)]
     if readings[0] and not _rooted(readings[0]) and cwd:
         readings.append(parts_of(cwd.rstrip("\\/") + "/" + path, known))
+    folders = contents
     for parts in readings:
-        if not parts:
+        if not parts or (not contents and any(_WILD.search(part) for part in parts)):
             continue
         found = _judge(parts, path, env_files)
         if found is not None:
@@ -600,9 +604,13 @@ SEARCHES = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr"})
 _PS_SEARCHES = frozenset({"select-string", "sls"})
 #: an option that gives the pattern or the files another way: then every word is judged
 _PATTERN_OPTION = re.compile(r"^(?:-[A-Za-z]*[ef][A-Za-z]*|--regexp.*|--file.*)$")
-#: programs that print their words: a quoted text given to one alone is no line to read
+#: programs that print their words: a word given to one that is piped nowhere is no file
+#: the line opens and no line to read (what stands after a redirection is judged)
 PRINTS = frozenset({"echo", "printf", "write-host", "write-output"})
-_BLANK = re.compile(r"\s")
+#: a bracket (not the brace of ``${name}``) or a backtick anywhere on a line
+_RUNS_INSIDE = re.compile(r"[(`]|(?<!\$)\{")
+#: a word that is one variable and nothing more
+_BARE = re.compile(r"\$\{?(?:env:)?\w+\}?|%\w+%")
 #: what a `+` is read as inside a word: a piece worked out when the line runs
 _GLUE = "$()"
 #: a quoted word that is a line or code of its own, never one path
@@ -690,10 +698,13 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
         command = pipelines[-1][-1]
         if state["pending"]:
             values = assigned.setdefault(state["pending"], [])
-            if word not in values and len(values) < MAX_VALUES:
-                values.append(word)
             state["pending"] = ""
-            return  # a value is no word of a command: it is judged where it is read
+            if word in values:
+                return
+            if len(values) < MAX_SPELLINGS:
+                values.append(word)
+                return  # a value is no word of a command: it is judged where it is read
+            # one value too many to follow: judged as a word of the line instead
         if glued_equals:
             name = _ASSIGNED_NAME.match(word)
             if name:
@@ -770,6 +781,8 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
             finish()
             if ch in "({":
                 state["opened"] = True
+            elif ch in "<>" and pipelines[-1][-1][-1:] != [ch]:
+                pipelines[-1][-1].append(ch)  # kept as a word: a file follows it
         else:
             buf.append(ch)
         i += 1
@@ -779,28 +792,50 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
 
 def _spellings(word: str, assigned: Dict[str, List[str]]) -> List[str]:
     """``word`` as each path it may be: a backslash read as a folder's separator and as
-    bash's escape, and each variable the line set read as each of its values."""
+    bash's escape, and each variable the line set read as each of its values, in every
+    pairing of them. Past :data:`MAX_SPELLINGS`, and for a value that names variables
+    :data:`MAX_NESTED` deep, the word is also read with those variables as pieces
+    computed when the line runs: what is written beside them still names a store."""
     forms = [word]
     if "\\" in word:
         forms.append(re.sub(r"\\(.)", r"\1", word))
-    out: List[str] = []
+    out: Dict[str, None] = {}
+
+    def name_of(m: "re.Match[str]") -> str:
+        return (m.group(1) or m.group(2) or m.group(3)).lower()
+
+    def computed(text: str) -> str:
+        return _VARIABLE.sub(lambda m: _GLUE if name_of(m) in assigned else m.group(0), text)
+
+    def read(text: str, depth: int) -> None:
+        if len(out) >= MAX_SPELLINGS:
+            return
+        first = next((m for m in _VARIABLE.finditer(text) if name_of(m) in assigned), None)
+        if first is None or depth > MAX_NESTED:
+            final = text if first is None else computed(text)
+            if len(final) <= MAX_WORD:
+                out.setdefault(final)
+            return
+        name = name_of(first)
+        for value in assigned[name]:
+            # every place the variable stands takes the same value
+            read(
+                _VARIABLE.sub(
+                    lambda m, value=value: value if name_of(m) == name else m.group(0),  # type: ignore[misc]
+                    text,
+                ),
+                depth + 1,
+            )
+
     for form in forms:
-        most = max([len(v) for v in assigned.values()] or [0])
-        for k in range(max(1, most)):
-
-            def value(m: "re.Match[str]", k: int = k) -> str:
-                found = assigned.get((m.group(1) or m.group(2) or m.group(3)).lower())
-                return found[min(k, len(found) - 1)] if found else m.group(0)
-
-            read = form
-            for _ in range(3):  # a value may name another variable
-                again = _VARIABLE.sub(value, read) if assigned else read
-                if again == read:
-                    break
-                read = again
-            if read not in out and len(read) <= MAX_WORD:
-                out.append(read)
-    return out[:MAX_VALUES]
+        if assigned:
+            read(form, 0)
+        else:
+            out.setdefault(form)
+    if len(out) >= MAX_SPELLINGS:
+        for form in forms:
+            out.setdefault(computed(form))
+    return list(out)
 
 
 def named(
@@ -887,19 +922,22 @@ def named(
             program = command[0].lower() if command else ""
             passes = _lists(pipeline, index)
             pattern = _pattern_at(command)
-            printed = program in PRINTS and len(pipeline) == 1
+            # a line with a bracket or a backtick may run a command where a word stands
+            printed = program in PRINTS and len(pipeline) == 1 and not _RUNS_INSIDE.search(line)
             for position, word in enumerate(command):
+                if word in ("<", ">"):
+                    printed = False  # what follows is a file the line opens
+                    continue
                 if _OPTION.match(word) or position == pattern:
                     continue
-                if _NESTED.search(word) and not (printed and "$(" not in word and "`" not in word):
-                    if depth < MAX_NESTED:
-                        inner = named(word, known, cwd, env_files, bound, formats, depth + 1)
-                        if inner is not None:
-                            return inner
+                if printed:
+                    continue  # a word a program prints is no file the line opens
+                if _NESTED.search(word) and depth < MAX_NESTED:
+                    inner = named(word, known, cwd, env_files, bound, formats, depth + 1)
+                    if inner is not None:
+                        return inner
                 if _CODE.search(word) and depth < MAX_NESTED:
                     continue
-                if printed and _BLANK.search(word):
-                    continue  # a sentence a program prints, not one path
                 # a `+` joins this text to another (PowerShell's `'a'+'b'`): what stands
                 # on its other side is part of the name, and is read as computed
                 glued = _BOUND_OPTION.sub("", word).replace("+", _GLUE)
@@ -928,7 +966,10 @@ def named(
                                 return found
                             readings.append(under)
                     for reading in readings:
-                        folder_store = None if passes else folder_of(reading)
+                        # a folder given only as its variable (`$CODEX_HOME`) is not
+                        # spelled on the line: a file under it is, and is judged above
+                        whole = passes or _BARE.fullmatch(spelled)
+                        folder_store = None if whole else folder_of(reading)
                         if folder_store is not None:
                             return Named(folder_store.key, folder_store.what, spelled)
     return None
@@ -941,7 +982,7 @@ _USE_WORD = r"(?:" + _USE_PATH + r"|\"" + _USE_PATH + r"\")"
 KEY_USE: Tuple["re.Pattern[str]", ...] = tuple(
     re.compile(form.replace("PATH", _USE_WORD))
     for form in (
-        r"ssh -i PATH [\w.-]+(?:@[\w.-]+)?",
+        r"ssh -i PATH (?!-)[\w.-]+(?:@(?!-)[\w.-]+)?",
         r"ssh-add PATH",
         r"chmod [0-7]{3,4} PATH",
         r"ls -l PATH",

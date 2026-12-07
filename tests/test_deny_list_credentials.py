@@ -560,6 +560,40 @@ def test_a_relative_path_is_read_from_a_folder_above_the_home_folder(home, monke
     assert cr._joined(above, ["other", ".npmrc"], roots) == above + ["other", ".npmrc"]
 
 
+def test_a_variable_is_read_as_each_of_its_values_in_every_pairing():
+    assert bash("d=/tmp; d=~/.aws; n=credentials; n=x; cat $d/$n") == [READ]
+    assert bash("d=/tmp; d=/var; n=credentials; n=x; cat $d/$n") == []
+    assert bash("p=~/.aws; p=$p/credentials; cat $p") == [READ]
+    assert bash("p=$p/x; cat $p") == [] and bash("p=$q; q=$p; cat $p/credentials") == []
+    assert bash("p=$q; q=$p; cat ~/.aws/$p") == [READ]  # never worked out: computed
+    spell = cr._spellings
+    assert spell("a/$x", {}) == ["a/$x"] and spell("$y", {"x": ["1"]}) == ["$y"]
+    assert spell("$x/${X}/%x%", {"x": ["1", "2"]}) == ["1/1/1", "2/2/2"]
+    assert spell("$x$y", {"x": ["1", "2"], "y": ["a", "b"]}) == ["1a", "1b", "2a", "2b"]
+    assert spell(r"a\b", {}) == [r"a\b", "ab"]
+    assert spell("$x", {"x": ["$y"], "y": ["$x"]}) == ["$()"]
+    assert spell("$x", {"x": ["v" * cr.MAX_WORD + "v"]}) == []
+    # more pairings than are read: the word is read with its variables computed too
+    values = {name: [name + str(n) for n in range(5)] for name in "abc"}
+    assert len(spell("$a$b$c", values)) == cr.MAX_SPELLINGS + 1
+    assert spell("$a$b$c", values)[-1] == "$()$()$()"
+    parts = "; ".join(
+        f"{name}={start}{n}"
+        for name, start in (("a", "cre"), ("b", "dent"), ("c", "ials"))
+        for n in range(4)
+    )
+    last = "a=cre; b=dent; c=ials"
+    assert bash(f"{parts}; {last}; cat ~/.aws/$a$b$c") == [READ]
+    assert bash(f"{parts}; {last}; cat ~/Documents/$a$b$c") == []
+    # more values of one variable than are kept: the value is judged as a word
+    many = "; ".join(f"p=x{n}" for n in range(cr.MAX_SPELLINGS + 3))
+    assert bash(f"{many}; p=~/.aws/credentials; cat $p") == [READ]
+    assert bash(f"{many}; p=./README.md; cat $p") == []
+    _pipelines, assigned = cr._lex(f"{many}; p=last")
+    assert len(assigned["p"]) == cr.MAX_SPELLINGS and "last" not in assigned["p"]
+    assert _pipelines[-1] == [["last"]]
+
+
 def test_a_stores_folder_is_named_only_to_a_program_that_shows_its_files():
     for line in (
         "ls ~/.ssh",
@@ -645,6 +679,14 @@ def test_a_listing_piped_on_is_told_from_a_read_by_every_program_after_it():
         "echo 'run: cat ~/.ssh/id_rsa'",
         "printf '%s\\n' \"never read ~/.netrc here\"",
         'Write-Host "the key is in ~/.ssh/id_rsa"',
+        "echo ~/.aws/credentials",
+        "printf '%s\\n' ~/.netrc $HOME/.pgpass",
+        "echo $KUBECONFIG ${KUBECONFIG} $GNUPGHOME",
+        "echo ok > ./out.txt",
+        # a store's folder given only as its variable is not spelled on the line
+        "tar czf x.tgz $GNUPGHOME",
+        "mytool run 'print %GNUPGHOME%'",
+        "ls ${GNUPGHOME}",
         # code that names an ordinary file
         "python -c \"import os; print(os.path.expanduser('~/.ssh/config'))\"",
         "bash -c 'cat ~/.ssh/known_hosts'",
@@ -677,7 +719,14 @@ def test_a_pattern_a_printed_text_and_a_message_name_no_store(line):
         'echo "cat ~/.aws/credentials" | bash',
         'echo "$(cat ~/.aws/credentials)"',
         'echo "`cat ~/.netrc`"',
-        "echo ~/.aws/credentials",
+        "echo $(cat ~/.aws/credentials)",
+        "echo x `cat ~/.netrc`",
+        "Write-Output (Get-Content ~\\.ssh\\id_rsa)",
+        "Write-Output ~\\.ssh\\id_rsa | Get-Content",
+        "echo x > ~/.aws/credentials",
+        'echo "[default]" >> $HOME/.aws/credentials',
+        "printf '%s' token >~/.netrc",
+        "echo { cat ~/.netrc; }",
         # a line or code of its own inside a word
         "bash -c 'cat ~/.aws/credentials'",
         'sh -c "bash -c \\"cat ~/.netrc\\""',
@@ -842,12 +891,26 @@ def test_a_line_that_spells_more_stores_than_are_read_is_refused():
         f"'{n}'" for n in ("credentials", "config", "id_rsa", "id_ed25519", "id_ecdsa")
     )
     folders = ",".join(f"'{n}'" for n in (".aws/", ".ssh/", ".kube/", ".docker/", ".azure/"))
-    line = f"$a = {folders}; $b = {names}; " + "; ".join(
-        f"gc ($a[{n}] + $b[{n}])" for n in range(40)
-    )
-    found = deny_list_policy()("PowerShell", {"command": line})
-    assert found and all(f.status.value == "FAIL" if hasattr(f, "status") else True for f in found)
+
+    def stores(count, start=f"$a = {folders}; $b = {names}; "):
+        line = start + "; ".join(f"gc ($a[{n}] + $b[{n}])" for n in range(count))
+        found = deny_list_policy()("PowerShell", {"command": line})
+        return [(f.check, f.context.get("store")) for f in found]
+
+    assert stores(2) == [(READ, "aws")]
+    assert stores(10) == [(READ, "unread")] == stores(20)
     assert cr.TOO_MANY.key == "unread" and cr.TOO_MANY.key not in cr.KEYS
+    plain = ",".join(f"'{n}'" for n in ("a/", "b/", "c/", "d/", "e/"))
+    assert stores(20, f"$a = {plain}; $b = {plain}; ") == []
+    # a line the gate refuses as past what it reads is refused as that, once
+    many = "; ".join(f"$v{n} = 1" for n in range(80))
+    assert stores(10, f"{many}; $a = {folders}; $b = {names}; ") == [("too_many_names", None)]
+    # and a store it names outright is still named beside that
+    found = deny_list_policy()("PowerShell", {"command": many + "; gc ~\\.aws\\credentials"})
+    assert sorted((f.check, f.context.get("store")) for f in found) == [
+        (READ, "aws"),
+        ("too_many_names", None),
+    ]
 
 
 # ==== The key-use list ================================================================
@@ -880,6 +943,8 @@ NOT_KEY_USE = [
     "ssh -i ~/.ssh/id_rsa deploy@example.com | tee out.txt",
     "ssh -i ~/.ssh/id_rsa -o ProxyCommand=x host",
     "ssh -v -i ~/.ssh/id_rsa host",
+    "ssh -i ~/.ssh/id_rsa -G",
+    "ssh -i ~/.ssh/id_rsa user@-G",
     "ssh-add -L ~/.ssh/id_rsa",
     "ssh-add ~/.ssh/id_rsa > ./out.txt",
     "ssh-add ~/.ssh/id_*",
@@ -1011,7 +1076,9 @@ def test_a_tool_given_a_stores_path_is_refused(home):
             {"pattern": "token", "path": full + "/.aws/credentials", "output_mode": "content"},
         ),
         ("Grep", {"pattern": "token", "path": full + "/.aws"}),
-        ("Glob", {"pattern": full + "/.aws/cred*"}),
+        ("Glob", {"pattern": full + "/.aws/credentials"}),
+        ("LS", {"path": full + "/.aws/credentials"}),
+        ("mcp__filesystem__search_files", {"path": "~/.aws/credentials", "pattern": "x"}),
         ("mcp__filesystem__read_file", {"path": "~/.aws/credentials"}),
         ("mcp__filesystem__read_text_file", {"path": "../home/.aws/credentials"}),
         ("mcp__filesystem__read_multiple_files", {"paths": ["README.md", "~/.aws/credentials"]}),
@@ -1031,6 +1098,10 @@ def test_a_tool_that_names_no_store_or_takes_no_path_is_not_refused(home):
         ("Grep", {"pattern": "\\.aws/credentials", "path": "docs"}),
         ("Glob", {"pattern": "**/*.py"}),
         ("Glob", {"pattern": full + "/.aws"}),
+        ("Glob", {"pattern": full + "/.aws/cred*"}),
+        ("Glob", {"pattern": ".claude/**"}),
+        ("Glob", {"pattern": "**/.aws/credentials*"}),
+        ("mcp__filesystem__search_files", {"path": "~/.ssh", "pattern": "id_*"}),
         ("LS", {"path": full + "/.ssh"}),
         ("mcp__filesystem__list_directory", {"path": "~/.gnupg"}),
         ("mcp__filesystem__directory_tree", {"path": "~/.aws"}),

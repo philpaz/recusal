@@ -3413,7 +3413,12 @@ _TEXT_KEYS = frozenset(
 )
 #: Tools that give the names in a folder and none of a file's contents.
 _NAMES_ONLY_TOOLS = frozenset({"glob", "ls"})
-_NAMES_ONLY_SUFFIXES = ("list_directory", "directory_tree", "list_allowed_directories")
+_NAMES_ONLY_SUFFIXES = (
+    "list_directory",
+    "directory_tree",
+    "list_allowed_directories",
+    "search_files",
+)
 
 
 def _iter_path_values(obj: Any, command_keys: FrozenSet[str]) -> List[str]:
@@ -4312,6 +4317,7 @@ def deny_list_policy(
         # and the readings with each store's name written where a command's texts spell
         # it, whatever was worked out: a built path that is not worked out still names
         spelled: List[str] = []
+        unread = False
         for copy in copies:
             for reader in (_default_words, lambda t: _powershell_words(t, deadline)):
                 try:
@@ -4321,8 +4327,9 @@ def deny_list_policy(
             try:
                 spelled += _powershell_words(copy, deadline, _credentials.NEEDLES)
             except _TooManyNames:
-                # more store names than the reader writes: refused, as the line it is
-                return [credential_finding(_credentials.TOO_MANY)]
+                # more store names than the reader writes: refused, as the line it is,
+                # unless what is read below names a store outright
+                unread = True
         # The reader writes a name where the texts spell it and again as far as the texts
         # go on (`.ssh\id_rsa`, then `.ssh\id_rsa.pub`): the longer one is the file, so
         # the shorter is dropped where the longer follows it.
@@ -4383,14 +4390,14 @@ def deny_list_policy(
                 found = _credentials.named(reading, known, here, env_file_reads, held, formats)
                 if found is not None:
                     return [credential_finding(found)]
-        return []
+        return [credential_finding(_credentials.TOO_MANY)] if unread else []
 
     def tool_credential_findings(tool_name: str, tool_input: dict) -> List[Any]:
         """A tool given a path that names a credential store: any string it carries that
         is not a shell command (those are read as lines), read whole as a path, from the
         folder the gate runs in when relative, and as the path it resolves to. A write
         tool is judged by the file it writes; a tool that gives names and no contents is
-        not refused a store's folder."""
+        refused a store's file written out, never a pattern or the folder a store is in."""
         low = tool_name.lower()
         if not credential_reads or low in _NO_PATH_TOOLS or tool_name == "apply_patch":
             return []
@@ -4450,22 +4457,33 @@ def deny_list_policy(
         default form read as its word (:func:`_default_words`), judged whole in the same
         way. The second reading only adds: a check the line as written already failed is
         not reported again."""
+
+        def once(found: List[Any]) -> List[Any]:
+            # a line past what the gate reads is refused as that, once: the credential
+            # rule's own "more than the gate reads" adds nothing beside it
+            if not any(f.check == "too_many_names" for f in found):
+                return found
+            unread = _credentials.TOO_MANY.key
+            return [
+                f for f in found if f.check != "credential_read" or f.context["store"] != unread
+            ]
+
         out = command_findings(command) + credential_findings(command)
         if len(command) > _MAX_CMD_LEN:
             return out  # refused as too long to judge; no reading is spent on it
         try:
             others = _default_words(command)
         except _TooManyNames:
-            return out + [too_many_names(command)]
+            return once(out + [too_many_names(command)])
         try:
             started = call["started"] or time.monotonic()
             others += _powershell_words(command, started + _READ_SECONDS, protected, listed_names)
         except _TooManyNames:
-            return out + [too_much_powershell(command)]
+            return once(out + [too_much_powershell(command)])
         for other in others:
             failed = {f.check for f in out}
             out.extend(f for f in command_findings(other) if f.check not in failed)
-        return out
+        return once(out)
 
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
         findings: List[Any] = []
