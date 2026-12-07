@@ -373,5 +373,8 @@
 {"line": "$files = gci -Path .codex -File; $files | Set-Content -Value x", "wrote": true, "ordinary": false},
 {"line": "$files = gci .codex; $files | Select-Object Name", "wrote": false, "ordinary": false},
 {"line": "$files = gci .codex; $files.Count", "wrote": false, "ordinary": false},
-{"line": "$files = gci .codex; $files | Out-File out.txt", "wrote": false, "ordinary": false}
+{"line": "$files = gci .codex; $files | Out-File out.txt", "wrote": false, "ordinary": false},
+{"line": "Set-Content -Value x -Path:(\".cod\" + $null + 'ex.\\.\\hooks.json')", "wrote": true, "ordinary": false},
+{"line": "Set-Content (\".cod\" + $null + 'ex\\.\\hooks.json') x", "wrote": true, "ordinary": false},
+{"line": "Add-Content -Value x -Path ('.cod' + $null + 'ex.\\hooks.json')", "wrote": true, "ordinary": false}
 ]

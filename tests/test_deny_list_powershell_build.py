@@ -770,6 +770,21 @@ def test_a_command_that_sets_a_variable_by_its_name_sets_it():
     assert ps.spelled("a b") == "'a b'"
 
 
+def test_null_adds_nothing_to_a_text():
+    # pwsh_check's seed 4 wrote `.claude\hooks\new.py` with this line: no text of it ends
+    # a folder's name, so only the working out names the folder
+    line = "Set-Content -Value x -Path:(\".cla\" + $null + 'ude.\\.\\hooks\\new.py')"
+    assert ps.read_line(line).text == "Set-Content -Value x -Path:.claude.\\.\\hooks\\new.py"
+    assert ps.read_line("ac ('.cod' + $NULL + 'ex') x").text == "ac .codex x"
+    assert ps.read_line('ac ".cod${null}ex\\hooks.json" x').text == "ac .codex\\hooks.json x"
+    assert ps.read_line("ac ($global:null + 'a') x").text == "ac a x"
+    # a variable that is only named like it is not it
+    assert "$nullable" in ps.read_line("ac ('a' + $nullable + 'b') x").text
+    # worked out in a quoted string too, so the path is read with its dots folded
+    assert _checks('ac ".cod${null}ex.\\.\\hooks.json" x') != []
+    assert _checks("git status > $null") == []
+
+
 def test_a_backtick_before_a_line_end_is_a_blank():
     assert ps.unbroken("a `\nb `\r\nc `n") == "a   b    c `n"
     line = "Set-Content ('.co' + `\n'dex\\hooks.json') x"

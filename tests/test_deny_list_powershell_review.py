@@ -69,7 +69,7 @@ def _checks(line):
 
 
 def test_the_fixture_is_the_review():
-    assert (len(CASES), len(WROTE), len(ORDINARY)) == (375, 279, 48)
+    assert (len(CASES), len(WROTE), len(ORDINARY)) == (378, 282, 48)
     assert len({case["line"] for case in CASES}) == len(CASES)
 
 
