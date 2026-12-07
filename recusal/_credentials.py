@@ -420,11 +420,17 @@ _PLAIN_QUOTED = re.compile(r"[\w.~/: -]+")
 _QUOTES_UNSURE = re.compile("`|\\\\['\"]|#|@['\"]|''|\"\"")
 
 
+#: a variable at the head of a word, before a slash: ``$HOME``, ``${HOME}``, ``$env:HOME``
+_HEAD_VARIABLE = re.compile(r"(?:\$\{\w+\}|\$(?:env:)?\w+)(?=[\\/])")
+
+
 def joined(line: str) -> str:
     """A line with each word that is plain text and quoted plain text, side by side,
     written as one quoted text (``./'docs'/'aws'/x."md"`` as ``'./docs/aws/x.md'``):
     both shells read such a word as that one value, so its pieces are not texts a path
-    is built from. A word with a variable, a wildcard, a bracket, an escape or an
+    is built from. A variable at the head of a word stays before the joined text
+    (``${HOME}'/.ssh/id_rsa.pub'``). A word with a variable elsewhere, a wildcard, a
+    bracket, an escape or an
     operator in it stays as written, and so does a line whose quotes are not plainly
     read (a backtick, an escaped or doubled quote, a comment, a here-string)."""
     if "'" not in line and '"' not in line or _QUOTES_UNSURE.search(line):
@@ -436,7 +442,10 @@ def joined(line: str) -> str:
             out.append(line[i])
             i += 1
             continue
-        j = i
+        # a variable that only heads the word (`${HOME}/.ssh/id_rs"a."pub`) stays as it is;
+        # the text after it is joined as any other word's
+        head = _HEAD_VARIABLE.match(line, i)
+        j = head.end() if head else i
         pieces: List[str] = []
         plain = line[i] != "-"
         quotes = 0
@@ -459,7 +468,7 @@ def joined(line: str) -> str:
                 pieces.append(line[j:k])
                 j = k
         if plain and quotes and len(pieces) > 1:
-            out.append("'" + "".join(pieces) + "'")
+            out.append((head.group(0) if head else "") + "'" + "".join(pieces) + "'")
         else:
             out.append(line[i:j])
         i = j
@@ -819,8 +828,9 @@ _HERE = re.compile(
     r"|\(\s*(?:get-location|gl|pwd)\s*\)(?:\.path)?",
     re.IGNORECASE,
 )
-#: PowerShell's `X + 'text'`, X a variable or the folder the line stands in: one path
-_PLUS = re.compile(r"(?<![\w$])(\.|\$\{?(?:env:)?\w+\}?)\s*\+\s*(['\"])([^'\"\s]*)\2")
+#: PowerShell's `. + 'text'`, the folder the line stands in (`(Get-Location).Path`, read as
+#: `.`) and a text: one path. A variable's sum is the reader's own (a piece it works out)
+_PLUS = re.compile(r"(?<![\w$])(\.)\s*\+\s*(['\"])([^'\"\s]*)\2")
 #: bash's `printf -v NAME FORMAT ARG...`: an assignment, not a print
 _PRINTF_V = re.compile(r"\bprintf\s+-v\s*(\w+)\s+(" + _TOKEN + r")((?:[ \t]+" + _TOKEN + r")*)")
 

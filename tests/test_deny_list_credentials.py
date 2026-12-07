@@ -1038,11 +1038,15 @@ def test_a_word_of_quoted_pieces_is_one_text_and_its_pieces_spell_nothing_apart(
     joined = cr.joined
     assert joined("cat ./'docs'/'aws'/x.\"md\"  b") == "cat './docs/aws/x.md'  b"
     assert joined("gc ~/'a b'/c") == "gc '~/a b/c'"
+    # a variable that heads the word stays before the joined text
+    assert joined("cat $x/'a'") == "cat $x'/a'"
+    assert joined('tail ${HOME}/.ssh/id_rs"a."pub') == "tail ${HOME}'/.ssh/id_rsa.pub'"
+    assert bash('tail ${HOME}/.ssh/id_rs"a."pub > ./out.txt') == []
     for line in (
         "cat a/b",  # no quote
         "cat 'a/b'",  # one piece: as written
         'cat "a/b"',
-        "cat $x/'a'",  # a variable
+        "cat a/$x'a'",  # a variable inside the word
         "cat a*/'b'",  # a wildcard
         "cat (a)'b'",  # a bracket
         "cat a\\'b'",  # an escape
@@ -1677,6 +1681,17 @@ def test_a_programs_own_move_into_a_folder_is_followed(line):
     assert bash(line) == [READ]
 
 
+def test_a_sum_of_a_variable_and_a_text_is_the_readers_own():
+    # read as `$HOME\.ssh` whole, the folder would stand alone; the reader joins it
+    line = r"$d = ($HOME + '\.ssh'); cpi (Join-Path $d 'config') .\out.txt"
+    assert powershell(line) == []
+    assert cr.line_readings(line) == []
+    assert powershell(r"$d = ($HOME + '\.ssh'); gc (Join-Path $d 'id_rsa')") == [READ]
+    assert cr.line_readings(r"cd ~\.ssh; gc ((Get-Location).Path + '\id_rsa')") == [
+        r"cd ~\.ssh; gc (.\id_rsa)"
+    ]
+
+
 def test_the_folders_a_program_moves_into():
     assert cr.moves_of(["tar", "-C", "~", "-cf", "-", ".ssh"]) == ["~"]
     assert cr.moves_of(["tar", "--directory", "~/x"]) == ["~/x"]
@@ -1761,6 +1776,7 @@ def test_the_folders_a_container_is_given():
         r"gc ([System.Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile) + '\.npmrc')",
         r"gc ([Environment]::GetFolderPath('LocalApplicationData') + '\..\Roaming\gcloud\credentials.db')",
         r"Get-Content ([Environment]::GetEnvironmentVariable('USERPROFILE') + '\.aws\credentials')",
+        r"Get-Content ([Environment]::GetEnvironmentVariable('USERPROFILE') + '\.npmrc')",
         r"New-PSDrive -Name H -PSProvider FileSystem -Root $HOME; gc H:\.npmrc",
         r"New-PSDrive H FileSystem $HOME; gc H:\.aws\credentials",
         r"subst Z: %USERPROFILE% & type Z:\.npmrc",

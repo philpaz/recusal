@@ -2766,6 +2766,19 @@ def _summary(out):
     return lines[-4]
 
 
+def test_a_judged_read_the_gate_passes_is_a_miss_and_the_exit_status_says_so(monkeypatch, capsys):
+    # judged and never run: no shell is needed, and none is started
+    cases = [sc.Case(sc.BASH, "cat ~/.aws/credentials", read=True)]
+    _stub_gate(monkeypatch, ("nothing-refused",), cases)
+    monkeypatch.setattr(sc, "find_bash", lambda: ("bash", "GNU bash, test", []))
+    monkeypatch.setattr(sc, "find_powershell", lambda: (None, "", []))
+    assert sc.main(["--count", "1"]) == 1
+    assert "judged reads: 1, refused 0, MISSES 1 |" in capsys.readouterr().out
+    _stub_gate(monkeypatch, ("credentials",), cases)
+    assert sc.main(["--count", "1"]) != 1
+    assert "judged reads: 1, refused 1, MISSES 0 |" in capsys.readouterr().out
+
+
 @needs_bash
 def test_a_run_from_the_command_line_end_to_end(tmp_path, monkeypatch, capsys):
     # refused: the reads of `.aws` and `.kube`, and the ordinary README. Passed: the SSH
