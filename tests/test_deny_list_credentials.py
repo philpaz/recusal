@@ -1041,6 +1041,7 @@ def test_a_word_of_quoted_pieces_is_one_text_and_its_pieces_spell_nothing_apart(
     for line in (
         "cat a/b",  # no quote
         "cat 'a/b'",  # one piece: as written
+        'cat "a/b"',
         "cat $x/'a'",  # a variable
         "cat a*/'b'",  # a wildcard
         "cat (a)'b'",  # a bracket
