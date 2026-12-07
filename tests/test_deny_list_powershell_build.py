@@ -1698,6 +1698,13 @@ def test_a_removal_without_recursion_is_judged_by_what_it_names(tmp_path, monkey
     assert _checks(line) == [], line
 
 
+def test_a_folder_piped_into_a_listing_is_read_beside_the_one_the_line_runs_in(box):
+    # the listing of the folder piped in, and still that of the line's own folder
+    assert _checks("gi docs | gci -Force | ri -Force")
+    assert _checks("gi .codex | gci | ri -Force")
+    assert _checks("gi docs | gci -Force | Select-Object Name") == []
+
+
 def test_each_folder_on_the_way_down_is_read(tmp_path, monkeypatch):
     # three folders up: the item on the way down is the project, which holds `.codex`
     _elsewhere(tmp_path, monkeypatch, controls=True)
