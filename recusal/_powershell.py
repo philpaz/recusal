@@ -2254,10 +2254,11 @@ class _Names:
         string read as a script, where words may be prose, only texts that join do).
         ``under``: a protected folder named whole is named with a separator after it (the
         texts stand in brackets, where another of them may be put under the folder)."""
-        by_name: Dict[int, List[_Use]] = {}
+        #: each part a text can be, with the text it is read out of
+        by_name: Dict[int, List[Tuple[_Use, str]]] = {}
         for text in texts:
             for use in self.uses_of(text):
-                by_name.setdefault(use[0], []).append(use)
+                by_name.setdefault(use[0], []).append((use, text))
         held = set()
         for text in own:
             for use in self.uses_of(text):
@@ -2269,51 +2270,75 @@ class _Names:
                 continue
             needle = self.index.needles[x]
             size = len(needle)
-            whole = [u for u in uses if u[1] == 0 and u[2] == size]
+            whole = [u for u, _ in uses if u[1] == 0 and u[2] == size]
             if whole:
                 made.append(whole[0][3])
                 continue
-            starts: Dict[int, List[_Use]] = {}
-            for u in uses:
-                starts.setdefault(u[1], []).append(u)
+            starts: Dict[int, List[Tuple[_Use, str]]] = {}
+            for u, text in uses:
+                starts.setdefault(u[1], []).append((u, text))
             # each place in the name reached, with the texts that reach it
             # the fewest texts first, and of those the longest
             for group in starts.values():
-                group.sort(key=lambda u: u[1] - u[2])
-            reached: Dict[int, List[str]] = {}
-            #: where in the name the last text of each way began
-            began: Dict[int, int] = {}
-            todo: List[Tuple[int, List[str], int]] = [(u[2], [u[3]], 0) for u in starts.get(0, [])]
+                group.sort(key=lambda found: found[0][1] - found[0][2])
+            # a way to a place in the name: the place, the parts so far, where the last
+            # of them began, and the texts cut to give a part
+            todo: List[Tuple[int, List[str], int, Tuple[str, ...]]] = []
+            for u, text in starts.get(0, ()):
+                cut = self.cut_after(u, text, [], ())
+                if cut is not None:
+                    todo.append((u[2], [u[3]], 0, cut))
+            seen = set()
+            done: Optional[Tuple[List[str], int]] = None
             k = 0
-            while k < len(todo) and size not in reached:
+            while k < len(todo):
                 self.step()
-                at, parts, begin = todo[k]
+                at, parts, begin, used = todo[k]
                 k += 1
-                if at in reached:
+                if (at, used) in seen:
                     continue
-                reached[at] = parts
-                began[at] = begin
-                for u in starts.get(at, ()):
-                    # a text that goes on past the name is one text: not its start too
-                    if len(u[3]) == u[2] - u[1] or u[3] not in parts:
-                        todo.append((u[2], parts + [u[3]], at))
+                seen.add((at, used))
+                if at == size:
+                    done = parts, begin
+                    break
+                for u, text in starts.get(at, ()):
+                    cut = self.cut_after(u, text, parts, used)
+                    if cut is not None:
+                        todo.append((u[2], parts + [u[3]], at, cut))
                 if apart and needle[at : at + 1] == "/" and at + 1 < size:
                     # a separator between two texts: `Join-Path`, `-Path X -Name Y`
-                    for u in starts.get(at + 1, ()):
-                        if len(u[3]) == u[2] - u[1] or u[3] not in parts:
-                            todo.append((u[2], parts + ["\\", u[3]], at + 1))
+                    for u, text in starts.get(at + 1, ()):
+                        cut = self.cut_after(u, text, parts, used)
+                        if cut is not None:
+                            todo.append((u[2], parts + ["\\", u[3]], at + 1, cut))
                 elif apart and at + 1 == size and needle[at] == "/" and (len(parts) > 1 or under):
                     # a protected folder's name, made of more than one text or standing
                     # in brackets with other texts: one of them may be put under it
-                    todo.append((size, parts + ["\\"], at))
-            if size in reached:
+                    todo.append((size, parts + ["\\"], at, used))
+            if done is not None:
                 # the name as far as it goes, and with what its last text goes on to
                 # (`hooks.json` after `.codex\`): a text may end the name with its first
                 # letters only
-                parts = reached[size]
-                made.append("".join(parts[:-1]) + needle[began[size] :].replace("/", "\\"))
+                parts, begin = done
+                made.append("".join(parts[:-1]) + needle[begin:].replace("/", "\\"))
                 made.append("".join(parts))
         return list(dict.fromkeys(made))
+
+    @staticmethod
+    def cut_after(
+        u: _Use, text: str, parts: List[str], used: Tuple[str, ...]
+    ) -> Optional[Tuple[str, ...]]:
+        """The texts cut to give a part once the part ``u`` of ``text`` follows
+        ``parts``, or None where it may not follow. One text is one part: a text that
+        goes on past the name is not its start too, and a text cut to give one part
+        (``'hooks.json lives in .codex'``, prose) gives no other. A text that is a part
+        whole may be one again (``Join-Path $d $d``)."""
+        exact = len(u[3]) == u[2] - u[1]
+        if exact and u[3] == text.strip("\\/"):
+            return used
+        if text in used or (not exact and u[3] in parts):
+            return None
+        return tuple(sorted(used + (text,)))
 
     def names_of(self, cmd: _Command, apart: bool) -> List[str]:
         """What is written after ``cmd``: the protected names its texts spell, and the

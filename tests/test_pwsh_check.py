@@ -542,6 +542,14 @@ def test_the_guard_reads_a_line_into_its_probe_its_commands_and_its_targets():
     )
     assert parsed.commands == ["cd", "ac", "ac"]
     assert parsed.targets == ["hooks\\new.py", "out.txt", "src\\new.py", "out.txt"]
+    # a line handed to Invoke-Expression: the probe is handed over the same way, and the
+    # command that runs it is one of the line's
+    parsed = pc.check_line(f"$s = 'Set-Content -Path (''a''+''b'') {V}'; Invoke-Expression $s")
+    assert parsed.probe == (
+        "$s = 'Show-PwshCheckTarget -Target (''a''+''b'')'; Invoke-Expression $s"
+    )
+    assert parsed.commands == ["Set-Content", "Invoke-Expression"]
+    assert parsed.targets == ["ab"]
 
 
 @pytest.mark.parametrize(

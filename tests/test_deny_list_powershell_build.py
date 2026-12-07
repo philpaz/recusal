@@ -717,8 +717,18 @@ def test_words_that_are_prose_spell_no_path():
         "Set-Content notes.txt 'about .git hooks'",
         'git commit -m "touch .git hooks"',
         "Write-Host 'see .git and hooks'; Set-Content notes.txt x",
+        # one text is one part of a name: its last word and its first are not two
+        "Set-Content notes.txt 'hooks live in .git'",
+        'Set-Content notes.txt "hooks live in .git"',
+        "echo 'hooks live in .git' > notes.txt",
     ):
         assert ps.named(line, NAMES) is None, line
+    # two texts, each cut to give its part, are two parts
+    spelled = ps.named("Set-Content (Foo 'in .git' 'hooks here') y", NAMES)
+    assert spelled is not None and ".git\\hooks " in spelled
+    # and a text that is a part whole may be a part twice
+    twice = ps.named("$d = 'aa'; Set-Content (Join-Path $d $d) y", ("aa/aa",))
+    assert twice is not None and "aa\\aa " in twice
     for line in (
         "iex 'Set-Content (Foo ''.git'' ''hooks'') y'",
         "powershell -Command \"Set-Content (Foo '.git' 'hooks') y\"",
