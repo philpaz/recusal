@@ -1252,6 +1252,9 @@ def test_a_copy_of_an_ordinary_name_is_no_secret_write():
         "cp ~/.ssh/*.pub ./out.txt",
         "cat ~/.ssh/id_ed2?519.pub > ./out.txt",
         "cat ~/.ssh/id_[r]sa.pub > ./out.txt",
+        "cp ~/.ssh/id_rsa*.pub x",
+        "cp ~/.ssh/id_ed25519?.pub x",
+        "cp ~/.ssh/id_rsa[.-]*.pub x",
     ):
         assert not writes(line), line
     # a secret name beside an ordinary one, or one that only begins like it, is one still
