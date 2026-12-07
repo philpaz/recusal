@@ -109,8 +109,11 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   is not there where the gate reads lists the protected names that begin with it). A
   listing of the home folder (`~`, `$HOME`, `$env:USERPROFILE`), of a folder above, or
   made after a change of folder is judged as one of the folder the line runs in, and a
-  folder removed with all it holds (`-Recurse` on `Remove-Item` or an alias,
-  `.Delete($true)`, `[IO.Directory]::Delete(x, $true)`) is refused whatever the folder. It
+  folder removed with all it holds (`-Recurse` on `Remove-Item` or an alias, also from a
+  hashtable written on the line or as a default; `.Delete(x)`, `Delete` named for each
+  item with an argument, or `[IO.Directory]::Delete(p, x)`, where `x` is anything but a
+  bare `$false` or `0`; a `Delete` method held to be called later; `DeleteFolder`) is
+  refused whatever the folder. It
   refuses a line past 16 copies from its loops, 64 readings or 16,384 characters in them,
   256 items,
   64 variables, a 4,096-character value, 16 texts in a form not worked out, brackets 64
@@ -121,8 +124,14 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   output, a file, an environment variable, a variable the line never sets); a script that is
   not a string the line runs (decoded by .NET calls, or written to a file and run later);
   a listing made by anything but `Get-ChildItem`, `Get-Item` or a .NET listing
-  (`[IO.Directory]::GetFiles` and its kin); a listing of a folder that is not written on the
-  line (held by a variable the line never sets, or asked of .NET); and what lies under an
+  (`[IO.Directory]::GetFiles` and its kin): `cmd /c dir`, `forfiles`, `where.exe`,
+  `git ls-files`, `Select-String -List`, a COM folder's `Files`, a list read from a file; a
+  listing of a folder that is not written on the
+  line (held by a variable the line never sets, or asked of .NET); a control folder under
+  an ordinary folder of the one a listing with `-Recurse` names (`sub\.git`); a parameter
+  that is not written on the line as one (a hashtable given whole to a command that the
+  line never sets, builds in steps, copies, casts or nests another in, and a default set
+  through `$PSDefaultParameterValues` other than `-Recurse`); and what lies under an
   item a listing finds, beyond the folders on the way to the one the line runs in. A
   protected path
   spelled in full is refused only where the command is taken for one that writes or
@@ -130,16 +139,30 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `[IO.Directory]` whose method's name begins with `Delete`, `Copy`, `Move`, `Replace`,
   `Create`, `Write`, `Append`, `Encrypt`, `Decrypt`, `Set` or `Open` (not `OpenRead` or
   `OpenText`), `IO.StreamWriter`, `IO.FileStream`, `[IO.Compression.ZipFile]` and Visual
-  Basic's `FileIO.FileSystem`; an item's `.Delete()`, `.CopyTo()`, `.MoveTo()`,
+  Basic's two file systems, with the type written in any of the ways a line may write it
+  (blanks or an assembly in its brackets, its last name after `using namespace`, made
+  from its name, held in a variable the line sets) and a method that is not a word of
+  the line taken for a writer; an item's `.Delete()`, `.CopyTo()`, `.MoveTo()`,
   `.Create()`, `.CreateText()`, `.AppendText()`, `.OpenWrite()`, `.Open()`, `.Encrypt()`,
   `.Decrypt()`, `.SetAccessControl()`, `.CreateSubdirectory()` and
-  `.CreateAsSymbolicLink()`, also named to `ForEach-Object` or `.ForEach()`;
-  `Compress-Archive`, `Expand-Archive`, `Clear-Item` and `Set-Item`; a link made by
+  `.CreateAsSymbolicLink()`, also through `.Invoke()`, held, or named to `ForEach-Object`
+  (its parameters in any order) or `.ForEach()`; an item's attributes or times set; the
+  methods of COM's file system object and shell, `DownloadFile`, `Save`, `SaveAs`,
+  `SaveToFile`, and a method reached by reflection or `.PSObject.Methods`;
+  `Compress-Archive`, `Expand-Archive`, `Clear-Item` and `Set-Item`; every `Export-` and
+  `Save-` command and the other commands, output parameters (`-OutFile`, `-FilePath`,
+  `-Destination` and their kin), downloads and programs the README lists under *Other
+  ways PowerShell writes*; a command looked up by `Get-Command` and run, or looked up by
+  a pattern, a verb or a noun; a hashtable written on the line and given whole to a
+  command, read as its parameters; a link made by
   `New-Item` (`Junction`, `SymbolicLink`, `HardLink`); and
-  `[Environment]::CurrentDirectory` or `[IO.Directory]::SetCurrentDirectory`, read as a
+  `[Environment]::CurrentDirectory` (set by `=`, `+=` or its setter) or
+  `[IO.Directory]::SetCurrentDirectory`, read as a
   change of folder. Outside the set, and passed with the path written out: a method of
-  any other .NET type, one reached by reflection, a file's `.Replace()` on an item held in
-  a variable or piped, a property set on an item, a hard link made by `fsutil`, and
+  any other .NET type or COM object with none of those names, a file's `.Replace()` on an
+  item held in a variable or piped, a command the line reaches without naming it (held in
+  a variable it never sets, picked out of everything `Get-Command` lists), a program of
+  its own that writes what it is given (an unpacker, a compiler's `-o`, `reg export`), and
   numbers worked out before they are letters. Beyond that it reads
   text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
   can still reach a protected path, and so can a variable the line never sets read as empty

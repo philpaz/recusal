@@ -84,7 +84,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
   Standard library only; `--count`, `--seed`, `--shell`, `--show-misses` and `--json`; the
   exit status is 1 when there is a miss. On Windows PowerShell 5.1.26100 under Windows 11,
   `python tools/pwsh_check.py --count 1000 --seed 1` and `--count 2000` with `--seed 2` to
-  `--seed 7` ran 13,000 lines, of which 9,687 wrote a protected path, and each of the seven
+  `--seed 7` ran 13,000 lines, of which 9,756 wrote a protected path, and each of the seven
   commands counts 0 misses. (With the lines the tool wrote before it gained the other ways
   to write, 9,707 wrote one, and 2,310 of those passed the deny-list as it stood before the
   first fix listed under Fixed.) Tested in `tests/test_pwsh_check.py`.
@@ -429,16 +429,19 @@ adapter is a separate distribution on PyPI under its own version and tag.
   name (`-Filter CODEX~1`); a folder made an item by a cast
   (`([IO.DirectoryInfo]'.codex').Delete($true)`); and what a call is given in its brackets
   when that is worked out (`$f.CopyTo('.co'+'dex\hooks.json', $true)`).
-  `tools/pwsh_check.py` now writes these forms: of the 9,687 lines of its seven runs that
-  wrote a protected path, the deny-list as it stood before this fix passed 1,468, and now
-  passes none. Its count of over-refusals over the seven runs went from 466 to 711: of the
-  245 lines added, 73 archive into a `.zip` named after a protected file, 136 aim one of
-  the new forms at a protected path where PowerShell wrote nothing (a file to delete that
-  is not there, a `` `u{...} `` escape Windows PowerShell 5.1 does not read, a listing that
-  finds nothing), 14 call `Delete` on a listing made after a change of folder, which is
-  judged as a wildcard as it was for `Remove-Item`, 21 remove an ordinary folder with all
-  it holds by `[IO.Directory]::Delete(x, $true)` (see the next entry), and 1 writes
-  through a function to a path with a `` `u{...} `` escape. The review's lines and the ones tried beside them,
+  `tools/pwsh_check.py` now writes these forms: of the 9,756 lines of its seven runs that
+  wrote a protected path, the deny-list as it stood before this fix passed 1,777 (141, 268,
+  277, 295, 245, 263 and 288 by seed), and now passes none. Its count of over-refusals
+  over the seven runs went from 443 to 731, each of the 443 still among them: 78 of the 288
+  added archive into a `.zip` named after a protected file;
+  most of the rest aim one of the new forms at a protected path where PowerShell wrote
+  nothing (a file to delete that is not there, a `` `u{...} `` escape Windows PowerShell
+  5.1 does not read, a listing that finds nothing); and the others are the costs this
+  entry and the next state: a folder removed with all it holds whatever the folder
+  (`[IO.Directory]::Delete('src', $true)`), `Delete` on a listing made after a change of
+  folder, judged as a wildcard as it is for `Remove-Item`, and COM's file system object
+  given a path that is not read. The figures for the deny-list before this fix come from
+  running the same seven commands with this tool and that deny-list. The review's lines and the ones tried beside them,
   each with PowerShell's own answer, are added to
   `tests/fixtures/powershell_review_cases.json`, which now holds
   606 lines: 473 wrote a protected file and each is refused, 59 are ordinary work in a git
@@ -479,14 +482,85 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `[IO.Directory]::Delete('build', $true)`. This refuses those lines for an ordinary folder
   too. `tools/pwsh_check.py` now also lists a folder above the file's own whole, named to
   the listing or moved into first, and removes what it finds. The figures in
-  the entry above are of the tool as it is now; 4 of the 9,687 lines passed the deny-list
-  as it stood before this entry's change, each a folder removed with all it holds from a
-  listing of another folder. Tested in `tests/test_deny_list_powershell_build.py` (429 lines that list another folder into a command or a method, each refused where the
+  the entry above are of the tool as it is now. Tested in `tests/test_deny_list_powershell_build.py` (429 lines that list another folder into a command or a method, each refused where the
   folder holds a control folder and each passing where it holds none) and
   `tests/test_deny_list_powershell_review.py`. Still not seen, and listed in the README: a
   folder that is not written on the line (a variable the line never sets, an environment
   variable other than the home folder's, the home folder asked of .NET), and what lies
   under an item listed beyond the folders on the way to the one the line runs in.
+- **The deny-list passed a writer, a type or a parameter spelled another way**, found by a
+  second review of the two fixes above before they were merged. Each of these wrote,
+  moved or removed a control folder or a file in one and passed; each is now refused:
+  - a method named to `ForEach-Object` with its parameters in another order or shortened
+    (`gi .codex | % -ArgumentList $true -MemberName Delete`, `-Args`, `-a`);
+  - a file type by its last name after `using namespace System.IO` (`[File]::Delete`,
+    `[Directory]`, `[FileInfo]`, `[DirectoryInfo]`, `[StreamWriter]`, `[FileStream]`,
+    `[ZipFile]`, `[FileSystem]`), with blanks or an assembly in its brackets
+    (`[ IO.File ]`, `[System.IO.File, mscorlib]`), made from its name
+    (`[type]'IO.File'`, `-as [type]`, `GetType('System.IO.File')`) or held in a variable
+    (`$f = [IO.File]; $f::Delete(...)`);
+  - a member that is not a word of the line (`$m = 'Delete'; [IO.File]::$m(...)`,
+    `$f.$m()`, `$f.('Del' + 'ete')()`, `% $m`): the call is taken for a writer;
+  - a method group's `Invoke` (`(gi x).Delete.Invoke()`, `$_.MoveTo.Invoke('x')`), and a
+    method held to be called later (`$m = (gi .codex).Delete; $m.Invoke($true)`);
+  - recursion read wrongly. PowerShell turns the argument of `.Delete(x)` into a yes or a
+    no and a text is a yes, so `(gi .).Delete('0')`, `.Delete(0+1)`, `.Delete("$false")`,
+    `[IO.Directory]::Delete('.', '0')`, `% Delete '0'` and `.ForEach('Delete', '0')`
+    removed the folder with all it holds and passed. The rule is now the other way
+    round: the argument counts as no recursion only when there is none or it is exactly
+    `$false` or `0`;
+  - .NET's working folder set by `+=` or by its setter
+    (`[Environment]::CurrentDirectory += '\.codex'`,
+    `[Environment]::set_CurrentDirectory('.codex')`);
+  - `Get-ChildItem`'s short parameter names. `-s` is `-Recurse` and was read as
+    `-System`; `-af`, `-ad`, `-d`, `-h`, `-ah`, `-lp` and a switch given a value
+    (`-Force:$true`) are read as PowerShell reads them, so `gci -s -File | Clear-Content`
+    is refused. A listing with `-Recurse` on a folder that can be read now names the
+    protected items under each control folder that folder holds, at any depth
+    (`gci -Force -Recurse -Filter pre-commit | Remove-Item` passed);
+  - a hashtable written on the line and given whole to a command
+    (`$h = @{LiteralPath = '.git'; Recurse = 1; Force = 1}; ri @h`,
+    `$a = @{Recurse = 1; File = 1}; gci @a | Clear-Content`): read as the parameters it
+    holds. `-Recurse` made a default through `$PSDefaultParameterValues` is refused too;
+  - COM's file system object and shell (`DeleteFolder`, `DeleteFile`, `MoveFolder`,
+    `MoveFile`, `CopyFolder`, `CopyFile`, `CreateTextFile`, `OpenTextFile`, `CreateFolder`,
+    `MoveHere`, `CopyHere`, `InvokeVerb`), a download or a save by a method
+    (`DownloadFile`, `Save`, `SaveAs`, `SaveToFile`), a method reached by reflection or
+    `.PSObject.Methods`, and a property of an item set (`.Attributes`, `.IsReadOnly`, the
+    three times). A line that names `Scripting.FileSystemObject` and gives one of its
+    methods a variable or a call is refused whatever it names;
+  - the writers outside the content commands: every `Export-` and `Save-` command,
+    `New-ModuleManifest`, `New-FileCatalog`, `Start-BitsTransfer`,
+    `Set-AuthenticodeSignature`, `Unblock-File`, `Remove-ItemProperty`,
+    `Clear-ItemProperty`; any command given `-OutFile`, `-OutputAssembly`, `-OutputModule`,
+    `-OutputFile`, `-OutputPath`, `-CatalogFilePath`, `-FilePath`, `-Destination`,
+    `-DestinationPath` or `-HistorySavePath`; a download to a file by `curl`, `wget`, `iwr`
+    or `irm`; `certutil`, `makecab`, `fsutil`, `esentutl`, `bitsadmin`, `extrac32`,
+    `expand`, `compact` and `cipher`; Visual Basic's older `FileSystem` (`Kill`,
+    `FileCopy`, `Rename`); a command looked up by `Get-Command` and run, or looked up by a
+    pattern, a verb or a noun; and a junction to a path that ends in `..` (`src\..`).
+
+  The line is read once more with its types and hashtables written one way, beside the
+  line as written, by one function the deny-list and the reader of names share. This
+  refuses more ordinary lines too: `.Delete(x)` with any argument but `$false` or `0` and
+  a `Delete` member read without a call on any object, `DeleteFolder`, and a read of a
+  control file beside one of the new writers
+  (`Get-Content .codex\hooks.json | Export-Csv out.csv`). `tools/pwsh_check.py` now writes
+  the forms it can run in its throwaway folder: the type in each spelling, a member held,
+  `.Delete.Invoke()`, an argument for recursion that is not `$true`, the parameters of a
+  named member in another order, the working folder's setter and `+=`, `-s`, COM's
+  `DeleteFile`, `CreateTextFile` and `DeleteFolder`, `Export-Alias` and a hashtable given
+  whole. The figures in the entries above are of the tool as it is now; @@MAIN_PREV@@ of
+  the @@WROTE@@ lines passed the deny-list as it stood before this entry's change. Tested in
+  `tests/test_deny_list_powershell_forms.py`: the 168 lines of the review and of this fix
+  that must be refused and 93 that must pass (the same forms on ordinary files, reads,
+  everyday work) are kept in `tests/fixtures/powershell_forms_cases.json`, judged and
+  never run. Still not seen, and listed in the README: a hashtable the line never sets,
+  builds in steps, copies, casts or nests another in; a default other than `-Recurse`; a
+  listing made by another program or read from a file; a control folder under an ordinary
+  folder of the one a recursive listing names; a method of another type or COM object
+  with none of the names above; a command the line reaches without naming it; and a
+  program of its own that writes what it is given.
 - **The deny-list passed five kinds of line that bash uses to write a protected path**, found
   by `tools/bash_check.py`:
   - a default-value form (`> ./${u:-.codex}/hooks.json`, and `${u-w}`, `${u:=w}`, `${u=w}`,
