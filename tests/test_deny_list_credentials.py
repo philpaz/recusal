@@ -812,6 +812,31 @@ def test_a_built_path_names_the_store_its_texts_spell():
     assert len(cr.NEEDLES) == len(set(cr.NEEDLES)) <= 64
 
 
+def test_texts_that_go_on_past_a_stores_name_spell_the_longer_file():
+    for line in (
+        "tail -n 5 ~/\".ssh\"/'id_ed25519.pub' > ./copy.txt",
+        'cp $HOME/.s"s"h/id_ed25519.pub ./copy.txt',
+        r"$n = 'id_ed25519.pub'; cp ~\.ssh\$n .\out.txt",
+        r"Copy-Item -Path ([IO.Path]::Combine($env:USERPROFILE,'.ssh','id_rsa.pub')) -Destination .\out.txt",
+        r"gc (Join-Path $HOME ('.kube','config.example' -join '\'))",
+    ):
+        assert bash(line) == [] and powershell(line) == [], line
+    assert READ in powershell(r"gc (Join-Path $HOME ('.kube','config' -join '\'))")
+    short = cr.without_shorter
+    assert short(r"gc x .ssh\id_rsa .ssh\id_rsa.pub ) y") == r"gc x .ssh\id_rsa.pub ) y"
+    assert short(r"gc .ssh\id_rsa .ssh\id_rsa") == r"gc .ssh\id_rsa .ssh\id_rsa"
+    assert short(r"tar c ~/.ssh ~/.ssh/id_rsa") == r"tar c ~/.ssh ~/.ssh/id_rsa"
+    assert short("a  b") == "a  b" and short("") == "" and short("a ab abc") == "abc"
+
+
+def test_a_wildcard_set_with_a_named_class_is_any_one_character():
+    assert bash("cat ~/.bash_profi[[:alpha:]]e") == []
+    assert bash("cat ~/.netr[[:alpha:]]") == [READ]
+    assert bash("cat ~/.netr[![:digit:]_]") == [READ]
+    assert bash("cat ~/.net[[:alpha:]][[:alpha:]]") == [READ]
+    assert bash("cat ~/.netrc[[:alpha:]]") == []
+
+
 def test_a_line_that_spells_more_stores_than_are_read_is_refused():
     names = ",".join(
         f"'{n}'" for n in ("credentials", "config", "id_rsa", "id_ed25519", "id_ecdsa")

@@ -4323,7 +4323,14 @@ def deny_list_policy(
             except _TooManyNames:
                 # more store names than the reader writes: refused, as the line it is
                 return [credential_finding(_credentials.TOO_MANY)]
-        spelled = [reading for reading in dict.fromkeys(spelled) if reading not in worked]
+        # The reader writes a name where the texts spell it and again as far as the texts
+        # go on (`.ssh\id_rsa`, then `.ssh\id_rsa.pub`): the longer one is the file, so
+        # the shorter is dropped where the longer follows it.
+        spelled = [
+            _credentials.without_shorter(reading)
+            for reading in dict.fromkeys(spelled)
+            if reading not in worked
+        ]
         # a PowerShell loop's variable is held back only where a copy gives it its value
         each = [m.group(1) for m in _powershell._FOREACH.finditer(judged)]
         if _powershell._EACH.search(judged):

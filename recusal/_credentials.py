@@ -268,6 +268,25 @@ def parts_of(word: str, known: Sequence[Tuple[str, str]] = ()) -> List[str]:
     return parts
 
 
+def without_shorter(reading: str) -> str:
+    """A reading without each word that the next word goes on from inside a name
+    (``.ssh\\id_rsa`` before ``.ssh\\id_rsa.pub``): the longer word is the file named."""
+    words = reading.split(" ")
+    kept = []
+    for n, word in enumerate(words):
+        longer = words[n + 1] if n + 1 < len(words) else ""
+        same = longer.replace("\\", "/").startswith(word.replace("\\", "/"))
+        if word and len(longer) > len(word) and same:
+            if longer[len(word)] not in "/\\":
+                continue
+        kept.append(word)
+    return " ".join(kept)
+
+
+#: a wildcard's set that holds a named class (``[[:alpha:]]``, ``[![:digit:]_]``)
+_CLASS = re.compile(r"\[!?(?:\[:\w+:\]|[^\[\]])*\[:\w+:\](?:\[:\w+:\]|[^\[\]])*\]")
+
+
 def _matches(word: str, part: Part, dots: bool) -> bool:
     """Whether a part of a path, as written, can be the store's part. A wildcard is tried
     against each name the part may have; one that begins a part matches a name with a
@@ -275,6 +294,8 @@ def _matches(word: str, part: Part, dots: bool) -> bool:
     if not _WILD.search(word):
         return part.accepts(word)
     pattern = word.replace("[^", "[!").replace(COMPUTED, "*")
+    if "[:" in pattern:
+        pattern = _CLASS.sub("?", pattern)  # a set with a named class: any one character
     if "[:" in pattern or "(" in pattern or "{" in pattern:
         pattern = "*"  # a pattern not worked out here: any name
     for name in part.names:
