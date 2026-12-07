@@ -95,17 +95,26 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   folder is not recognized when the folder is the working one: `cd && echo x >> .profile`,
   or `config.fish` and `profile.ps1` written from inside their configuration folder (the
   `.bashrc` and `.zshrc` names are recognized anywhere). It reads the paths a PowerShell
-  line builds (`+`, `-f`, `-join`, `-replace`, `.Replace()`, `.ToLower()`, `.ToUpper()`,
-  `.Substring()`, `.Trim()`, `Join-Path`, `[IO.Path]::Combine`, a variable the line sets, a
-  `foreach` or `ForEach-Object` item, `New-Item -Path X -Name Y`, `Get-ChildItem` piped into
-  a write, the script given to `powershell -Command`), and where it does not work a form
-  out it judges the texts inside it, joined, as a word of the line; it refuses a line past
-  64 copies from its loops, 256 items in a loop, 64 variables, a 4,096-character value,
-  brackets 64 deep or 100,000 steps. Not worked out in PowerShell: a `-replace` pattern
-  with a group or an alternative, a character made from its number (`[char]46`), an index,
-  `-split`, a hashtable, a function or a script block's parameter, `Set-Variable`, a value
-  piped to `Set-Location`, an environment variable, and a piece a command or another method
-  supplies where the texts around it do not spell the protected name. Beyond that it reads
+  line builds in two ways, each judged beside the line as written: it works out `+`, `-f`,
+  `-join`, `-replace`, `[char]` of a number, `.Replace()`, `.ToLower()`, `.ToUpper()`,
+  `.Substring()`, `.Remove()`, `.Insert()`, `.Trim()`, `Join-Path`, `[IO.Path]::Combine`,
+  `[string]::Concat`, a variable the line sets (also with `+=` in a loop, `New-Variable`,
+  `Set-Variable`), an item of `foreach`, `ForEach-Object`, `.ForEach({ })` or `switch`,
+  and `New-Item -Path X -Name Y`; and, whatever was worked out, where the texts written in a
+  command (with any of them left out) spell a protected name, that name is judged as a word
+  of the command. A string the line may run as a script (`Invoke-Expression`,
+  `powershell -Command` or `-EncodedCommand`, `cmd /c`, `[scriptblock]::Create`, the call
+  operator) is read as a line of its own, and what `Get-ChildItem` lists is read from the
+  folder where the listing is piped to or held for a command that may write. It refuses a
+  line past 16 copies from its loops, 64 readings or 16,384 characters in them, 256 items,
+  64 variables, a 4,096-character value, 16 texts in a form not worked out, brackets 64
+  deep, scripts eight strings deep, 64 names spelled or 100,000 steps. Not seen in
+  PowerShell: letters that are no text of the line (an index or a range, `-split`, a
+  property, arithmetic in a `[char]` cast, a method or a `-replace` pattern not worked out)
+  where what is left does not spell the name; a piece from outside the line (a command's
+  output, a file, an environment variable, a variable the line never sets); a script that is
+  not a string the line runs (decoded by .NET calls, or written to a file and run later);
+  and a listing made by anything but `Get-ChildItem` or `Get-Item`. Beyond that it reads
   text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
   can still reach a protected path, and so can a variable the line never sets read as empty
   inside a path (`> .codex/${u}hooks.json`), a replacing form on a variable set empty

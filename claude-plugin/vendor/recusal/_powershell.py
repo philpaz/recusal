@@ -3,30 +3,41 @@ line as written.
 
 PowerShell makes a path from parts in ways no other shell does: ``'.co'+'dex'``, ``-f``,
 ``-join``, ``-replace``, ``Join-Path``, ``[IO.Path]::Combine``, a method of a string, a
-variable set earlier on the line, a loop's item. :func:`read_line` works those out and
-gives the line back with each value written where its form stood, so the deny-list's own
-rules (a protected path named in a line that writes, a folder moved into and a file
-written there) judge the path PowerShell would use. It reads; it never judges.
+variable set earlier on the line, a loop's item. Two readers read a line, each on its
+own, and the deny-list judges what both give beside the line itself. Neither judges.
 
-What is worked out: single and double quoted strings and here-strings; backtick escapes;
-``+``, ``-f``, ``-join``, ``-replace`` (a regular expression of the kinds named at
-:func:`_pattern`, case ignored as PowerShell ignores it), a list made with commas, ``@()``
-and ``$()``; ``.Replace()``, ``.ToLower()``, ``.ToUpper()``, ``.Substring()``, ``.Trim()``,
-``.TrimStart()``, ``.TrimEnd()``; ``Join-Path`` and ``[IO.Path]::Combine``; a variable the
-line set (``$d = ...``); the item of ``foreach ($f in ...) { }`` and of ``... |
-ForEach-Object { }`` (``foreach``, ``%``; ``$_`` and ``$PSItem``); ``New-Item -Path X
--Name Y`` as ``X\\Y``; and ``Get-ChildItem X`` piped to a command that writes or removes
-what it is given, as the files in ``X``.
+:func:`read_line` works values out and gives the line back with each value written where
+its form stood. It reads single and double quoted strings and here-strings; backtick
+escapes; ``+``, ``-f``, ``-join``, ``-replace`` (a regular expression of the kinds named
+at :func:`_pattern`, case ignored as PowerShell ignores it), a list made with commas,
+``@()`` and ``$()``; ``[char]`` of a number; ``.Replace()``, ``.ToLower()``,
+``.ToUpper()``, ``.Substring()``, ``.Remove()``, ``.Insert()``, ``.Trim()``,
+``.TrimStart()``, ``.TrimEnd()``; ``Join-Path``, ``[IO.Path]::Combine`` and
+``[string]::Concat``, ``::Join``; a variable the line set (``$d = ...``); the item of
+``foreach ($f in ...) { }`` and of ``... | ForEach-Object { }`` (``foreach``, ``%``;
+``$_`` and ``$PSItem``), of ``ForEach-Object -InputObject``, of ``(...).ForEach({ })``
+and of ``switch (...) { }``; a value a loop builds with ``+=``; and ``New-Item -Path X
+-Name Y`` as ``X\\Y``. A form it cannot work out is left as written.
 
-A form it cannot work out is left as written, and the texts it holds are written after
-it, joined as a path would join them: a line that builds a protected name in a way this
-module does not read still names it. Everything is bounded: one pass over the line for
-its brackets and quotes, a cap on nesting, on values, on variables and on the work done,
-past which :class:`TooMuch` is raised and the deny-list refuses the line.
+:func:`named` works nothing out. It takes the texts written in each command (in its
+words, its brackets, the stages piped to it, the variables it uses wherever on the line
+they were given a text, the block it stands in and what that block is handed) and, where
+some of them, in any order and with any of the others left out, spell a name a policy
+protects, writes that name after the command. A string that may be a script
+(``Invoke-Expression``, ``-Command``, ``[scriptblock]::Create``, an encoded command) is
+read as one. A listing (``Get-ChildItem``, ``Get-Item``) is the items listed, wherever it
+is piped or held. So a line that builds a protected name in a way :func:`read_line` does
+not work out, or works out wrongly, still names it.
+
+Everything is bounded: one pass over the line for its brackets and quotes, a cap on
+nesting, on values, on variables, on names written and on the work done, past which
+:class:`TooMuch` is raised and the deny-list refuses the line.
 
 Deterministic, standard library only.
 """
 
+import base64
+import binascii
 import re
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple, Union
 
@@ -55,13 +66,6 @@ class TooMuch(Exception):
 Value = Union[str, List[str]]
 
 
-class Guess(NamedTuple):
-    """What a variable may hold when its value was not worked out: the texts of the form
-    it was set from, joined."""
-
-    texts: Tuple[str, ...]
-
-
 class Loop(NamedTuple):
     """The first loop of a line: where it stands, and the text to read in its place for
     each of its items."""
@@ -79,28 +83,34 @@ class Reading(NamedTuple):
     worked: bool
 
 
-_VARIABLE = re.compile(r"\$(?:\{([^{}\n]{1,80})\}|((?:[A-Za-z]{1,16}:)?\w{1,64}))")
+_VARIABLE = re.compile(r"\$(?:\{([^{}\n]+)\}|((?:[A-Za-z]+:)?\w+))")
 _SCOPES = ("script:", "global:", "local:", "private:")
 _ASSIGN = re.compile(
-    r"(?:\[[\w.\[\]]{1,64}\]\s{0,8})?\$(?:\{([^{}\n]{1,80})\}|((?:[A-Za-z]{1,16}:)?\w{1,64}))"
-    r"[ \t]{0,8}(\+?)=(?!=)[ \t]{0,8}"
+    r"(?:\[[\w.\[\]]+\][ \t]*)?\$(?:\{([^{}\n]+)\}|((?:[A-Za-z]+:)?\w+))"
+    r"[ \t]*(\+?)=(?!=)[ \t]*"
 )
-_FOREACH = re.compile(r"foreach\s{0,8}\(\s{0,8}\$(\w{1,64})\s{1,8}in\s{1,8}", re.IGNORECASE)
+_FOREACH = re.compile(r"foreach\s*\(\s*\$(\w+)\s+in\s+", re.IGNORECASE)
 _EACH = re.compile(
-    r"\s{0,8}\|\s{0,8}(?:foreach-object|foreach|%)\s{0,8}(?:-process\s{0,8})?(?=\{)", re.IGNORECASE
+    r"\s*\|\s*(?:foreach-object|foreach|%)\s*(?:-p[a-z]*(?::\s*|\s+))?(?=\{)", re.IGNORECASE
 )
-_METHOD = re.compile(r"\.([A-Za-z]{1,32})\(")
-#: the commands that run a block once for each thing piped to them
-_EACHERS = frozenset({"%", "foreach", "foreach-object"})
-#: how many guesses of a variable's value are read
-MAX_GUESSES = 4
-_STATIC = re.compile(r"\[(?:system\.)?io\.path\]::(combine|join)\(", re.IGNORECASE)
-_STRING_CAST = re.compile(r"\[string\]\s{0,8}", re.IGNORECASE)
+#: `ForEach-Object -InputObject ITEMS -Process { }`, `(ITEMS).ForEach({ })` and
+#: `switch (ITEMS) { }`: a block run with `$_` set to each item
+_EACH_INPUT = re.compile(r"(?:foreach-object|foreach|%)\s+-i[a-z]*(?::\s*|\s+)", re.IGNORECASE)
+_EACH_BLOCK = re.compile(r"\s*(?:-p[a-z]*(?::\s*|\s+))?(?=\{)", re.IGNORECASE)
+_EACH_METHOD = re.compile(r"\.foreach\(\s*(?=\{)", re.IGNORECASE)
+_SWITCH = re.compile(r"switch\s*(?:-[a-z]+\s*)*(?=\()", re.IGNORECASE)
+_METHOD = re.compile(r"\.([A-Za-z]+)\(")
+_STATIC = re.compile(
+    r"\[(?:system\.)?(io\.path|string)\]::(combine|join|new|concat)\(", re.IGNORECASE
+)
+_STRING_CAST = re.compile(r"\[string\]\s*", re.IGNORECASE)
+_CHAR_CAST = re.compile(r"\[char\]\s*(?:0x([0-9a-f]{1,6})|(\d{1,7}))(?![\w.])", re.IGNORECASE)
 _OPERATOR = re.compile(r"-([ic]?)(replace|join|f)(?![\w-])", re.IGNORECASE)
-_PARAMETER = re.compile(r"-([A-Za-z][\w-]{0,63})(:?)")
+_PARAMETER = re.compile(r"-([A-Za-z][\w-]*)(:?)")
 _NUMBER = re.compile(r"\d{1,9}(?![\w.])")
-_COMMAND = re.compile(r"[A-Za-z][\w-]{0,63}(?:\.exe)?(?![\w.\\/:-])")
+_COMMAND = re.compile(r"[A-Za-z][\w-]*(?:\.exe)?(?![\w.\\/:-])")
 _FORMAT_ITEM = re.compile(r"\{(\d{1,3})(?:,(-?\d{1,3}))?(?::[^{}]{0,16})?\}")
+_FORMAT_ITEMS = re.compile(r"\{\d{1,3}(?:,-?\d{1,3})?(?::[^{}]{0,16})?\}")
 _WORD_END = " \t\r\n;|&(){}<>,"
 _ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "e": "\x1b", "f": "\f", "n": "\n", "r": "\r"}
 _ESCAPES.update({"t": "\t", "v": "\v"})
@@ -112,25 +122,26 @@ _PLAIN = re.compile(r"[\w.\\/~*?\[\]:+=@%!-]+")
 _MAKERS = frozenset({"new-item", "ni"})
 #: the commands that list a folder's files
 _LISTERS = frozenset({"get-childitem", "gci", "ls", "dir"})
-#: the commands that write, clear, remove, move or rename each file piped to them
-_PIPED_WRITERS = frozenset(
-    {
-        "set-content", "add-content", "clear-content", "sc", "ac", "clc", "remove-item", "ri",
-        "rm", "del", "erase", "rd", "rmdir", "move-item", "mi", "mv", "move", "rename-item",
-        "rni", "ren", "set-itemproperty", "sp", "clear-item", "cli", "set-acl",
-    }
-)  # fmt: skip
 _JOIN_PATH = {"path": True, "childpath": True, "additionalchildpath": True, "resolve": False}
 _NEW_ITEM = {"path": True, "name": True, "itemtype": True, "type": True, "value": True}
 _NEW_ITEM.update({"credential": True, "force": False, "whatif": False, "confirm": False})
+#: the commands that set a variable by its name, and their parameters
+_VARIABLE_SETTERS = frozenset({"new-variable", "nv", "set-variable", "sv", "set"})
+_SET_VARIABLE = {"name": True, "value": True, "scope": True, "option": True}
+_SET_VARIABLE.update({"description": True, "visibility": True, "include": True})
+_SET_VARIABLE.update({"exclude": True, "force": False, "passthru": False})
+_SET_VARIABLE.update({"whatif": False, "confirm": False})
+_VARIABLE_NAME = re.compile(r"(?:(?:script|global|local|private):)?(\w+)", re.IGNORECASE)
 _GET_CHILDITEM = {"path": True, "literalpath": True, "filter": True, "include": True}
 _GET_CHILDITEM.update({"exclude": True, "depth": True, "attributes": True, "recurse": False})
 _GET_CHILDITEM.update({"force": False, "file": False, "directory": False, "name": False})
 _GET_CHILDITEM.update({"hidden": False, "readonly": False, "system": False})
 #: PowerShell itself: the word after its ``-Command`` is a script
 _SHELLS = frozenset({"powershell", "powershell.exe", "pwsh", "pwsh.exe"})
-#: the commands whose first word is a script
-_RUNNERS = frozenset({"invoke-expression", "iex"})
+#: its parameters that take no value: the word after one may be the script
+_SWITCHES = frozenset(
+    {"noprofile", "nop", "nologo", "nol", "noninteractive", "noni", "noexit", "noe", "sta", "mta"}
+)
 #: parameters every command takes with a value
 _COMMON = {"erroraction": True, "warningaction": True, "informationaction": True}
 _COMMON.update({"errorvariable": True, "outvariable": True, "pipelinevariable": True})
@@ -230,6 +241,9 @@ def spelled(value: Value) -> str:
     value = value.replace("\r", " ").replace("\n", " ")
     if _PLAIN.fullmatch(value) and value[0] != "-":
         return value
+    if "$" in value and '"' not in value and "`" not in value:
+        # a variable left as it is written (`$PWD\.codex`) is still read as one
+        return '"' + value + '"'
     if "'" not in value:
         return "'" + value + "'"
     if '"' not in value:
@@ -403,7 +417,7 @@ def _match_end(
         frame = stack[-1]
         k, p, choice = frame
         if k == count:
-            if not at_end or p == n:
+            if not at_end or p == n or (p == n - 1 and s[p] == "\n"):
                 return p
             stack.pop()
             continue
@@ -552,53 +566,48 @@ class _Line:
     def __init__(
         self,
         text: str,
-        named: Optional[Callable[[str], bool]] = None,
         budget: Optional[List[int]] = None,
-        nested: int = 0,
     ) -> None:
-        self.named = named
         #: the steps left, shared by every reading of one line
         self.budget = [MAX_STEPS] if budget is None else budget
         self.budget[0] -= len(text)
         self.s = text
         self.n = len(text)
         self.close = _pairs(text)
-        self.env: Dict[str, Union[str, List[str], Guess]] = {}
-        self.guess: Optional[int] = None  #: which guess a guessed variable reads as
+        self.env: Dict[str, Value] = {}
         self.lenient = False  #: a variable not known is read as it is written
         self.worked = 0
         self.depth = 0
         self.out: List[str] = []
         self.at_command = True
         self.command: Optional[Tuple[str, List[Tuple[str, str]]]] = None
-        self.listing: Optional[Tuple[int, List[str]]] = None
-        self.level = 0
         self.more = False  #: the word being read follows a comma
-        self.script = False  #: the word being read is a script PowerShell runs
-        self.nested = nested
-        #: values worked out inside a form that was then not read to its end
+        self.single = False  #: a comma ends the value being read (a call's arguments)
+        #: values worked out inside a form that was then not read to its end: written
+        #: beside it, they are texts the names of the line are spelled from
         self.partial: List[str] = []
-        #: where an unread form closes: what to write after it, and the command it is in
-        self.after: Dict[int, Tuple[List[str], Optional[Tuple[str, List[Tuple[str, str]]]]]] = {}
+        #: where a bracket read on inside closes: the command it is a word of
+        self.after: Dict[int, Optional[Tuple[str, List[Tuple[str, str]]]]] = {}
+        #: the commands, by their words, that hold a word not worked out
+        self.unread: Dict[int, bool] = {}
 
     # -- small things --------------------------------------------------------------------
     def keep(self, value: Value) -> None:
-        """A value worked out in a form that is not read on: what the form may name. So
-        is a guessed variable's value where a property is read of it (``$_.FullName``)."""
+        """A value worked out in a form that is not read on."""
         if self.lenient:
             return  # a variable read as it is written is no value
         for item in _items(value):
-            if item and len(self.partial) < MAX_TEXTS:
+            if item and item not in self.partial:
                 self.partial.append(item)
+        if len(self.partial) > MAX_TEXTS:
+            raise TooMuch
 
-    def kept(self, but: List[str]) -> List[str]:
-        """The values kept that ``named`` keeps and ``but`` does not hold, spelled."""
-        made = [
-            spelled(v)
-            for v in dict.fromkeys(self.partial)
-            if len(v) <= 1024 and (self.named is None or self.named(v))
-        ]
-        return [m for m in made if m not in but]
+    def kept(self) -> str:
+        """The values kept, as words to write before the form they were worked out in."""
+        made, self.partial = self.partial, []
+        if made:
+            self.worked += 1
+        return "".join(spelled(v) + " " for v in made)
 
     def step(self) -> None:
         self.budget[0] -= 1
@@ -627,11 +636,6 @@ class _Line:
     def variable(self, m: "re.Match[str]") -> Value:
         self.step()
         held = self.env.get(self.name_of(m))
-        if isinstance(held, Guess):
-            if self.guess is not None:
-                self.worked += 1
-                return held.texts[min(self.guess, len(held.texts) - 1)]
-            held = None
         if held is None:
             if self.lenient:
                 return m.group(0)
@@ -706,7 +710,11 @@ class _Line:
             if m.group(0).lower() != "join-path":
                 raise Unread
             return self.join_path_command(m.end(), end)
-        value, i = self.expression(i, end)
+        single, self.single = self.single, False  # inside brackets a comma makes a list
+        try:
+            value, i = self.expression(i, end)
+        finally:
+            self.single = single
         if self.blanks(i, end) != end:
             self.keep(value)
             raise Unread
@@ -763,7 +771,7 @@ class _Line:
         items: Optional[List[str]] = None
         while True:
             j = self.blanks(i, end)
-            if j >= end or self.s[j] != ",":
+            if j >= end or self.s[j] != "," or self.single:
                 return (value if items is None else items), i
             self.step()
             right, i = self.unary(j + 1, end)
@@ -784,10 +792,17 @@ class _Line:
                 value, i = self.unary(m.end(), end)
                 self.worked += 1
                 return "".join(_items(value)), i
-            m = _STRING_CAST.match(self.s, i, end)
+            m = None if _STATIC.match(self.s, i, end) else _STRING_CAST.match(self.s, i, end)
             if m:
                 value, i = self.unary(m.end(), end)
                 return _text(value), i
+            m = _CHAR_CAST.match(self.s, i, end)
+            if m:
+                code = int(m.group(1), 16) if m.group(1) else int(m.group(2))
+                if not 0 < code <= 0xFFFF:
+                    raise Unread
+                self.worked += 1
+                return self.methods(chr(code), m.end(), end)
             value, i = self.primary(i, end)
             return self.methods(value, i, end)
         finally:
@@ -825,21 +840,48 @@ class _Line:
                 raise Unread
             e = self.closing(m.end() - 1, end)
             parts = self.arguments(m.end(), e)
+            made = self.static(m.group(1).lower(), m.group(2).lower(), parts)
             self.worked += 1
-            return _sized(combine(parts)), e + 1
+            return self.methods(_sized(made), e + 1, end)
         m = _NUMBER.match(s, i, end)
         if m:
             return m.group(0), m.end()
         raise Unread
 
+    def static(self, kind: str, name: str, args: List[str]) -> str:
+        """``[IO.Path]::Combine``, ``[IO.Path]::Join``, ``[string]::new`` (a letter, so
+        many times), ``[string]::Concat`` and ``[string]::Join``."""
+        if kind == "io.path" and name in ("combine", "join"):
+            return combine(args)
+        if kind == "string" and name == "concat":
+            return "".join(args)
+        if kind == "string" and name == "join" and args:
+            return args[0].join(args[1:])
+        if kind == "string" and name == "new" and len(args) == 2:
+            if len(args[0]) == 1 and args[1].isdigit() and int(args[1]) <= MAX_VALUE:
+                return args[0] * int(args[1])
+        raise Unread
+
     def arguments(self, i: int, end: int) -> List[str]:
-        """A call's arguments, each as text."""
+        """A call's arguments, each as text: the commas between them part them before
+        anything else is read, so ``Combine('.co'+'dex', 'hooks.json')`` has two."""
         if self.blanks(i, end) == end:
             return []
-        value, i = self.expression(i, end)
-        if self.blanks(i, end) != end:
-            raise Unread
-        return _items(value)
+        found: List[str] = []
+        single, self.single = self.single, True
+        try:
+            while True:
+                self.step()
+                value, i = self.expression(i, end)
+                found.append(_text(value))
+                i = self.blanks(i, end)
+                if i == end:
+                    return found
+                if self.s[i] != "," or len(found) >= MAX_ITEMS:
+                    raise Unread
+                i += 1
+        finally:
+            self.single = single
 
     def methods(self, value: Value, i: int, end: int) -> Tuple[Value, int]:
         """The methods called on ``value`` from ``s[i]``; a property, an index or a method
@@ -882,6 +924,16 @@ class _Line:
             if start > len(value) or stop > len(value):
                 raise Unread
             return value[start:stop]
+        if name == "remove" and 1 <= len(args) <= 2 and all(a.isdigit() for a in args):
+            start = int(args[0])
+            stop = start + int(args[1]) if len(args) == 2 else len(value)
+            if start > len(value) or stop > len(value):
+                raise Unread
+            return value[:start] + value[stop:]
+        if name == "insert" and len(args) == 2 and args[0].isdigit():
+            if int(args[0]) > len(value):
+                raise Unread
+            return value[: int(args[0])] + args[1] + value[int(args[0]) :]
         raise Unread
 
     # -- words of a command --------------------------------------------------------------
@@ -1054,88 +1106,6 @@ class _Line:
             taking = name if known[name] or kind == ":" else None
         return named, positional
 
-    # -- an unread form's texts ------------------------------------------------------------
-    def texts(self, i: int, end: int) -> List[str]:
-        """The texts of ``s[i:end]`` in order: each quoted string, each variable, each
-        bare word that is no command's name, no parameter and no operator."""
-        s = self.s
-        found: List[str] = []
-        first = True
-        self.lenient = True
-        try:
-            while i < end and len(found) < MAX_TEXTS:
-                self.step()
-                c = s[i]
-                if c in " \t\r\n,+)}=":
-                    i += 1
-                elif c in "(|;{&":
-                    first = True
-                    i += 1
-                elif c in "'\"" or (c == "@" and i in self.close):
-                    e = self.close.get(i, -1)
-                    if e < 0 or e >= end:
-                        break
-                    try:
-                        found.append(self.here(i, end)[0] if c == "@" else self.quoted(i, end)[0])
-                    except Unread:
-                        pass
-                    i, first = e + 1, False
-                elif c == "[":
-                    j = s.find("]", i, end)
-                    i = end if j < 0 else j + 1
-                    m = re.compile(r"::\w{1,64}").match(s, i, end)
-                    i = m.end() if m else i
-                elif c == "-" or (c == "." and i > 0 and s[i - 1] in ")]}'\""):
-                    # a parameter, an operator, or a method or property of what closed
-                    while i < end and s[i] not in " \t\r\n(:,;|)":
-                        i += 1
-                    i += 1 if i < end and s[i] == ":" else 0
-                else:
-                    e = self.word_end(i, end)
-                    if e == i:
-                        i += 1
-                        continue
-                    if not first or c == "$":
-                        try:
-                            found.append(_text(self.word(i, e)))
-                        except Unread:
-                            found.append(s[i:e])
-                    i, first = e, False
-        finally:
-            self.lenient = False
-        return [t for t in found if t]
-
-    def joined(self, i: int, end: int, every: bool = False) -> List[str]:
-        """The names the texts of an unread form may make: joined as they stand, and
-        joined as the parts of a path; those ``named`` keeps (the deny-list's: a text
-        that holds a protected name or a part of one), so a line of many brackets that
-        name nothing grows by nothing (``every``: all of them, for a loop's items)."""
-        texts = self.texts(i, end)
-        if not any(not t.startswith("$") for t in texts):
-            return []
-        made = ["".join(texts), "/".join(t.strip("\\/") for t in texts if t.strip("\\/"))]
-        return [
-            m
-            for m in dict.fromkeys(made)
-            if m and len(m) <= 1024 and (every or self.named is None or self.named(m))
-        ]
-
-    def guessed(self, i: int, end: int) -> List[str]:
-        """The word ``s[i:end]`` read with each guess of the variables it holds."""
-        made: List[str] = []
-        for k in range(MAX_GUESSES):
-            self.guess = k
-            before = self.worked
-            try:
-                value = self.word(i, end)
-                if self.worked > before:
-                    made.append(spelled(value))
-            except Unread:
-                pass
-            finally:
-                self.guess = None
-        return list(dict.fromkeys(made))
-
     # -- the line --------------------------------------------------------------------------
     def statement_end(self, i: int) -> int:
         """Where the statement at ``s[i]`` ends: a ``;``, a newline, or a bracket that
@@ -1159,40 +1129,46 @@ class _Line:
     def close_command(self, piped: bool = False) -> None:
         """The command just read is over: what it makes or lists is written after it."""
         command, self.command = self.command, None
-        self.script = False
         if command is None:
             return
         name, words = command
         if name in _MAKERS:
             named, placed = self.parameters(words, _NEW_ITEM, strict=False)
             folders = [f for f in named.get("path", []) + sum(placed, []) if f]
-            for leaf in named.get("name", [])[:MAX_TEXTS]:
-                for folder in folders[:MAX_TEXTS]:
+            leaves = named.get("name", [])
+            if len(leaves) * len(folders) > MAX_TEXTS:
+                raise TooMuch
+            for leaf in leaves:
+                for folder in folders:
                     self.put(" " + spelled(join_path(folder, leaf)))
                     self.worked += 1
-        elif name in _LISTERS:
-            named, placed = self.parameters(words, _GET_CHILDITEM, strict=False)
-            folders = named.get("path", []) + named.get("literalpath", [])
-            if not folders:
-                folders = placed.pop(0) if placed else ["."]
-            kinds = named.get("filter", []) + named.get("include", []) + sum(placed, [])
-            deep = any(k in "-:" and _prefixed(t, _GET_CHILDITEM) == "recurse" for k, t in words)
-            listed: List[str] = []
-            for folder in [f for f in folders if f][:MAX_TEXTS]:
-                for kind in kinds[:MAX_TEXTS] or ["*", ".*"]:
-                    listed.append(join_path(folder, kind))
-                    if deep:
-                        listed.append(join_path(folder, "**\\" + kind))
-            if piped and listed:
-                self.listing = (self.level, listed)
-        elif name in _PIPED_WRITERS and self.listing and self.listing[0] == self.level:
-            for path in self.listing[1][: 4 * MAX_TEXTS]:
-                self.put(" " + spelled(path))
-            self.worked += 1
+        unread = self.unread.pop(id(words), False)
+        if name in _VARIABLE_SETTERS:
+            self.set_variable(words, unread)
+
+    def set_variable(self, words: List[Tuple[str, str]], unread: bool) -> None:
+        """``New-Variable d X``, ``Set-Variable -Name d -Value X``: the name holds the
+        value from here on, as after ``$d = X``; a value not worked out leaves the name
+        unknown."""
+        named, placed = self.parameters(words, _SET_VARIABLE, strict=False)
+        names = named.get("name") or (placed.pop(0) if placed else [])
+        value = named.get("value") or (placed.pop(0) if placed else [])
+        m = _VARIABLE_NAME.fullmatch(names[0]) if len(names) == 1 else None
+        if not m:
+            return
+        name = m.group(1).lower()
+        if unread or not value:
+            self.env.pop(name, None)
+            return
+        if name not in self.env and len(self.env) >= MAX_VARIABLES:
+            raise TooMuch
+        self.env[name] = _sized(value[0] if len(value) == 1 else list(value))
 
     def note(self, kind: str, text: str) -> None:
         """One more word of the command being read."""
-        if self.command is not None and len(self.command[1]) < 4 * MAX_ITEMS:
+        if self.command is not None:
+            if len(self.command[1]) >= 4 * MAX_ITEMS:
+                raise TooMuch
             if kind == "=" and self.more:
                 kind = ","
             self.command[1].append((kind, text))
@@ -1205,46 +1181,27 @@ class _Line:
             self.step()
             c = s[i]
             if i in self.after and c == ")":
-                # the end of a form that was not worked out: what it may name comes after
-                # it, and the command it is a word of is read on
+                # the end of a bracket read on inside: the command it is a word of goes on
                 self.close_command()
                 self.put(")")
-                names, self.command = self.after.pop(i)
-                for text in names:
-                    self.put(" " + text)
-                    self.worked += 1
+                self.command = self.after.pop(i)
                 i += 1
-                if names and i < n and s[i] not in " \t\r\n;|":
-                    self.put(" ")  # what follows the bracket is no part of the last name
                 self.at_command = False
             elif c in " \t\r":
                 self.put(c)
                 i += 1
             elif c in ";\n":
                 self.close_command()
-                self.listing = None
                 self.put(c)
                 i += 1
                 self.at_command = True
             elif c in "|&":
-                self.close_command(piped=c == "|" and s[i + 1 : i + 2] != "|")
+                self.close_command()
                 self.put(c)
                 i += 1
                 self.at_command = True
             elif c in "{}":
-                if (
-                    c == "{"
-                    and self.command is not None
-                    and self.command[0] in _EACHERS
-                    and self.listing
-                    and self.listing[0] == self.level
-                ):
-                    # the block runs for each thing listed: `$_` is one of them
-                    self.env["_"] = Guess(tuple(self.listing[1][:MAX_GUESSES]))
                 self.close_command()
-                self.level += 1 if c == "{" else -1
-                if self.listing and self.listing[0] > self.level:
-                    self.listing = None
                 self.put(c)
                 i += 1
                 self.at_command = True
@@ -1262,48 +1219,18 @@ class _Line:
                 end = n if end < 0 else end
                 self.put(s[i:end])
                 i = end
-            elif self.at_command or self.script:
-                found = self.script_word(i) if self.script else self.statement(i)
+            elif self.at_command:
+                found = self.statement(i)
                 if isinstance(found, Loop):
                     return found
                 i = found
+            elif self.script_begins(i):
+                self.close_command()
+                self.at_command = True
             else:
                 i = self.argument(i)
         self.close_command()
         return Reading("".join(self.out), self.worked > 0)
-
-    def script_word(self, i: int) -> Union[Loop, int]:
-        """The word after ``powershell -Command`` or ``Invoke-Expression``: PowerShell runs
-        it as a line of its own. Quoted, its text is read as a line: a loop in it is the
-        loop of this line, and what it comes to is written after it. Unquoted, or quoted
-        with nothing in it to work out (the first item of a list), the rest of the line is
-        that script and is read on as one."""
-        s, n = self.s, self.n
-        self.script = False
-        closed = self.close.get(i, -1)
-        whole = s[i] in "'\"" and closed > 0 and self.word_end(i, n) == closed + 1
-        if whole and self.nested < 3:
-            self.lenient = True
-            try:
-                text = self.quoted(i, n)[0]
-            except Unread:
-                text = ""
-            finally:
-                self.lenient = False
-            inner = _Line(text, self.named, self.budget, self.nested + 1)
-            inner.env = dict(self.env)
-            found = inner.run()
-            if isinstance(found, Loop):
-                around = text[: found.start], text[found.end :]
-                return Loop(
-                    i, closed + 1, [self.literal(around[0] + c + around[1]) for c in found.copies]
-                )
-            if found.worked:
-                self.put(s[i : closed + 1] + " " + found.text.replace("\n", "; "))
-                self.worked += 1
-                return closed + 1
-        self.at_command = True
-        return self.statement(i)
 
     def statement(self, i: int) -> Union[Loop, int]:
         """What begins a command at ``s[i]``: a loop, a variable set, a value, or a
@@ -1322,14 +1249,11 @@ class _Line:
                     if self.blanks(j, closed) != closed:
                         raise Unread
                 except Unread:
-                    # set to what this module does not know: a guess, from its texts,
-                    # each as a folder's files (`Get-ChildItem .codex`) and as itself
-                    texts = self.joined(m.end(), closed, every=True)[: MAX_GUESSES // 2]
-                    if texts:
-                        self.env[name] = Guess(tuple([join_path(t, "*") for t in texts] + texts))
-                    else:
-                        self.env.pop(name, None)
+                    self.env.pop(name, None)  # set to what this module does not know
                 else:
+                    done = self.gathered(i, brace, name, _items(value))
+                    if done is not None:
+                        return done
                     body = s[brace + 1 : self.close[brace]].strip()
                     copies = [f"${name} = {self.literal(v)}; {body}" for v in _items(value)]
                     return Loop(i, self.close[brace] + 1, copies or [""])
@@ -1341,14 +1265,20 @@ class _Line:
         if m:
             return self.assignment(m)
         c = s[i]
+        given = self.given_loop(i)
+        if given is not None:
+            return given
         if c in "'\"$(@[" or c.isdigit():
             before = self.worked
             try:
                 value, j = self.expression(i, n)
             except Unread:
-                return self.argument(i, lone=True)
+                return self.argument(i)
             each = _EACH.match(s, j)
             if each and each.end() in self.close:
+                done = self.gathered(i, each.end(), "_", _items(value))
+                if done is not None:
+                    return done
                 body = s[each.end() + 1 : self.close[each.end()]].strip()
                 copies = [f"$_ = {self.literal(v)}; {body}" for v in _items(value)]
                 return Loop(i, self.close[each.end()] + 1, copies or [""])
@@ -1364,8 +1294,102 @@ class _Line:
         self.put(s[i:j])
         # a program by its path is the program (`C:\...\powershell.exe`)
         self.command = (re.split(r"[\\/]", s[i:j].lower())[-1], [])
-        self.script = self.command[0] in _RUNNERS
         return j
+
+    def gathered(self, i: int, brace: int, item: str, items: List[str]) -> Optional[int]:
+        """A loop at ``s[i]`` whose block (at ``s[brace]``) does one thing, add to a
+        variable the line has set (``{ $d += $f }``): run here, item by item, so the
+        variable holds what the loop built. Returns where the reading goes on, or None
+        for any other loop (read as a copy of the line to an item)."""
+        s = self.s
+        stop = self.close[brace]
+        m = _ASSIGN.match(s, self.blanks(brace + 1, stop))
+        if not m or not m.group(3):
+            return None
+        last = self.statement_end(m.end())
+        rest = self.blanks(last, stop)
+        if rest < stop and s[rest] == ";":
+            rest = self.blanks(rest + 1, stop)
+        name = self.name_of(m)
+        held = self.env.get(name)
+        if rest != stop or held is None or name == item:
+            return None
+        was = self.env.get(item)
+        try:
+            for one in items:
+                self.env[item] = one
+                value = self.inner(m.end(), last)
+                held = _sized(
+                    held + _text(value) if isinstance(held, str) else held + _items(value)
+                )
+        except Unread:
+            return None
+        finally:
+            self.partial = []
+            if was is None:
+                self.env.pop(item, None)
+            else:
+                self.env[item] = was
+        self.env[name] = held
+        self.put(s[i : stop + 1])
+        self.at_command = True
+        return stop + 1
+
+    def given_loop(self, i: int) -> Optional[Loop]:
+        """The loop at ``s[i]`` that hands its items to a block as ``$_`` without a pipe:
+        ``ForEach-Object -InputObject ITEMS -Process { }``, ``(ITEMS).ForEach({ })`` or
+        ``switch (ITEMS) { }`` (every clause of a switch is read, whatever it tests).
+        None where there is none, or its items are not worked out."""
+        s, n = self.s, self.n
+        try:
+            m = _EACH_INPUT.match(s, i)
+            if m:
+                value, j = self.expression(m.end(), n)
+                block = _EACH_BLOCK.match(s, j)
+                brace = block.end() if block else -1
+                end = self.close.get(brace, -1) + 1
+            elif s[i] == "(" and i in self.close:
+                closed = self.close[i]
+                method = _EACH_METHOD.match(s, closed + 1)
+                if not method:
+                    return None
+                brace = method.end()
+                value, j = self.expression(i + 1, closed)
+                if self.blanks(j, closed) != closed:
+                    return None
+                # the bracket of `.ForEach(`, nine letters on
+                end = self.close.get(closed + 9, -1) + 1
+            else:
+                switch = _SWITCH.match(s, i)
+                if not switch or switch.end() not in self.close:
+                    return None
+                closed = self.close[switch.end()]
+                brace = self.blanks(closed + 1, n)
+                value, j = self.expression(switch.end() + 1, closed)
+                if self.blanks(j, closed) != closed:
+                    return None
+                end = self.close.get(brace, -1) + 1
+        except Unread:
+            return None
+        if brace < 0 or brace >= n or s[brace] != "{" or brace not in self.close or end <= 0:
+            return None
+        body = s[brace + 1 : self.close[brace]].strip()
+        copies = [f"$_ = {self.literal(v)}; {body}" for v in _items(value)]
+        return Loop(i, end, copies or [""])
+
+    def script_begins(self, i: int) -> bool:
+        """Whether the word at ``s[i]`` begins the script PowerShell itself is given: the
+        first word after its name, after ``-Command`` or after a switch."""
+        if self.command is None or self.command[0] not in _SHELLS:
+            return False
+        words = self.command[1]
+        m = _PARAMETER.match(self.s, i)
+        if m and (m.end() >= self.n or self.s[m.end()] in _WORD_END or m.group(2)):
+            return False
+        if not words:
+            return True
+        kind, text = words[-1]
+        return kind == "-" and (text.lower() in _SWITCHES or "command".startswith(text.lower()))
 
     def literal(self, value: str) -> str:
         """``value`` as a single quoted string of a line this module reads again."""
@@ -1373,27 +1397,40 @@ class _Line:
 
     def assignment(self, m: "re.Match[str]") -> int:
         """``$name = value``: the name holds the value from here on. A value not worked
-        out leaves the name holding the texts it was set from, as a guess."""
+        out leaves the name unknown, and what it was set from is read on."""
         s = self.s
         name = self.name_of(m)
         start, end = m.end(), self.statement_end(m.end())
         self.put(s[m.start() : start])
         held = self.env.get(name)
         self.partial = []
+        value: Optional[Value]
         try:
             value = self.inner(start, end)
             if m.group(3):
-                if held is None or isinstance(held, Guess):
+                if held is None:
                     raise Unread
                 value = _sized(
                     held + _text(value) if isinstance(held, str) else held + _items(value)
                 )
         except Unread:
-            texts = [v.strip("'\"") for v in self.kept([])] + self.joined(start, end)
-            if texts:
-                self.env[name] = Guess(tuple(texts))
-            else:
-                self.env.pop(name, None)
+            value = None
+        if value is None and not m.group(3):
+            # once more with each variable this module does not know left as it is
+            # written: `$d = Join-Path $PWD .codex` holds `$PWD\.codex`
+            before = self.worked
+            self.lenient = True
+            try:
+                value = self.inner(start, end)
+            except Unread:
+                value = None
+            finally:
+                self.lenient = False
+            if self.worked == before:
+                value = None
+        if value is None:
+            self.env.pop(name, None)
+            self.put(self.kept())
             self.at_command = True
             return start
         if name not in self.env and len(self.env) >= MAX_VARIABLES:
@@ -1408,82 +1445,1012 @@ class _Line:
         value = value.replace("\r", " ").replace("\n", " ")
         return "'" + value + "'" if "'" not in value else spelled(value)
 
-    def argument(self, i: int, lone: bool = False) -> int:
+    def argument(self, i: int) -> int:
         """One word of a command at ``s[i]``: written as its value where one was worked
-        out, else as it stands, with what it may name after it. ``lone``: the word is a
-        value that stands where a command would; what it may name is written only where
-        it is piped on."""
+        out, else with the variables this module knows written in it, else as it stands
+        (a bracket is then read on inside)."""
         s, n = self.s, self.n
         m = _PARAMETER.match(s, i)
         if m and (m.end() >= n or s[m.end()] in _WORD_END or m.group(2)):
             self.put(m.group(0))
             self.note(":" if m.group(2) else "-", m.group(1))
-            if self.command is not None and self.command[0] in _SHELLS:
-                # the word after `-Command` is a script; after another option it is not
-                self.script = "command".startswith(m.group(1).lower())
             return m.end()
         end = self.word_end(i, n)
         if end == i:
             self.put(s[i])
             return i + 1
-        before = self.worked
         self.partial = []
-        try:
-            value = self.word(i, end)
-        except Unread:
-            pass
-        else:
+        for lenient in (False, True):
+            # then with each variable this module does not know left as it is written
+            # (`Join-Path $PWD .codex` is `$PWD\.codex`)
+            before = self.worked
+            self.lenient = lenient
+            try:
+                value = self.word(i, end)
+            except Unread:
+                continue
+            finally:
+                self.lenient = False
+            if lenient and self.worked == before:
+                break
             self.put(spelled(value) if self.worked > before else s[i:end])
             for item in _items(value):
                 self.note("=", item)
             return end
+        if self.command is not None:
+            self.unread[id(self.command[1])] = True
         if s[i] == "(" and self.close.get(i, -1) > i:
-            # read on inside it; what it may name is written after it closes
-            closed = self.close[i]
-            names = self.guessed(i, closed + 1) or [spelled(t) for t in self.joined(i + 1, closed)]
-            names = self.kept(names) + names
-            for name in names[:1]:
-                self.note("=", name.strip("'\""))
-            self.after[closed] = (names[:MAX_TEXTS], self.command)
+            # read on inside it; the command it is a word of goes on where it closes
+            self.note("=", s[i : self.close[i] + 1])
+            self.after[self.close[i]] = self.command
             self.command = None
-            self.put("(")
+            self.put(self.kept() + "(")
             self.at_command = True
             return i + 1
-        self.lenient = True
-        try:
-            before = self.worked
-            text = _text(self.word(i, end))
-            self.put(spelled(text) if self.worked > before else s[i:end])
-        except Unread:
-            text = s[i:end]
-            self.put(text)
-        finally:
-            self.lenient = False
-        guesses = self.guessed(i, end)
-        guesses = self.kept(guesses) + guesses
-        if lone and s[self.blanks(end, n) : self.blanks(end, n) + 1] != "|":
-            guesses = []
-        if guesses:
-            self.worked += 1
-        for guess in guesses[:MAX_TEXTS]:
-            self.put(" " + guess)
-        self.note("=", guesses[0].strip("'\"") if guesses else text)
+        self.put(self.kept() + s[i:end])
+        self.note("=", s[i:end])
         return end
 
 
 def read_line(
     text: str,
-    named: Optional[Callable[[str], bool]] = None,
     budget: Optional[List[int]] = None,
 ) -> Union[Loop, Reading]:
     """``text`` read as PowerShell: its first loop whose items are worked out, as the text
     to read in its place for each item (the item set to the loop's variable, then the
     body); or, with no such loop, the line with each value written where its form stood.
-    ``named``: which joined texts of a form that was not worked out are written after it
-    (all of them when None). ``budget``: one number, the steps this reading may take,
+    ``budget``: one number, the steps this reading may take,
     counted down, so the copies of one line share ``MAX_STEPS``. Raises :class:`TooMuch`
     past a cap."""
     try:
-        return _Line(text, named, budget).run()
+        return _Line(text, budget).run()
     except RecursionError:
         raise TooMuch from None
+
+
+def unbroken(text: str) -> str:
+    """``text`` with each backtick before a line's end read as PowerShell reads it, as a
+    blank: the line goes on. The length is kept."""
+    return text.replace("`\r\n", "   ").replace("`\n", "  ")
+
+
+# -- the names a line's texts spell ------------------------------------------------------
+#: how deep a script in a string in a script is read; a deeper one refuses the line
+MAX_NESTED = 8
+#: the most names written into one line; more refuse it
+MAX_NAMES = 64
+
+#: the commands that give the items they are given, as they are named
+_GETTERS = frozenset({"get-item", "gi", "resolve-path", "rvpa", "convert-path", "cvpa"})
+#: the commands that set a variable by its name
+_SETTERS = frozenset({"new-variable", "nv", "set-variable", "sv", "set"})
+#: the commands that read a variable by its name
+_READERS = frozenset({"get-variable", "gv"})
+#: the commands that change the folder a line's relative paths are read from
+_MOVERS = frozenset(
+    {"cd", "chdir", "sl", "set-location", "pushd", "push-location", "popd", "pop-location"}
+)
+#: the commands and keywords that only read what they are given: a listing piped or
+#: looped into one of them is no name of something it writes. Any other command, and one
+#: started by a variable, may write what it is given
+_ONLY_READ = frozenset(
+    {
+        "select-object", "select", "where-object", "where", "?", "sort-object", "sort",
+        "measure-object", "measure", "format-table", "ft", "format-list", "fl", "format-wide",
+        "fw", "get-content", "gc", "cat", "type", "write-host", "write-output", "echo", "write",
+        "out-null", "out-string", "out-host", "oh", "group-object", "group", "get-member", "gm",
+        "foreach-object", "foreach", "%", "get-item", "gi", "get-childitem", "gci", "ls", "dir",
+        "test-path", "resolve-path", "rvpa", "convert-path", "cvpa", "select-string", "sls",
+        "get-filehash", "convertto-json", "split-path", "join-path", "if", "elseif", "else",
+        "switch", "while", "for", "do", "try", "catch", "finally", "return",
+    }
+)  # fmt: skip
+#: what begins a block that runs where it is called, with what it is called with
+_DEFINERS = frozenset({"function", "filter"})
+#: the variables that hold what a block is given
+_GIVEN = frozenset({"_", "psitem", "input", "args", "this"})
+#: variables PowerShell sets itself: none is a block's parameter
+_AUTOMATIC = frozenset(
+    {
+        "pwd", "home", "null", "true", "false", "psscriptroot", "pscommandpath", "myinvocation",
+        "error", "lastexitcode", "host", "pid", "profile", "psversiontable", "pshome",
+        "executioncontext", "ofs", "shellid", "matches", "psboundparameters", "pscmdlet",
+    }
+)  # fmt: skip
+_BRACKETS = re.compile(r"\[[\w.\[\], ]*\]")
+_SCRIPT = re.compile(r"[\s(;|]")
+#: where a name read out of a longer text ends
+_CUT = frozenset(_WORD_END + "'\"`$")
+_BARE_END = frozenset(" \t\r\n;|&(){}'\"`$,=+<>[")
+_BASE64 = re.compile(r"[A-Za-z0-9+/]{8,}={0,2}")
+_BASE64_WORD = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}(?![^\s;|&)}])")
+_SPLAT = re.compile(r"@(?:\{([^{}\n]+)\}|(\w+))")
+_FOREACH_ITEM = re.compile(r"\s*\$(\w+)\s+in\s", re.IGNORECASE)
+_SHELLS_BARE = frozenset({"powershell", "pwsh"})
+#: what may run a string as a script: a line that holds one of these has its strings read
+#: as scripts whose words are parts of paths; a line that holds none has them read as
+#: what they may only be, prose (`git commit -m "touch .git hooks"`)
+_RUNS = re.compile(
+    r"(?<![\w-])(?:iex|invoke-expression|invoke-command|icm|powershell|pwsh|cmd|start-process"
+    r"|saps|start|start-job|sajb)(?:\.exe)?(?![\w-])|scriptblock|invokescript|addscript"
+    r"|\.invoke\(|(?<![&>\d])&\s*[$('\"@]|(?:^|[;|{(\s])\.\s*[($'\"]",
+    re.IGNORECASE,
+)
+
+
+class _Bag:
+    """The texts one command holds, and where more of them come from: the variables it
+    reads, and the commands whose texts reach it (the brackets in it, the stage piped
+    into it, the command a block it stands in is given by)."""
+
+    __slots__ = ("texts", "refs", "bags", "sources")
+
+    def __init__(self) -> None:
+        self.texts: List[str] = []
+        #: each variable read, with the command a block's own variable would be given by
+        self.refs: List[Tuple[str, Optional["_Bag"]]] = []
+        self.bags: List["_Bag"] = []
+        #: what a command that lists or gets items names: see :meth:`_Names.sources_of`
+        self.sources: List[Tuple[int, str, str, str, bool, bool, bool]] = []
+
+
+class _Command(_Bag):
+    """One command of a line: a stage of a pipeline, or what stands between two brackets."""
+
+    __slots__ = (
+        "name", "words", "at", "parts", "plain", "open", "first", "more", "given", "value",
+        "inner", "called",
+    )  # fmt: skip
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.name: Optional[str] = None
+        #: each word: a parameter (``-``, ``:`` with a colon), a plain text (``=``; ``,``
+        #: after a comma) or a word that is more than one text (``?``)
+        self.words: List[Tuple[str, str]] = []
+        self.at = -1  #: where names are written: its end, or where a comment begins
+        self.parts: List[str] = []
+        self.plain = True
+        self.open = False
+        self.first: Optional[str] = None  #: the variable it begins with
+        self.more = False  #: the word being read follows a comma
+        self.given: Optional[_Bag] = None  #: the command the block it stands in is given by
+        self.value = True  #: nothing in it calls anything: no `&`, no bracket, no block
+        self.inner = False  #: it stands in brackets: an expression, its texts its parts
+        self.called = False  #: its first word is a bare word: a command's name, no part
+
+
+class _Script:
+    """One text read as a line: its commands, and the strings in it read as lines."""
+
+    __slots__ = ("s", "close", "commands", "strings", "depth")
+
+    def __init__(self, s: str, depth: int) -> None:
+        self.s = s
+        self.depth = depth  #: 0 for the line itself, one more for each string it is in
+        self.close = _pairs(s)
+        self.commands: List[_Command] = []
+        self.strings: List[Tuple[int, int, List["_Script"]]] = []
+
+
+class _Index:
+    """Every start, middle and end of each protected name, to look a text up in."""
+
+    def __init__(self, needles: Tuple[str, ...]) -> None:
+        self.needles = needles
+        self.longest = max((len(n) for n in needles), default=0)
+        self.heads: Dict[str, List[Tuple[int, int]]] = {}
+        self.mids: Dict[str, List[Tuple[int, int]]] = {}
+        self.tails: Dict[str, List[Tuple[int, int]]] = {}
+        for x, n in enumerate(needles):
+            for k in range(1, len(n)):
+                self.heads.setdefault(n[:k], []).append((x, k))
+                self.tails.setdefault(n[k:], []).append((x, k))
+                for b in range(k + 1, len(n) + 1):
+                    self.mids.setdefault(n[k:b], []).append((x, k))
+
+
+_INDEXES: Dict[Tuple[str, ...], _Index] = {}
+
+
+def _index(needles: Tuple[str, ...]) -> _Index:
+    if needles not in _INDEXES:
+        if len(_INDEXES) > 16:
+            _INDEXES.clear()
+        _INDEXES[needles] = _Index(needles)
+    return _INDEXES[needles]
+
+
+def _folders(needles: Tuple[str, ...]) -> Tuple[str, ...]:
+    """Each run of whole parts of each protected name (``.git``, ``hooks``, ``.git/hooks``):
+    what a line may move into on its way to the name."""
+    runs: Dict[str, None] = {}
+    for needle in needles:
+        parts = [part for part in needle.split("/") if part]
+        for a in range(len(parts)):
+            for b in range(a + 1, len(parts) + 1):
+                runs["/".join(parts[a:b])] = None
+    return tuple(runs)
+
+
+#: a text's part in a protected name: the name, the letters of it the text covers (from,
+#: to), and the text as it is written into the name
+_Use = Tuple[int, int, int, str]
+
+
+class _Names:
+    """One line read for the protected names its texts spell.
+
+    Nothing is worked out here. Each command's texts are gathered: its own, those of the
+    brackets in it, those piped into it, those of every variable it reads (all the texts
+    the variable is set from anywhere on the line, in a loop or not) and, in a block, those
+    of the command the block is given by. Where some of those texts, in any order and with
+    any others left out, spell a protected name (``'.co'``, ``'dex\\hooks.json'``; a
+    separator may stand between two of them), the name is written after the command. The
+    deny-list then judges the command with the name in it, as if it had been written
+    there. A string that may be a script is read as a line of its own, and written back
+    with its names in it."""
+
+    def __init__(
+        self,
+        needles: Tuple[str, ...],
+        listed: Optional[Callable[[str, str, bool, bool, bool], List[str]]],
+        evaluated: Optional[Callable[[str], List[str]]],
+        budget: List[int],
+    ) -> None:
+        self.index = _index(needles)
+        #: the same for a command that moves to a folder: any part of a name on the way
+        self.folders = _index(_folders(needles))
+        self.folder_uses: Dict[str, List[_Use]] = {}
+        self.listed = listed
+        self.evaluated = evaluated
+        self.budget = budget
+        self.vars: Dict[str, List[_Bag]] = {}
+        self.all = _Bag()  #: every command of the line
+        self.moved = False  #: the line changes folder: a listing is then left to its reader
+        self.uses: Dict[str, List[_Use]] = {}
+        self.written = 0
+        self.runs = False  #: the line holds what may run a string as a script (`_RUNS`)
+        self.decoded: Dict[int, List[_Script]] = {}  #: a command's encoded scripts
+        #: each string read as a script, as written with its names: a line of its own
+        self.scripts: Dict[str, None] = {}
+
+    def step(self, count: int = 1) -> None:
+        self.budget[0] -= count
+        if self.budget[0] < 0:
+            raise TooMuch
+
+    # -- reading ---------------------------------------------------------------------------
+    def script(self, text: str, context: Optional[_Bag], depth: int, up: Optional[_Bag]) -> _Script:
+        if depth > MAX_NESTED:
+            raise TooMuch
+        self.step(len(text))
+        sc = _Script(text, depth)
+        self.statements(sc, 0, len(text), context, [], up, depth)
+        return sc
+
+    def command(
+        self,
+        sc: _Script,
+        cmd: Optional[_Command],
+        prev: Optional[_Command],
+        context: Optional[_Bag],
+        up: Optional[_Bag],
+    ) -> _Command:
+        if cmd is not None:
+            return cmd
+        cmd = _Command()
+        cmd.given = up if up is not None else context
+        cmd.inner = up is not None
+        if prev is not None:
+            cmd.bags.append(prev)
+        sc.commands.append(cmd)
+        self.all.bags.append(cmd)
+        return cmd
+
+    def script_begins(self, cmd: _Command, two: str) -> bool:
+        """Whether the word that begins with ``two`` is the script ``cmd``, PowerShell
+        itself, is given: its first word, or the one after ``-Command`` or a switch."""
+        if two[0] == "-" and two[1:].isalpha():
+            return False
+        kind, text = cmd.words[-1]
+        if cmd.name == "cmd":
+            return len(cmd.words) > 1 and text.lower() in ("/c", "/k")
+        if len(cmd.words) == 1:
+            return True
+        return kind == "-" and (text.lower() in _SWITCHES or "command".startswith(text.lower()))
+
+    def flush(self, cmd: Optional[_Command]) -> None:
+        """The word being read is over."""
+        if cmd is None or not cmd.open:
+            return
+        text = "".join(cmd.parts)
+        if cmd.name is None:
+            # a program by its path is the program (`C:\...\powershell.exe`)
+            name = re.split(r"[\\/]", text.lower())[-1] if cmd.plain else ""
+            cmd.name = name[:-4] if name.endswith(".exe") else name
+        kind = "?" if not cmd.plain else "," if cmd.more else "="
+        cmd.words.append((kind, text if cmd.plain else ""))
+        if len(cmd.words) > 4 * MAX_ITEMS:
+            raise TooMuch
+        cmd.parts, cmd.plain, cmd.open, cmd.more = [], True, False, False
+
+    def holds(self, cmd: _Command, text: str) -> None:
+        """``text`` is one of the texts of ``cmd``."""
+        cmd.texts.append(text)
+        if "{" in text and _FORMAT_ITEM.search(text):
+            # what stands round a format's items (`'{0}\hooks.json' -f $d`) is text too
+            cmd.texts.extend(piece for piece in _FORMAT_ITEMS.split(text) if piece)
+
+    def text(self, cmd: _Command, text: str) -> None:
+        self.holds(cmd, text)
+        cmd.parts.append(text)
+        cmd.open = True
+        if text[:9].lower() == "variable:":
+            cmd.refs.append((text[9:].lower(), None))
+
+    def finish(
+        self,
+        sc: _Script,
+        cmd: Optional[_Command],
+        at: int,
+        targets: List[str],
+        feeds: List[str],
+        up: Optional[_Bag],
+        context: Optional[_Bag],
+        depth: int,
+    ) -> None:
+        """The command is over at ``sc.s[at]``: what it sets, lists or runs is noted."""
+        if cmd is None:
+            return
+        self.flush(cmd)
+        if cmd.at < 0:
+            cmd.at = at
+        if up is not None:
+            up.bags.append(cmd)
+        for name in targets + feeds:
+            self.vars.setdefault(name, []).append(cmd)
+        name, words = cmd.name or "", cmd.words
+        plain = [text for kind, text in words[1:] if kind in "=,"]
+        if name in _MOVERS:
+            self.moved = True
+        elif name in _SETTERS:
+            for text in plain:
+                self.vars.setdefault(text.lower(), []).append(cmd)
+        elif name in _READERS:
+            cmd.refs.extend((text.lower(), None) for text in plain)
+        elif name in _GETTERS:
+            cmd.sources.extend((id(cmd), "item", text, "", True, True, True) for text in plain)
+        elif name in _LISTERS:
+            self.listing(cmd)
+        for k, (kind, text) in enumerate(words[:-1]):
+            if kind not in "-:" or words[k + 1][0] != "=":
+                continue
+            low, value = text.lower(), words[k + 1][1]
+            if (
+                low in ("ov", "pv")
+                or (len(low) > 3 and "outvariable".startswith(low))
+                or (len(low) > 1 and "pipelinevariable".startswith(low))
+                or (name in ("tee-object", "tee") and "variable".startswith(low))
+            ):
+                # the command's own output, kept under a name
+                self.vars.setdefault(value.lstrip("+").lower(), []).append(cmd)
+            elif (
+                name in _SHELLS_BARE
+                and low[:1] == "e"
+                and ("encodedcommand".startswith(low) or low == "ec")
+            ):
+                self.encoded(value, cmd, context, depth)
+
+    def encoded(self, word: str, cmd: _Command, context: Optional[_Bag], depth: int) -> None:
+        """``powershell -EncodedCommand``'s word: the script it holds is read, and what its
+        commands name is written after this one."""
+        if not _BASE64.fullmatch(word):
+            return
+        try:
+            text = base64.b64decode(word, validate=True).decode("utf-16-le")
+        except (binascii.Error, ValueError):
+            return
+        for alt in [text] + (self.evaluated(text) if self.evaluated else []):
+            self.decoded.setdefault(id(cmd), []).append(self.script(alt, context, depth + 1, cmd))
+
+    def listing(self, cmd: _Command) -> None:
+        """What ``Get-ChildItem`` lists: each folder it is given (the one the line runs
+        in when none), the pattern its names must match, and whether files, folders and
+        hidden ones are listed. A parameter that is not known, or a folder or pattern that
+        is more than one text, lists everything it may."""
+        folders: List[str] = []
+        patterns: List[str] = []
+        files = dirs = True
+        hidden = False
+        placed = 0
+        taking: Optional[str] = None
+        slot = ""
+        unknown = False
+        deep = False  #: the folders under each folder are listed too
+        for kind, text in cmd.words[1:]:
+            if kind in "-:":
+                name = _prefixed(text, _GET_CHILDITEM)
+                taking = None
+                if name is None:
+                    if not _prefixed(text, _COMMON):
+                        hidden = True  # `-fo`, or a parameter not known: nothing is left out
+                    taking = "" if kind == ":" or _prefixed(text, _COMMON) else None
+                elif _GET_CHILDITEM[name] or kind == ":":
+                    taking = name
+                elif name == "file" and text.lower() == "file":
+                    dirs = False
+                elif name == "directory" and text.lower() == "directory":
+                    files = False
+                elif name in ("force", "hidden", "system"):
+                    hidden = True
+                if taking == "attributes":
+                    hidden = True
+                if name in ("recurse", "depth"):
+                    deep = True
+                continue
+            if kind != ",":
+                if taking is None:
+                    placed += 1
+                    taking = "path" if placed == 1 else "filter" if placed == 2 else ""
+                slot, taking = taking, None
+            if kind == "?":
+                unknown = unknown or slot in ("path", "literalpath", "filter", "include")
+            elif slot in ("path", "literalpath"):
+                folders.append(text)
+            elif slot in ("filter", "include"):
+                patterns.append(text)
+        if unknown:
+            patterns = []
+            if not folders:
+                return  # a folder this module cannot name
+        if not files and not dirs:
+            files = dirs = True
+        for folder in folders or ["."]:
+            for pattern in patterns or ["*"]:
+                kind = "tree" if deep else "list"
+                cmd.sources.append((id(cmd), kind, folder, pattern, files, dirs, hidden))
+        if len(cmd.sources) > MAX_ITEMS:
+            raise TooMuch
+
+    def statements(
+        self,
+        sc: _Script,
+        i: int,
+        end: int,
+        context: Optional[_Bag],
+        feeds: List[str],
+        up: Optional[_Bag],
+        depth: int,
+    ) -> None:
+        """The commands of ``sc.s[i:end]``. ``context``: the command a block here is given
+        by. ``feeds``: the variables everything here is set to. ``up``: the command these
+        stand in the brackets of."""
+        s, close = sc.s, sc.close
+        cmd: Optional[_Command] = None
+        prev: Optional[_Command] = None
+        targets: List[str] = []
+        lead: Optional[List[str]] = []  #: the variables read with nothing else before them
+        while i < end:
+            self.step()
+            c = s[i]
+            two = s[i : i + 2]
+            if (
+                cmd is not None
+                and not cmd.open
+                and (cmd.name in _SHELLS_BARE or cmd.name == "cmd")
+                and c not in " \t\r\n;|&#)}"
+                and self.script_begins(cmd, two)
+            ):
+                # what PowerShell itself is given is a script: commands of their own
+                self.finish(sc, cmd, i, targets, feeds, up, context, depth)
+                cmd, prev, targets, lead = None, None, [], []
+            if c in " \t\r":
+                self.flush(cmd)
+                i += 1
+            elif c == "`":
+                cmd = self.command(sc, cmd, prev, context, up)
+                made = _ESCAPES.get(s[i + 1 : i + 2], s[i + 1 : i + 2])
+                if made:
+                    self.text(cmd, made)
+                lead = None
+                i += 2
+            elif c in ";\n" or two in ("||", "&&"):
+                self.finish(sc, cmd, i, targets, feeds, up, context, depth)
+                cmd, prev, targets, lead = None, None, [], []
+                i += 2 if two in ("||", "&&") else 1
+            elif c == "|":
+                self.finish(sc, cmd, i, targets, feeds, up, context, depth)
+                cmd, prev, lead = None, cmd or prev, None
+                i += 1
+            elif c == "&":
+                cmd = self.command(sc, cmd, prev, context, up)
+                self.flush(cmd)
+                cmd.value = False
+                i += 1
+            elif c == "#" and (cmd is None or not cmd.open) and (i == 0 or s[i - 1] in " \t\n;{("):
+                if cmd is not None and cmd.at < 0:
+                    cmd.at = i
+                j = s.find("\n", i, end)
+                i = end if j < 0 else j
+            elif c in "'\"" or (c == "@" and two[1:] in ("'", '"') and i in close):
+                e = close.get(i, -1)
+                cmd = self.command(sc, cmd, prev, context, up)
+                lead = None
+                if e < 0 or e >= end:
+                    self.text(cmd, s[i + 1 : end])  # never closed: the rest is its text
+                    i = end
+                else:
+                    self.string(sc, i, e, cmd, context, feeds + targets, depth)
+                    i = e + 1
+            elif c == "(" or two in ("$(", "@(", "@{"):
+                opened = i if c == "(" else i + 1
+                e = close.get(opened, -1)
+                if e < 0 or e > end:
+                    i = opened + 1
+                    continue
+                cmd = self.command(sc, cmd, prev, context, up)
+                if c == "(":
+                    self.flush(cmd)  # the word before a bracket is a word of its own
+                cmd.plain, cmd.open, cmd.value = False, True, False
+                lead = None
+                into = feeds + targets
+                start = opened + 1
+                if cmd.name == "foreach" and len(cmd.words) == 1 and c == "(":
+                    m = _FOREACH_ITEM.match(s, start, e)
+                    if m:
+                        # `foreach ($f in ...)`: `$f` is set to each of what follows
+                        into = into + [m.group(1).lower()]
+                        start = m.end()
+                self.statements(sc, start, e, context, into, cmd, depth)
+                i = e + 1
+            elif c == "{":
+                e = close.get(i, -1)
+                if e < 0 or e > end:
+                    i += 1
+                    continue
+                cmd = self.command(sc, cmd, prev, context, up)
+                self.flush(cmd)
+                cmd.value = False
+                lead = None
+                # a block is given what its command holds; one kept for later (a function,
+                # a block set to a variable) may be given anything on the line
+                kept = targets or (cmd.name or "") in _DEFINERS
+                self.statements(
+                    sc, i + 1, e, self.all if kept else cmd, feeds + targets, None, depth
+                )
+                i = e + 1
+            elif c == "$" or (c == "@" and (two[1:].isalpha() or two[1:] == "_")):
+                m = _VARIABLE.match(s, i, end) if c == "$" else _SPLAT.match(s, i, end)
+                cmd = self.command(sc, cmd, prev, context, up)
+                if not m:
+                    self.text(cmd, c)
+                    lead = None
+                    i += 1
+                    continue
+                name = (m.group(1) or m.group(2)).lower()
+                for scope in _SCOPES:
+                    if name.startswith(scope):
+                        name = name[len(scope) :]
+                cmd.refs.append((name, context))
+                if not cmd.open and not cmd.words and cmd.first is None and not cmd.texts:
+                    cmd.first = name
+                if name == "pwd" and not cmd.open:
+                    cmd.parts.append(".")  # the folder the line runs in
+                else:
+                    cmd.plain = False
+                cmd.open = True
+                if lead is not None:
+                    lead.append(name)
+                i = m.end()
+            elif c == "=":
+                if lead:
+                    targets = targets + lead
+                elif cmd is not None and cmd.first is not None and not targets:
+                    targets = [cmd.first]  # `$a.b = ...`, `$a['b'] = ...`
+                self.flush(cmd)
+                if targets and cmd is not None:
+                    cmd.name, cmd.words = None, []  # what is set begins a command of its own
+                lead = [] if targets else None
+                i += 1
+            elif c in ",+<>)}":
+                self.flush(cmd)
+                if c == "," and cmd is not None:
+                    cmd.more = True
+                i += 1
+            elif c == "[" and _BRACKETS.match(s, i, end):
+                # a type or an index: no text of a name
+                m = _BRACKETS.match(s, i, end)
+                assert m is not None
+                if cmd is not None:
+                    cmd.plain = False
+                i = m.end()
+            else:
+                j = i
+                while j < end and s[j] not in _BARE_END:
+                    j += 1
+                j = max(j, i + 1)
+                whole = _BASE64_WORD.match(s, i, end)
+                if whole is not None:
+                    j = max(j, whole.end())  # an encoded command: one word, `+` and `=` too
+                word = s[i:j]
+                cmd = self.command(sc, cmd, prev, context, up)
+                if not cmd.open and word[0] == "-" and word[1:2].isalpha():
+                    if cmd.name is None:
+                        cmd.name = ""
+                    name, colon, rest = word[1:].partition(":")
+                    cmd.words.append((":" if colon else "-", name))
+                    if rest:
+                        self.text(cmd, rest)
+                    lead = None
+                elif word not in ("[", "]"):
+                    if not (lead and word.startswith(".")):
+                        lead = None  # `$a.b = ...` still sets `$a`
+                    if cmd.name is None and not cmd.open and not cmd.texts and not cmd.refs:
+                        cmd.called = True
+                    self.text(cmd, word)
+                i = j
+        self.finish(sc, cmd, end, targets, feeds, up, context, depth)
+
+    def string(
+        self,
+        sc: _Script,
+        i: int,
+        e: int,
+        cmd: _Command,
+        context: Optional[_Bag],
+        feeds: List[str],
+        depth: int,
+    ) -> None:
+        """The quoted string or here-string ``sc.s[i:e + 1]``: its texts are the command's,
+        and where it may be a script it is read as a line of its own."""
+        s = sc.s
+        here = s[i] == "@"
+        quote = s[i + 1] if here else s[i]
+        a, b = i + 1, e
+        if here:
+            a = s.find("\n", i) + 1
+            b = e - 2
+            if s[b - 1 : b] == "\r":
+                b -= 1
+        cmd.open = True
+        if quote == "'":
+            content = s[a:b] if here else s[a:b].replace("''", "'")
+            self.holds(cmd, content)
+            cmd.parts.append(content)
+        else:
+            raw: List[str] = []
+            seg: List[str] = []
+            k = a
+            while k < b:
+                self.step()
+                c = s[k]
+                if c == "`":
+                    named = _UNICODE.match(s, k)
+                    if named:
+                        code = int(named.group(1), 16)
+                        seg.append(chr(code) if code <= 0x10FFFF else "")
+                        k = named.end()
+                    else:
+                        seg.append(_ESCAPES.get(s[k + 1 : k + 2], s[k + 1 : k + 2]))
+                        k += 2
+                    continue
+                if c == '"' and s[k + 1 : k + 2] == '"' and not here:
+                    seg.append('"')
+                    k += 2
+                    continue
+                m = _VARIABLE.match(s, k, b) if c == "$" else None
+                opened = sc.close.get(k + 1, -1) if s[k : k + 2] == "$(" else -1
+                if not m and not 0 < opened <= b:
+                    seg.append(c)
+                    k += 1
+                    continue
+                if seg:
+                    self.holds(cmd, "".join(seg))
+                    raw.append("".join(seg))
+                    seg = []
+                cmd.plain = False
+                if m:
+                    name = (m.group(1) or m.group(2)).lower()
+                    for scope in _SCOPES:
+                        if name.startswith(scope):
+                            name = name[len(scope) :]
+                    cmd.refs.append((name, context))
+                    raw.append(m.group(0))
+                    k = m.end()
+                else:
+                    self.statements(sc, k + 2, opened, context, feeds, cmd, depth)
+                    raw.append(s[k : opened + 1])
+                    k = opened + 1
+            if seg:
+                self.holds(cmd, "".join(seg))
+                raw.append("".join(seg))
+            if cmd.plain:
+                cmd.parts.append("".join(raw))
+            content = "".join(raw)
+        if len(content) > 2 and _SCRIPT.search(content.strip()):
+            alts = [content] + (self.evaluated(content) if self.evaluated else [])
+            subs = [self.script(alt, cmd, depth + 1, None) for alt in alts]
+            sc.strings.append((i, e + 1, subs))
+
+    # -- what the texts spell ----------------------------------------------------------------
+    def gathered(
+        self, bag: _Bag
+    ) -> Tuple[Dict[str, None], List[Tuple[int, str, str, str, bool, bool, bool]]]:
+        """Every text that reaches ``bag``, and every listing."""
+        texts: Dict[str, None] = {}
+        sources: List[Tuple[int, str, str, str, bool, bool, bool]] = []
+        seen = {id(bag)}
+        names = set()
+        stack = [bag]
+        while stack:
+            self.step()
+            b = stack.pop()
+            for t in b.texts:
+                texts[t] = None
+            sources.extend(b.sources)
+            more = list(b.bags)
+            for name, context in b.refs:
+                if name in self.vars and name not in _GIVEN:
+                    if name not in names:
+                        names.add(name)
+                        more.extend(self.vars[name])
+                elif name not in _AUTOMATIC and name[:4] != "env:":
+                    # a block's own variable: what the block is given, and the blocks
+                    # around it
+                    while context is not None and id(context) not in seen:
+                        more.append(context)
+                        context = getattr(context, "given", None)
+            for other in more:
+                if id(other) not in seen:
+                    seen.add(id(other))
+                    stack.append(other)
+        return texts, sources
+
+    def uses_of(self, text: str) -> List[_Use]:
+        """Each part ``text`` can have in a protected name."""
+        if text in self.uses:
+            return self.uses[text]
+        index = self.index
+        found: Dict[_Use, None] = {}
+        for v in dict.fromkeys((text, text.strip("\\/"), text.lstrip("\\/"), text.rstrip("\\/"))):
+            if not v:
+                continue
+            n = v.lower().replace("\\", "/")
+            size = len(n)
+            self.step(2 * min(size, index.longest) + len(index.needles))
+            for x, needle in enumerate(index.needles):
+                at = n.find(needle)
+                if at >= 0:
+                    start, stop = at, at + len(needle)
+                    while start > 0 and v[start - 1] not in _CUT:
+                        start -= 1
+                    while stop < size and v[stop] not in _CUT:
+                        stop += 1
+                    found[(x, 0, len(needle), v[start:stop])] = None
+            for m in range(1, min(size, index.longest) + 1):
+                for x, k in index.heads.get(n[size - m :], ()):
+                    start = size - m
+                    while start > 0 and v[start - 1] not in _CUT:
+                        start -= 1
+                    found[(x, 0, k, v[start:])] = None
+                for x, k in index.tails.get(n[:m], ()):
+                    stop = m
+                    while stop < size and v[stop] not in _CUT:
+                        stop += 1
+                    found[(x, k, len(index.needles[x]), v[:stop])] = None
+            if size <= index.longest:
+                for x, k in index.mids.get(n, ()):
+                    found[(x, k, k + size, v)] = None
+        self.uses[text] = list(found)
+        return self.uses[text]
+
+    def spelled_by(
+        self, texts: Dict[str, None], own: List[str], apart: bool, under: bool = False
+    ) -> List[str]:
+        """The protected names ``texts`` spell, each once, as it would be written. A name
+        one of the command's ``own`` texts already holds whole is written there.
+        ``apart``: a separator may stand between two texts (the words of a command; in a
+        string read as a script, where words may be prose, only texts that join do).
+        ``under``: a protected folder named whole is named with a separator after it (the
+        texts stand in brackets, where another of them may be put under the folder)."""
+        #: each part a text can be, with the text it is read out of
+        by_name: Dict[int, List[Tuple[_Use, str]]] = {}
+        for text in texts:
+            for use in self.uses_of(text):
+                by_name.setdefault(use[0], []).append((use, text))
+        held = set()
+        for text in own:
+            for use in self.uses_of(text):
+                if use[1] == 0 and use[2] == len(self.index.needles[use[0]]):
+                    held.add(use[0])
+        made: List[str] = []
+        for x, uses in by_name.items():
+            if x in held:
+                continue
+            needle = self.index.needles[x]
+            size = len(needle)
+            whole = [u for u, _ in uses if u[1] == 0 and u[2] == size]
+            if whole:
+                made.append(whole[0][3])
+                continue
+            starts: Dict[int, List[Tuple[_Use, str]]] = {}
+            for u, text in uses:
+                starts.setdefault(u[1], []).append((u, text))
+            # each place in the name reached, with the texts that reach it
+            # the fewest texts first, and of those the longest
+            for group in starts.values():
+                group.sort(key=lambda found: found[0][1] - found[0][2])
+            # a way to a place in the name: the place, the parts so far, where the last
+            # of them began, and the texts cut to give a part
+            todo: List[Tuple[int, List[str], int, Tuple[str, ...]]] = []
+            for u, text in starts.get(0, ()):
+                cut = self.cut_after(u, text, [], ())
+                if cut is not None:
+                    todo.append((u[2], [u[3]], 0, cut))
+            seen = set()
+            done: Optional[Tuple[List[str], int]] = None
+            k = 0
+            while k < len(todo):
+                self.step()
+                at, parts, begin, used = todo[k]
+                k += 1
+                if (at, used) in seen:
+                    continue
+                seen.add((at, used))
+                if at == size:
+                    done = parts, begin
+                    break
+                for u, text in starts.get(at, ()):
+                    cut = self.cut_after(u, text, parts, used)
+                    if cut is not None:
+                        todo.append((u[2], parts + [u[3]], at, cut))
+                if apart and needle[at : at + 1] == "/" and at + 1 < size:
+                    # a separator between two texts: `Join-Path`, `-Path X -Name Y`
+                    for u, text in starts.get(at + 1, ()):
+                        cut = self.cut_after(u, text, parts, used)
+                        if cut is not None:
+                            todo.append((u[2], parts + ["\\", u[3]], at + 1, cut))
+                elif apart and at + 1 == size and needle[at] == "/" and (len(parts) > 1 or under):
+                    # a protected folder's name, made of more than one text or standing
+                    # in brackets with other texts: one of them may be put under it
+                    todo.append((size, parts + ["\\"], at, used))
+            if done is not None:
+                # the name as far as it goes, and with what its last text goes on to
+                # (`hooks.json` after `.codex\`): a text may end the name with its first
+                # letters only
+                parts, begin = done
+                made.append("".join(parts[:-1]) + needle[begin:].replace("/", "\\"))
+                made.append("".join(parts))
+        return list(dict.fromkeys(made))
+
+    @staticmethod
+    def cut_after(
+        u: _Use, text: str, parts: List[str], used: Tuple[str, ...]
+    ) -> Optional[Tuple[str, ...]]:
+        """The texts cut to give a part once the part ``u`` of ``text`` follows
+        ``parts``, or None where it may not follow. One text is one part: a text that
+        goes on past the name is not its start too, and a text cut to give one part
+        (``'hooks.json lives in .codex'``, prose) gives no other. A text that is a part
+        whole may be one again (``Join-Path $d $d``)."""
+        exact = len(u[3]) == u[2] - u[1]
+        if exact and u[3] == text.strip("\\/"):
+            return used
+        if text in used or (not exact and u[3] in parts):
+            return None
+        return tuple(sorted(used + (text,)))
+
+    def names_of(self, cmd: _Command, apart: bool) -> List[str]:
+        """What is written after ``cmd``: the protected names its texts spell, and the
+        items listed into it."""
+        texts, sources = self.gathered(cmd)
+        given: List[str] = []
+        if (cmd.name or "") in _ONLY_READ or (cmd.first is not None and cmd.value):
+            sources = []  # a variable and its properties alone (`$_.Name`) write nothing
+        for origin, kind, path, pattern, files, dirs, hidden in dict.fromkeys(sources):
+            if origin == id(cmd):
+                continue
+            if kind == "item":
+                if path not in cmd.texts:
+                    given.append(path)
+            elif (
+                kind == "tree" or self.listed is None or self.moved or any(c in path for c in "*?[")
+            ):
+                # left to the deny-list's own reading of a wildcard, under each folder
+                # the line moves to; with `-Recurse`, at any depth
+                given.append(join_path(path, pattern))
+                if pattern[:1] in "*?":
+                    given.append(join_path(path, "." + pattern))
+                if kind == "tree":
+                    given.append(join_path(path, "**\\" + pattern))
+                if path not in cmd.texts and path != ".":
+                    given.append(path)  # `Get-ChildItem .codex\* -Include hooks.json`
+            else:
+                given.extend(self.listed(path, pattern, files, dirs, hidden))
+        # an item it is given is a text too: `gci . -Filter .cod* | % { ac (Join-Path $_
+        # hooks.json) x }` spells a name with it
+        for name in given:
+            texts[name] = None
+        if (cmd.name or "") in _MOVERS:
+            # a folder moved into is named by any part of a protected name: the write
+            # that follows names the rest (`cd $d; Set-Content hooks.json x`)
+            kept = self.index, self.uses
+            self.index, self.uses = self.folders, self.folder_uses
+            try:
+                names = given + self.spelled_by(texts, cmd.texts + given, apart)
+            finally:
+                self.index, self.uses = kept
+        else:
+            # brackets that hold two parts or more, a command's name not counted
+            under = cmd.inner and len(cmd.texts) + len(cmd.refs) - cmd.called > 1
+            names = given + self.spelled_by(texts, cmd.texts + given, apart, under)
+        names = list(dict.fromkeys(spelled(n) for n in names if n))
+        self.written += len(names)
+        if self.written > MAX_NAMES:
+            raise TooMuch
+        return names
+
+    def render(self, sc: _Script) -> str:
+        """``sc``'s text with each command's names written after it, and each string that
+        was read as a line written with its own."""
+        edits: List[Tuple[int, int, str]] = []
+        for a, b, subs in sc.strings:
+            made = [self.render(sub) for sub in subs]
+            self.scripts.update(dict.fromkeys(made))
+            if made[0] != subs[0].s or len(subs) > 1:
+                lines = dict.fromkeys(m.replace("\r", " ").replace("\n", "; ") for m in made)
+                edits.append((a, b, "'" + "; ".join(lines).replace("'", "''") + "'"))
+        rewritten = [(a, b) for a, b, _ in edits]
+        for cmd in sc.commands:
+            if any(a < cmd.at < b for a, b in rewritten):
+                continue  # a `$(...)` in a string written anew: read there, as its script
+            names = self.names_of(cmd, sc.depth == 0 or self.runs)
+            after = " " + " ".join(names) + " " if names else ""
+            scripts = [self.render(sub) for sub in self.decoded.get(id(cmd), ())]
+            self.scripts.update(dict.fromkeys(scripts))
+            if names or any(m != sub.s for m, sub in zip(scripts, self.decoded.get(id(cmd), ()))):
+                # an encoded script that names something protected is written out, so
+                # what it does to that name is judged with it
+                for shown in dict.fromkeys(scripts):
+                    line = shown.replace("\r", " ").replace("\n", "; ")
+                    after = (after or " ") + "'" + line.replace("'", "''") + "' "
+            if after:
+                edits.append((cmd.at, cmd.at, after))
+        out = sc.s
+        for a, b, text in sorted(edits, key=lambda e: e[0], reverse=True):
+            out = out[:a] + text + out[b:]
+        if len(out) > 4 * MAX_VALUE:
+            raise TooMuch
+        return out
+
+
+def named(
+    text: str,
+    needles: Tuple[str, ...],
+    listed: Optional[Callable[[str, str, bool, bool, bool], List[str]]] = None,
+    evaluated: Optional[Callable[[str], List[str]]] = None,
+    budget: Optional[List[int]] = None,
+    scripts: Optional[List[str]] = None,
+) -> Optional[str]:
+    """``text`` with the protected names its commands' texts spell written after each
+    command (:class:`_Names`), or None where they spell none. ``needles``: the protected
+    names, in small letters with ``/`` between their parts. ``listed``: the items of a
+    folder that a policy protects, for ``Get-ChildItem`` (the folder, the pattern, whether
+    files, folders and hidden ones are listed); without it a listing is written as a
+    wildcard. ``evaluated``: the other readings of a string that may be a script.
+    ``budget``: the steps left to the line. Raises :class:`TooMuch` past a cap: a script
+    nested deeper than ``MAX_NESTED``, more than ``MAX_NAMES`` names, the steps.
+    ``scripts``: a list that is given each string of the line read as a script, where the
+    line holds what may run one (``Invoke-Expression``, ``powershell -Command``, a call
+    operator): a line of its own, to be judged as one (it may move to a folder and write
+    there)."""
+    reader = _Names(needles, listed, evaluated, [MAX_STEPS] if budget is None else budget)
+    reader.runs = _RUNS.search(text) is not None
+    try:
+        top = reader.script(text, None, 0, None)
+        out = reader.render(top)
+    except RecursionError:
+        raise TooMuch from None
+    if scripts is not None and reader.runs:
+        scripts.extend(reader.scripts)
+    return None if out == text else out

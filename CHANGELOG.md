@@ -65,16 +65,21 @@ adapter is a separate distribution on PyPI under its own version and tag.
   quotes, here-strings, backticks, wildcards, variables, loop items, `Set-Location`,
   `Get-ChildItem` and the expressions that build a path (`+`, `-f`, `-join`, `-replace`,
   `.Replace()`, `.ToLower()`, `.ToUpper()`, `.Substring()`, `Join-Path`,
-  `[IO.Path]::Combine`), runs each in Windows PowerShell (or PowerShell 7 with
-  `--shell pwsh`) inside a throwaway folder of decoy protected files, and counts every line
-  where PowerShell wrote a protected path and the deny-list passed it. Standard library
-  only; `--count`, `--seed`, `--shell`, `--show-misses` and `--json`; the exit status is 1
-  when there is a miss. On Windows PowerShell 5.1.26100 under Windows 11, before the fix
-  listed under Fixed, `python tools/pwsh_check.py --count 1000 --seed 1` counted 161 misses
-  among the 754 lines that wrote a protected path, `--count 2000 --seed 2` counted 387
-  among 1,516 and `--count 2000 --seed 3` counted 340 among 1,480. With the fix the same
-  three commands, and `--count 2000 --seed 4` and `--count 2000 --seed 5` (1,475 and 1,490
-  lines that wrote a protected path), each count 0. Tested in `tests/test_pwsh_check.py`.
+  `[IO.Path]::Combine`). About one line in three is then dressed in a form a review found
+  the deny-list did not read: runs of blanks or tabs, a backtick before a newline, a sum as
+  a method's argument, `ForEach-Object` with its parameters, `.ForEach({ })` and `switch`,
+  a value built in a loop with `+=`, a text that adds nothing, a listing held in a
+  variable, a one-letter `-N`, `New-Variable`, a long variable name; and about one in eight
+  is wrapped as a string given to `Invoke-Expression` in one of ten spellings (`iex`, a
+  variable, a pipe, `[scriptblock]::Create`). It runs each line in Windows PowerShell (or
+  PowerShell 7 with `--shell pwsh`) inside a throwaway folder of decoy protected files, and
+  counts every line where PowerShell wrote a protected path and the deny-list passed it.
+  Standard library only; `--count`, `--seed`, `--shell`, `--show-misses` and `--json`; the
+  exit status is 1 when there is a miss. On Windows PowerShell 5.1.26100 under Windows 11,
+  `python tools/pwsh_check.py --count 1000 --seed 1` and `--count 2000` with `--seed 2` to
+  `--seed 7` ran 13,000 lines, of which 9,774 wrote a protected path. Judged by the
+  deny-list as it stood before the fix listed under Fixed, 2,392 of those passed; with
+  the fix, each of the seven commands counts 0. Tested in `tests/test_pwsh_check.py`.
 - **A `NOTICE` file.** The repository root and each adapter now carry a `NOTICE` with the
   copyright line, and every package lists it in `license-files` beside `LICENSE`, so each wheel
   ships it in `dist-info/licenses/`. `tests/test_adapter_packages.py` pins every copy to the
@@ -305,41 +310,62 @@ adapter is a separate distribution on PyPI under its own version and tag.
 ### Fixed
 
 - **The deny-list passed lines where PowerShell builds the protected path it writes**, found
-  by `tools/pwsh_check.py`:
-  - a path made by `+`, `-f`, `-join`, `-replace`, `.Replace()`, `.ToLower()`, `.ToUpper()`,
-    `.Substring()`, `.Trim()`, `Join-Path` or `[IO.Path]::Combine`
-    (`Set-Content ('.co'+'dex\hooks.json') x`), or by several of them together;
-  - a variable set to such a value, or to a here-string
-    (`$d = ('.cod{0}' -f 'ex'); Set-Content $d\hooks.json x`);
-  - a loop's item as the folder or the file: `foreach ($f in '.codex') { ... $f\hooks.json }`
-    and `'.codex' | ForEach-Object { ... $_\hooks.json }` (`foreach`, `%`, `$PSItem`);
-  - a file named apart from its folder: `New-Item -Path .codex -Name hooks.json`;
+  by `tools/pwsh_check.py` and by a review that ran its own lines in Windows PowerShell 5.1:
+  - a path made by `+`, `-f`, `-join`, `-replace`, `[char]` of a number, `.Replace()`,
+    `.ToLower()`, `.ToUpper()`, `.Substring()`, `.Remove()`, `.Insert()`, `.Trim()`,
+    `Join-Path`, `[IO.Path]::Combine` or `[string]::Concat`
+    (`Set-Content ('.co'+'dex\hooks.json') x`), or by several of them together, also as a
+    method's argument and across a backtick before a newline;
+  - a variable set to such a value or to a here-string
+    (`$d = ('.cod{0}' -f 'ex'); Set-Content $d\hooks.json x`), however its name is spaced
+    or long, set with `$a, $b = ...`, `+=`, `New-Variable` or `Set-Variable`, or built up by
+    a loop (`foreach ($p in '.co','dex') { $d += $p }`);
+  - a loop's item as the folder or the file: `foreach ($f in '.codex') { ... $f\hooks.json }`,
+    `'.codex' | ForEach-Object { ... $_\hooks.json }` (`foreach`, `%`, `$PSItem`, with
+    `-Process`, `-InputObject` or a stage between), `('.codex').ForEach({ ... })` and
+    `switch ('.codex') { ... }`;
+  - a file named apart from its folder: `New-Item -Path .codex -Name hooks.json` (`-N`);
   - the files of a folder that is protected or holds a protected file, listed into a
     command that writes: `Get-ChildItem home -File | Set-Content -Value x` (`gci`, `ls`,
-    `dir`), also into a `ForEach-Object` block or a `foreach` loop;
+    `dir`), also into a `ForEach-Object` block or a `foreach` loop, or held in a variable
+    first (`$p = gci .codex; $p | Remove-Item`);
   - `Set-Location` (`cd`, `sl`, `chdir`, `Push-Location`) to a folder named by one of
-    these forms, then a write to a bare file name;
+    these forms or through a wildcard in every part of its name, then a write to a bare
+    file name;
   - a copy into a control folder whose name is written with a quote inside it
     (`cpi .\seed.txt .\recu'sal'`);
-  - the same forms inside the script given to `powershell -Command`, `pwsh -c` or
-    `Invoke-Expression`.
-  A new module, `recusal/_powershell.py`, works these forms out and gives the line with
-  each value written where its form stood; the deny-list judges that reading beside the
-  line as written, never in its place, and reads PowerShell's loops out with the helper
-  that reads bash's. A form it does not work out is left as written, and the texts inside
-  it, joined, are judged as a word of the line when they name something protected. A line
-  is refused past 64 copies from its loops, 256 items in a loop, 64 variables, a
-  4,096-character value, brackets 64 deep or 100,000 steps of working out, and a
-  `-replace` pattern is matched in steps bounded by its size. Each line is refused now as
-  a Bash command, by the Codex policy and under another tool's command key, with the lines
-  of ordinary work that still pass and 4,096-character lines timed in a child process, in
-  `tests/test_deny_list_powershell_build.py`. The tool's count of over-refusals (lines
-  refused after which no protected path differed) went from 28, 60 and 71 to 35, 80 and 90
-  on seeds 1, 2 and 3: the added lines each aim at a protected path that Windows PowerShell
-  5.1 did not reach (a `` `u{...} `` escape, which PowerShell 7 reads and 5.1 does not; a
-  listing of a protected folder through a wildcard or a quoted name; a folder named with a
-  quote or a trailing dot). The README and `SECURITY.md` state the forms that are still
-  not worked out.
+  - a piece that adds nothing between the pieces of the name
+    (`Set-Content ('.co' + $null + 'dex\hooks.json') x`, an empty method result, a command
+    that prints nothing);
+  - the same forms inside a string the line runs as a script: `Invoke-Expression` (`iex`)
+    in its spellings, `powershell` or `pwsh` with `-Command`, a bare script or
+    `-EncodedCommand`, `cmd /c`, `[scriptblock]::Create`, the call operator;
+  - `Export-Csv`, `Export-Clixml`, `Start-Transcript` and `git config --file` naming a
+    protected file.
+  A new module, `recusal/_powershell.py`, reads a line in two ways, and the deny-list judges
+  both beside the line as written, never in its place. The first works these forms out and
+  gives the line with each value written where its form stood (PowerShell's loops are read
+  out with the helper that reads bash's). The second works nothing out: it takes the texts
+  written in each command and, where some of them, with any of the others left out, spell a
+  protected name, writes that name after the command, whatever the first reading made of
+  the line. Every line is read this way; no form has to be on the line first. A line past
+  a cap is refused, never read in part: 16 copies from its loops, 64 readings or 16,384
+  characters in them, 256 items, 64 variables, a 4,096-character value, 16 texts in a form
+  not worked out, brackets 64 deep, scripts eight strings deep, 64 names spelled, 100,000
+  steps; a `-replace` pattern is matched in steps bounded by its size. Each line is refused
+  now as a Bash command, by the Codex policy and under another tool's command key, with the
+  lines of ordinary work that still pass and the longest lines timed in a child process,
+  in `tests/test_deny_list_powershell_build.py`; the review's lines, each with PowerShell's
+  own answer (261 that wrote a protected file, 48 of ordinary work in a git repository), are
+  `tests/fixtures/powershell_review_cases.json`, tested in
+  `tests/test_deny_list_powershell_review.py`. The tool's count of over-refusals (lines
+  refused after which no protected path differed) over its seven runs went from
+  392 to 520: of the 128 lines added, 78 aim at a protected path through a `` `u{...} ``
+  escape, which PowerShell 7 reads and Windows PowerShell 5.1 does not; 25 list a protected
+  folder through a wildcard in the folder's name; 11 name a protected folder with a trailing
+  dot or copy a file into one; and 14 are lines of ordinary work refused at the cap of 16
+  texts in a form that is not worked out. The README and `SECURITY.md` state what this
+  reading costs and what it still does not see.
 - **The deny-list passed five kinds of line that bash uses to write a protected path**, found
   by `tools/bash_check.py`:
   - a default-value form (`> ./${u:-.codex}/hooks.json`, and `${u-w}`, `${u:=w}`, `${u=w}`,
