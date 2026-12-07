@@ -1243,8 +1243,11 @@ def _check_template(line: str) -> Parsed:
     Accepted, and nothing else: up to four of ``$d = VALUE`` (``$n``, ``$p``; the long
     name ``LONG``; up to twelve blanks or tabs round the ``=``), ``New-Variable d (VALUE)``,
     a loop that adds texts to one of those (``foreach ($f in 'a','b') { $d += $f }``,
-    ``'a','b' | % { $d += $_ }``) and ``Set-Location WORD`` (or an alias of it), each
-    followed by ``; `` or a newline; then one write, alone, or as the body of one loop:
+    ``'a','b' | % { $d += $_ }``), ``function f { VALUE }`` (once, its block one value
+    that reads no variable) and ``Set-Location WORD`` (or an alias of it), each
+    followed by ``; `` or a newline; then a link and one write under it (``_link_write``),
+    or .NET's working folder set and one .NET write (``_net_move_write``), or one write,
+    alone, or as the body of one loop:
     ``foreach ($f in ITEMS) { WRITE }``, ``ITEMS | ForEach-Object { WRITE }`` (with one of
     ``EACH_PARAMS`` before the block, one of ``PASSES`` before the command, blanks or a
     backtick and a newline after the pipe), ``ForEach-Object -InputObject ITEM -Process {
