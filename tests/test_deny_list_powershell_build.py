@@ -1179,6 +1179,11 @@ WRITERS = {
         "iex 'ni -ItemType Junction -Path j -Target home\\Documents\\PowerShell; "
         "ac j\\profile.ps1 x'",
         'cmd /c "mklink /J j home\\Documents\\PowerShell & echo x > j\\profile.ps1"',
+        # in a script that is read only once it is decoded
+        "powershell -EncodedCommand "
+        + _encoded(
+            "ni -ItemType Junction -Path j -Target home\\Documents\\PowerShell; ac j\\profile.ps1 x"
+        ),
         # a link to the folder the line runs in, whatever the line then does
         "ni -ItemType Junction -Path j -Target .",
         "ni -ItemType Junction -Path j -Target (pwd)",
