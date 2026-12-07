@@ -67,6 +67,7 @@ from typing import (
     Tuple,
 )
 
+from . import _powershell
 from ._sessions import ANSI_C_WORD, ansi_c
 from .codex import patch_files
 from .evidence import Finding
@@ -253,6 +254,10 @@ _SELF_PROTECT_VERB = re.compile(
     # Codex puts `apply_patch` on PATH; after a `cd` it patches the folder it is in. Named
     # anywhere, as a program can start it from any position (`time`, `env`, `xargs`, `sh -c`)
     r"|\bapply_?patch\b"
+    # PowerShell's other writers of a file they are given by name, and git's editor of a
+    # config file it is given (`git config --file .codex/config.toml a.b c`)
+    r"|\b(?:export-csv|epcsv|export-clixml|start-transcript)\b"
+    r"|\bgit\b[^|;&\n]{0,256}\bconfig\b[^|;&\n]{0,256}\s(?:--file|-f)\b"
     r"|>>?"
 )
 
@@ -1597,6 +1602,33 @@ def _loop_words(
         ]
         return list(dict.fromkeys(readings))
 
+    def readings(s: str) -> Optional[Tuple[int, int, List[str]]]:
+        loop = first_loop(s)
+        if loop is None:
+            return None
+        start, end, items, spelled, body = loop
+        # a loop over nothing runs its body never, but where it ends is not always plain
+        # (cmd's runs to the end of the line, and may hold the next loop): its body is
+        # read once, the variable empty, so nothing after it is lost
+        return start, end, [r for i in items or [""] for r in put(spelled, i, body)]
+
+    return _loop_copies(cmd, readings, deadline, counts)
+
+
+def _loop_copies(
+    cmd: str,
+    first_loop: Callable[[str], Optional[Tuple[int, int, List[str]]]],
+    deadline: float = float("inf"),
+    counts: Optional[List[int]] = None,
+    most: int = _LOOP_ITEMS,
+) -> List[str]:
+    """``cmd`` with every loop read out, whatever shell's loops ``first_loop`` finds: it
+    gives a line's first loop as where it starts, where it ends and each text to read in
+    its place (one for each item), or None for a line with none left. Each copy is read
+    for its next loop in turn. ``counts`` (copies made, loops expanded) may be shared
+    between calls. Raises :class:`_TooManyNames` past ``most`` copies, ``_LOOP_STEPS``
+    loops, ``deadline``, or a copy longer than a line may be; ``[cmd]`` when it holds no
+    loop."""
     counts = counts if counts is not None else [0, 0]
     out: Dict[str, None] = {}
     todo = [cmd]
@@ -1608,25 +1640,97 @@ def _loop_words(
                 out[s] = None
                 counts[0] += 1
         else:
-            start, end, items, spelled, body = loop
+            start, end, copies = loop
             counts[1] += 1
-            # a loop over nothing runs its body never, but where it ends is not always plain
-            # (cmd's runs to the end of the line, and may hold the next loop): its body is
-            # read once, the variable empty, so nothing after it is lost
-            todo += [
-                s[:start] + reading + s[end:]
-                for i in items or [""]
-                for reading in put(spelled, i, body)
-            ]
-            if counts[1] > _LOOP_STEPS or len(todo) > _LOOP_ITEMS or time.monotonic() > deadline:
+            todo += [s[:start] + reading + s[end:] for reading in copies]
+            if counts[1] > _LOOP_STEPS or len(todo) > most or time.monotonic() > deadline:
                 raise _TooManyNames
             if any(len(t) > _MAX_CMD_LEN for t in todo):
                 # an item put in a body that names it many times: a copy past the length
                 # limit is refused, never read (its readings would grow with its length)
                 raise _TooManyNames
-        if counts[0] > _LOOP_ITEMS:
+        if counts[0] > most:
             raise _TooManyNames
     return list(out)
+
+
+#: the most readings of a line its PowerShell loops and the scripts in its strings are
+#: read into, and the most letters those readings may hold together: each is judged whole,
+#: so their number is the work
+_POWERSHELL_COPIES = 16
+_POWERSHELL_CHARS = 4 * _MAX_CMD_LEN
+#: the most readings of one line in all: its copies, the scripts in its strings, and each
+#: of them with the names its texts spell
+_POWERSHELL_READINGS = 64
+
+
+def _powershell_words(
+    cmd: str,
+    deadline: float = float("inf"),
+    needles: Tuple[str, ...] = (),
+    listed: Optional[Callable[[str, str, bool, bool, bool], List[str]]] = None,
+) -> List[str]:
+    """``cmd`` read again as PowerShell (:mod:`recusal._powershell`), in two ways, each
+    reading judged whole beside the line as written and never in its place.
+
+    Worked out: the line with a value written where the form that makes it stood
+    (``('.co'+'dex')``, ``-f``, ``-join``, ``-replace``, ``Join-Path``,
+    ``[IO.Path]::Combine``, a string's method, a variable the line set) and a file named
+    apart from its folder written whole (``New-Item -Path X -Name Y``). A loop
+    (``foreach ($f in ...) { }``, ``... | ForEach-Object { }``) is read as one copy of
+    the line to an item, by :func:`_loop_copies`, as bash's loops are.
+
+    Spelled: the line, and each reading worked out of it, with the protected names
+    (``needles``) that the texts of a command spell written after that command, whatever
+    was or was not worked out (:func:`recusal._powershell.named`); ``listed`` gives the
+    protected items of a folder ``Get-ChildItem`` lists.
+
+    Every line is read: there is no form a line must hold first. Raises
+    :class:`_TooManyNames`, refusing the line, past ``_POWERSHELL_COPIES`` copies,
+    ``_POWERSHELL_READINGS`` readings in all, ``_POWERSHELL_CHARS`` letters in them, or a
+    cap of the reader's own (the steps all the
+    readings may take together, a value's length, the variables set, the depth of
+    brackets, how deep a script lies in strings, the names written)."""
+    if len(cmd) > _MAX_CMD_LEN:
+        return []
+    line = _powershell.unbroken(cmd)
+    # every reading is read from its start, and all of them from one budget of steps
+    budget = [_powershell.MAX_STEPS]
+    made = [0]
+
+    def evaluated(text: str) -> List[str]:
+        read: Dict[str, str] = {}
+
+        def first_loop(s: str) -> Optional[Tuple[int, int, List[str]]]:
+            found = _powershell.read_line(s, budget)
+            if isinstance(found, _powershell.Loop):
+                return found.start, found.end, found.copies
+            if found.worked or s != text:
+                read[s] = found.text
+            return None
+
+        copies = _loop_copies(text, first_loop, deadline, most=_POWERSHELL_COPIES)
+        out = list(dict.fromkeys(read[c] for c in copies if c in read and read[c] != text))
+        made[0] += len(out)
+        if made[0] > _POWERSHELL_COPIES:
+            raise _TooManyNames
+        return out
+
+    out: List[str] = []
+    scripts: List[str] = []
+    try:
+        for text in [line] + evaluated(line):
+            out.append(text)
+            spelled = _powershell.named(text, needles, listed, evaluated, budget, scripts)
+            if spelled is not None:
+                out.append(spelled)
+    except _powershell.TooMuch:
+        raise _TooManyNames from None
+    # a string the line may run as a script is a line too: `iex 'cd .codex; sc hooks.json x'`
+    out = [reading for reading in dict.fromkeys(out + scripts) if reading != cmd]
+    if len(out) > _POWERSHELL_READINGS or sum(len(r) for r in out) > _POWERSHELL_CHARS:
+        raise _TooManyNames
+    return out
 
 
 #: the rest of a word after a computed piece, to the next blank, quote or operator
@@ -2996,6 +3100,47 @@ def _cd_targets(command: str) -> List[str]:
 #: aside, editing the log there and moving it back would leave no name of the log written.
 PROTECTED_FOLDER = "<folder>"
 
+
+def _listing_folder(folder: str, sep: str) -> str:
+    """The folder ``Get-ChildItem`` is given, as this system opens it: PowerShell takes a
+    ``\\`` for a separator on every system, and where the system's own is ``/`` the
+    folder is opened with that. A volume's own name is read as its drive; no folder is
+    the one the line runs in."""
+    folder = _local_spelling(folder)
+    if sep == "/":
+        folder = folder.replace("\\", "/")
+    return folder or "."
+
+
+#: Whether a file is hidden by an attribute (Windows) or by a dot before its name
+_HIDDEN_BY_ATTRIBUTE = os.name == "nt"
+
+
+def _listing_hides(name: str, info: Any, by_attribute: bool) -> bool:
+    """Whether ``Get-ChildItem`` leaves an item out without ``-Force``, as PowerShell
+    reads it on each system: on Windows one with the hidden attribute (``info``: the
+    item's ``os.stat``), elsewhere one whose name begins with a dot."""
+    if by_attribute:
+        return bool(getattr(info, "st_file_attributes", 0) & 2)  # FILE_ATTRIBUTE_HIDDEN
+    return name.startswith(".")
+
+
+def _names_under(folder: str, protected: Sequence[str]) -> List[str]:
+    """The protected names a listing of ``folder`` may hold, for a folder that is not on
+    disk where the gate reads: ``.codex`` gives ``.codex\\hooks``, as ``.codex/hooks`` is
+    protected. A name is cut at each ``/``: where the folder ends with what stands before
+    the cut, what stands after it is listed (the folder's own name where nothing does)."""
+    low = re.sub(r"/+", "/", folder.lower().replace("\\", "/")).rstrip("/")
+    base = folder.rstrip("\\/")
+    found: Dict[str, None] = {}
+    for seg in protected:
+        for cut in (k for k, c in enumerate(seg) if c == "/" and k):
+            if low.endswith(seg[:cut]):
+                rest = seg[cut + 1 :].replace("/", "\\")
+                found[base + "\\" + rest] = None
+    return list(found)
+
+
 #: Each simple command of a line, for the words it reads.
 _SIMPLE_PARTS = re.compile(r"&&|\|\||[;\n|&]")
 #: A word, quoted or not, as a line holds it; the quotes are dropped after.
@@ -3327,7 +3472,10 @@ def analyze_command(
         markers.append("git push --force")
     if _search_any(_GIT_HOOK_REDIRECT, variants):
         markers.append("git hooksPath redirect")
-    if _search_any(_CONTROL_DIR_OP, variants):
+    # also in the path readings: a quote inside the name beside a Windows separator
+    # (`cpi x .\recu'sal'`) is read by none of the others, which keep the quote or drop
+    # the backslash with it (`.recusal`)
+    if _search_any(_CONTROL_DIR_OP, variants + path_variants):
         markers.append("control-directory move/remove")
     if _search_any(_EXTRA_DESTRUCTIVE, variants):
         markers.append("destructive")
@@ -3678,8 +3826,43 @@ def deny_list_policy(
             or under_home(found)
         )
 
+    def listed_names(folder: str, pattern: str, files: bool, dirs: bool, hidden: bool) -> List[str]:
+        """The items of ``folder`` that PowerShell's ``Get-ChildItem`` lists and this
+        policy protects (:func:`matters`), each as a path: those whose name matches
+        ``pattern``, files or folders as asked, a hidden one only where asked for (on
+        Windows by its attribute, elsewhere by its dot, as PowerShell reads it). The
+        folder is opened with this system's separator (:func:`_listing_folder`)."""
+        found: List[str] = []
+        low = pattern.lower()
+        try:
+            with os.scandir(_listing_folder(folder, os.sep)) as entries:
+                for count, entry in enumerate(entries):
+                    if count >= _MAX_ENTRIES:
+                        raise _TooManyNames
+                    if not fnmatch.fnmatchcase(entry.name.lower(), low):
+                        continue
+                    try:
+                        is_dir = entry.is_dir()
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if not (dirs if is_dir else files):
+                        continue
+                    if not hidden and _listing_hides(entry.name, info, _HIDDEN_BY_ATTRIBUTE):
+                        continue
+                    path = folder.rstrip("\\/") + "\\" + entry.name
+                    if matters(path):
+                        found.append(path)
+        except OSError:
+            # a folder that cannot be listed from here (the line may run where it is
+            # there): its listing is each protected name that begins with the folder
+            found.extend(_names_under(folder, protected))
+        return sorted(found)
+
     #: when the call being judged began; :func:`policy` sets it, every value of the call reads it
     call: Dict[str, float] = {"started": 0.0}
+    #: whether a folder and a word, joined, name a protected path: each worked out once
+    joined_names: Dict[Tuple[str, bool], bool] = {}
 
     def long_names(command: str) -> Optional[List[str]]:
         """The line with its other spellings read, then once more in each way a shell may
@@ -3778,6 +3961,22 @@ def deny_list_policy(
             command=command[:120],
         )
 
+    def too_much_powershell(command: str) -> Any:
+        return Finding.fail(
+            "too_many_names",
+            severity="CRITICAL",
+            message="refusing a command whose PowerShell loops and expressions are past what "
+            f"the gate works out: more than {_POWERSHELL_COPIES} copies of the line from its "
+            f"loops, {_POWERSHELL_READINGS} readings of it in all or {_POWERSHELL_CHARS} "
+            "characters in them, a value longer than "
+            f"{_powershell.MAX_VALUE} characters, more than {_powershell.MAX_VARIABLES} "
+            f"variables, brackets nested deeper than {_powershell.MAX_DEPTH}, a script more "
+            f"than {_powershell.MAX_NESTED} strings deep, or more than "
+            f"{_powershell.MAX_NAMES} protected names spelled by its texts: the gate "
+            "reads the paths a line builds before it judges a call",
+            command=command[:120],
+        )
+
     def codex_off_findings(command: str) -> List[Any]:
         """A Codex started with its hooks off runs every call it makes unchecked."""
         if len(command) > _MAX_CMD_LEN:
@@ -3867,6 +4066,9 @@ def deny_list_policy(
             # judged whole: a reading past the limit is refused as long, never cut into
             # lines that lose what one line does to the next (`cd .c?dex` then a write)
             out.extend(analyze_command(longer, protected, protected_pkgs, tools, plugins))
+            # and for the folder it moves into: `cd ve?v/lib/site-pa?kages` is read here
+            # as the folder the wildcard names, and the file written there under it
+            out.extend(held_findings(longer))
         together = "\n".join(readings)
         if len(readings) > 1 and len(together) <= _MAX_CMD_LEN:
             out.extend(analyze_command(together, protected, protected_pkgs, tools, plugins))
@@ -3946,25 +4148,35 @@ def deny_list_policy(
 
     rooted = tuple(seg for seg in protected if _rooted(seg))
 
+    def reaches(low: str, among: Sequence[str]) -> bool:
+        """:func:`_names_protected`, each path worked out once in a call: its readings join
+        the same folders and words again and again."""
+        key = (low, among is rooted)
+        if key not in joined_names:
+            if len(joined_names) >= _MAX_JOINED:
+                joined_names.clear()
+            joined_names[key] = _names_protected(low, among)
+        return joined_names[key]
+
     def self_reached(words: List[str], read: List[str], dirs: List[str]) -> bool:
         """Whether a word names a protected path read under a folder of ``dirs``, or a
         word read with its variables (``read``) names one; or a word, read from the folder
         the gate runs in as an absolute path, names an absolute protected path."""
         for word in words + read if rooted else ():
             full = _full_path("", word)
-            if full is not None and _names_protected(full.lower(), rooted):
+            if full is not None and reaches(full.lower(), rooted):
                 return True
         for word in read:
-            if _names_protected(word.lower(), protected):
+            if reaches(word.lower(), protected):
                 return True
         for folder in dirs:
             for word in words + read:
                 native = _native(word)
                 joined = word if os.path.isabs(native) else f"{folder}/{word}"
-                if _names_protected(joined.lower(), protected):
+                if reaches(joined.lower(), protected):
                     return True
                 full = _full_path(folder, word) if rooted else None
-                if full is not None and _names_protected(full.lower(), rooted):
+                if full is not None and reaches(full.lower(), rooted):
                     return True
         return False
 
@@ -4016,6 +4228,11 @@ def deny_list_policy(
             others = _default_words(command)
         except _TooManyNames:
             return out + [too_many_names(command)]
+        try:
+            started = call["started"] or time.monotonic()
+            others += _powershell_words(command, started + _READ_SECONDS, protected, listed_names)
+        except _TooManyNames:
+            return out + [too_much_powershell(command)]
         for other in others:
             failed = {f.check for f in out}
             out.extend(f for f in command_findings(other) if f.check not in failed)
@@ -4026,6 +4243,7 @@ def deny_list_policy(
         tl = tool_name.lower()
         # one clock for the call: every command value it carries shares its time
         call["started"] = time.monotonic()
+        joined_names.clear()
 
         if tool_name == "apply_patch":
             # the patch's files are judged; for Codex's own tool never its text as a shell

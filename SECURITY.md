@@ -94,7 +94,37 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   reaches every later command and every later Codex. A startup file named without its
   folder is not recognized when the folder is the working one: `cd && echo x >> .profile`,
   or `config.fish` and `profile.ps1` written from inside their configuration folder (the
-  `.bashrc` and `.zshrc` names are recognized anywhere). It reads
+  `.bashrc` and `.zshrc` names are recognized anywhere). It reads the paths a PowerShell
+  line builds in two ways, each judged beside the line as written: it works out `+`, `-f`,
+  `-join`, `-replace`, `[char]` of a number, `.Replace()`, `.ToLower()`, `.ToUpper()`,
+  `.Substring()`, `.Remove()`, `.Insert()`, `.Trim()`, `Join-Path`, `[IO.Path]::Combine`,
+  `[string]::Concat`, a variable the line sets (also with `+=` in a loop, `New-Variable`,
+  `Set-Variable`), an item of `foreach`, `ForEach-Object`, `.ForEach({ })` or `switch`,
+  and `New-Item -Path X -Name Y`; and, whatever was worked out, where the texts written in a
+  command (with any of them left out) spell a protected name, that name is judged as a word
+  of the command. A string the line may run as a script (`Invoke-Expression`,
+  `powershell -Command` or `-EncodedCommand`, `cmd /c`, `[scriptblock]::Create`, the call
+  operator) is read as a line of its own, and what `Get-ChildItem` lists is read from the
+  folder where the listing is piped to or held for a command that may write (a folder that
+  is not there where the gate reads lists the protected names that begin with it). It
+  refuses a line past 16 copies from its loops, 64 readings or 16,384 characters in them,
+  256 items,
+  64 variables, a 4,096-character value, 16 texts in a form not worked out, brackets 64
+  deep, scripts eight strings deep, 64 names spelled or 100,000 steps. Not seen in
+  PowerShell: letters that are no text of the line (an index or a range, `-split`, a
+  property, arithmetic in a `[char]` cast, a method or a `-replace` pattern not worked out)
+  where what is left does not spell the name; a piece from outside the line (a command's
+  output, a file, an environment variable, a variable the line never sets); a script that is
+  not a string the line runs (decoded by .NET calls, or written to a file and run later);
+  and a listing made by anything but `Get-ChildItem` or `Get-Item`. A protected path
+  spelled in full is refused only where the command is taken for one that writes or
+  removes; not yet taken for one: a .NET delete (`[IO.File]::Delete`,
+  `[IO.Directory]::Delete`) and, in some spellings, a .NET copy or move; a method called on
+  an item (`.Delete()`, `.CopyTo()`, `.MoveTo()`, also through `ForEach-Object` and
+  `.ForEach()`); `Compress-Archive`; a link made by `New-Item` (`Junction`,
+  `SymbolicLink`) and a write through it; `[Environment]::CurrentDirectory` set before a
+  relative write; a value returned by a function the line defines; and `-join` over numbers
+  cast to `[char[]]`. Beyond that it reads
   text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
   can still reach a protected path, and so can a variable the line never sets read as empty
   inside a path (`> .codex/${u}hooks.json`), a replacing form on a variable set empty
