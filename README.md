@@ -846,7 +846,7 @@ reading it takes more than 100,000 steps.
 
 `tools/pwsh_check.py` ran 13,000 generated lines in Windows PowerShell 5.1 (seed 1 with
 `--count 1000`, seeds 2 to 7 with `--count 2000`): PowerShell wrote a protected path on
-9,756 of them and the deny-list refused every one (run
+9,813 of them and the deny-list refused every one (run
 `python tools/pwsh_check.py --count 2000 --seed 2` for one of the seven). About one of its
 lines in five writes or removes by one of the other ways above. The lines two reviews ran
 in Windows PowerShell 5.1 are kept with PowerShell's answer to each in

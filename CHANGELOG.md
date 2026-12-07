@@ -84,7 +84,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
   Standard library only; `--count`, `--seed`, `--shell`, `--show-misses` and `--json`; the
   exit status is 1 when there is a miss. On Windows PowerShell 5.1.26100 under Windows 11,
   `python tools/pwsh_check.py --count 1000 --seed 1` and `--count 2000` with `--seed 2` to
-  `--seed 7` ran 13,000 lines, of which 9,756 wrote a protected path, and each of the seven
+  `--seed 7` ran 13,000 lines, of which 9,813 wrote a protected path, and each of the seven
   commands counts 0 misses. (With the lines the tool wrote before it gained the other ways
   to write, 9,707 wrote one, and 2,310 of those passed the deny-list as it stood before the
   first fix listed under Fixed.) Tested in `tests/test_pwsh_check.py`.
@@ -429,10 +429,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
   name (`-Filter CODEX~1`); a folder made an item by a cast
   (`([IO.DirectoryInfo]'.codex').Delete($true)`); and what a call is given in its brackets
   when that is worked out (`$f.CopyTo('.co'+'dex\hooks.json', $true)`).
-  `tools/pwsh_check.py` now writes these forms: of the 9,756 lines of its seven runs that
-  wrote a protected path, the deny-list as it stood before this fix passed 1,777 (141, 268,
-  277, 295, 245, 263 and 288 by seed), and now passes none. Its count of over-refusals
-  over the seven runs went from 443 to 731, each of the 443 still among them: 78 of the 288
+  `tools/pwsh_check.py` now writes these forms: of the 9,813 lines of its seven runs that
+  wrote a protected path, the deny-list as it stood before this fix passed 1,808 (135, 272,
+  290, 300, 251, 271 and 289 by seed), and now passes none. Its count of over-refusals
+  over the seven runs went from 420 to 704, each of the 420 still among them: 79 of the 284
   added archive into a `.zip` named after a protected file;
   most of the rest aim one of the new forms at a protected path where PowerShell wrote
   nothing (a file to delete that is not there, a `` `u{...} `` escape Windows PowerShell
