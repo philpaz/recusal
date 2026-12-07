@@ -885,10 +885,13 @@ whole rule off.
 throwaway folder, generates reads of them in bash, in Windows PowerShell and through the
 file tools, runs each read there and counts the ones that showed a decoy and that the
 deny-list passed. On Windows 11 with GNU bash 5.2.37 and Windows PowerShell 5.1,
-`python tools/secret_check.py --seed N` for seeds 1 to 5 ran 4,376 of 5,000 generated
-cases; 2,699 showed a decoy of a default store. The deny-list as it stood before
-this rule passed 2,611 of them; with the rule each of the five commands counts 0, and
-refuses none of the 1,132 reads of ordinary files or the 462 key-use lines.
+`python tools/secret_check.py --seed N` for seeds 1 to 5 ran 4,305 of 5,000 generated
+cases; 2,661 showed a decoy of a default store, and each of the five commands counts 0
+of them passed. It also judges, without running them, 217 reads in forms no shell here
+is given (a provider item, a bind mount, a home folder spelled another way, an MCP
+wrapper): all 217 refused. It refuses none of the 329 key-use and other ordinary lines it
+judges, and 1 of the 1,115 reads of ordinary files it runs, by an older rule
+(`destructive_command` on `cp ${HOME}/.git[c]onfig ./copy.txt`), not by this one.
 What it does not see is listed in
 [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md): above all a
 secret a program prints for you (`gh auth token`, `aws configure export-credentials`), a
