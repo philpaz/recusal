@@ -10,6 +10,8 @@ PyPI. The links in it are followed by ``tests/test_markdown_links.py``.
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 WORDS = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
@@ -59,36 +61,57 @@ def test_the_opening_counts_the_adapters_that_exist():
     assert f"[{WORDS[len(adapters)].lower()} adapter packages]" in opening
 
 
-def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path):
+def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, capsys):
     flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
     for claim in (
-        "`recusal audit repair` recovers an audit log that ends in an incomplete record",
-        "`recusal audit verify --print-head` prints the verified head",
-        "The audit log says deny where the caller was told deny",
+        "`recusal init --host codex --audit PATH` installs the gate as Codex's `PreToolUse` hook",
+        "`recusal doctor --host codex` checks it",
+        "`tools/bash_check.py` and `tools/pwsh_check.py` run",
+        "`python tools/pwsh_check.py --count 2000 --seed 4`",
+        "`deny_list_policy(protected_tools=...)`** refuses switching off another",
     ):
         assert claim in flat, claim
 
-    from recusal import AuditLog, decide
+    import os
+    import subprocess
+    import sys
+
+    from recusal import codex
     from recusal.__main__ import main
-    from recusal.audit import load
+    from recusal.deny_list import ProtectedTool, deny_list_policy
 
-    class Down:
-        def write(self, entry):
-            raise OSError("unavailable")
+    # the first: init writes a Codex gate that records to the log it was given, for an
+    # interpreter with this checkout's recusal (the gate starts it with -I)
+    venv = tmp_path / "v"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    (next(venv.rglob("site-packages")) / "recusal.pth").write_text(str(ROOT))
+    python = str(venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+    project = tmp_path / "project"
+    project.mkdir()
+    log = project / "a.jsonl"
+    argv = ["init", "--host", "codex", "--dir", str(project), "--python", python]
+    assert main(argv + ["--audit", str(log)]) == 0
+    gates = list(project.rglob(codex.GATE_FILENAME))
+    assert len(gates) == 1
+    assert codex.gate_audit_log(gates[0].read_text(encoding="utf-8")) == str(log)
+    # the second: the two checkers the note names take the options it gives, as their own
+    # parsers read them
+    sys.path.insert(0, str(ROOT))
+    from tools import bash_check, pwsh_check
 
-    # the third thing the note names, on a log the first two are then run on
-    path = tmp_path / "audit.jsonl"
-    log = AuditLog(str(path), sinks=[Down()])
-    assert decide("Read", {}, lambda name, args: [], audit=log, surface="test")[0] == "deny"
-    assert [entry["action"]["decision"] for entry in load(str(path))] == ["defer", "deny"]
-    whole = path.read_bytes()
-    path.write_bytes(whole + b'{"seq": 2, "par')
-    assert main(["audit", "repair", str(path)]) == 0
-    assert path.read_bytes() == whole
-    assert [kept.read_bytes() for kept in tmp_path.glob("*.damaged")] == [
-        whole + b'{"seq": 2, "par'
+    for tool in (bash_check, pwsh_check):
+        with pytest.raises(SystemExit) as stop:
+            tool.main(["--help"])
+        assert stop.value.code == 0
+        shown = capsys.readouterr().out
+        assert "--count" in shown and "--seed" in shown, tool.__name__
+    # the third: a control named to the deny-list cannot be removed under it
+    guard = ProtectedTool(name="acme-guard", packages=("acme-guard",))
+    policy = deny_list_policy(protected_tools=(guard,))
+    assert [f.check for f in policy("Bash", {"command": "pip uninstall acme-guard"})] == [
+        "protected_tool"
     ]
-    assert main(["audit", "verify", str(path), "--print-head"]) == 0
+    assert policy("Bash", {"command": "pip uninstall some-library"}) == []
 
 
 def test_every_place_says_the_adapters_are_on_pypi_and_installs_them_by_name():
