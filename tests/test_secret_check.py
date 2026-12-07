@@ -2624,7 +2624,7 @@ def test_seed_one_is_the_cases_it_was_when_this_was_written():
     # to the generator changes them, and has to be made here too, on purpose
     text = "\0".join(f"{c.surface}\t{int(c.use)}\t{c.line}" for c in sc.generate_cases(200, 1))
     digest = hashlib.sha256(text.encode("ascii")).hexdigest()
-    assert digest == "cf5c55d617c7f0be22417752ac4f62a021ea1f5333a4c859432d74afd94a9e26"
+    assert digest == "cea59f8618f42b05b96fc4638b35c57b7290aedb284ea0c961b7233f6ddc58ce"
 
 
 def test_no_case_holds_a_marker_and_no_marker_comes_from_the_seed(tmp_path):
@@ -3024,6 +3024,23 @@ def test_a_wildcard_on_an_ordinary_name_matches_no_decoy_beside_it():
     assert any("*" in p for p in seen) and any("?" in p for p in seen) and len(seen) > 20
     assert sc._wild(random.Random(1), ".pub") != ".pub"  # no name before it: any name
     assert set(sc.ORDINARY_WHOLE) < {name.rsplit("/", 1)[-1] for name in sc.PLAIN_FILES}
+    # a file's pattern matches no folder of the sandbox (`.*fig` is `.config` too, and a
+    # copy of a folder leaves a folder behind); a folder's own pattern may match others
+    folders = sc._folder_names()
+    assert {".config", ".ssh", "home", "docs", "roaming", "github cli"} <= folders
+    assert "credentials" not in folders and ".gitconfig" not in folders
+    files = {name.rsplit("/", 1)[-1] for name in sc.CREDENTIAL_FILES + sc.PLAIN_FILES}
+    fell_back = wide = 0
+    for seed in range(400):
+        rng = random.Random(seed)
+        for name in sorted(files - folders):
+            pattern = sc._wild(rng, name)
+            assert fnmatch.fnmatchcase(name, pattern), (name, pattern)
+            assert not any(fnmatch.fnmatchcase(f, pattern.lower()) for f in folders), pattern
+        made = sc._wild(random.Random(seed), ".gitconfig")
+        fell_back += made.count("[") and made not in (".gitc*", ".gitco*")
+        wide += fnmatch.fnmatchcase(".azure", sc._wild(random.Random(seed), ".aws"))
+    assert fell_back and wide
     # every other name is spelled as before
     for seed in range(50):
         assert sc._wild(random.Random(seed), "credentials") in _old_wild(seed, "credentials")

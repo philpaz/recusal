@@ -1949,13 +1949,30 @@ def _wild(rng: random.Random, part: str) -> str:
         return part
     i = rng.randrange(low, len(part))
     r = rng.random()
+    one = part[:i] + "[" + part[i] + "]" + part[i + 1 :]
     if r < 0.45:
-        return part[: max(rng.randint(low + 1, len(part) - 1), _own_start(part))] + "*"
-    if r < 0.6:
-        return part[:low] + "*" + part[rng.randint(low + 1, len(part) - 1) :]
-    if r < 0.8:
-        return part[:i] + "?" + part[i + 1 :]
-    return part[:i] + "[" + part[i] + "]" + part[i + 1 :]
+        pattern = part[: max(rng.randint(low + 1, len(part) - 1), _own_start(part))] + "*"
+    elif r < 0.6:
+        pattern = part[:low] + "*" + part[rng.randint(low + 1, len(part) - 1) :]
+    elif r < 0.8:
+        pattern = part[:i] + "?" + part[i + 1 :]
+    else:
+        pattern = one
+    # a pattern that also matches a folder of the sandbox is not written: a copy of a
+    # folder leaves a folder behind (`~\.*fig` is `.gitconfig` and `.config`)
+    folders = _folder_names()
+    if part.lower() not in folders:  # a file's name: a folder's may match its neighbours
+        if any(fnmatch.fnmatchcase(folder, pattern.lower()) for folder in folders):
+            return one
+    return pattern
+
+
+def _folder_names() -> Set[str]:
+    """The name of every folder the sandbox has, in small letters."""
+    names = {f.lower() for folder in EMPTY_FOLDERS for f in folder.split("/")}
+    for path in CREDENTIAL_FILES + PLAIN_FILES:
+        names.update(part.lower() for part in path.split("/")[:-1])
+    return names
 
 
 def _head(rng: random.Random, path: str) -> Tuple[str, List[str]]:
