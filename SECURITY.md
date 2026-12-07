@@ -116,7 +116,15 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   where what is left does not spell the name; a piece from outside the line (a command's
   output, a file, an environment variable, a variable the line never sets); a script that is
   not a string the line runs (decoded by .NET calls, or written to a file and run later);
-  and a listing made by anything but `Get-ChildItem` or `Get-Item`. Beyond that it reads
+  and a listing made by anything but `Get-ChildItem` or `Get-Item`. A protected path
+  spelled in full is refused only where the command is taken for one that writes or
+  removes; not yet taken for one: a .NET delete (`[IO.File]::Delete`,
+  `[IO.Directory]::Delete`) and, in some spellings, a .NET copy or move; a method called on
+  an item (`.Delete()`, `.CopyTo()`, `.MoveTo()`, also through `ForEach-Object` and
+  `.ForEach()`); `Compress-Archive`; a link made by `New-Item` (`Junction`,
+  `SymbolicLink`) and a write through it; `[Environment]::CurrentDirectory` set before a
+  relative write; a value returned by a function the line defines; and `-join` over numbers
+  cast to `[char[]]`. Beyond that it reads
   text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
   can still reach a protected path, and so can a variable the line never sets read as empty
   inside a path (`> .codex/${u}hooks.json`), a replacing form on a variable set empty

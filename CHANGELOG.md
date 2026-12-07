@@ -370,8 +370,15 @@ adapter is a separate distribution on PyPI under its own version and tag.
   of a folder that is not there where the gate reads is judged as the protected names that
   begin with the folder, so `$files = gci .codex; $files | Set-Content -Value x` is
   refused from whatever folder the gate is asked in; the tool writes the files a listing
-  finds held in a variable, in brackets, given one by one by a loop and as a `-Path`. The
-  README and `SECURITY.md` state what this reading costs and what it still does not see.
+  finds held in a variable, in brackets, given one by one by a loop and as a `-Path`. A
+  listed folder written with `\` is opened with the system's own separator, and what a
+  listing hides without `-Force` is read as PowerShell reads it on each system (the hidden
+  attribute on Windows, a dot before the name elsewhere). The README and `SECURITY.md`
+  state what this reading costs and what it still does not see, and now list the commands
+  not yet taken for a write or a removal when a protected path is spelled in full: .NET
+  deletes, methods called on an item, `Compress-Archive`, links made by `New-Item`,
+  `[Environment]::CurrentDirectory`, a function's return value and `-join` over a
+  `[char[]]` of numbers.
 - **The deny-list passed five kinds of line that bash uses to write a protected path**, found
   by `tools/bash_check.py`:
   - a default-value form (`> ./${u:-.codex}/hooks.json`, and `${u-w}`, `${u:=w}`, `${u=w}`,

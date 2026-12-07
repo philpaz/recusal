@@ -693,8 +693,9 @@ given to `Invoke-Expression` (`iex`), to `powershell` or `pwsh` (`-Command`, `-c
 script, or `-EncodedCommand`), to `cmd /c`, to `[scriptblock]::Create`, to `Invoke-Command`,
 `Start-Process` or `Start-Job`, or to the call operator. The items that `Get-ChildItem`
 (`gci`, `ls`, `dir`) lists are read from the folder as PowerShell lists them (`-File`,
-`-Directory`, `-Filter`, a hidden item only with `-Force` or `-Hidden`) where the listing is
-piped to, or held in a variable given to, any command but one that only reads; with
+`-Directory`, `-Filter`, a hidden item only with `-Force` or `-Hidden`: hidden by its
+attribute on Windows, by a dot before its name elsewhere) where the listing is piped to,
+or held in a variable given to, any command but one that only reads; with
 `-Recurse` or `-Depth`, after a change of folder, or with a wildcard in the folder's name,
 the listing is judged as a wildcard instead. A folder that is not there where the gate
 reads (the gate may be asked from another folder than the line runs in) lists the protected
@@ -743,6 +744,27 @@ neither:
 - a listing made by anything but `Get-ChildItem` or `Get-Item` (`[IO.Directory]::GetFiles`,
   `cmd /c dir`);
 - names other than the policy's protected ones: only those are looked for in the texts.
+
+And a protected path spelled in full is refused only where the deny-list takes the command
+for one that writes or removes. It does not yet take these for one, so each passes with the
+path written out on the line:
+
+- a delete made by a .NET call (`[IO.File]::Delete('.codex\hooks.json')`,
+  `[IO.Directory]::Delete('.codex', $true)`); a copy or a move made by one
+  (`[IO.File]::Copy`, `[IO.File]::Move`) is refused in the plain spellings tried and is not
+  relied on in others;
+- a method called on an item: `.Delete()`, `.CopyTo()`, `.MoveTo()`
+  (`(Get-Item .codex\hooks.json).Delete()`), also through `ForEach-Object` and `.ForEach()`
+  (`gci .codex | ForEach-Object { $_.Delete() }`);
+- `Compress-Archive` with a protected file as its `-DestinationPath`;
+- a link made by `New-Item` (`-ItemType Junction`, `SymbolicLink`) to a protected folder,
+  then a write through the link (`Set-Content j\hooks.json x`);
+- `[Environment]::CurrentDirectory` set to a protected folder before a .NET call writes a
+  relative path;
+- a value returned by a function the line defines
+  (`function f { '.codex' }; Set-Content "$(f)\hooks.json" x`);
+- `-join` over numbers cast to `[char[]]`: the numbers 46, 99, 111, 100, 101 and 120,
+  cast and joined, are `.codex`.
 
 **What this hook cannot see.** Codex routes only some tools through `PreToolUse`. Input
 written to a shell that is already running (`write_stdin`), code-mode cells, tool search and
