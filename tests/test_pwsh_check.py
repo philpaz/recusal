@@ -31,7 +31,13 @@ from tools import bash_check as bc  # noqa: E402
 from tools import pwsh_check as pc  # noqa: E402
 
 SHELL, VERSION, _NOTES = pc.find_shell()
-needs_shell = pytest.mark.skipif(SHELL is None, reason="no PowerShell on this machine")
+# the tests that run PowerShell hold against Windows PowerShell, the one shell the script
+# has been run against (its docstring says so); PowerShell 7 keeps its own files in the
+# home folder and names fewer aliases, and the script stops there before any line runs
+needs_shell = pytest.mark.skipif(
+    SHELL is None or not VERSION.startswith("Windows PowerShell"),
+    reason="no Windows PowerShell on this machine",
+)
 
 V = "-Value pwsh-check"
 P = "'pwsh-check'"

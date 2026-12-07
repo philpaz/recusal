@@ -93,8 +93,11 @@ def test_a_listing_leaves_out_what_powershell_does_not_list(repository):
     assert _checks("gci -Force | Remove-Item") != []
     assert _checks("gci -Hidden | Remove-Item") != []
     Path(".mcp.json").write_text("{}")
-    assert _checks("gci | Remove-Item") != []
-    assert _checks("gci -File | Remove-Item") != []
+    # a dot name is listed where only an attribute hides a file, and hidden elsewhere
+    listed = os.name == "nt"
+    assert bool(_checks("gci | Remove-Item")) is listed
+    assert bool(_checks("gci -File | Remove-Item")) is listed
+    assert _checks("gci -File -Force | Remove-Item") != []
     assert _checks("gci -Directory | Remove-Item") == []
     assert _checks("gci -Filter *.log | Remove-Item") == []
     assert _checks("gci *.log | Remove-Item") == []

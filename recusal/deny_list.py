@@ -3101,6 +3101,30 @@ def _cd_targets(command: str) -> List[str]:
 PROTECTED_FOLDER = "<folder>"
 
 
+def _listing_folder(folder: str, sep: str) -> str:
+    """The folder ``Get-ChildItem`` is given, as this system opens it: PowerShell takes a
+    ``\\`` for a separator on every system, and where the system's own is ``/`` the
+    folder is opened with that. A volume's own name is read as its drive; no folder is
+    the one the line runs in."""
+    folder = _local_spelling(folder)
+    if sep == "/":
+        folder = folder.replace("\\", "/")
+    return folder or "."
+
+
+#: Whether a file is hidden by an attribute (Windows) or by a dot before its name
+_HIDDEN_BY_ATTRIBUTE = os.name == "nt"
+
+
+def _listing_hides(name: str, info: Any, by_attribute: bool) -> bool:
+    """Whether ``Get-ChildItem`` leaves an item out without ``-Force``, as PowerShell
+    reads it on each system: on Windows one with the hidden attribute (``info``: the
+    item's ``os.stat``), elsewhere one whose name begins with a dot."""
+    if by_attribute:
+        return bool(getattr(info, "st_file_attributes", 0) & 2)  # FILE_ATTRIBUTE_HIDDEN
+    return name.startswith(".")
+
+
 def _names_under(folder: str, protected: Sequence[str]) -> List[str]:
     """The protected names a listing of ``folder`` may hold, for a folder that is not on
     disk where the gate reads: ``.codex`` gives ``.codex\\hooks``, as ``.codex/hooks`` is
@@ -3806,11 +3830,12 @@ def deny_list_policy(
         """The items of ``folder`` that PowerShell's ``Get-ChildItem`` lists and this
         policy protects (:func:`matters`), each as a path: those whose name matches
         ``pattern``, files or folders as asked, a hidden one only where asked for (on
-        Windows by its attribute, elsewhere by its dot, as PowerShell reads it)."""
+        Windows by its attribute, elsewhere by its dot, as PowerShell reads it). The
+        folder is opened with this system's separator (:func:`_listing_folder`)."""
         found: List[str] = []
         low = pattern.lower()
         try:
-            with os.scandir(_local_spelling(folder) or ".") as entries:
+            with os.scandir(_listing_folder(folder, os.sep)) as entries:
                 for count, entry in enumerate(entries):
                     if count >= _MAX_ENTRIES:
                         raise _TooManyNames
@@ -3823,12 +3848,8 @@ def deny_list_policy(
                         continue
                     if not (dirs if is_dir else files):
                         continue
-                    if not hidden:
-                        if os.name == "nt":
-                            if getattr(info, "st_file_attributes", 0) & 2:  # FILE_ATTRIBUTE_HIDDEN
-                                continue
-                        elif entry.name.startswith("."):
-                            continue
+                    if not hidden and _listing_hides(entry.name, info, _HIDDEN_BY_ATTRIBUTE):
+                        continue
                     path = folder.rstrip("\\/") + "\\" + entry.name
                     if matters(path):
                         found.append(path)

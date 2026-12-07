@@ -297,9 +297,63 @@ MISSED.update(
 REFUSED = [(kind, line) for kind, lines in MISSED.items() for line in lines]
 
 
+#: the listings that find dot names alone. PowerShell lists a dot name on Windows, where
+#: only an attribute hides a file; elsewhere the dot hides it, the listing is empty without
+#: `-Force` and the line writes nothing
+DOT_LISTINGS = {
+    f"Get-ChildItem home -File | Set-Content {V}",
+    f"gci .\\ho`me -File | ac {V}",
+    f"dir home | Where-Object {{ $_.Name -like '.b*' }} | Set-Content {V}",
+    "Get-ChildItem . -Filter .cod* -Directory | % { ac (Join-Path $_ hooks.json) x }",
+    "foreach ($f in (gci home)) { Add-Content $f x }",
+}
+LISTINGS = (
+    MISSED["Get-ChildItem piped into a write"] + MISSED["Get-ChildItem into a block that writes"]
+)
+
+
 @pytest.mark.parametrize("kind,line", REFUSED, ids=[f"{k}: {line[:40]}" for k, line in REFUSED])
 def test_a_line_that_builds_a_protected_path_is_refused(box, shape, kind, line):
+    if line in DOT_LISTINGS and not deny_list._HIDDEN_BY_ATTRIBUTE:
+        assert _checks(line, shape) == [], f"{kind}: a dot name listed without -Force"
+        return
     assert _checks(line, shape), f"{kind}: passed as {shape}"
+
+
+@pytest.mark.parametrize("by_attribute", [True, False])
+def test_a_listing_hides_what_powershell_hides_on_each_system(box, monkeypatch, by_attribute):
+    # both readings on any machine: a dot name is listed where an attribute hides a file
+    # (no decoy has it), and left out where the dot does
+    assert DOT_LISTINGS < set(LISTINGS)
+    monkeypatch.setattr(deny_list, "_HIDDEN_BY_ATTRIBUTE", by_attribute)
+    for line in LISTINGS:
+        refused = bool(_checks(line))
+        assert refused is (by_attribute or line not in DOT_LISTINGS), line
+    # asked for, a hidden one is listed on every system
+    for line in (
+        f"Get-ChildItem home -File -Force | Set-Content {V}",
+        f"gci home -Hidden | Set-Content {V}",
+        "Get-ChildItem . -Filter .cod* -Directory -Force | % { ac (Join-Path $_ hooks.json) x }",
+        "foreach ($f in (gci home -fo)) { Add-Content $f x }",
+    ):
+        assert _checks(line), line
+
+
+def test_what_hides_a_file_and_how_a_folder_is_opened():
+    class Info:
+        st_file_attributes = 2
+
+    assert deny_list._listing_hides("notes.txt", Info, True)
+    assert not deny_list._listing_hides(".bashrc", object(), True)
+    assert deny_list._listing_hides(".bashrc", Info, False)
+    assert deny_list._listing_hides(".bashrc", object(), False)
+    assert not deny_list._listing_hides("notes.txt", Info, False)
+    # PowerShell takes `\` for a separator on every system: the folder is opened with the
+    # system's own
+    assert deny_list._listing_folder(".\\venv", "/") == "./venv"
+    assert deny_list._listing_folder("venv\\lib/site-packages", "/") == "venv/lib/site-packages"
+    assert deny_list._listing_folder(".\\venv", "\\") == ".\\venv"
+    assert deny_list._listing_folder("", "/") == "." and deny_list._listing_folder("", "\\") == "."
 
 
 def test_the_reason_is_the_gates_own_protection(box):
