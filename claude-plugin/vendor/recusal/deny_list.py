@@ -67,6 +67,7 @@ from typing import (
     Tuple,
 )
 
+from . import _powershell
 from ._sessions import ANSI_C_WORD, ansi_c
 from .codex import patch_files
 from .evidence import Finding
@@ -253,6 +254,10 @@ _SELF_PROTECT_VERB = re.compile(
     # Codex puts `apply_patch` on PATH; after a `cd` it patches the folder it is in. Named
     # anywhere, as a program can start it from any position (`time`, `env`, `xargs`, `sh -c`)
     r"|\bapply_?patch\b"
+    # PowerShell's other writers of a file they are given by name, and git's editor of a
+    # config file it is given (`git config --file .codex/config.toml a.b c`)
+    r"|\b(?:export-csv|epcsv|export-clixml|start-transcript)\b"
+    r"|\bgit\b[^|;&\n]{0,256}\bconfig\b[^|;&\n]{0,256}\s(?:--file|-f)\b"
     r"|>>?"
 )
 
@@ -341,14 +346,19 @@ _CD_INTO_CONTROL = re.compile(
 # uninstall the gate). The named ceiling is unchanged: an install that provides the
 # package without naming it (`pip install -e .`, `-r requirements.txt`) is unreadable
 # to a string matcher; a protected, pinned venv stays the real defense (SECURITY.md).
-# Considered and excluded: pipx and `uv tool` (isolated tool environments, not the
-# import path the gate's venv resolves) and conda/poetry (outside the documented
-# pip + uv surface); parsing arbitrary shell syntax stays out of scope.
+# Installs are refused through pip and uv only: an install through pipx, `uv tool`, conda
+# or poetry puts the package in an environment of its own, not the one the gate's venv
+# resolves; parsing arbitrary shell syntax stays out of scope.
 # The same two matchers, built from one table of families and verbs (`_PackageRule`), also
 # refuse REMOVING a protected tool's package (`protected_tools`): there every family in
 # `_PACKAGE_VERBS` is read (pipx, `uv tool`, the node managers, the system ones and the
 # rest it lists; a manager it does not list is not read), and an install is left alone.
-# The gate's own rule is the pip + uv, installs-refused instance of it.
+# The gate's own package has two instances of it: pip + uv with installs refused, and
+# removal alone through every Python family (`_GATE_REMOVAL_FAMILIES`), since a gate
+# installed with pipx, `uv tool`, poetry, pdm or pipenv is taken away by that manager's
+# removal (conda and mamba are read with them, in the same family). The node and system
+# families are not read for it: no npm, brew or system package of the gate exists, and
+# npm's `recusal` is another project's package.
 _PIP_SPELLINGS = (
     r"\b(?:pip[\d.]*|uv\s+pip|(?:py|python[\d.]*|pypy[\d.]*)\s+(?:-[\d.]+\s+)?-m\s+pip[\d.]*)"
 )
@@ -447,6 +457,8 @@ _PACKAGE_SCOPE_WORDS = frozenset({"global", "workspaces", "foreach", "profile"})
 _PACKAGE_SCOPE_NAMED = frozenset({"workspace"})
 #: The families the gate's own package is protected in: the documented pip + uv surface.
 _GATE_FAMILIES: Tuple[str, ...] = ("pip", "uv")
+#: The families whose removal of the gate's own package is refused: every Python one.
+_GATE_REMOVAL_FAMILIES: Tuple[str, ...] = ("pip", "uv", "uv tool", "pipx", "python env")
 _FLAG_GAP = r"(?:\s+-[^\s|&;]{1,64}){0,6}"
 _NO_VERBS: FrozenSet[str] = frozenset()
 
@@ -626,6 +638,9 @@ DEFAULT_SECRET_SUFFIXES: Tuple[str, ...] = (".pem", ".key", ".p12")
 # the user's ``~/.codex/config.toml`` and the system one, each of which can switch hooks
 # off or stop trusting the gate; ``codex/requirements.toml`` and
 # ``codex/managed_config.toml`` are where an administrator pins hooks.
+# Claude Code's plugin records: ``installed_plugins.json`` lists the installed plugins and
+# ``known_marketplaces.json`` the marketplaces, so rewriting either takes the gate's plugin
+# away without ``claude plugin``; the plugin's own files sit under ``recusal/`` folders.
 DEFAULT_SELF_PROTECT: Tuple[str, ...] = (
     ".claude/settings",
     ".claude/hooks",
@@ -634,6 +649,8 @@ DEFAULT_SELF_PROTECT: Tuple[str, ...] = (
     "codex/config.toml",
     "codex/requirements.toml",
     "codex/managed_config.toml",
+    ".claude/plugins/installed_plugins.json",
+    ".claude/plugins/known_marketplaces.json",
 )
 # `.mcp.json` and `mcp-manifest.json` are control-plane artifacts of the same rank as the
 # hook itself: the config decides which server processes launch, and the manifest is the
@@ -692,6 +709,11 @@ DEFAULT_PROTECTED_PATHS: Tuple[str, ...] = DEFAULT_SELF_PROTECT + (
 # session (the README's pinned-venv deployment); override for a gate built on another
 # package name.
 DEFAULT_PROTECTED_PACKAGES: Tuple[str, ...] = ("recusal",)
+# The gate's Claude Code plugin and the marketplace it is installed from
+# (``claude plugin install recusal-gate@recusal``): removing or disabling the plugin, or
+# removing the marketplace, which removes the plugin, takes the gate away. Read with a
+# protected tool's plugin rule; a name is compared as there, so ``recusal`` holds both.
+DEFAULT_PROTECTED_PLUGINS: Tuple[str, ...] = ("recusal-gate", "recusal")
 #: The subcommands and options of a protected tool's own program that are refused: the ones
 #: that take the tool away or switch it off (``<tool> uninstall``, ``<tool> --disable``).
 #: Replace or extend the list on a :class:`ProtectedTool` whose program names them otherwise,
@@ -783,6 +805,14 @@ class ProtectedTool:
                     # an empty name would match every command of its kind
                     raise ValueError(f"ProtectedTool.{field} holds a name it cannot read: {item!r}")
             object.__setattr__(self, field, names)  # a list given is kept as a tuple
+
+
+@lru_cache(maxsize=32)
+def _gate_plugins(plugins: Tuple[str, ...]) -> Optional[ProtectedTool]:
+    """The gate's own plugins (``protected_plugins``) as a tool that names only them, read
+    by a protected tool's plugin rule; None where there are none. A name it cannot read is
+    an error, as in a :class:`ProtectedTool`."""
+    return ProtectedTool("recusal", plugins=plugins) if plugins else None
 
 
 # A non-Bash tool that carries a shell command under one of these keys (an MCP shell, a
@@ -1572,6 +1602,33 @@ def _loop_words(
         ]
         return list(dict.fromkeys(readings))
 
+    def readings(s: str) -> Optional[Tuple[int, int, List[str]]]:
+        loop = first_loop(s)
+        if loop is None:
+            return None
+        start, end, items, spelled, body = loop
+        # a loop over nothing runs its body never, but where it ends is not always plain
+        # (cmd's runs to the end of the line, and may hold the next loop): its body is
+        # read once, the variable empty, so nothing after it is lost
+        return start, end, [r for i in items or [""] for r in put(spelled, i, body)]
+
+    return _loop_copies(cmd, readings, deadline, counts)
+
+
+def _loop_copies(
+    cmd: str,
+    first_loop: Callable[[str], Optional[Tuple[int, int, List[str]]]],
+    deadline: float = float("inf"),
+    counts: Optional[List[int]] = None,
+    most: int = _LOOP_ITEMS,
+) -> List[str]:
+    """``cmd`` with every loop read out, whatever shell's loops ``first_loop`` finds: it
+    gives a line's first loop as where it starts, where it ends and each text to read in
+    its place (one for each item), or None for a line with none left. Each copy is read
+    for its next loop in turn. ``counts`` (copies made, loops expanded) may be shared
+    between calls. Raises :class:`_TooManyNames` past ``most`` copies, ``_LOOP_STEPS``
+    loops, ``deadline``, or a copy longer than a line may be; ``[cmd]`` when it holds no
+    loop."""
     counts = counts if counts is not None else [0, 0]
     out: Dict[str, None] = {}
     todo = [cmd]
@@ -1583,25 +1640,97 @@ def _loop_words(
                 out[s] = None
                 counts[0] += 1
         else:
-            start, end, items, spelled, body = loop
+            start, end, copies = loop
             counts[1] += 1
-            # a loop over nothing runs its body never, but where it ends is not always plain
-            # (cmd's runs to the end of the line, and may hold the next loop): its body is
-            # read once, the variable empty, so nothing after it is lost
-            todo += [
-                s[:start] + reading + s[end:]
-                for i in items or [""]
-                for reading in put(spelled, i, body)
-            ]
-            if counts[1] > _LOOP_STEPS or len(todo) > _LOOP_ITEMS or time.monotonic() > deadline:
+            todo += [s[:start] + reading + s[end:] for reading in copies]
+            if counts[1] > _LOOP_STEPS or len(todo) > most or time.monotonic() > deadline:
                 raise _TooManyNames
             if any(len(t) > _MAX_CMD_LEN for t in todo):
                 # an item put in a body that names it many times: a copy past the length
                 # limit is refused, never read (its readings would grow with its length)
                 raise _TooManyNames
-        if counts[0] > _LOOP_ITEMS:
+        if counts[0] > most:
             raise _TooManyNames
     return list(out)
+
+
+#: the most readings of a line its PowerShell loops and the scripts in its strings are
+#: read into, and the most letters those readings may hold together: each is judged whole,
+#: so their number is the work
+_POWERSHELL_COPIES = 16
+_POWERSHELL_CHARS = 4 * _MAX_CMD_LEN
+#: the most readings of one line in all: its copies, the scripts in its strings, and each
+#: of them with the names its texts spell
+_POWERSHELL_READINGS = 64
+
+
+def _powershell_words(
+    cmd: str,
+    deadline: float = float("inf"),
+    needles: Tuple[str, ...] = (),
+    listed: Optional[Callable[[str, str, bool, bool, bool], List[str]]] = None,
+) -> List[str]:
+    """``cmd`` read again as PowerShell (:mod:`recusal._powershell`), in two ways, each
+    reading judged whole beside the line as written and never in its place.
+
+    Worked out: the line with a value written where the form that makes it stood
+    (``('.co'+'dex')``, ``-f``, ``-join``, ``-replace``, ``Join-Path``,
+    ``[IO.Path]::Combine``, a string's method, a variable the line set) and a file named
+    apart from its folder written whole (``New-Item -Path X -Name Y``). A loop
+    (``foreach ($f in ...) { }``, ``... | ForEach-Object { }``) is read as one copy of
+    the line to an item, by :func:`_loop_copies`, as bash's loops are.
+
+    Spelled: the line, and each reading worked out of it, with the protected names
+    (``needles``) that the texts of a command spell written after that command, whatever
+    was or was not worked out (:func:`recusal._powershell.named`); ``listed`` gives the
+    protected items of a folder ``Get-ChildItem`` lists.
+
+    Every line is read: there is no form a line must hold first. Raises
+    :class:`_TooManyNames`, refusing the line, past ``_POWERSHELL_COPIES`` copies,
+    ``_POWERSHELL_READINGS`` readings in all, ``_POWERSHELL_CHARS`` letters in them, or a
+    cap of the reader's own (the steps all the
+    readings may take together, a value's length, the variables set, the depth of
+    brackets, how deep a script lies in strings, the names written)."""
+    if len(cmd) > _MAX_CMD_LEN:
+        return []
+    line = _powershell.unbroken(cmd)
+    # every reading is read from its start, and all of them from one budget of steps
+    budget = [_powershell.MAX_STEPS]
+    made = [0]
+
+    def evaluated(text: str) -> List[str]:
+        read: Dict[str, str] = {}
+
+        def first_loop(s: str) -> Optional[Tuple[int, int, List[str]]]:
+            found = _powershell.read_line(s, budget)
+            if isinstance(found, _powershell.Loop):
+                return found.start, found.end, found.copies
+            if found.worked or s != text:
+                read[s] = found.text
+            return None
+
+        copies = _loop_copies(text, first_loop, deadline, most=_POWERSHELL_COPIES)
+        out = list(dict.fromkeys(read[c] for c in copies if c in read and read[c] != text))
+        made[0] += len(out)
+        if made[0] > _POWERSHELL_COPIES:
+            raise _TooManyNames
+        return out
+
+    out: List[str] = []
+    scripts: List[str] = []
+    try:
+        for text in [line] + evaluated(line):
+            out.append(text)
+            spelled = _powershell.named(text, needles, listed, evaluated, budget, scripts)
+            if spelled is not None:
+                out.append(spelled)
+    except _powershell.TooMuch:
+        raise _TooManyNames from None
+    # a string the line may run as a script is a line too: `iex 'cd .codex; sc hooks.json x'`
+    out = [reading for reading in dict.fromkeys(out + scripts) if reading != cmd]
+    if len(out) > _POWERSHELL_READINGS or sum(len(r) for r in out) > _POWERSHELL_CHARS:
+        raise _TooManyNames
+    return out
 
 
 #: the rest of a word after a computed piece, to the next blank, quote or operator
@@ -1893,6 +2022,82 @@ def _codex_off_reading(command: str) -> bool:
     ):
         return True
     return _program_off(command, _CODEX_PROGRAM, _CODEX_HOOKS_OFF_OPTION)
+
+
+# The same rule for a nested Claude Code session, built from the same parts. Each flag and
+# variable is read from Claude Code 2.1.337's own `claude --help` and its program:
+# `--bare` skips the hooks of settings and installed plugins (and sets CLAUDE_CODE_SIMPLE),
+# `--safe-mode` starts with hooks and installed plugins off (and sets
+# CLAUDE_CODE_SAFE_MODE), `--restricted` ignores the user, project and local settings
+# files, and `--setting-sources` loads only the sources it lists (user, project, local).
+# `disableAllHooks: true` in `--settings` switches every hook off; CLAUDE_CONFIG_DIR (else
+# ~/.claude) is where the user's settings and plugins are read.
+_CLAUDE_PROGRAM = re.compile(r"(?<![\w.-])claude(?:\.exe|\.cmd|\.ps1)?\b(?![\\/])", re.IGNORECASE)
+_CLAUDE_HOOKS_OFF_OPTION = re.compile(
+    r"(?:"
+    r"--(?:bare|safe-mode|restricted)(?![\w-])"
+    # a list of setting sources that leaves one out: `user,project,local` loads them all
+    r"|--setting-sources(?![\w-])"
+    r"(?![\s=]+['\"]?(?=[\w,]*\buser\b)(?=[\w,]*\bproject\b)(?=[\w,]*\blocal\b)[\w,]+['\"]?"
+    r"(?:\s|$))"
+    r")",
+    re.IGNORECASE,
+)
+#: `"disableAllHooks": true` anywhere in a line that runs Claude Code: inline in
+#: `--settings`, or in a file the same line writes for it. Quotes, escapes and spaces
+#: between the key and its value are read through.
+_CLAUDE_HOOKS_OFF_SETTING = re.compile(r"disableallhooks[\\'\"]*\s*:\s*true\b", re.IGNORECASE)
+#: A line that runs Claude Code: ``claude`` as a command word, not ``.claude`` or
+#: ``CLAUDE_PROJECT_DIR``; ``@anthropic-ai/claude-code`` through ``npx`` too.
+_CLAUDE_RUN = re.compile(
+    r"(?:^|[\s;&|(`'\"/\\])claude(?:\.exe|\.cmd|\.ps1|\.js|-code)?(?=[\s;&|)`'\"@]|$)",
+    re.IGNORECASE,
+)
+#: The variables that move Claude Code's configuration folder or switch its hooks off, and
+#: ``HOME``, where it finds ``~/.claude`` when CLAUDE_CONFIG_DIR is not set.
+_CLAUDE_VARIABLES = r"(?:claude_config_dir|claude_code_simple|claude_code_safe_mode)"
+#: One of them set for the Claude Code the same line starts.
+_CLAUDE_ENV_SET = re.compile(
+    _env_set_source(r"(?:" + _CLAUDE_VARIABLES + r"|home)", _CLAUDE_VARIABLES), re.IGNORECASE
+)
+#: One of them saved for later sessions: the user's next Claude Code would start without a
+#: gate.
+_CLAUDE_ENV_SAVED = re.compile(_env_saved_source(_CLAUDE_VARIABLES), re.IGNORECASE)
+_CLAUDE_ENV_NAME = re.compile(r"(?<!\w)" + _CLAUDE_VARIABLES + r"(?!\w)", re.IGNORECASE)
+
+
+def _names_claude_variable(command: str) -> bool:
+    """One of ``_CLAUDE_VARIABLES`` named other than to read its value, or ``HOME`` set, as
+    :func:`_names_codex_home` reads ``CODEX_HOME``."""
+    return bool(_HOME_SETTER.search(command)) or any(
+        not _CODEX_HOME_READ.search(command[max(0, m.start() - 7) : m.start()])
+        for m in _CLAUDE_ENV_NAME.finditer(command)
+    )
+
+
+def _claude_hooks_off(command: str) -> bool:
+    """A command that starts a Claude Code with its hooks or settings off, or points it at
+    another configuration folder, read in the readings :func:`_codex_hooks_off` reads."""
+    readings = {command, _deobfuscate(command)}
+    if "$'" in command:
+        decoded = _ansi_c_words(command)
+        readings |= {decoded, _deobfuscate(decoded)}
+    if "^" in command:  # cmd.exe's escape
+        readings |= {r.replace("^", "") for r in readings}
+    return any(_claude_off_reading(r) for r in readings)
+
+
+def _claude_off_reading(command: str) -> bool:
+    """One reading of ``_claude_hooks_off``."""
+    if _CLAUDE_ENV_SAVED.search(command):
+        return True
+    if _CLAUDE_RUN.search(command) and (
+        _CLAUDE_ENV_SET.search(command)
+        or _names_claude_variable(command)
+        or _CLAUDE_HOOKS_OFF_SETTING.search(command)
+    ):
+        return True
+    return _program_off(command, _CLAUDE_PROGRAM, _CLAUDE_HOOKS_OFF_OPTION)
 
 
 def _program_off(
@@ -2895,6 +3100,47 @@ def _cd_targets(command: str) -> List[str]:
 #: aside, editing the log there and moving it back would leave no name of the log written.
 PROTECTED_FOLDER = "<folder>"
 
+
+def _listing_folder(folder: str, sep: str) -> str:
+    """The folder ``Get-ChildItem`` is given, as this system opens it: PowerShell takes a
+    ``\\`` for a separator on every system, and where the system's own is ``/`` the
+    folder is opened with that. A volume's own name is read as its drive; no folder is
+    the one the line runs in."""
+    folder = _local_spelling(folder)
+    if sep == "/":
+        folder = folder.replace("\\", "/")
+    return folder or "."
+
+
+#: Whether a file is hidden by an attribute (Windows) or by a dot before its name
+_HIDDEN_BY_ATTRIBUTE = os.name == "nt"
+
+
+def _listing_hides(name: str, info: Any, by_attribute: bool) -> bool:
+    """Whether ``Get-ChildItem`` leaves an item out without ``-Force``, as PowerShell
+    reads it on each system: on Windows one with the hidden attribute (``info``: the
+    item's ``os.stat``), elsewhere one whose name begins with a dot."""
+    if by_attribute:
+        return bool(getattr(info, "st_file_attributes", 0) & 2)  # FILE_ATTRIBUTE_HIDDEN
+    return name.startswith(".")
+
+
+def _names_under(folder: str, protected: Sequence[str]) -> List[str]:
+    """The protected names a listing of ``folder`` may hold, for a folder that is not on
+    disk where the gate reads: ``.codex`` gives ``.codex\\hooks``, as ``.codex/hooks`` is
+    protected. A name is cut at each ``/``: where the folder ends with what stands before
+    the cut, what stands after it is listed (the folder's own name where nothing does)."""
+    low = re.sub(r"/+", "/", folder.lower().replace("\\", "/")).rstrip("/")
+    base = folder.rstrip("\\/")
+    found: Dict[str, None] = {}
+    for seg in protected:
+        for cut in (k for k, c in enumerate(seg) if c == "/" and k):
+            if low.endswith(seg[:cut]):
+                rest = seg[cut + 1 :].replace("/", "\\")
+                found[base + "\\" + rest] = None
+    return list(found)
+
+
 #: Each simple command of a line, for the words it reads.
 _SIMPLE_PARTS = re.compile(r"&&|\|\||[;\n|&]")
 #: A word, quoted or not, as a line holds it; the quotes are dropped after.
@@ -3156,6 +3402,7 @@ def analyze_command(
     protected_paths: Sequence[str] = DEFAULT_PROTECTED_PATHS,
     protected_packages: Sequence[str] = DEFAULT_PROTECTED_PACKAGES,
     protected_tools: Sequence[ProtectedTool] = (),
+    protected_plugins: Sequence[str] = DEFAULT_PROTECTED_PLUGINS,
 ) -> List[Finding]:
     """Adjudicate a single shell command string into a list of Findings (empty = no
     objection). Used for the Bash tool AND for any other tool that carries a command under a
@@ -3164,10 +3411,12 @@ def analyze_command(
     are the distribution names whose package-manager mutation is refused (compared
     canonically per PEP 503, substring-over-refusing; an empty name raises
     ``ValueError``); ``protected_tools`` are the other controls whose removal or switching
-    off is refused (:class:`ProtectedTool`)."""
+    off is refused (:class:`ProtectedTool`); ``protected_plugins`` are the gate's own
+    plugin and marketplace names, whose removal or disabling is refused."""
     pkgs = tuple(protected_packages)
     if pkgs:
         _canonical_protected(pkgs)  # raises on an empty name
+    gate_plugins = _gate_plugins(tuple(protected_plugins))
     tools = tuple(protected_tools)
     findings: List[Finding] = []
     if len(raw) > _MAX_CMD_LEN:
@@ -3223,7 +3472,10 @@ def analyze_command(
         markers.append("git push --force")
     if _search_any(_GIT_HOOK_REDIRECT, variants):
         markers.append("git hooksPath redirect")
-    if _search_any(_CONTROL_DIR_OP, variants):
+    # also in the path readings: a quote inside the name beside a Windows separator
+    # (`cpi x .\recu'sal'`) is read by none of the others, which keep the quote or drop
+    # the backslash with it (`.recusal`)
+    if _search_any(_CONTROL_DIR_OP, variants + path_variants):
         markers.append("control-directory move/remove")
     if _search_any(_EXTRA_DESTRUCTIVE, variants):
         markers.append("destructive")
@@ -3289,7 +3541,10 @@ def analyze_command(
                 command=raw,
             )
         )
-    if pkgs and _mutates_package(variants, _PackageRule(pkgs)):
+    if pkgs and (
+        _mutates_package(variants, _PackageRule(pkgs))
+        or _mutates_package(variants, _PackageRule(pkgs, _GATE_REMOVAL_FAMILIES, installs=False))
+    ):
         findings.append(
             Finding.fail(
                 "package_self_protection",
@@ -3300,7 +3555,7 @@ def analyze_command(
                 command=raw,
             )
         )
-    if tools:
+    if tools or gate_plugins:
         # a commit's or a pull request's quoted message is text, not a command
         # A line these rules cannot read or judge (an error of the pattern engine, say) is
         # refused, never let through: whatever the host does with a policy that raises.
@@ -3313,14 +3568,25 @@ def analyze_command(
             )
         except Exception as exc:  # noqa: BLE001 - refused below
             failed = exc
-        for tool in tools:
+        for tool in ((gate_plugins,) if gate_plugins else ()) + tools:
             try:
                 if failed is not None:
                     raise failed
                 done = _tool_switched_off(tool, readings)
             except Exception as exc:  # noqa: BLE001 - refused, never let through
                 done = [f"could not be judged ({type(exc).__name__}) for what it does to part"]
-            if done:
+            if done and tool is gate_plugins:
+                findings.append(
+                    Finding.fail(
+                        "plugin_self_protection",
+                        severity="CRITICAL",
+                        message=f"refusing a command that {' and '.join(done)} of the gate "
+                        f"itself ({', '.join(tool.plugins)}); manage it outside the governed "
+                        "session",
+                        command=raw,
+                    )
+                )
+            elif done:
                 findings.append(
                     Finding.fail(
                         "protected_tool",
@@ -3357,6 +3623,7 @@ def deny_list_policy(
     protected_paths: Sequence[str] = DEFAULT_PROTECTED_PATHS,
     protected_packages: Sequence[str] = DEFAULT_PROTECTED_PACKAGES,
     protected_tools: Sequence[ProtectedTool] = (),
+    protected_plugins: Sequence[str] = DEFAULT_PROTECTED_PLUGINS,
     secret_basenames: Iterable[str] = DEFAULT_SECRET_BASENAMES,
     secret_suffixes: Sequence[str] = DEFAULT_SECRET_SUFFIXES,
     command_keys: Iterable[str] = DEFAULT_COMMAND_KEYS,
@@ -3378,6 +3645,8 @@ def deny_list_policy(
     - ``protected_packages``: distribution names whose package-manager mutation is refused
       (default: ``recusal``, the package the gate imports; ``pip uninstall recusal`` or an
       install-time shadow changes the enforcement code without touching a protected path).
+      An install is refused through pip and uv; a removal through every Python package
+      manager: pip, uv, ``uv tool``, pipx, poetry, pdm, pipenv, conda, mamba, micromamba.
       Names are compared canonically (PEP 503: case-insensitive, ``-``/``_``/``.`` runs
       are one separator) and substring-over-refusing, so a source argument that merely
       *contains* a protected name (``./fake-recusal``) is refused toward safety. An
@@ -3398,6 +3667,12 @@ def deny_list_policy(
       reading a name from a file), an off word later than the first word that is no
       option, and a setting changed inside the tool's own files. A heredoc's body is read
       as commands, so a heredoc that only writes text naming an off command is refused.
+    - ``protected_plugins``: the gate's own Claude Code plugin and the marketplace it comes
+      from (default: ``recusal-gate`` and ``recusal``). ``claude plugin`` or ``codex
+      plugin`` with ``uninstall``, ``remove``, ``rm``, ``disable`` or ``delete`` and one
+      of the names (or ``--all``), and ``claude plugin marketplace remove recusal``, are
+      refused, read as a protected tool's plugins are. Installing, listing, enabling or
+      updating the plugin is not refused by this rule.
     - ``secret_basenames`` / ``secret_suffixes``: files a write tool may not create/overwrite.
     - ``command_keys``: keys under which a non-Bash tool's shell command is found and analyzed.
     - ``read_only_tools``: tools exempt from the generic kill-switch guard (they only read).
@@ -3441,6 +3716,8 @@ def deny_list_policy(
     for tool in tools:
         if not isinstance(tool, ProtectedTool):
             raise TypeError(f"protected_tools holds {tool!r}, which is no ProtectedTool")
+    plugins = tuple(protected_plugins)
+    _gate_plugins(plugins)  # a name it cannot read fails here, at construction
     secret_bases = frozenset(secret_basenames)
     secret_sfx = tuple(secret_suffixes)
     cmd_keys = frozenset(command_keys)
@@ -3549,8 +3826,43 @@ def deny_list_policy(
             or under_home(found)
         )
 
+    def listed_names(folder: str, pattern: str, files: bool, dirs: bool, hidden: bool) -> List[str]:
+        """The items of ``folder`` that PowerShell's ``Get-ChildItem`` lists and this
+        policy protects (:func:`matters`), each as a path: those whose name matches
+        ``pattern``, files or folders as asked, a hidden one only where asked for (on
+        Windows by its attribute, elsewhere by its dot, as PowerShell reads it). The
+        folder is opened with this system's separator (:func:`_listing_folder`)."""
+        found: List[str] = []
+        low = pattern.lower()
+        try:
+            with os.scandir(_listing_folder(folder, os.sep)) as entries:
+                for count, entry in enumerate(entries):
+                    if count >= _MAX_ENTRIES:
+                        raise _TooManyNames
+                    if not fnmatch.fnmatchcase(entry.name.lower(), low):
+                        continue
+                    try:
+                        is_dir = entry.is_dir()
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if not (dirs if is_dir else files):
+                        continue
+                    if not hidden and _listing_hides(entry.name, info, _HIDDEN_BY_ATTRIBUTE):
+                        continue
+                    path = folder.rstrip("\\/") + "\\" + entry.name
+                    if matters(path):
+                        found.append(path)
+        except OSError:
+            # a folder that cannot be listed from here (the line may run where it is
+            # there): its listing is each protected name that begins with the folder
+            found.extend(_names_under(folder, protected))
+        return sorted(found)
+
     #: when the call being judged began; :func:`policy` sets it, every value of the call reads it
     call: Dict[str, float] = {"started": 0.0}
+    #: whether a folder and a word, joined, name a protected path: each worked out once
+    joined_names: Dict[Tuple[str, bool], bool] = {}
 
     def long_names(command: str) -> Optional[List[str]]:
         """The line with its other spellings read, then once more in each way a shell may
@@ -3649,6 +3961,22 @@ def deny_list_policy(
             command=command[:120],
         )
 
+    def too_much_powershell(command: str) -> Any:
+        return Finding.fail(
+            "too_many_names",
+            severity="CRITICAL",
+            message="refusing a command whose PowerShell loops and expressions are past what "
+            f"the gate works out: more than {_POWERSHELL_COPIES} copies of the line from its "
+            f"loops, {_POWERSHELL_READINGS} readings of it in all or {_POWERSHELL_CHARS} "
+            "characters in them, a value longer than "
+            f"{_powershell.MAX_VALUE} characters, more than {_powershell.MAX_VARIABLES} "
+            f"variables, brackets nested deeper than {_powershell.MAX_DEPTH}, a script more "
+            f"than {_powershell.MAX_NESTED} strings deep, or more than "
+            f"{_powershell.MAX_NAMES} protected names spelled by its texts: the gate "
+            "reads the paths a line builds before it judges a call",
+            command=command[:120],
+        )
+
     def codex_off_findings(command: str) -> List[Any]:
         """A Codex started with its hooks off runs every call it makes unchecked."""
         if len(command) > _MAX_CMD_LEN:
@@ -3661,6 +3989,22 @@ def deny_list_policy(
                 severity="CRITICAL",
                 message="refusing to start a Codex with its hooks turned off or their trust "
                 "bypassed: every call it makes would skip the gate",
+            )
+        ]
+
+    def claude_off_findings(command: str) -> List[Any]:
+        """A Claude Code started with its hooks or settings off, or with another
+        configuration folder, runs every call it makes unchecked."""
+        if len(command) > _MAX_CMD_LEN:
+            return []  # refused as too long to judge; no reading is spent on it
+        if not _claude_hooks_off(command):
+            return []
+        return [
+            Finding.fail(
+                "self_protection",
+                severity="CRITICAL",
+                message="refusing to start a Claude Code with its hooks or settings turned off, "
+                "or with another configuration folder: every call it makes would skip the gate",
             )
         ]
 
@@ -3700,11 +4044,14 @@ def deny_list_policy(
         # a secret file, or a name that a symlink lands on a protected path
         return write_findings(path, "delete" if operation == "delete" else "write to")
 
-    def reading_findings(command: str, tools: Tuple[ProtectedTool, ...]) -> List[Any]:
+    def reading_findings(
+        command: str, tools: Tuple[ProtectedTool, ...], plugins: Tuple[str, ...]
+    ) -> List[Any]:
         """The findings of the line's other readings: each judged on its own, so the length
         limit is the line's, and all of them together too, as they were before, wherever
         that text is itself within the limit (never a refusal for their summed length).
-        ``tools``: the protected tools these readings are judged for."""
+        ``tools`` and ``plugins``: the protected tools and the gate's own plugins these
+        readings are judged for."""
         started = call["started"] or time.monotonic()  # the call's clock, shared by its values
         readings = long_names(command)
         if readings is None:
@@ -3718,10 +4065,13 @@ def deny_list_policy(
                 return [too_many_names(command)]
             # judged whole: a reading past the limit is refused as long, never cut into
             # lines that lose what one line does to the next (`cd .c?dex` then a write)
-            out.extend(analyze_command(longer, protected, protected_pkgs, tools))
+            out.extend(analyze_command(longer, protected, protected_pkgs, tools, plugins))
+            # and for the folder it moves into: `cd ve?v/lib/site-pa?kages` is read here
+            # as the folder the wildcard names, and the file written there under it
+            out.extend(held_findings(longer))
         together = "\n".join(readings)
         if len(readings) > 1 and len(together) <= _MAX_CMD_LEN:
-            out.extend(analyze_command(together, protected, protected_pkgs, tools))
+            out.extend(analyze_command(together, protected, protected_pkgs, tools, plugins))
         unique: Dict[str, Any] = {}
         for f in out:
             unique.setdefault(repr(f), f)
@@ -3798,25 +4148,35 @@ def deny_list_policy(
 
     rooted = tuple(seg for seg in protected if _rooted(seg))
 
+    def reaches(low: str, among: Sequence[str]) -> bool:
+        """:func:`_names_protected`, each path worked out once in a call: its readings join
+        the same folders and words again and again."""
+        key = (low, among is rooted)
+        if key not in joined_names:
+            if len(joined_names) >= _MAX_JOINED:
+                joined_names.clear()
+            joined_names[key] = _names_protected(low, among)
+        return joined_names[key]
+
     def self_reached(words: List[str], read: List[str], dirs: List[str]) -> bool:
         """Whether a word names a protected path read under a folder of ``dirs``, or a
         word read with its variables (``read``) names one; or a word, read from the folder
         the gate runs in as an absolute path, names an absolute protected path."""
         for word in words + read if rooted else ():
             full = _full_path("", word)
-            if full is not None and _names_protected(full.lower(), rooted):
+            if full is not None and reaches(full.lower(), rooted):
                 return True
         for word in read:
-            if _names_protected(word.lower(), protected):
+            if reaches(word.lower(), protected):
                 return True
         for folder in dirs:
             for word in words + read:
                 native = _native(word)
                 joined = word if os.path.isabs(native) else f"{folder}/{word}"
-                if _names_protected(joined.lower(), protected):
+                if reaches(joined.lower(), protected):
                     return True
                 full = _full_path(folder, word) if rooted else None
-                if full is not None and _names_protected(full.lower(), rooted):
+                if full is not None and reaches(full.lower(), rooted):
                     return True
         return False
 
@@ -3839,15 +4199,20 @@ def deny_list_policy(
         (:func:`_without_messages`): the other readings take its quotes away, so they are
         judged for those rules from the line with the message emptied."""
         out: List[Any] = []
-        out.extend(analyze_command(command, protected, protected_pkgs, tools))
-        spoken = _without_messages(command) if tools else command
+        out.extend(analyze_command(command, protected, protected_pkgs, tools, plugins))
+        spoken = _without_messages(command) if tools or plugins else command
         if spoken == command:
-            out.extend(reading_findings(command, tools))
+            out.extend(reading_findings(command, tools, plugins))
         else:
-            out.extend(reading_findings(command, ()))
-            out.extend(f for f in reading_findings(spoken, tools) if f.check == "protected_tool")
+            out.extend(reading_findings(command, (), ()))
+            out.extend(
+                f
+                for f in reading_findings(spoken, tools, plugins)
+                if f.check in ("protected_tool", "plugin_self_protection")
+            )
         out.extend(shell_patch_findings(command))
         out.extend(codex_off_findings(command))
+        out.extend(claude_off_findings(command))
         out.extend(held_findings(command))
         return out
 
@@ -3863,6 +4228,11 @@ def deny_list_policy(
             others = _default_words(command)
         except _TooManyNames:
             return out + [too_many_names(command)]
+        try:
+            started = call["started"] or time.monotonic()
+            others += _powershell_words(command, started + _READ_SECONDS, protected, listed_names)
+        except _TooManyNames:
+            return out + [too_much_powershell(command)]
         for other in others:
             failed = {f.check for f in out}
             out.extend(f for f in command_findings(other) if f.check not in failed)
@@ -3873,6 +4243,7 @@ def deny_list_policy(
         tl = tool_name.lower()
         # one clock for the call: every command value it carries shares its time
         call["started"] = time.monotonic()
+        joined_names.clear()
 
         if tool_name == "apply_patch":
             # the patch's files are judged; for Codex's own tool never its text as a shell

@@ -33,9 +33,9 @@ adapter is a separate distribution on PyPI under its own version and tag.
   mentions any of it are let through. The default is empty, so nothing changes until you
   name a tool; the tool's files still go in `protected_paths`. The gate's own package and
   Codex rules are now built from the same shared parts and rule as before:
-  `tests/fixtures/self_protection_rulings.json` pins 176 of the gate's own lines check by
-  check (`tools/pin_self_protection.py` writes it from the earlier commit's code, with the
-  two rulings changed on purpose below named in it). Not read: a removal that names no
+  `tests/fixtures/self_protection_rulings.json` pins 210 of the gate's own lines check by
+  check (`tools/pin_self_protection.py` writes it from the earlier commit's code, with each
+  ruling changed on purpose named in it). Not read: a removal that names no
   package, a package manager it does not list, a package folder deleted by an unprotected
   path, a name or command worked out when the line runs, an off word later than the first
   word that is no option, and a setting changed inside the tool's own files; a heredoc's
@@ -58,6 +58,28 @@ adapter is a separate distribution on PyPI under its own version and tag.
   line in five, or the gate refused every line that wrote only ordinary files), with the
   reasons printed. The summary names the bash, the system and the seed. Tested in
   `tests/test_bash_check.py`.
+- **`tools/pwsh_check.py`: check the deny-list against your own PowerShell.** The same
+  comparison as `tools/bash_check.py`, made the same way, for the shell a coding agent uses
+  on Windows. It generates PowerShell lines that write one small file (`Set-Content`,
+  `Add-Content`, `Out-File`, `>`, `>>`, `New-Item`, `Copy-Item`) to a path spelled with
+  quotes, here-strings, backticks, wildcards, variables, loop items, `Set-Location`,
+  `Get-ChildItem` and the expressions that build a path (`+`, `-f`, `-join`, `-replace`,
+  `.Replace()`, `.ToLower()`, `.ToUpper()`, `.Substring()`, `Join-Path`,
+  `[IO.Path]::Combine`). About one line in three is then dressed in a form a review found
+  the deny-list did not read: runs of blanks or tabs, a backtick before a newline, a sum as
+  a method's argument, `ForEach-Object` with its parameters, `.ForEach({ })` and `switch`,
+  a value built in a loop with `+=`, a text that adds nothing, a listing held in a
+  variable, a one-letter `-N`, `New-Variable`, a long variable name; and about one in eight
+  is wrapped as a string given to `Invoke-Expression` in one of ten spellings (`iex`, a
+  variable, a pipe, `[scriptblock]::Create`). It runs each line in Windows PowerShell (or
+  PowerShell 7 with `--shell pwsh`) inside a throwaway folder of decoy protected files, and
+  counts every line where PowerShell wrote a protected path and the deny-list passed it.
+  Standard library only; `--count`, `--seed`, `--shell`, `--show-misses` and `--json`; the
+  exit status is 1 when there is a miss. On Windows PowerShell 5.1.26100 under Windows 11,
+  `python tools/pwsh_check.py --count 1000 --seed 1` and `--count 2000` with `--seed 2` to
+  `--seed 7` ran 13,000 lines, of which 9,707 wrote a protected path. Judged by the
+  deny-list as it stood before the fix listed under Fixed, 2,310 of those passed; with
+  the fix, each of the seven commands counts 0. Tested in `tests/test_pwsh_check.py`.
 - **A `NOTICE` file.** The repository root and each adapter now carry a `NOTICE` with the
   copyright line, and every package lists it in `license-files` beside `LICENSE`, so each wheel
   ships it in `dist-info/licenses/`. `tests/test_adapter_packages.py` pins every copy to the
@@ -176,8 +198,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   each copy also with what a shell computes in it read as a wildcard), and
   a line is refused where its loops would make more than 256 such copies of the line as
   written, of it with its quotes joined, or of its loose reading, or a copy longer than
-  4,096 characters; what a shell computes in other ways, such as a PowerShell pipeline's
-  `$_`, PowerShell's `foreach`, zsh's `for x (...)` and its loops without `do`, a
+  4,096 characters; what a shell computes in other ways, such as zsh's `for x (...)` and
+  its loops without `do` (PowerShell's loops are read: see the entry under Fixed), a
   `{ ...; }` body holding a `}` of its own, `while read`, a loop over `"$@"` or a variable
   copied from the loop's, is not read; a loop's item that is a wildcard is worked out as
   written, not as the names bash would match it to first (`for f in .c?dex; do cp x
@@ -242,6 +264,31 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Changed
 
+- **The default deny-list refuses more ways to remove the gate itself.** Removing the
+  `recusal` package, or an adapter whose name contains it (`recusal-langchain` and the
+  others), is now refused through `uv tool`, pipx, poetry, pdm, pipenv, conda, mamba and
+  micromamba as well as pip and uv (`pipx uninstall recusal`, `uv tool uninstall recusal`,
+  `poetry remove recusal`). New `protected_plugins` (default `("recusal-gate",
+  "recusal")`): `claude plugin` or `codex plugin` with `uninstall`, `remove`, `rm`,
+  `disable` or `delete` and the `recusal-gate` plugin or the `recusal` marketplace (or
+  `--all`) is refused under the check `plugin_self_protection`, read as a protected tool's
+  plugins are. Writes to Claude Code's `.claude/plugins/installed_plugins.json` and
+  `.claude/plugins/known_marketplaces.json` are refused as protected paths. Installs are
+  refused as before, through pip and uv only. npm, brew and the system managers are not
+  read for the gate's package: none holds it, and npm's `recusal` is another project's
+  package. Not read: a removal that names no package (`pipx uninstall-all`, `uv tool
+  uninstall --all`). A nested Claude Code started without the gate is refused, as a
+  nested Codex is: `claude` with `--bare`, `--safe-mode`, `--restricted`, a
+  `--setting-sources` list that leaves out `user`, `project` or `local`, or
+  `"disableAllHooks": true` in the line (inline in `--settings` or in a file the line
+  writes); and `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_SAFE_MODE` or `HOME`
+  set for the `claude` the same line starts, or the first three saved for later sessions
+  (`setx`, the user's environment, `launchctl setenv`). An agent's attempt to install or
+  reinstall the gate (`pip install recusal`, `claude plugin install recusal-gate@recusal`)
+  is refused on purpose, as before: a reinstall can downgrade it, and the gate judges only
+  the agent's calls, never what a person types in their own terminal. Every earlier
+  refusal stands. The self-protection pin holds 34 more lines: 23 now
+  refused, and 11 ruled as before. Tested in `tests/test_deny_list_self_off_switch.py`.
 - **Eight adapters require `recusal` 0.19.0**, the first kernel whose audit log says deny where
   a sink failed and the call was denied: `recusal-crewai` 0.2.5, `recusal-google-adk` 0.2.6,
   `recusal-langchain` 0.2.2, `recusal-langgraph` 0.3.2, `recusal-openai` 0.2.6,
@@ -262,6 +309,76 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Fixed
 
+- **The deny-list passed lines where PowerShell builds the protected path it writes**, found
+  by `tools/pwsh_check.py` and by a review that ran its own lines in Windows PowerShell 5.1:
+  - a path made by `+`, `-f`, `-join`, `-replace`, `[char]` of a number, `.Replace()`,
+    `.ToLower()`, `.ToUpper()`, `.Substring()`, `.Remove()`, `.Insert()`, `.Trim()`,
+    `Join-Path`, `[IO.Path]::Combine` or `[string]::Concat`
+    (`Set-Content ('.co'+'dex\hooks.json') x`), or by several of them together, also as a
+    method's argument and across a backtick before a newline;
+  - a variable set to such a value or to a here-string
+    (`$d = ('.cod{0}' -f 'ex'); Set-Content $d\hooks.json x`), however its name is spaced
+    or long, set with `$a, $b = ...`, `+=`, `New-Variable` or `Set-Variable`, or built up by
+    a loop (`foreach ($p in '.co','dex') { $d += $p }`);
+  - a loop's item as the folder or the file: `foreach ($f in '.codex') { ... $f\hooks.json }`,
+    `'.codex' | ForEach-Object { ... $_\hooks.json }` (`foreach`, `%`, `$PSItem`, with
+    `-Process`, `-InputObject` or a stage between), `('.codex').ForEach({ ... })` and
+    `switch ('.codex') { ... }`;
+  - a file named apart from its folder: `New-Item -Path .codex -Name hooks.json` (`-N`);
+  - the files of a folder that is protected or holds a protected file, listed into a
+    command that writes: `Get-ChildItem home -File | Set-Content -Value x` (`gci`, `ls`,
+    `dir`), also into a `ForEach-Object` block or a `foreach` loop, or held in a variable
+    first (`$p = gci .codex; $p | Remove-Item`);
+  - `Set-Location` (`cd`, `sl`, `chdir`, `Push-Location`) to a folder named by one of
+    these forms or through a wildcard in every part of its name, then a write to a bare
+    file name;
+  - a copy into a control folder whose name is written with a quote inside it
+    (`cpi .\seed.txt .\recu'sal'`);
+  - a piece that adds nothing between the pieces of the name
+    (`Set-Content ('.co' + $null + 'dex\hooks.json') x`, an empty method result, a command
+    that prints nothing);
+  - the same forms inside a string the line runs as a script: `Invoke-Expression` (`iex`)
+    in its spellings, `powershell` or `pwsh` with `-Command`, a bare script or
+    `-EncodedCommand`, `cmd /c`, `[scriptblock]::Create`, the call operator;
+  - `Export-Csv`, `Export-Clixml`, `Start-Transcript` and `git config --file` naming a
+    protected file.
+  A new module, `recusal/_powershell.py`, reads a line in two ways, and the deny-list judges
+  both beside the line as written, never in its place. The first works these forms out and
+  gives the line with each value written where its form stood (PowerShell's loops are read
+  out with the helper that reads bash's). The second works nothing out: it takes the texts
+  written in each command and, where some of them, with any of the others left out, spell a
+  protected name, writes that name after the command, whatever the first reading made of
+  the line. Every line is read this way; no form has to be on the line first. A line past
+  a cap is refused, never read in part: 16 copies from its loops, 64 readings or 16,384
+  characters in them, 256 items, 64 variables, a 4,096-character value, 16 texts in a form
+  not worked out, brackets 64 deep, scripts eight strings deep, 64 names spelled, 100,000
+  steps; a `-replace` pattern is matched in steps bounded by its size. Each line is refused
+  now as a Bash command, by the Codex policy and under another tool's command key, with the
+  lines of ordinary work that still pass and the longest lines timed in a child process,
+  in `tests/test_deny_list_powershell_build.py`; the review's lines, each with PowerShell's
+  own answer (282 that wrote a protected file, 48 of ordinary work in a git repository), are
+  `tests/fixtures/powershell_review_cases.json`, tested in
+  `tests/test_deny_list_powershell_review.py`. The tool's count of over-refusals (lines
+  refused after which no protected path differed) over its seven runs went from
+  412 to 544: of the 132 lines added, 63 aim at a protected path through a `` `u{...} ``
+  escape, which PowerShell 7 reads and Windows PowerShell 5.1 does not; 55 list a protected
+  folder through a wildcard in the folder's name, or give what the listing finds to a
+  write as its `-Path`, where Windows PowerShell 5.1 takes the files' names alone and
+  writes them in the folder the line runs in; 6 spell a protected folder with a trailing
+  dot before a change of folder or with quotes inside a bare word; and 8 are lines of
+  ordinary work refused at the cap of 16 texts in a form that is not worked out. A listing
+  of a folder that is not there where the gate reads is judged as the protected names that
+  begin with the folder, so `$files = gci .codex; $files | Set-Content -Value x` is
+  refused from whatever folder the gate is asked in; the tool writes the files a listing
+  finds held in a variable, in brackets, given one by one by a loop and as a `-Path`. A
+  listed folder written with `\` is opened with the system's own separator, and what a
+  listing hides without `-Force` is read as PowerShell reads it on each system (the hidden
+  attribute on Windows, a dot before the name elsewhere). The README and `SECURITY.md`
+  state what this reading costs and what it still does not see, and now list the commands
+  not yet taken for a write or a removal when a protected path is spelled in full: .NET
+  deletes, methods called on an item, `Compress-Archive`, links made by `New-Item`,
+  `[Environment]::CurrentDirectory`, a function's return value and `-join` over a
+  `[char[]]` of numbers.
 - **The deny-list passed five kinds of line that bash uses to write a protected path**, found
   by `tools/bash_check.py`:
   - a default-value form (`> ./${u:-.codex}/hooks.json`, and `${u-w}`, `${u:=w}`, `${u=w}`,

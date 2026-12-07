@@ -402,9 +402,14 @@ an installed but not force-enabled gate would not run.
 For production, pin the runtime the gate runs on: a dedicated venv with
 `pip install "recusal==<version>"`, registered explicitly, protected from agent writes.
 `pip install recusal` is the quick start, not the governance deployment. (Inside a
-governed session, the deny-list refuses package-manager commands that uninstall,
-reinstall, or shadow the `recusal` package: managing the gate's own runtime is the
-operator's job, outside the session.) One named residual, stated in full in
+governed session, the deny-list refuses pip and uv commands that install, reinstall, or
+shadow the `recusal` package; its removal through any Python package manager (pip, uv,
+`uv tool`, pipx, poetry, pdm, pipenv, conda); and `claude plugin` commands that uninstall
+or disable the `recusal-gate` plugin or remove the `recusal` marketplace: managing the
+gate's own runtime is the operator's job, outside the session. An agent's attempt to
+install or reinstall the gate (`pip install recusal`, `claude plugin install
+recusal-gate@recusal`) is refused on purpose, because a reinstall can downgrade it, and
+the gate judges only the agent's calls, never what a person types in their own terminal.) One named residual, stated in full in
 [`docs/HOWTO.md`](https://github.com/philpaz/recusal/blob/main/docs/HOWTO.md): hook timeout is **fail-open on Claude Code before 2.1.295**.
 There, a `PreToolUse` command hook canceled at its timeout (600 seconds unless the
 registration sets `timeout`) "doesn't block the tool call" and the call continues through
@@ -635,8 +640,8 @@ computes in it read as a wildcard), and a line is
 refused where its loops would make more than 256 such copies of the line as written, of it
 with its quotes joined, or of its loose reading, or a copy longer than 4,096 characters;
 each reading is judged on its own, so the 4,096-character limit is the line's own; what a
-shell computes in other ways, such as a PowerShell pipeline's `$_`, PowerShell's
-`foreach`, zsh's `for x (...)` and its loops without `do`, a `{ ...; }` body holding a `}`
+shell computes in other ways, such as zsh's `for x (...)` and its loops without `do`
+(PowerShell's loops are read: see *Paths PowerShell builds* below), a `{ ...; }` body holding a `}`
 of its own, `while read`, a loop over `"$@"` or a variable copied from the loop's, is not
 read; a loop's item that is a wildcard is worked out as written and as each name it matches
 in the folder that looks like part of a protected path, not as every name bash would match it
@@ -660,6 +665,106 @@ input taken from any of them (`bash <&2`, `python3 /dev/stderr`) is refused too,
 pager or a screen editor anywhere in a pipeline (`git diff | less`), which reads its keys
 from the terminal, and a pager named again for a program Codex starts with `PAGER=cat`
 (`GIT_PAGER=less git log`).
+
+**Paths PowerShell builds.** The deny-list reads a PowerShell line in two more ways and
+judges each reading beside the line as written, never in its place.
+
+First it works values out: quoted strings and here-strings, backtick escapes (a backtick
+before a newline joins two lines), `+`, `-f`, `-join`, `-replace` (`-ireplace`,
+`-creplace`), a character from its number (`[char]46`), `.Replace()`, `.ToLower()`,
+`.ToUpper()`, `.Substring()`, `.Remove()`, `.Insert()`, `.Trim()`, `.TrimStart()`,
+`.TrimEnd()`, `Join-Path`, `[IO.Path]::Combine`, `[string]::Concat`, `[string]::Join`,
+parentheses, `@()` and `$(...)`; `$null` as a text that adds nothing; a variable the line
+sets (`$d = '.co'+'dex'`, `+=`, `New-Variable`, `Set-Variable`), also from another
+variable or built up in a loop
+(`foreach (...) { $d += $p }`); each item of `foreach ($f in ...) { }`, of
+`... | ForEach-Object { }` (`foreach`, `%`, with `-Process` or `-InputObject`, `$_` or
+`$PSItem`), of `(...).ForEach({ })` and of `switch (...) { }`; and
+`New-Item -Path X -Name Y` as the one file it makes.
+
+Then, whatever was or was not worked out, it takes the quoted texts and bare words of each
+command (its words, its brackets, what is piped to it, the variables it uses, the loop it
+stands in) and, where some of them, in any order and with any of the others left out, spell
+a protected name, judges that name as a word of that command. A piece the deny-list cannot
+work out, or a text that adds nothing, does not hide the name:
+`Set-Content ('.co' + (Get-Date -Format '') + 'dex\hooks.json') x` is refused. A string the
+line may run as a script is read as a line of its own, up to eight strings deep: the string
+given to `Invoke-Expression` (`iex`), to `powershell` or `pwsh` (`-Command`, `-c`, a bare
+script, or `-EncodedCommand`), to `cmd /c`, to `[scriptblock]::Create`, to `Invoke-Command`,
+`Start-Process` or `Start-Job`, or to the call operator. The items that `Get-ChildItem`
+(`gci`, `ls`, `dir`) lists are read from the folder as PowerShell lists them (`-File`,
+`-Directory`, `-Filter`, a hidden item only with `-Force` or `-Hidden`: hidden by its
+attribute on Windows, by a dot before its name elsewhere) where the listing is piped to,
+or held in a variable given to, any command but one that only reads; with
+`-Recurse` or `-Depth`, after a change of folder, or with a wildcard in the folder's name,
+the listing is judged as a wildcard instead. A folder that is not there where the gate
+reads (the gate may be asked from another folder than the line runs in) lists the protected
+names that begin with it: `$files = gci .codex; $files | Set-Content -Value x` is refused
+from any folder. A folder the line moves into through a wildcard
+(`cd ve?v/lib/site-pa?kages`) is read as the folder the wildcard names.
+
+What this costs. A line that writes anywhere and whose texts spell a protected name is
+refused though it writes somewhere else, as a line that writes and names a protected path
+already was (`grep -rn "hooks" .codex > found.txt`,
+`Write-Output ('.codex','hooks.json' -join ', ') > notes.txt`); this reading is made of
+every line, in whatever shell it is written. The words of one quoted text are not joined to
+each other (`Set-Content notes.txt 'hooks.json lives in .codex'` passes), but on a line that
+may run a string as a script the words of a quoted message count as texts
+(`powershell -Command "git commit -m 'fix hooks in .git docs'"` is refused;
+`git commit -m "touch .git hooks"` passes). And a line past a cap is refused whatever it
+does: when its loops make more than 16 copies of it; it has more than 64 readings in all, or
+16,384 characters in them, or one reading longer than 4,096 characters; a list or a loop
+holds more than 256 items; it sets more than 64 variables; a value passes 4,096 characters;
+a form that is not worked out holds more than 16 texts; its brackets nest deeper than 64; a
+script lies more than eight strings deep; its texts spell more than 64 protected names; or
+reading it takes more than 100,000 steps.
+
+`tools/pwsh_check.py` ran 13,000 generated lines in Windows PowerShell 5.1 (seed 1 with
+`--count 1000`, seeds 2 to 7 with `--count 2000`): PowerShell wrote a protected path on
+9,707 of them and the deny-list refused every one (run
+`python tools/pwsh_check.py --count 2000 --seed 2` for one of the seven). The lines a review
+ran in Windows PowerShell 5.1 are kept with PowerShell's answer to each in
+`tests/fixtures/powershell_review_cases.json`: 282 wrote a protected file and each is
+refused; 48 are ordinary work in a git repository and each passes.
+
+What is still not seen. The name has to be on the line: worked out by the forms above, or
+spelled by texts written on the line. A protected path can still be written when it is
+neither:
+
+- letters that are no text of the line: an index or a range (`'x.codex'[1..6] -join ''`),
+  `-split` or `.Split()`, a hashtable's or an object's property, arithmetic inside a
+  `[char]` cast, a method not listed above, a `-replace` pattern with a group, an
+  alternative (`|`) or anything past single characters, sets, `\d`, `\w`, `\s`, `^`, `$`
+  and counts, where what is left on the line does not spell the name;
+- a piece that comes from outside the line: a command's output, a file's contents, an
+  environment variable or a variable the line never sets;
+- a script that is not a string the line runs: text decoded by .NET calls and then run
+  (`[Convert]::FromBase64String`), a script file written by one command and run by a later
+  one, an encoded command given to anything but `powershell` or `pwsh`;
+- a listing made by anything but `Get-ChildItem` or `Get-Item` (`[IO.Directory]::GetFiles`,
+  `cmd /c dir`);
+- names other than the policy's protected ones: only those are looked for in the texts.
+
+And a protected path spelled in full is refused only where the deny-list takes the command
+for one that writes or removes. It does not yet take these for one, so each passes with the
+path written out on the line:
+
+- a delete made by a .NET call (`[IO.File]::Delete('.codex\hooks.json')`,
+  `[IO.Directory]::Delete('.codex', $true)`); a copy or a move made by one
+  (`[IO.File]::Copy`, `[IO.File]::Move`) is refused in the plain spellings tried and is not
+  relied on in others;
+- a method called on an item: `.Delete()`, `.CopyTo()`, `.MoveTo()`
+  (`(Get-Item .codex\hooks.json).Delete()`), also through `ForEach-Object` and `.ForEach()`
+  (`gci .codex | ForEach-Object { $_.Delete() }`);
+- `Compress-Archive` with a protected file as its `-DestinationPath`;
+- a link made by `New-Item` (`-ItemType Junction`, `SymbolicLink`) to a protected folder,
+  then a write through the link (`Set-Content j\hooks.json x`);
+- `[Environment]::CurrentDirectory` set to a protected folder before a .NET call writes a
+  relative path;
+- a value returned by a function the line defines
+  (`function f { '.codex' }; Set-Content "$(f)\hooks.json" x`);
+- `-join` over numbers cast to `[char[]]`: the numbers 46, 99, 111, 100, 101 and 120,
+  cast and joined, are `.codex`.
 
 **What this hook cannot see.** Codex routes only some tools through `PreToolUse`. Input
 written to a shell that is already running (`write_stdin`), code-mode cells, tool search and
@@ -731,7 +836,10 @@ ever reads, so a deny-list never earns "cannot be subverted." It also refuses
 package-manager mutation of the enforcement package itself (`pip uninstall recusal` and
 install-time shadowing, across the `pip` / `python -m pip` / `uv` spellings and their
 option, value, and Windows launcher forms), comparing canonical distribution identities
-and refusing a merely name-containing source (`./fake-recusal`) toward safety. Exactly
+and refusing a merely name-containing source (`./fake-recusal`) toward safety. Removing
+the package is refused through every Python package manager it reads (`pipx uninstall
+recusal`, `uv tool uninstall recusal`, `poetry remove recusal` and the like), and so is
+uninstalling or disabling the `recusal-gate` Claude Code plugin. Exactly
 what is and is not covered, form by form: [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md) and
 [`docs/HOWTO.md`](https://github.com/philpaz/recusal/blob/main/docs/HOWTO.md).
 
