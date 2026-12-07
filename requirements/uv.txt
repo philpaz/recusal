@@ -1,5 +1,5 @@
 # roots: uv==0.13.9 | python>=3.10
-# Hash-locked by tools/lock.py; do not edit. Releases newer than 2026-11-18T00:00:00Z were
+# Hash-locked by tools/lock.py; do not edit. Releases newer than 2026-11-30T00:00:00Z were
 # not considered. Install: python -m pip install --require-hashes -r requirements/uv.txt
 uv==0.13.9 \
     --hash=sha256:16963d19594e18d746a70c7fce82237bde4f2cac4cfcf0ca2b84796fe9d0c6e9 \
