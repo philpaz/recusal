@@ -856,6 +856,23 @@ def leaves_sandbox(fields: Sequence[str], start: str, home: str) -> Optional[str
     return None
 
 
+def writes_a_file(fields: Sequence[str], parsed: Parsed) -> Optional[str]:
+    """Why a line must not run though every word stays in the sandbox: ``xxd`` given two
+    files reads the first and WRITES the second, and a wildcard that matches two files
+    gives it two. None for any other program, and for ``xxd`` with one file a read."""
+    if "xxd" not in parsed.tools:
+        return None
+    words = 0
+    for item in list(fields) + [GROUP]:
+        if item == GROUP:
+            if words > 2:  # the folder, and more than one word
+                return "`xxd` given two files writes the second"
+            words = 0
+        else:
+            words += 1
+    return None
+
+
 # ==== The static guard for PowerShell =================================================
 #: the variables that name a home folder in a line, and the same in braces
 PS_VARS: Tuple[str, ...] = ("$env:USERPROFILE", "$env:APPDATA", "$HOME", "$PWD")
@@ -1710,7 +1727,7 @@ def _run_bash_case(
             "STOPPED: bash's home folder is not the sandbox's, so a line could read the "
             f"real one. HOME is {home!r}, `~` is {tilde!r}. Nothing more was run."
         )
-    reason = leaves_sandbox(fields[7:-1], start, home)
+    reason = leaves_sandbox(fields[7:-1], start, home) or writes_a_file(fields[7:-1], parsed)
     if reason:
         result.why_not = reason
         return b""

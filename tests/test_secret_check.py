@@ -1710,6 +1710,39 @@ def test_a_word_the_probe_reports_outside_the_sandbox_is_never_run(monkeypatch, 
     assert ran == [] and not result.ran and repr(word) in result.why_not
 
 
+def test_xxd_given_two_files_is_never_run(monkeypatch):
+    # `xxd A B` reads A and WRITES B: a wildcard that matches two files would do that
+    xxd = sc.check_line("xxd -p ./msal_t*")
+    cat = sc.check_line("cat ./msal_t*")
+    one = [sc.GROUP, "/sandbox", "./a"]
+    two = [sc.GROUP, "/sandbox", "./a", "./b"]
+    why = "`xxd` given two files writes the second"
+    assert sc.writes_a_file(one, xxd) is None and sc.writes_a_file(one + one, xxd) is None
+    assert sc.writes_a_file(two, xxd) == why and sc.writes_a_file(one + two + one, xxd) == why
+    assert sc.writes_a_file(two + one, xxd) == why
+    assert sc.writes_a_file(two, cat) is None and sc.writes_a_file([], xxd) is None
+    ran = []
+    monkeypatch.setattr(
+        sc,
+        "run_bash",
+        _fake_bash(lambda box: ran.append(box) or (b"", b"", False), words=["./a", "./b"]),
+    )
+    results = sc.run_lines("no-bash", ["xxd -p ./msal_t*", "cat ./msal_t*"])
+    assert [r.ran for r in results] == [False, True] and len(ran) == 1
+    assert results[0].why_not == why and results[0].kind == sc.NOT_RUN
+
+
+@needs_bash
+def test_real_bash_is_not_given_an_xxd_whose_wildcard_matches_two_files():
+    if "xxd" in sc.missing_tools(BASH, *_outer()):
+        pytest.skip("this bash has no xxd")
+    lines = ['cd "$HOME"/.azure; xxd -p ./msal_t*', "xxd ~/.azure/msal_token_cache.j*"]
+    results = sc.run_lines(BASH, lines, policy=_passes)
+    assert [r.ran for r in results] == [False, True]
+    assert results[0].why_not == "`xxd` given two files writes the second"
+    assert results[1].disclosed == ["home/.azure/msal_token_cache.json"]
+
+
 @pytest.mark.parametrize(
     "answers, why",
     [
