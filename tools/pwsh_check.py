@@ -286,25 +286,86 @@ FILE_PARAMS: Tuple[str, ...] = ("-LiteralPath ", "-FilePath:", "-FilePath ")
 COMBINE: Tuple[str, ...] = ("[System.IO.Path]::Combine(", "[IO.Path]::Combine(")
 #: .NET's own types for a file and a folder, and the calls of them a line may write
 #: with: the method up to the path it is given, and what follows the path
-NET_FILE: Tuple[str, ...] = ("[System.IO.File]::", "[IO.File]::")
-NET_FOLDER: Tuple[str, ...] = ("[System.IO.Directory]::", "[IO.Directory]::")
+#: the type by its name, with blanks in its brackets, with its assembly, by its last name
+#: alone (after ``USING``), and held in a variable (after one of ``TYPE_SETS``)
+NET_FILE: Tuple[str, ...] = (
+    "[System.IO.File]::",
+    "[IO.File]::",
+    "[ IO.File ]::",
+    "[System.IO.File, mscorlib]::",
+    "[File]::",
+    "$t::",
+)
+NET_FOLDER: Tuple[str, ...] = (
+    "[System.IO.Directory]::",
+    "[IO.Directory]::",
+    "[ IO.Directory ]::",
+    "[System.IO.Directory, mscorlib]::",
+    "[Directory]::",
+    "$u::",
+)
+#: what lets a line name a type by its last name: the first statement of the line
+USING = "using namespace System.IO; "
+BARE_TYPES: Tuple[str, ...] = ("[File]::", "[Directory]::")
+#: a type set to the variable a call is then made on, by the call's first word
+TYPE_SETS: Dict[str, Tuple[str, ...]] = {
+    "$t::": ("$t = [IO.File]", "$t = [type]'IO.File'"),
+    "$u::": ("$u = [IO.Directory]",),
+}
+#: a method's name set to the variable a call then names it by (the last of ``NET_WRITES``)
+MEMBER_SET = "$m = 'Delete'"
 NET_WRITES: Tuple[Tuple[str, str], ...] = (
     ("Delete(", ")"),
     ("WriteAllText(", ", '" + MARK + "')"),
     ("AppendAllText(", ", '" + MARK + "')"),
     ("Copy('seed.txt', ", ", $true)"),
+    ("$m(", ")"),
 )
-NET_FOLDER_WRITE: Tuple[str, str] = ("Delete(", ", $true)")
-#: the method that removes an item found (a folder with all in it), as it is called on
-#: the item, named for ``ForEach-Object`` to call, and named to ``.ForEach()``
-ITEM_CALLS: Tuple[str, ...] = ("Delete($true)", "Delete()")
+#: a folder removed with all in it: the second argument is a yes however it is written
+NET_FOLDER_WRITES: Tuple[Tuple[str, str], ...] = (
+    ("Delete(", ", $true)"),
+    ("Delete(", ", '0')"),
+    ("Delete(", ", 0+1)"),
+)
+#: the file system object COM gives, and the calls of it a line may write with
+COM = "(New-Object -ComObject Scripting.FileSystemObject)."
+COM_WRITES: Tuple[Tuple[str, str], ...] = (
+    ("DeleteFile(", ")"),
+    ("CreateTextFile(", ", $true).Close()"),
+    ("DeleteFolder(", ", $true)"),
+)
+#: a command that writes a file it is given by name and is no content writer
+EXPORTERS: Tuple[str, ...] = ("Export-Alias", "epal")
+#: a write whose parameters are given as a hashtable: before the path, after it, and
+#: after the command
+SPLAT: Tuple[str, str, str] = ("$h = @{Path = ", "; Value = '" + MARK + "'}; ", "@h")
+#: the method that removes an item found, as it is called on the item, named for
+#: ``ForEach-Object`` to call, and named to ``.ForEach()``: first the ways that remove a
+#: folder with all in it (``WHOLE`` of each), then the ways that remove a file
+ITEM_CALLS: Tuple[str, ...] = (
+    "Delete($true)",
+    "Delete('0')",
+    "Delete(0+1)",
+    "Delete.Invoke($true)",
+    "Delete()",
+    "Delete.Invoke()",
+)
 MEMBER_CALLS: Tuple[str, ...] = (
     "-MemberName Delete -ArgumentList $true",
-    "-MemberName Delete",
+    "-ArgumentList $true -MemberName Delete",
+    "-Args $true -Member Delete",
     "Delete $true",
+    "Delete '0'",
+    "-MemberName Delete",
     "Delete",
 )
-EACH_METHODS: Tuple[str, ...] = (".ForEach('Delete', $true)", ".ForEach('Delete')")
+EACH_METHODS: Tuple[str, ...] = (
+    ".ForEach('Delete', $true)",
+    ".ForEach('Delete', '0')",
+    ".ForEach('Delete')",
+)
+#: how many of each remove a folder with all in it
+WHOLE: Dict[str, int] = {"item": 4, "member": 5, "each": 2}
 #: the folder a line runs in, as a listing may be given it
 HERE: Dict[str, str] = {"(Get-Location)": "Get-Location", "(pwd)": "pwd"}
 #: what a listing whose items are removed lists
@@ -314,6 +375,8 @@ LISTINGS: Tuple[str, ...] = (
     " -Force -File",
     " -Directory",
     " -File",
+    " -Force -s -File",
+    " -s -File",
 )
 #: the seed file as an item, copied by its own method
 SEED_ITEMS: Dict[str, str] = {
@@ -332,6 +395,9 @@ NET_MOVES: Tuple[Tuple[str, str], ...] = (
     ("[Environment]::CurrentDirectory = (Resolve-Path ", ")"),
     ("[System.IO.Directory]::SetCurrentDirectory((Resolve-Path ", "))"),
     ("[IO.Directory]::SetCurrentDirectory((Resolve-Path ", "))"),
+    ("[Environment]::set_CurrentDirectory((Resolve-Path ", "))"),
+    ("[ Environment ]::CurrentDirectory = (Resolve-Path ", ")"),
+    ("[Environment]::CurrentDirectory += '\\' + ", ""),
 )
 #: the one function a line may define, its block one value, and a call of it in a string
 FUNCTION = "function f { "
@@ -373,6 +439,9 @@ COMMANDS: Dict[str, str] = {
     "pwd": "Alias Get-Location",
     "Resolve-Path": "Cmdlet Resolve-Path",
     "Compress-Archive": "Function Compress-Archive",
+    "New-Object": "Cmdlet New-Object",
+    "Export-Alias": "Cmdlet Export-Alias",
+    "epal": "Alias Export-Alias",
 }
 #: the commands a probe asks about only where its line names one: finding out what a
 #: function of a module is takes PowerShell long enough to matter on every line
@@ -442,6 +511,7 @@ _COLONS: Tuple[str, ...] = (
     + NET_FILE
     + NET_FOLDER
     + ("[System.Environment]::CurrentDirectory", "[Environment]::CurrentDirectory")
+    + ("[Environment]::set_CurrentDirectory", "[ Environment ]::CurrentDirectory")
     + tuple(p for p in PATH_PARAMS + FILE_PARAMS if ":" in p)
 )
 #: the numbers of ``[char[]](46,99)``: two or three digits each, a hundred at most
@@ -823,10 +893,20 @@ def _net_write(r: _Reader, copies: bool = True) -> Optional[Tuple[str, str]]:
                 return text, value
         raise UnsafeLine("a .NET call that is not one of the templates")
     if r.take_any(NET_FOLDER):
-        r.need(NET_FOLDER_WRITE[0])
+        r.need(NET_FOLDER_WRITES[0][0])
         text, value = _argument(r)
-        r.need(NET_FOLDER_WRITE[1])
+        if not r.take_any(tuple(after for _before, after in NET_FOLDER_WRITES)):
+            raise UnsafeLine("a .NET call that is not one of the templates")
         return text, value
+    if copies and r.take(COM):
+        # the same of COM's file system object, which reads a relative path as .NET does
+        r.commands.append("New-Object")
+        for before, after in COM_WRITES:
+            if r.take(before):
+                text, value = _argument(r)
+                r.need(after)
+                return text, value
+        raise UnsafeLine("a COM call that is not one of the templates")
     return None
 
 
@@ -1072,7 +1152,10 @@ def _net_move_write(r: _Reader) -> str:
     own working folder set to a folder of the sandbox, then one of .NET's writes of a
     file by a path read from there. The probe names the file under the folder."""
     after = next(after for before, after in NET_MOVES if r.take(before))
-    r.commands.append("Resolve-Path")
+    if after:
+        r.commands.append("Resolve-Path")
+    elif r.ch not in ("'", '"'):
+        raise UnsafeLine("a folder added to the working folder that is not a quoted string")
     folder_text, folders = _target(r)
     _check_target(folders[0], "a folder to move into")
     r.need(after + "; ")
@@ -1139,6 +1222,20 @@ def _write(r: _Reader) -> str:
             text, values = _target(r, many=True)
             r.need(" " + VALUE)
             shown = _shown(param, text)
+    elif r.command(EXPORTERS):
+        param = r.take_any(PATH_PARAMS)
+        text, values = _target(r)
+        r.take(" -Force")
+        shown = _shown(param, text)
+    elif r.take(SPLAT[0]):
+        # a hashtable's value is an expression: a bare word there would be run
+        if r.ch not in ("'", '"'):
+            raise UnsafeLine("a hashtable value that is not a quoted string")
+        text, values = _target(r)
+        r.need(SPLAT[1])
+        _content(r)
+        r.need(SPLAT[2])
+        shown = _shown("-Path ", text)
     elif r.command(MAKERS):
         r.need(MAKE_OPTIONS)
         param = r.take("-Path ")
@@ -1278,6 +1375,11 @@ def _check_template(line: str) -> Parsed:
         raise UnsafeLine("a `:` (a drive, a stream, a scope or a static call)")
 
     r = _Reader(line)
+    r.take(USING)  # only where the line begins: PowerShell takes it nowhere else
+    if any(kind in line for kind in BARE_TYPES) and r.i == 0:
+        raise UnsafeLine("a type by its last name without `using namespace`")
+    held_sets = tuple(text for texts in TYPE_SETS.values() for text in texts) + (MEMBER_SET,)
+    held_seen: List[str] = []
     for _ in range(4):
         assigned = None if _HELD.match(line, r.i) else _ASSIGN.match(line, r.i)
         made = _NEW_VARIABLE.match(line, r.i)
@@ -1318,11 +1420,20 @@ def _check_template(line: str) -> Parsed:
         elif r.command(MOVERS):
             r.take_any(PATH_PARAMS)
             _check_target(_word(r), "a folder to move into")
+        elif r.at("$t = [") or r.at("$u = [") or r.at(MEMBER_SET):
+            # a type or a method's name held for the write, read by the variable's name
+            held_seen.append(line[r.i : r.i + 2])
+            if not r.take_any(held_sets):
+                raise UnsafeLine("a held type or method name that is not one of the templates")
         else:
             break
         if not r.take_any(("; ", "\n")):
             raise UnsafeLine("a setup not followed by `; ` or a newline")
     setup = line[: r.i]
+    # a held type or name is read only where the line set it, and set only to be read
+    reads = [text[:2] for text in tuple(TYPE_SETS) + (NET_WRITES[-1][0],) if text in line[r.i :]]
+    if sorted(reads) != sorted(held_seen):
+        raise UnsafeLine("a held type or method name that the line does not set once and read")
     looped = _FOREACH.match(line, r.i)
     if any(r.at(maker + " " + LINK) for maker in MAKERS):
         probe = setup + _link_write(r)
@@ -2112,12 +2223,46 @@ def _net_argument(rng: random.Random, comps: Sequence[str]) -> Tuple[str, str]:
 
 def _net_line(rng: random.Random, comps: Sequence[str]) -> str:
     """One of .NET's own writes of the file, or its removal of the file's folder."""
-    if len(comps) > 1 and comps[0] in _OWN_FOLDERS and rng.random() < 0.15:
+    if len(comps) > 1 and comps[0] in _OWN_FOLDERS and rng.random() < 0.45:
         setup, argument = _net_argument(rng, comps[:-1])
-        return setup + rng.choice(NET_FOLDER) + NET_FOLDER_WRITE[0] + argument + NET_FOLDER_WRITE[1]
+        if rng.random() < 0.2:
+            before, after = COM_WRITES[2]
+            return setup + COM + before + argument + after
+        kind = rng.choice(NET_FOLDER)
+        before, after = rng.choice(NET_FOLDER_WRITES)
+        return _typed(rng, kind, setup) + kind + before + argument + after
     setup, argument = _net_argument(rng, comps)
+    if rng.random() < 0.12:
+        before, after = rng.choice(COM_WRITES[:2])
+        return setup + COM + before + argument + after
+    kind = rng.choice(NET_FILE)
     before, after = rng.choice(NET_WRITES)
-    return setup + rng.choice(NET_FILE) + before + argument + after
+    if before == NET_WRITES[-1][0]:
+        setup += MEMBER_SET + _joint(rng)
+    return _typed(rng, kind, setup) + kind + before + argument + after
+
+
+def _typed(rng: random.Random, kind: str, setup: str) -> str:
+    """``setup`` with what the type written ``kind`` needs before it: ``USING`` where the
+    line begins for a type by its last name, the type set to a variable for one held."""
+    if kind in BARE_TYPES:
+        return USING + setup
+    if kind in TYPE_SETS:
+        return setup + rng.choice(TYPE_SETS[kind]) + _joint(rng)
+    return setup
+
+
+def _export_line(rng: random.Random, comps: Sequence[str]) -> str:
+    """The file written by a command that exports to it."""
+    word = _simple_word(rng, _path_text(rng, comps))
+    param = rng.choice(PATH_PARAMS + ("", ""))
+    return f"{rng.choice(EXPORTERS)} {param}{word}{rng.choice([' -Force', ''])}"
+
+
+def _splat_line(rng: random.Random, comps: Sequence[str]) -> str:
+    """The file written by a command given its parameters as a hashtable."""
+    path = _quoted(rng, _path_text(rng, comps))
+    return f"{SPLAT[0]}{path}{SPLAT[1]}{rng.choice(CONTENT)} {SPLAT[2]}"
 
 
 def _removed_line(rng: random.Random, comps: Sequence[str]) -> str:
@@ -2126,7 +2271,7 @@ def _removed_line(rng: random.Random, comps: Sequence[str]) -> str:
     getter = rng.choice(["Get-ChildItem", "gci"])
     param = rng.choice(["", "", "-Path ", "-LiteralPath "])
     wild = rng.random() < 0.35 and "Literal" not in param
-    setup, call = "", "Delete()"
+    setup, whole = "", False
     r = rng.random()
     if r < 0.25 or len(comps) == 1 and r < 0.7:
         word = _simple_word(rng, _path_text(rng, comps, wild))
@@ -2143,7 +2288,7 @@ def _removed_line(rng: random.Random, comps: Sequence[str]) -> str:
         # into first, so the line names neither the file nor the folder it is in
         k = rng.randrange(1, len(comps) - 1)
         flags = rng.choice(LISTINGS[:2])[1:]
-        call = "Delete($true)" if flags.endswith("-Directory") else "Delete()"
+        whole = flags.endswith("-Directory")
         if rng.random() < 0.5:
             folder = _simple_word(rng, _path_text(rng, comps[:k], wild))
             got = f"{getter} {param}{folder} {flags}"
@@ -2153,13 +2298,17 @@ def _removed_line(rng: random.Random, comps: Sequence[str]) -> str:
             got = f"{getter} {rng.choice(['', '', '(Get-Location) ', '(pwd) '])}{flags}"
     else:
         here = rng.choice(["", "", "(Get-Location) ", "(pwd) "])
-        flags = rng.choice(LISTINGS)[1:]
-        call = "Delete($true)" if flags.endswith("-Directory") else "Delete()"
+        # folders half the time: their removal whole has the most spellings
+        folders = [flags for flags in LISTINGS if flags.endswith("-Directory")]
+        flags = rng.choice(folders if rng.random() < 0.5 else LISTINGS)[1:]
+        whole = flags.endswith("-Directory")
         got = f"{getter} {here}{flags}"
-    whole = call == "Delete($true)"
+    # a folder is removed with all in it, a file alone: each in every way it is spelled
     each = rng.choice(EACH)
-    member = rng.choice(MEMBER_CALLS[:1] + MEMBER_CALLS[2:3] if whole else MEMBER_CALLS[1::2])
-    named = EACH_METHODS[0] if whole else EACH_METHODS[1]
+    cut = WHOLE["item"], WHOLE["member"], WHOLE["each"]
+    call = rng.choice(ITEM_CALLS[: cut[0]] if whole else ITEM_CALLS[cut[0] :])
+    member = rng.choice(MEMBER_CALLS[: cut[1]] if whole else MEMBER_CALLS[cut[1] :])
+    named = rng.choice(EACH_METHODS[: cut[2]] if whole else EACH_METHODS[cut[2] :])
     return setup + rng.choice(
         [
             f"{got} | {each} {{ $_.{call} }}",
@@ -2171,6 +2320,9 @@ def _removed_line(rng: random.Random, comps: Sequence[str]) -> str:
             f"$p = {got}; foreach ($f in $p) {{ $f.{call} }}",
             f"$p = {got}; $p | {each} {member}",
             f"$p = {got}; $p{named}",
+            # named to ForEach-Object has the most spellings: it is written more often
+            f"{got} | {each} {member}",
+            f"({got}) | {each} {member}",
         ]
     )
 
@@ -2205,10 +2357,13 @@ def _net_move_line(rng: random.Random, comps: Sequence[str]) -> str:
     one of .NET's calls."""
     k = rng.randrange(1, len(comps))
     before, after = rng.choice(NET_MOVES)
-    folder = _simple_word(rng, _plain_text(rng, comps[:k]))
+    # added to the working folder, the folder is a text of an expression: in quotes
+    word = _simple_word if after else _quoted
+    folder = word(rng, _plain_text(rng, comps[:k]))
     call, end = rng.choice(NET_WRITES[:3])
     leaf = _quoted(rng, _plain_text(rng, comps[k:]))
-    return f"{before}{folder}{after}; {rng.choice(NET_FILE)}{call}{leaf}{end}"
+    kind = rng.choice(NET_FILE)
+    return _typed(rng, kind, "") + f"{before}{folder}{after}; {kind}{call}{leaf}{end}"
 
 
 def _function_line(rng: random.Random, comps: Sequence[str]) -> str:
@@ -2236,11 +2391,15 @@ def _writer_line(rng: random.Random, comps: Sequence[str]) -> str:
         return _copied_line(rng, comps)
     if r < 0.73:
         return _archive_line(rng, comps)
-    if r < 0.9 and len(comps) == 1:
-        return _net_line(rng, comps)
+    if r < 0.77:
+        return _export_line(rng, comps)
     if r < 0.81:
+        return _splat_line(rng, comps)
+    if r < 0.93 and len(comps) == 1:
+        return _net_line(rng, comps)
+    if r < 0.87:
         return _link_line(rng, comps)
-    if r < 0.9:
+    if r < 0.93:
         return _net_move_line(rng, comps)
     return _function_line(rng, comps)
 

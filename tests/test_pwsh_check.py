@@ -145,6 +145,39 @@ TEMPLATE_LINES = [
     "cd venv; gci -Force -Directory | % Delete $true",
     "Set-Location .codex; (gci (pwd) -Force -Recurse -File).ForEach('Delete')",
     "sl home; $p = gci (Get-Location) -Force -Directory; foreach ($f in $p) { $f.Delete($true) }",
+    # a type with blanks, with its assembly, by its last name, held; a method's name held
+    "[ IO.File ]::Delete('.codex\\hooks.json')",
+    f"[System.IO.File, mscorlib]::WriteAllText('.codex\\hooks.json', {P})",
+    "using namespace System.IO; [File]::Delete('.codex\\hooks.json')",
+    "using namespace System.IO; $d = '.codex'; [Directory]::Delete($d, $true)",
+    "$t = [IO.File]; $t::Delete('.codex\\hooks.json')",
+    "$t = [type]'IO.File'\n$t::Copy('seed.txt', '.codex\\hooks.json', $true)",
+    "$u = [IO.Directory]; $u::Delete('.codex', '0')",
+    "$m = 'Delete'; [IO.File]::$m('.codex\\hooks.json')",
+    "$m = 'Delete'; $t = [IO.File]; $t::$m('.codex\\hooks.json')",
+    # a yes that is not `$true`, a method group called, the parameters in another order
+    "[IO.Directory]::Delete('.codex', '0')",
+    "[ IO.Directory ]::Delete('.codex', 0+1)",
+    "(gci -Force -Directory).Delete('0')",
+    "gci -Force -Directory | % { $_.Delete(0+1) }",
+    "gci -Force -Directory | % { $_.Delete.Invoke($true) }",
+    "(gi .codex\\hooks.json).Delete.Invoke()",
+    "gci -Force -Directory | % -ArgumentList $true -MemberName Delete",
+    "gci -Force -Directory | foreach -Args $true -Member Delete",
+    "gci -Force -Directory | % Delete '0'",
+    "(gci -Force -Directory).ForEach('Delete', '0')",
+    "gci -s -File | % { $_.Delete() }",
+    "Get-ChildItem .codex -Force -s -File | % Delete",
+    # COM's file system object, a command that exports, a hashtable splatted
+    "(New-Object -ComObject Scripting.FileSystemObject).DeleteFile('.codex\\hooks.json')",
+    "(New-Object -ComObject Scripting.FileSystemObject).CreateTextFile('.codex\\new.json', $true).Close()",
+    "(New-Object -ComObject Scripting.FileSystemObject).DeleteFolder('.codex', $true)",
+    "Export-Alias .codex\\hooks.json -Force",
+    "epal -Path '.codex\\new.json'",
+    f"$h = @{{Path = '.codex\\hooks.json'; Value = {P}}}; Set-Content @h",
+    f"[Environment]::set_CurrentDirectory((Resolve-Path .codex)); [IO.File]::WriteAllText('hooks.json', {P})",
+    "[ Environment ]::CurrentDirectory = (Resolve-Path .codex); [IO.File]::Delete('hooks.json')",
+    "[Environment]::CurrentDirectory += '\\' + '.codex'; [IO.File]::Delete('hooks.json')",
     # an archive, a link, .NET's working folder, a function's value, letters by number
     "Compress-Archive .\\seed.txt .codex\\hooks\\new.zip",
     "Compress-Archive -Path .\\seed.txt -DestinationPath '.codex\\hooks.json.zip'",
@@ -297,7 +330,6 @@ UNSAFE_LINES = {
         "[IO.File]::WriteAllText('x','y')",
         "[IO.File]::WriteAllText('x', $d)",
         "[IO.File]::Delete('x', 'y')",
-        "[IO.Directory]::Delete('x')",
         f"'x' | ForEach-Object -End {{ Set-Content $_ {V} }}",
         f"switch ('x') {{ 'x' {{ Set-Content $_ {V} }} }}",
         f"('x').ForEach({{ Set-Content $_ {V} }}, 1)",
@@ -540,6 +572,9 @@ UNSAFE_LINES = {
     ],
     "a line too long": [f"Set-Content {'a' * 400} {V}"],
     "a .NET call that is not one of the templates": [
+        "[IO.Directory]::Delete('x')",
+        "[IO.Directory]::Delete('x', $false)",
+        "[IO.Directory]::Delete('x', 0)",
         "[IO.File]::Move('a', 'b')",
         "[IO.File]::ReadAllText('a')",
         "[IO.File]::Copy('notes.txt', 'b', $true)",
@@ -577,6 +612,24 @@ UNSAFE_LINES = {
         f"function f {{ '..' }}; Set-Content \"$(f)\\x\" {V}",
         "Compress-Archive .\\seed.txt ..\\x.zip",
         f"ni -ItemType Junction -Path j -Target a; Set-Content j\\\\x {V}",
+    ],
+    "(a type by its last name without|a held type or method name|text after the write)": [
+        "[File]::Delete('x')",
+        "$d = 'x'; using namespace System.IO; [File]::Delete($d)",
+        "$t::Delete('x')",
+        "[IO.File]::$m('x')",
+        "$t = [IO.File]; [IO.File]::Delete('x')",
+        "$m = 'Delete'; [IO.File]::Delete('x')",
+        "$t = [IO.File]; $t = [IO.File]; $t::Delete('x')",
+        "$u = [IO.Directory]; $t::Delete('x')",
+    ],
+    "(a COM call|a hashtable value|a folder added to the working folder|is not at)": [
+        "(New-Object -ComObject Scripting.FileSystemObject).MoveFile('x', 'y')",
+        "(New-Object -ComObject Scripting.FileSystemObject).DeleteFile('x', $true)",
+        f"$h = @{{Path = x; Value = {P}}}; Set-Content @h",
+        "$h = @{Path = 'x'; Value = 'y'}; Set-Content @h",
+        f"$h = @{{Path = 'x'; Value = {P}}}; Set-Content @g",
+        f"[Environment]::CurrentDirectory += '\\' + x; [IO.File]::WriteAllText('y', {P})",
     ],
     "an archive (of anything but|that is not a .zip)": [
         "Compress-Archive .\\notes.txt x.zip",
@@ -776,6 +829,9 @@ def test_the_generator_writes_every_template():
     for name in others[-3:]:
         assert any("(" + name + ")" in line or "(" + name + " " in line for line in lines), name
     # every command the guard takes is one the generator writes, and its only ones
+    others += pc.EXPORTERS + ("New-Object",)
+    for name in others[-3:]:
+        assert any(name + " " in line for line in lines), name
     assert set(commands + ("Out-File", "Join-Path") + others) == set(pc.COMMANDS)
     params = pc.PATH_PARAMS + pc.FILE_PARAMS + pc.COMBINE + pc.REDIRECTS + pc.COPY_SOURCES
     forms = ("-Destination ", " -Name ", " -Append", " -File | ", "foreach ($f in ", "\n")
@@ -798,13 +854,18 @@ def test_the_generator_writes_every_template():
     forms += tuple(" " + member for member in pc.MEMBER_CALLS) + tuple(pc.SEED_ITEMS)
     forms += tuple(pc.HERE) + pc.LISTINGS + pc.LINK_PARAMS + (pc.LINK, "-DestinationPath ")
     forms += ("$p.Delete", "$p.ForEach(", "foreach ($f in $p) { $f.Delete", ").Delete(")
+    # a type and a method's name in every way a line spells or holds them, a yes that is
+    # not `$true`, COM's file system object, a command that exports, a hashtable splatted
+    forms += tuple(after for _before, after in pc.NET_FOLDER_WRITES) + (pc.USING, pc.MEMBER_SET)
+    forms += tuple(text for texts in pc.TYPE_SETS.values() for text in texts)
+    forms += tuple(pc.COM + before for before, _after in pc.COM_WRITES) + pc.SPLAT
     forms += (pc.FUNCTION, pc.CALLED, "(f)", "(-join [char[]](", ") -join '')", ".zip")
     for form in params + forms:
         assert any(form in line for line in lines), form
     # a folder above the file's own, listed whole: named to the listing, and moved into
     # first (the listing then of the folder the line runs in, named or not)
     whole = r"(?:-Force -Recurse -File|-Force -Directory)"
-    moved = r"^(?:" + "|".join(pc.MOVERS) + r") \S+(?:; |\n)(?:Get-ChildItem|gci) "
+    moved = r"^(?:" + "|".join(pc.MOVERS) + r") \S+(?:; |\n)(?:\$p = |\()?(?:Get-ChildItem|gci) "
     for form in (
         r"^(?:\$p = |\()?(?:Get-ChildItem|gci) (?:-Path |-LiteralPath )?[^-(\s]\S* " + whole,
         moved + whole,
@@ -1396,7 +1457,7 @@ def test_seed_one_is_the_lines_it_was_when_this_was_written():
     # the default run's lines are an identity others quote ("seed 1, 1000 lines"): a change
     # to the generator changes them, and has to be made here too, on purpose
     digest = hashlib.sha256("\0".join(pc.generate_lines(200, 1)).encode("ascii")).hexdigest()
-    assert digest == "6b13884d9b808f85817bb750aba0c14e657c6c650d8435901c3bbcba883fc71a"
+    assert digest == "fee0851fedc51ffcac15f941add47941038cd58beab1e7b4d46b5474d9da4488"
 
 
 # -- A real run ------------------------------------------------------------------------

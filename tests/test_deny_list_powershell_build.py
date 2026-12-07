@@ -663,7 +663,9 @@ NAMES = (".codex", ".codex/hooks", ".git/hooks", ".mcp.json")
 def _lists(seen):
     """A folder that holds one protected file, `.mcp.json`; what was asked is kept."""
 
-    def listed(folder, pattern, files, dirs, hidden):
+    def listed(folder, pattern, files, dirs, hidden, deep=False):
+        if deep:
+            return []  # what lies deeper is asked for apart, and nothing does here
         seen.append((folder, pattern, files, dirs, hidden))
         return [folder.rstrip("\\/") + "\\.mcp.json"] if files else []
 
@@ -1321,16 +1323,19 @@ def test_the_writers_are_a_closed_set():
 
 def test_a_call_is_given_what_its_brackets_work_out_to():
     read = ps.read_line("(gi a).CopyTo('.co'+'dex\\hooks.json', $true)")
-    assert read == ps.Reading('(gi a).CopyTo( .codex\\hooks.json,"$true" )', True)
+    # `$true` stays bare: in quotes it would be a text, and a text is always a yes
+    assert read == ps.Reading("(gi a).CopyTo( .codex\\hooks.json,$true )", True)
     read = ps.read_line("$f.CopyTo((-join [char[]](46,99,111)), $true)")
-    assert read == ps.Reading('$f.CopyTo( .co,"$true" )', True)
+    assert read == ps.Reading("$f.CopyTo( .co,$true )", True)
     read = ps.read_line("[IO.File]::Copy('s', ('a'+'b'), $true)")
-    assert read == ps.Reading('[IO.File]::Copy( s,ab,"$true" )', True)
+    assert read == ps.Reading("[IO.File]::Copy( s,ab,$true )", True)
+    read = ps.read_line("[IO.Directory]::Delete(('bu'+'ild'), $false)")
+    assert read == ps.Reading("[IO.Directory]::Delete( build,$false )", True)
     # a text that adds nothing in the sum does not leave the call unread
     read = ps.read_line("(gi a).CopyTo(('.co' + $null + 'dex'), $true)")
-    assert read == ps.Reading('(gi a).CopyTo( .codex,"$true" )', True)
+    assert read == ps.Reading("(gi a).CopyTo( .codex,$true )", True)
     # with nothing to work out, the arguments are still read without their quotes
-    assert ps.read_line("(gi a).CopyTo('b', $true)").text == '(gi a).CopyTo( b,"$true" )'
+    assert ps.read_line("(gi a).CopyTo('b', $true)").text == "(gi a).CopyTo( b,$true )"
     assert ps.read_line("f()") == ps.Reading("f()", False)
 
 

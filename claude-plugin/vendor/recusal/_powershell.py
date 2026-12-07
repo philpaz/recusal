@@ -127,6 +127,7 @@ _HOME_VALUE = re.compile(
     r"(?:\$home|\$\{home\}|\$env:(?:userprofile|home)|\$\{env:(?:userprofile|home)\})(?=[\\/]|$)",
     re.IGNORECASE,
 )
+_CONSTANT = re.compile(r"\$(?:true|false|null)", re.IGNORECASE)
 _CHAR_CAST = re.compile(r"\[char\]\s*(?:0x([0-9a-f]{1,6})|(\d{1,7}))(?![\w.])", re.IGNORECASE)
 _OPERATOR = re.compile(r"-([ic]?)(replace|join|f)(?![\w-])", re.IGNORECASE)
 _PARAMETER = re.compile(r"-([A-Za-z][\w-]*)(:?)")
@@ -169,6 +170,10 @@ _GET_CHILDITEM = {"path": True, "literalpath": True, "filter": True, "include": 
 _GET_CHILDITEM.update({"exclude": True, "depth": True, "attributes": True, "recurse": False})
 _GET_CHILDITEM.update({"force": False, "file": False, "directory": False, "name": False})
 _GET_CHILDITEM.update({"hidden": False, "readonly": False, "system": False})
+#: the short names PowerShell gives some of them: `-s` is `-Recurse`, not `-System`
+_GET_CHILDITEM_ALIASES = {"s": "recurse", "d": "directory", "ad": "directory", "af": "file"}
+_GET_CHILDITEM_ALIASES.update({"h": "hidden", "ah": "hidden", "ar": "readonly", "as": "system"})
+_GET_CHILDITEM_ALIASES.update({"pspath": "literalpath", "lp": "literalpath"})
 #: PowerShell itself: the word after its ``-Command`` is a script
 _SHELLS = frozenset({"powershell", "powershell.exe", "pwsh", "pwsh.exe"})
 #: its parameters that take no value: the word after one may be the script
@@ -1609,7 +1614,9 @@ class _Line:
                 self.lenient = False
             for item in given:
                 self.note("=", item)
-            return ",".join(spelled(item) for item in given)
+            # `$true`, `$false` and `$null` stay as they are written, bare: in quotes each
+            # would be a text, and a text is a yes where a call asks yes or no
+            return ",".join(item if _CONSTANT.fullmatch(item) else spelled(item) for item in given)
         return None
 
     def argument(self, i: int) -> int:
@@ -1705,6 +1712,96 @@ def unbroken(text: str) -> str:
     """``text`` with each backtick before a line's end read as PowerShell reads it, as a
     blank: the line goes on. The length is kept."""
     return text.replace("`\r\n", "   ").replace("`\n", "  ")
+
+
+# -- one spelling for what PowerShell lets a line spell many ways --------------------------
+#: a type in its brackets, with the blanks and the assembly PowerShell lets it carry:
+#: `[ IO.File ]`, `[System.IO.File, mscorlib]`
+_TYPE = re.compile(r"\[\s*([A-Za-z_][\w.]*)\s*(?:,[^\[\]\n]{0,256})?\]")
+#: a type made from its name: `[type]'IO.File'`, `'IO.File' -as [type]`, `::GetType('IO.File')`
+_TYPE_CAST = re.compile(
+    r"\[type\]\s*\(?\s*(['\"])([A-Za-z_][\w.]*)(?:,[^'\"\n]{0,256})?\1\s*\)?", re.I
+)
+_TYPE_AS = re.compile(r"(['\"])([A-Za-z_][\w.]*)(?:,[^'\"\n]{0,256})?\1\s*-as\s*\[type\]", re.I)
+_TYPE_GOT = re.compile(
+    r"(?:::|\.)gettype\(\s*(['\"])([A-Za-z_][\w.]*)(?:,[^'\"\n]{0,256})?\1[^()\n]{0,64}\)", re.I
+)
+#: a type alone in brackets, and the blanks round the `::` after one
+_TYPE_HELD = re.compile(r"\(\s*(\[[A-Za-z_][\w.]*\])\s*\)(?=\s*::)")
+_TYPE_CALL = re.compile(r"(?<=\])\s*::\s*")
+#: a variable set to a type and nothing more: `$f = [IO.File]`
+_TYPE_SET = re.compile(r"\$(\w+)\s*=\s*(\[[A-Za-z_][\w.]*\])\s*(?=[;\n]|$)")
+#: The file and folder types by their last name alone, as `using namespace System.IO` (or
+#: any other namespace of theirs) lets a line write them, with the name the deny-list
+#: knows each by. Without the `using` the bare name is no type at all, so nothing else is
+#: read as one.
+BARE_TYPES = {
+    "file": "IO.File",
+    "directory": "IO.Directory",
+    "fileinfo": "IO.FileInfo",
+    "directoryinfo": "IO.DirectoryInfo",
+    "streamwriter": "IO.StreamWriter",
+    "filestream": "IO.FileStream",
+    "zipfile": "IO.Compression.ZipFile",
+    "zipfileextensions": "IO.Compression.ZipFileExtensions",
+    "filesystem": "VisualBasic.FileSystem",
+}
+#: .NET's working folder set in the other ways it can be: by its setter, and added to
+_SET_CD = re.compile(r"(?<=::)set_currentdirectory\s*\(", re.I)
+_ADD_CD = re.compile(r"(?<=::)currentdirectory\s*\+=\s*(['\"]?)([\\/]*)", re.I)
+#: a hashtable written on the line and set to a variable, and one of its entries
+_TABLE = re.compile(r"\$(\w+)\s*=\s*@\{([^{}]{0,2048})\}")
+_ENTRY = re.compile(r"\s*(['\"]?)([A-Za-z_]\w*)\1\s*=\s*(.*?)\s*$", re.S)
+_SWITCH_VALUE = re.compile(r"\$true|\$false|\d+", re.I)
+
+
+def canonical(text: str) -> str:
+    """``text`` with each of these written the one way the deny-list and this module's
+    own readers know, to be read beside the line as written:
+
+    - a type's brackets without blanks or an assembly, and nothing between them and the
+      `::` of a call (`[ IO.File ]`, `[System.IO.File, mscorlib]  ::Delete`);
+    - a type made from its name (`[type]'IO.File'`, `'IO.File' -as [type]`,
+      `[type]::GetType('System.IO.File')`) or held alone in brackets, as the type;
+    - a file or folder type by its last name (`[File]`, after `using namespace System.IO`)
+      by the name it is known by (``BARE_TYPES``);
+    - a variable set to a type and nothing more, where a call is made on it
+      (`$f = [IO.File]; $f::Delete(...)`), as the type;
+    - .NET's working folder set by `set_CurrentDirectory(...)` or `+=`, as set with `=`;
+    - a hashtable written on the line, where a command is given it whole (`ri @h`), as
+      the parameters it holds (`$h = @{Path = '.git'; Recurse = 1}` gives
+      `-Path '.git' -Recurse:1`)."""
+    out = _TYPE_CAST.sub(lambda m: "[" + m.group(2) + "]", text)
+    out = _TYPE_AS.sub(lambda m: "[" + m.group(2) + "]", out)
+    out = _TYPE_GOT.sub(lambda m: "::[" + m.group(2) + "]", out)
+
+    def typed(m: "re.Match[str]") -> str:
+        name = m.group(1)
+        return "[" + BARE_TYPES.get(name.lower(), name) + "]"
+
+    out = _TYPE.sub(typed, out)
+    out = _TYPE_HELD.sub(lambda m: m.group(1), out)
+    out = _TYPE_CALL.sub("::", out)
+    for m in list(_TYPE_SET.finditer(out))[:MAX_VARIABLES]:
+        held = re.compile(r"\$" + re.escape(m.group(1)) + r"\s*(?=::)", re.I)
+        out = held.sub(lambda _, kind=m.group(2): kind, out)  # type: ignore[misc]
+    out = _SET_CD.sub("CurrentDirectory = (", out)
+    out = _ADD_CD.sub(
+        lambda m: "CurrentDirectory = " + m.group(1) + (".\\" if m.group(2) else ""), out
+    )
+    for m in list(_TABLE.finditer(out))[:MAX_VARIABLES]:
+        given = []
+        for entry in re.split(r"[;\n]", m.group(2))[:MAX_ITEMS]:
+            pair = _ENTRY.match(entry)
+            if pair:
+                value = pair.group(3)
+                sep = ":" if _SWITCH_VALUE.fullmatch(value) else " "
+                given.append("-" + pair.group(2) + sep + value)
+        splat = re.compile(r"(?<![\w$@'\"])@" + re.escape(m.group(1)) + r"(?![\w.:{(])", re.I)
+        out = splat.sub(lambda _, words=" ".join(given): words, out)  # type: ignore[misc]
+    if len(out) > 4 * MAX_VALUE:
+        raise TooMuch
+    return out
 
 
 # -- the names a line's texts spell ------------------------------------------------------
@@ -1909,7 +2006,7 @@ class _Names:
     def __init__(
         self,
         needles: Tuple[str, ...],
-        listed: Optional[Callable[[str, str, bool, bool, bool], List[str]]],
+        listed: Optional[Callable[..., List[str]]],
         evaluated: Optional[Callable[[str], List[str]]],
         budget: List[int],
     ) -> None:
@@ -2116,9 +2213,11 @@ class _Names:
         unknown = False
         nowhere = False  #: a folder it is given is not worked out
         deep = False  #: the folders under each folder are listed too
+        loose = False  #: a word that may be no folder was read as one
         for kind, text in cmd.words[1:]:
             if kind in "-:":
-                name = _prefixed(text, _GET_CHILDITEM)
+                short = _GET_CHILDITEM_ALIASES.get(text.lower())
+                name = short or _prefixed(text, _GET_CHILDITEM)
                 taking = None
                 if name is None:
                     if not _prefixed(text, _COMMON):
@@ -2126,18 +2225,22 @@ class _Names:
                     taking = "" if kind == ":" or _prefixed(text, _COMMON) else None
                 elif _GET_CHILDITEM[name] or kind == ":":
                     taking = name
-                elif name == "file" and text.lower() == "file":
+                elif name == "file" and (short or text.lower() == "file"):
                     dirs = False
-                elif name == "directory" and text.lower() == "directory":
+                elif name == "directory" and (short or text.lower() == "directory"):
                     files = False
-                elif name in ("force", "hidden", "system"):
-                    hidden = True
+                if name in ("force", "hidden", "system"):
+                    hidden = True  # also with a value after a colon: `-Force:$true`
                 if taking == "attributes":
                     hidden = True
                 if name in ("recurse", "depth"):
                     deep = True
                 continue
             if kind != ",":
+                if taking is None and slot == "attributes":
+                    # `-Attributes D+H`: what follows its first word may be more of it,
+                    # and no folder, so the folder the line runs in is listed too
+                    loose = True
                 if taking is None:
                     placed += 1
                     taking = "path" if placed == 1 else "filter" if placed == 2 else ""
@@ -2171,6 +2274,8 @@ class _Names:
                 folders.extend(t for t in got if t.rstrip("\\/") not in ("", "."))
             if folders and not nowhere:
                 folders.append(".")  # and the folder the line runs in, as with none piped in
+        if loose and folders:
+            folders.append(".")
         if unknown:
             patterns = []
             if not folders:
@@ -2641,25 +2746,35 @@ class _Names:
             return None
         return tuple(sorted(used + (text,)))
 
+    @staticmethod
+    def member(cmd: _Command) -> bool:
+        """Whether ``cmd`` is `ForEach-Object` given a member's name that may write each
+        item: one of ``ITEM_WRITERS`` (`% Delete`, `% -ArgumentList $true -MemberName
+        Delete`, `% Delete.Invoke`), or a name that is no word of the line (`% $m`)."""
+        if (cmd.name or "") not in _EACH_NAMES:
+            return False
+        return any(
+            (kind in "=," and text.lower().split(".")[0] in ITEM_WRITERS)
+            or (kind == "?" and cmd.value)
+            for kind, text in cmd.words[1:]
+        )
+
     def names_of(self, cmd: _Command, apart: bool) -> List[str]:
         """What is written after ``cmd``: the protected names its texts spell, and the
         items listed into it."""
         texts, sources = self.gathered(cmd)
         given: List[str] = []
-        member = (cmd.name or "") in _EACH_NAMES and any(
-            kind in "=," and text.lower() in ITEM_WRITERS for kind, text in cmd.words[1:]
-        )  # `% Delete`: the method that removes each item it is given
+        member = self.member(cmd)
         if ((cmd.name or "") in _ONLY_READ and not member) or (cmd.first is not None and cmd.value):
             sources = []  # a variable and its properties alone (`$_.Name`) write nothing
         for origin, kind, path, pattern, files, dirs, hidden in dict.fromkeys(sources):
             if origin == id(cmd):
                 continue
+            wild = any(c in path for c in "*?[")
             if kind == "item":
                 if path not in cmd.texts:
                     given.append(path)
-            elif (
-                kind == "tree" or self.listed is None or self.moved or any(c in path for c in "*?[")
-            ):
+            elif kind == "tree" or self.listed is None or self.moved or wild:
                 # left to the deny-list's own reading of a wildcard, under each folder
                 # the line moves to; with `-Recurse`, at any depth
                 given.append(join_path(path, pattern))
@@ -2671,6 +2786,13 @@ class _Names:
                         # and in each hidden folder there, where a dot hides a name and
                         # a wildcard skips it: `-Force -Recurse` lists `.codex\hooks.json`
                         given.append(join_path(path, ".*\\" + pattern))
+                    if self.listed is not None and not self.moved and not wild:
+                        # and the protected items under the folder at any depth, which a
+                        # wildcard does not reach inside a folder whose name begins with
+                        # a dot (`.git\hooks\pre-commit`)
+                        given.extend(self.listed(path, pattern, files, dirs, hidden, True))
+                    elif hidden:
+                        given.append(join_path(path, ".*\\**\\" + pattern))
                 if path not in cmd.texts and path != ".":
                     given.append(path)  # `Get-ChildItem .codex\* -Include hooks.json`
             else:
@@ -2714,6 +2836,10 @@ class _Names:
                 continue  # a `$(...)` in a string written anew: read there, as its script
             names = self.names_of(cmd, sc.depth == 0 or self.runs)
             after = " " + " ".join(names) + " " if names else ""
+            if names and self.member(cmd):
+                # the items a member is named for are what the command is given, not the
+                # member's arguments (`% Delete $true`): written as its `-InputObject`
+                after = " -InputObject" + after
             scripts = [self.render(sub) for sub in self.decoded.get(id(cmd), ())]
             self.scripts.update(dict.fromkeys(scripts))
             if names or any(m != sub.s for m, sub in zip(scripts, self.decoded.get(id(cmd), ()))):
@@ -2735,7 +2861,7 @@ class _Names:
 def named(
     text: str,
     needles: Tuple[str, ...],
-    listed: Optional[Callable[[str, str, bool, bool, bool], List[str]]] = None,
+    listed: Optional[Callable[..., List[str]]] = None,
     evaluated: Optional[Callable[[str], List[str]]] = None,
     budget: Optional[List[int]] = None,
     scripts: Optional[List[str]] = None,
