@@ -106,7 +106,11 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `powershell -Command` or `-EncodedCommand`, `cmd /c`, `[scriptblock]::Create`, the call
   operator) is read as a line of its own, and what `Get-ChildItem` lists is read from the
   folder where the listing is piped to or held for a command that may write (a folder that
-  is not there where the gate reads lists the protected names that begin with it). It
+  is not there where the gate reads lists the protected names that begin with it). A
+  listing of the home folder (`~`, `$HOME`, `$env:USERPROFILE`), of a folder above, or
+  made after a change of folder is judged as one of the folder the line runs in, and a
+  folder removed with all it holds (`-Recurse` on `Remove-Item` or an alias,
+  `.Delete($true)`, `[IO.Directory]::Delete(x, $true)`) is refused whatever the folder. It
   refuses a line past 16 copies from its loops, 64 readings or 16,384 characters in them,
   256 items,
   64 variables, a 4,096-character value, 16 texts in a form not worked out, brackets 64
@@ -116,8 +120,11 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   where what is left does not spell the name; a piece from outside the line (a command's
   output, a file, an environment variable, a variable the line never sets); a script that is
   not a string the line runs (decoded by .NET calls, or written to a file and run later);
-  and a listing made by anything but `Get-ChildItem`, `Get-Item` or a .NET listing
-  (`[IO.Directory]::GetFiles` and its kin). A protected path
+  a listing made by anything but `Get-ChildItem`, `Get-Item` or a .NET listing
+  (`[IO.Directory]::GetFiles` and its kin); a listing of a folder that is not written on the
+  line (held by a variable the line never sets, or asked of .NET); and what lies under an
+  item a listing finds, beyond the folders on the way to the one the line runs in. A
+  protected path
   spelled in full is refused only where the command is taken for one that writes or
   removes. Beside the commands that is a closed set: a static call on `[IO.File]` or
   `[IO.Directory]` whose method's name begins with `Delete`, `Copy`, `Move`, `Replace`,

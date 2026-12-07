@@ -84,7 +84,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
   Standard library only; `--count`, `--seed`, `--shell`, `--show-misses` and `--json`; the
   exit status is 1 when there is a miss. On Windows PowerShell 5.1.26100 under Windows 11,
   `python tools/pwsh_check.py --count 1000 --seed 1` and `--count 2000` with `--seed 2` to
-  `--seed 7` ran 13,000 lines, of which 9,628 wrote a protected path, and each of the seven
+  `--seed 7` ran 13,000 lines, of which 9,687 wrote a protected path, and each of the seven
   commands counts 0 misses. (With the lines the tool wrote before it gained the other ways
   to write, 9,707 wrote one, and 2,310 of those passed the deny-list as it stood before the
   first fix listed under Fixed.) Tested in `tests/test_pwsh_check.py`.
@@ -429,15 +429,16 @@ adapter is a separate distribution on PyPI under its own version and tag.
   name (`-Filter CODEX~1`); a folder made an item by a cast
   (`([IO.DirectoryInfo]'.codex').Delete($true)`); and what a call is given in its brackets
   when that is worked out (`$f.CopyTo('.co'+'dex\hooks.json', $true)`).
-  `tools/pwsh_check.py` now writes these forms: of the 9,628 lines of its seven runs that
-  wrote a protected path, the deny-list as it stood before this fix passed 1,436, and now
-  passes none. Its count of over-refusals over the seven runs went from 495 to 745: of the
-  250 lines added, 85 archive into a `.zip` named after a protected file, 144 aim one of
+  `tools/pwsh_check.py` now writes these forms: of the 9,687 lines of its seven runs that
+  wrote a protected path, the deny-list as it stood before this fix passed 1,468, and now
+  passes none. Its count of over-refusals over the seven runs went from 466 to 711: of the
+  245 lines added, 73 archive into a `.zip` named after a protected file, 136 aim one of
   the new forms at a protected path where PowerShell wrote nothing (a file to delete that
   is not there, a `` `u{...} `` escape Windows PowerShell 5.1 does not read, a listing that
-  finds nothing), 20 call `Delete` on a listing made after a change of folder, which is
-  judged as a wildcard as it was for `Remove-Item`, and 1 writes through a function to a
-  path with a `` `u{...} `` escape. The review's lines and the ones tried beside them,
+  finds nothing), 14 call `Delete` on a listing made after a change of folder, which is
+  judged as a wildcard as it was for `Remove-Item`, 21 remove an ordinary folder with all
+  it holds by `[IO.Directory]::Delete(x, $true)` (see the next entry), and 1 writes
+  through a function to a path with a `` `u{...} `` escape. The review's lines and the ones tried beside them,
   each with PowerShell's own answer, are added to
   `tests/fixtures/powershell_review_cases.json`, which now holds
   606 lines: 473 wrote a protected file and each is refused, 59 are ordinary work in a git
@@ -446,6 +447,46 @@ adapter is a separate distribution on PyPI under its own version and tag.
   writers and what is still outside it: a method of any other .NET type, one reached by
   reflection, a file's `.Replace()` on an item held in a variable or piped, a property set
   on an item, a hard link made by `fsutil`, and numbers worked out before they are letters.
+- **A listing was read only in the folder the gate runs in**, found by a review of the fix
+  above before it was merged. The items a line lists and then removes, moves or writes
+  were judged from the folder the gate runs in, so the same line passed when the listing
+  was of the home folder or of a folder above, or was made after a change of folder:
+  `gci ~ -Force | % { $_.Delete() }`, `gci $env:USERPROFILE -Force | Remove-Item`,
+  `cd ~; gci -Force | ri -Force`, `gci .. -Force -Directory | % { $_.MoveTo('x') }`. That
+  held for every command and method a listing was given to, and for a wildcard after a
+  change of folder in any shell (`cd ~; Remove-Item .c*`, `cd ~ && rm -f .c*/hooks.json`).
+  Now one reading serves them all:
+  - the home folder (`~`, `$HOME`, `$env:USERPROFILE`, `$env:HOME`, or a variable the line
+    sets to one of them) is listed where this system has it, as a wildcard under it
+    already was;
+  - a wildcard, and a listing judged as one, is read under each folder the line moves into
+    (`cd`, `Set-Location`, `pushd`, .NET's working folder), one move after another; a line
+    with a wildcard that moves into more than 16 folders is refused;
+  - the folder may be given by a command that gets it: in brackets
+    (`gci (Resolve-Path ~)`), held in a variable, or piped in (`gi .. | gci`);
+  - a listing of a folder above the one the line runs in holds the folder on the way down
+    to it, and each folder on that way is read too, so moving or renaming it is judged as
+    moving what it holds;
+  - with `-Force`, a wildcard given to `Get-Item` gets the names that begin with a dot
+    where a dot hides a name (`gi * -Force | ri` passed on Linux and macOS), and a listing
+    with `-Force -Recurse` reaches one hidden folder down there.
+
+  And a folder removed with all it holds is now refused however it is spelled, as
+  `Remove-Item -Recurse` and `rm -r` already were whatever the folder: the aliases `ri`,
+  `rd`, `rmdir`, `del` and `erase` with `-Recurse`, shortened or not (`ri build -r` passed);
+  `.Delete($true)` on an item; `Delete` named for each item with its argument
+  (`% Delete $true`, `.ForEach('Delete', $true)`); and
+  `[IO.Directory]::Delete('build', $true)`. This refuses those lines for an ordinary folder
+  too. `tools/pwsh_check.py` now also lists a folder above the file's own whole, named to
+  the listing or moved into first, and removes what it finds. The figures in
+  the entry above are of the tool as it is now; 4 of the 9,687 lines passed the deny-list
+  as it stood before this entry's change, each a folder removed with all it holds from a
+  listing of another folder. Tested in `tests/test_deny_list_powershell_build.py` (429 lines that list another folder into a command or a method, each refused where the
+  folder holds a control folder and each passing where it holds none) and
+  `tests/test_deny_list_powershell_review.py`. Still not seen, and listed in the README: a
+  folder that is not written on the line (a variable the line never sets, an environment
+  variable other than the home folder's, the home folder asked of .NET), and what lies
+  under an item listed beyond the folders on the way to the one the line runs in.
 - **The deny-list passed five kinds of line that bash uses to write a protected path**, found
   by `tools/bash_check.py`:
   - a default-value form (`> ./${u:-.codex}/hooks.json`, and `${u-w}`, `${u:=w}`, `${u=w}`,

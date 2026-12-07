@@ -715,6 +715,27 @@ runs in is read as that folder where a listing names it another way: `(pwd)`,
 wildcard under each folder written in its brackets. A listing filtered by a Windows short
 name (`-Filter CODEX~1`) is taken to find any item.
 
+A listing of another folder is judged as one of the folder the line runs in. The home
+folder (`~`, `$HOME`, `$env:USERPROFILE`, `$env:HOME`, or a variable the line sets to one of
+them) is read where this system has it, and a folder above (`..`) from the folder the gate
+runs in. After a change of folder (`cd ~`, `Set-Location ..`, .NET's working folder set) a
+wildcard, and a listing judged as one, is read under each folder the line moves into too:
+`cd ~; gci -Force | % { $_.Delete() }` is judged as `Remove-Item ~\*` is. A line that moves
+into more than 16 folders and has a wildcard is refused. The folder may be given by a
+command that gets it: in brackets (`gci (Resolve-Path ~)`), held in a variable, or piped in
+(`gi .. | gci`). A listing of a folder above the one the line runs in holds the folder on
+the way down to it, so what is done to that item is judged as done to what each folder on
+the way holds: `gci .. -Directory | % { $_.MoveTo('x') }` is refused where the line's own
+folder holds `.codex`. With `-Force`, a wildcard given to `Get-Item` gets the names that
+begin with a dot too, and so does a listing with `-Recurse`, one folder down.
+
+A folder removed with all it holds is refused whatever the folder, as `Remove-Item -Recurse`
+and `rm -r` are, because what is under it is not read: by the aliases `ri`, `rd`, `rmdir`,
+`del` and `erase`, with `-Recurse` shortened or not (`ri build -r`); by `.Delete($true)` on
+an item (any argument but `$false` or `0`); by `Delete` named for each item with its
+argument (`% Delete $true`, `.ForEach('Delete', $true)`); and by
+`[IO.Directory]::Delete('build', $true)`.
+
 **Other ways PowerShell writes.** A protected path is refused where the command is one that
 writes or removes. Beside the commands, the deny-list takes these for one, and no others:
 
@@ -761,7 +782,7 @@ reading it takes more than 100,000 steps.
 
 `tools/pwsh_check.py` ran 13,000 generated lines in Windows PowerShell 5.1 (seed 1 with
 `--count 1000`, seeds 2 to 7 with `--count 2000`): PowerShell wrote a protected path on
-9,628 of them and the deny-list refused every one (run
+9,687 of them and the deny-list refused every one (run
 `python tools/pwsh_check.py --count 2000 --seed 2` for one of the seven). About one of its
 lines in five writes or removes by one of the other ways above. The lines two reviews ran
 in Windows PowerShell 5.1 are kept with PowerShell's answer to each in
@@ -784,6 +805,14 @@ neither:
   one, an encoded command given to anything but `powershell` or `pwsh`;
 - a listing made by anything but `Get-ChildItem`, `Get-Item` or the .NET listings above
   (`cmd /c dir`);
+- a folder a listing is given that is not written on the line: one held by a variable the
+  line never sets or by an environment variable other than the home folder's
+  (`gci $env:APPDATA\..\.. -Force | ri`), or the home folder asked of .NET
+  (`[Environment]::GetFolderPath('UserProfile')`);
+- what lies under an item that is moved, copied or removed without recursion: of the items
+  a listing finds, only the folders on the way to the one the line runs in are read
+  (`gci .. -Directory | % { $_.MoveTo('x') }` passes where a folder beside the line's own
+  holds `.codex`);
 - names other than the policy's protected ones: only those are looked for in the texts.
 
 And a protected path spelled in full is refused only where the deny-list takes the command
