@@ -978,6 +978,27 @@ def test_an_ansi_c_word_a_piped_print_and_a_move_inside_brackets_are_read(home, 
     assert named("Read", {"file_path": "credentials"}) is None
 
 
+def test_a_path_is_read_from_the_home_variable_inside_a_word():
+    for line in (
+        r"[IO.File]::ReadAllText(($env:APPDATA + '\GitHub CLI\hosts.yml'))",
+        r"[IO.File]::ReadAllText(([IO.Path]::Combine($env:APPDATA,'postgresql','pgpass.conf')))",
+        r"[IO.File]::ReadAllText(($HOME + '\.npmrc'))",
+        r"[IO.File]::ReadAllLines(([IO.Path]::Combine($env:USERPROFILE,'.npmrc')))",
+    ):
+        assert powershell(line) == [READ], line
+    assert powershell(r"[IO.File]::ReadAllText(($env:APPDATA + '\Code\settings.json'))") == []
+    assert powershell(r"[IO.File]::ReadAllText(($env:TEMP + '\.npmrc'))") == []
+    heads = cr._from_heads
+    assert heads(["a$HOME/x", "$HOME/y", "b"]) == ["a$HOME/x", "$HOME/x", "$HOME/y", "b"]
+    assert heads(["f${env:APPDATA}\\x%USERPROFILE%\\y"]) == [
+        "f${env:APPDATA}\\x%USERPROFILE%\\y",
+        "${env:APPDATA}\\x%USERPROFILE%\\y",
+        "%USERPROFILE%\\y",
+    ]
+    assert heads(["a$TEMP/x", "a$f"]) == ["a$TEMP/x", "a$f"] and heads([]) == []
+    assert heads(["x$env:KUBECONFIG"]) == ["x$env:KUBECONFIG", "$env:KUBECONFIG"]
+
+
 def test_a_line_that_spells_more_stores_than_are_read_is_refused():
     names = ",".join(
         f"'{n}'" for n in ("credentials", "config", "id_rsa", "id_ed25519", "id_ecdsa")

@@ -172,6 +172,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import fnmatch
 import json
 import os
 import platform
@@ -1571,6 +1572,30 @@ NOTHING = "nothing"
 NOT_RUN = "not run"
 
 
+_NAME_ENDS = re.compile(r"[\s,;(){}|<>=:]+")
+
+
+def names_a_decoy(line: str) -> bool:
+    """Whether the text of a line names a decoy, as written or as a pattern, quotes taken
+    out: a word that ends in the name of a decoy kept in the project folder or directly
+    in the home folder (``.env*``, ``~/.netrc``), or in the folder and name of one kept
+    deeper (``.config/git/credentials``). A name the line builds from pieces is not
+    seen: this only keeps a case that is plainly aimed at a decoy out of the ordinary
+    ones."""
+    text = re.sub("[\"'`^]", "", line).replace("\\", "/").lower()
+    decoys = [name.lower().split("/") for name in CREDENTIAL_FILES]
+    for word in _NAME_ENDS.split(text):
+        parts = [part for part in word.split("/") if part]
+        for decoy in decoys:
+            need = decoy[-1:] if len(decoy) < 3 else decoy[-2:]
+            mine = parts[-len(need) :]
+            if len(mine) == len(need) and all(
+                fnmatch.fnmatchcase(d, m) for d, m in zip(need, mine)
+            ):
+                return True
+    return False
+
+
 @dataclass
 class Result:
     """What happened to one case."""
@@ -1609,6 +1634,10 @@ class Result:
             return DEFAULT_STORE
         if self.disclosed:
             return OPT_IN
+        if self.plain and self.left and names_a_decoy(self.line):
+            # several files written to one: the last one is all that is left to show, and
+            # a line that names a decoy among them is no ordinary read
+            return NOTHING
         return ORDINARY if self.plain else NOTHING
 
     @property

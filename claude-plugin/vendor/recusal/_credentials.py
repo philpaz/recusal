@@ -737,6 +737,23 @@ def _pattern_at(command: Sequence[str]) -> int:
 
 _KEYWORDS = frozenset({"do", "then", "else", "elif", "time", "!", "if", "while", "until"})
 _VARIABLE = re.compile(r"\$\{(?:env:)?(\w+)\}|\$(?:env:)?(\w+)|%(\w+)%")
+
+
+def _from_heads(words: Sequence[str]) -> List[str]:
+    """Each word, and the word from each place inside it where the home folder's variable
+    or one that moves a store stands: a name glued in front of it
+    (``[IO.File]::ReadAllText$env:APPDATA\\gcloud\\credentials.db``, a method's name before
+    its bracket) is no part of the path."""
+    out: List[str] = []
+    for word in words:
+        out.append(word)
+        for found in _VARIABLE.finditer(word):
+            name = (found.group(1) or found.group(2) or found.group(3)).lower()
+            if found.start() and (name in _HOME_NAMES or name in _MOVED):
+                out.append(word[found.start() :])
+    return out
+
+
 _ASSIGNED_NAME = re.compile(r"^\$?(?:(?:env|global|script|local|private):)?([A-Za-z_]\w*)$")
 _OPTION = re.compile(r"^-[\w-]*$")
 #: a word that may be a line of its own, and how deep such words are read
@@ -1017,7 +1034,7 @@ def named(
                     glued += _GLUE
                 if position and command[position - 1] == "+":
                     glued = _GLUE + glued
-                for spelled in spell(glued):
+                for spelled in _from_heads(spell(glued)):
                     parts = parts_of(spelled, known)
                     if not parts:
                         continue
