@@ -150,13 +150,16 @@ the **no**.
 
 The core is plain Python with no dependencies, so it gates any agent loop that lets you
 check a tool call before it runs. Each row says how far that is proved today: **Tested**
-means a runnable example with its own tests in this repository's CI.
+means a runnable example with its own tests in this repository's CI. **Released (Beta),
+review continuing** means it is in the released package with its own tests in CI, and the
+independent review rounds its issue asks for have not yet ended with one that finds
+nothing.
 
 <!-- works-with:start -->
 | Runtime | Status | Where |
 |---|---|---|
 | Claude Code, including MCP tools | Tested | [`PreToolUse` hook](#claude-code-drop-in-pretooluse-hook), [MCP](#mcp-tools-the-same-gate) |
-| Codex CLI, `PreToolUse` hook | Coming | [#290](https://github.com/philpaz/recusal/issues/290) |
+| Codex CLI, `PreToolUse` hook | Released (Beta), review continuing | [`PreToolUse` hook](#codex-cli-pretooluse-hook), [#290](https://github.com/philpaz/recusal/issues/290) |
 | MCP servers: pin approved tools, detect drift | Tested | [`examples/mcp_governance.py`](https://github.com/philpaz/recusal/blob/main/examples/mcp_governance.py) |
 | Claude Messages API, manual loop | Tested | [`examples/claude_refusal.py`](https://github.com/philpaz/recusal/blob/main/examples/claude_refusal.py) |
 | LangGraph `ToolNode`, sync and async | Tested | [`examples/langgraph_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/langgraph_gate.py) |
