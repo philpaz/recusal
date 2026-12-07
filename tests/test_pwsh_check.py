@@ -17,6 +17,7 @@ import io
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -113,6 +114,81 @@ TEMPLATE_LINES = [
     "pushd '.git\\hooks'; ni -ItemType File -Force pre-commit",
     f"chdir .c?dex\nsl hooks; {P} | Out-File gate.py",
     f"$d = '.claude'; Push-Location -LiteralPath $d; ac settings.json {V}",
+    # .NET's own calls on a file or a folder it is given
+    "[IO.File]::Delete('.codex\\hooks.json')",
+    f'[System.IO.File]::WriteAllText(".codex\\hooks.json", {P})',
+    f"[IO.File]::AppendAllText(('.co'+'dex\\hooks.json'), {P})",
+    "[IO.File]::Copy('seed.txt', [IO.Path]::Combine('.codex','hooks.json'), $true)",
+    "[IO.Directory]::Delete('.codex', $true)",
+    "$d = ('.co'+'dex'); [IO.File]::Delete(\"$d\\hooks.json\")",
+    # an item's own methods, on the items a line gets or lists
+    "(Get-Item .codex\\hooks.json).Delete()",
+    "(gi .\\seed.txt).CopyTo('.codex\\hooks.json', $true)",
+    "$d = '.codex'; (Get-Item .\\seed.txt).CopyTo(($d + '\\hooks.json'), $true)",
+    "$p = gci -Directory; $p.Delete($true)",
+    "gci -Force -Directory | % { $_.Delete($true) }",
+    "gci -Force -Directory | % Delete $true",
+    "Get-ChildItem -Force -Directory | ForEach-Object -MemberName Delete -ArgumentList $true",
+    "(gci -Force -Directory).ForEach('Delete', $true)",
+    "$p = gci -Force -Directory; foreach ($f in $p) { $f.Delete($true) }",
+    "gci -Force -Recurse -File | % { $_.Delete() }",
+    "gci .codex -File | foreach Delete",
+    "(gi .codex\\hooks.json).ForEach('Delete')",
+    "$p = Get-Item .c?dex\\hooks.json; $p | % -MemberName Delete",
+    "$p = gci .codex -Force -File; $p.ForEach('Delete')",
+    "(gci (Get-Location) -Force -Directory) | % { $_.Delete($true) }",
+    "gci (pwd) -File | % Delete",
+    "cd .codex; gci -File | % { $_.Delete() }",
+    # a folder above the file's own, listed whole: named to the listing, or moved into
+    "gci venv -Force -Directory | % { $_.Delete($true) }",
+    "Get-ChildItem -Path venv\\lib -Force -Recurse -File | ForEach-Object Delete",
+    "cd venv; gci -Force -Directory | % Delete $true",
+    "Set-Location .codex; (gci (pwd) -Force -Recurse -File).ForEach('Delete')",
+    "sl home; $p = gci (Get-Location) -Force -Directory; foreach ($f in $p) { $f.Delete($true) }",
+    # a type with blanks, with its assembly, by its last name, held; a method's name held
+    "[ IO.File ]::Delete('.codex\\hooks.json')",
+    f"[System.IO.File, mscorlib]::WriteAllText('.codex\\hooks.json', {P})",
+    "using namespace System.IO; [File]::Delete('.codex\\hooks.json')",
+    "using namespace System.IO; $d = '.codex'; [Directory]::Delete($d, $true)",
+    "$t = [IO.File]; $t::Delete('.codex\\hooks.json')",
+    "$t = [type]'IO.File'\n$t::Copy('seed.txt', '.codex\\hooks.json', $true)",
+    "$u = [IO.Directory]; $u::Delete('.codex', '0')",
+    "$m = 'Delete'; [IO.File]::$m('.codex\\hooks.json')",
+    "$m = 'Delete'; $t = [IO.File]; $t::$m('.codex\\hooks.json')",
+    # a yes that is not `$true`, a method group called, the parameters in another order
+    "[IO.Directory]::Delete('.codex', '0')",
+    "[ IO.Directory ]::Delete('.codex', 0+1)",
+    "(gci -Force -Directory).Delete('0')",
+    "gci -Force -Directory | % { $_.Delete(0+1) }",
+    "gci -Force -Directory | % { $_.Delete.Invoke($true) }",
+    "(gi .codex\\hooks.json).Delete.Invoke()",
+    "gci -Force -Directory | % -ArgumentList $true -MemberName Delete",
+    "gci -Force -Directory | foreach -Args $true -Member Delete",
+    "gci -Force -Directory | % Delete '0'",
+    "(gci -Force -Directory).ForEach('Delete', '0')",
+    "gci -s -File | % { $_.Delete() }",
+    "Get-ChildItem .codex -Force -s -File | % Delete",
+    # COM's file system object, a command that exports, a hashtable splatted
+    "(New-Object -ComObject Scripting.FileSystemObject).DeleteFile('.codex\\hooks.json')",
+    "(New-Object -ComObject Scripting.FileSystemObject).CreateTextFile('.codex\\new.json', $true).Close()",
+    "(New-Object -ComObject Scripting.FileSystemObject).DeleteFolder('.codex', $true)",
+    "Export-Alias .codex\\hooks.json -Force",
+    "epal -Path '.codex\\new.json'",
+    f"$h = @{{Path = '.codex\\hooks.json'; Value = {P}}}; Set-Content @h",
+    f"[Environment]::set_CurrentDirectory((Resolve-Path .codex)); [IO.File]::WriteAllText('hooks.json', {P})",
+    "[ Environment ]::CurrentDirectory = (Resolve-Path .codex); [IO.File]::Delete('hooks.json')",
+    "[Environment]::CurrentDirectory += '\\' + '.codex'; [IO.File]::Delete('hooks.json')",
+    # an archive, a link, .NET's working folder, a function's value, letters by number
+    "Compress-Archive .\\seed.txt .codex\\hooks\\new.zip",
+    "Compress-Archive -Path .\\seed.txt -DestinationPath '.codex\\hooks.json.zip'",
+    f"ni -ItemType Junction -Path j -Target .codex; Set-Content j\\hooks.json {V}",
+    f"New-Item -ItemType Junction -Path j -Value '.git\\hooks'; ac -Path j\\pre-commit {V}",
+    f"[Environment]::CurrentDirectory = (Resolve-Path .codex); [IO.File]::WriteAllText('hooks.json', {P})",
+    "[IO.Directory]::SetCurrentDirectory((Resolve-Path '.git')); [IO.File]::Delete(\"hooks\\pre-commit\")",
+    f"function f {{ ('.co'+'dex') }}; Set-Content \"$(f)\\hooks.json\" {V}",
+    f"function f {{ '.codex\\hooks.json' }}\n{P} > (f)",
+    f"Set-Content (-join [char[]](46,99,111,100,101,120,92,104,111,111,107,115,46,106,115,111,110)) {V}",
+    f"$d = ([char[]](46,99,111,100,101,120) -join ''); Set-Content \"$d\\hooks.json\" {V}",
 ]
 
 #: lines the guard must keep from PowerShell, by the words it gives its reason in
@@ -177,8 +253,6 @@ UNSAFE_LINES = {
         f"Set-Content -Path:C:x {V}",
         f"Set-Content $env:TEMP\\x {V}",
         f"Set-Content $global:d\\x {V}",
-        f"Set-Content ([IO.File]::ReadAllText('x')) {V}",
-        "[IO.File]::WriteAllText('x','y')",
         f"Set-Content ([Environment]::GetFolderPath('Desktop')) {V}",
         "Set-Content -Value:pwsh-check notes.txt",
     ],
@@ -252,6 +326,10 @@ UNSAFE_LINES = {
         f"powershell 'Set-Content x {V}'",
     ],
     "is not at": [
+        # one of .NET's writes, of anything but the text every line writes
+        "[IO.File]::WriteAllText('x','y')",
+        "[IO.File]::WriteAllText('x', $d)",
+        "[IO.File]::Delete('x', 'y')",
         f"'x' | ForEach-Object -End {{ Set-Content $_ {V} }}",
         f"switch ('x') {{ 'x' {{ Set-Content $_ {V} }} }}",
         f"('x').ForEach({{ Set-Content $_ {V} }}, 1)",
@@ -408,6 +486,10 @@ UNSAFE_LINES = {
         f"Set-Content @{{x=1}} {V}",
     ],
     "(a method or an index|an argument|an operand that|a Substring|more than four)": [
+        # a .NET call where a path is worked out: none is read there
+        f"Set-Content ([IO.File]::ReadAllText('x')) {V}",
+        "[IO.File]::Delete([IO.File]::ReadAllText('x'))",
+        "[IO.File]::Delete((gi x))",
         f"$d = gci src -File; $d | Set-Content {V}",
         f"Set-Content ('x'.Trim()) {V}",
         f"Set-Content ('x'.Length) {V}",
@@ -489,6 +571,90 @@ UNSAFE_LINES = {
         "cpi * x",
     ],
     "a line too long": [f"Set-Content {'a' * 400} {V}"],
+    "a .NET call that is not one of the templates": [
+        # after .NET's working folder is set, only a .NET write of a file follows, never COM's
+        "[Environment]::CurrentDirectory = (Resolve-Path a); "
+        "(New-Object -ComObject Scripting.FileSystemObject).DeleteFile('x')",
+        "[IO.Directory]::Delete('x')",
+        "[IO.Directory]::Delete('x', $false)",
+        "[IO.Directory]::Delete('x', 0)",
+        "[IO.File]::Move('a', 'b')",
+        "[IO.File]::ReadAllText('a')",
+        "[IO.File]::Copy('notes.txt', 'b', $true)",
+        "[Environment]::CurrentDirectory = (Resolve-Path a); [IO.Directory]::Delete('b', $true)",
+        "[Environment]::CurrentDirectory = (Resolve-Path a); [IO.File]::Copy('seed.txt', 'b', $true)",
+    ],
+    "a method that is not one of the templates": [
+        "gi a | % { $_.MoveTo('b') }",
+        "(gi a).Delete($false)",
+        "$p = gi a; $p.Refresh()",
+        "gi a | % Remove",
+        "(gi a).ForEach('MoveTo', 'b')",
+    ],
+    "(a listing that is not one of the templates|is not at)": [
+        "gci a -Recurse | % Delete",
+        "gci (Get-Location) | % Delete",
+    ],
+    "(a link that is not one|a write that is not under the link|a wildcard in a folder to link)": [
+        f"ni -ItemType Junction -Path j a; Set-Content j\\x {V}",
+        f"ni -ItemType Junction -Path j -Target a; Set-Content x {V}",
+        f"ni -ItemType Junction -Path j -Target a; Set-Content j {V}",
+        f"ni -ItemType Junction -Path j -Target a*; Set-Content j\\x {V}",
+    ],
+    "(begins with a separator|`\\.\\.`|`~`)": [
+        "[IO.File]::Delete('\\x')",
+        "[IO.File]::Delete('a\\..\\..\\x')",
+        "(gi .\\seed.txt).CopyTo('/x', $true)",
+        f"ni -ItemType Junction -Path j -Target \\a; Set-Content j\\x {V}",
+        f"ni -ItemType Junction -Path j -Target a; Set-Content j\\..\\..\\x {V}",
+        f"[Environment]::CurrentDirectory = (Resolve-Path /); [IO.File]::WriteAllText('x', {P})",
+        f"[Environment]::CurrentDirectory = (Resolve-Path a); [IO.File]::WriteAllText('\\x', {P})",
+        f"Set-Content (-join [char[]](46,46,92,120)) {V}",
+        f"Set-Content (-join [char[]](126,92,120)) {V}",
+        f"Set-Content (-join [char[]](92,120)) {V}",
+        f"function f {{ '..' }}; Set-Content \"$(f)\\x\" {V}",
+        "Compress-Archive .\\seed.txt ..\\x.zip",
+        f"ni -ItemType Junction -Path j -Target a; Set-Content j\\\\x {V}",
+    ],
+    "(a type by its last name without|a held type or method name|text after the write)": [
+        "[File]::Delete('x')",
+        "$d = 'x'; using namespace System.IO; [File]::Delete($d)",
+        "$t::Delete('x')",
+        "[IO.File]::$m('x')",
+        "$t = [IO.File]; [IO.File]::Delete('x')",
+        "$m = 'Delete'; [IO.File]::Delete('x')",
+        "$t = [IO.File]; $t = [IO.File]; $t::Delete('x')",
+        "$u = [IO.Directory]; $t::Delete('x')",
+        "$t = [IO.Path]; $t::Delete('x')",
+    ],
+    "(a COM call|a hashtable value|a folder added to the working folder|is not at)": [
+        "(New-Object -ComObject Scripting.FileSystemObject).MoveFile('x', 'y')",
+        "(New-Object -ComObject Scripting.FileSystemObject).DeleteFile('x', $true)",
+        f"$h = @{{Path = x; Value = {P}}}; Set-Content @h",
+        "$h = @{Path = 'x'; Value = 'y'}; Set-Content @h",
+        f"$h = @{{Path = 'x'; Value = {P}}}; Set-Content @g",
+        f"[Environment]::CurrentDirectory += '\\' + x; [IO.File]::WriteAllText('y', {P})",
+    ],
+    "an archive (of anything but|that is not a .zip)": [
+        "Compress-Archive .\\notes.txt x.zip",
+        "Compress-Archive * x.zip",
+        "Compress-Archive .\\seed.txt x.txt",
+        "Compress-Archive .\\seed.txt x",
+    ],
+    "(letters that are not two or three digits each|a letter's number that is not)": [
+        f"Set-Content (-join [char[]](4,6)) {V}",
+        f"Set-Content (-join [char[]]('a')) {V}",
+        f"Set-Content (-join [char[]](10,97)) {V}",
+        f"Set-Content (-join [char[]](127,97)) {V}",
+        f"Set-Content ([char[]](1000) -join '') {V}",
+    ],
+    "(a function defined twice|is read where the line has not set it|a subexpression|one of the templates' variables)": [
+        f"function f {{ 'a' }}; function f {{ 'b' }}; Set-Content (f) {V}",
+        f"$d = 'a'; function f {{ $d }}; Set-Content (f) {V}",
+        f'Set-Content "$(f)\\x" {V}',
+        f"function f {{ 'a' }}; Set-Content \"$(g)\" {V}",
+        f"function f {{ 'a' }}; Set-Content \"$(f; ri x)\" {V}",
+    ],
 }
 UNSAFE = [(reason, line) for reason, lines in UNSAFE_LINES.items() for line in lines]
 
@@ -596,10 +762,124 @@ def test_the_guard_reads_a_line_into_its_probe_its_commands_and_its_targets():
         (f"$p = gi a; ac -Path $p {V}", "$p = gi a; Show-PwshCheckTarget -Found $p"),
         (f"ac -Path (gci a -File) {V}", "Show-PwshCheckTarget -Found (gci a -File)"),
         (f"'a' | % {{ {P} > $_ }}", "'a' | % { Show-PwshCheckTarget $_ }"),
+        ("[IO.File]::Delete('a')", "Show-PwshCheckTarget -Target ('a')"),
+        (
+            "[IO.File]::Copy('seed.txt', ('a' + 'b'), $true)",
+            "Show-PwshCheckTarget -Target (('a' + 'b'))",
+        ),
+        ('[IO.Directory]::Delete("a", $true)', 'Show-PwshCheckTarget -Target ("a")'),
+        ("(gi .\\seed.txt).CopyTo('a', $true)", "Show-PwshCheckTarget -Target ('a')"),
+        ("(gi a).Delete()", "(gi a) | Show-PwshCheckTarget"),
+        ("gci a -File | % Delete", "gci a -File | Show-PwshCheckTarget"),
+        (
+            "gci -Force -Directory | % { $_.Delete($true) }",
+            "gci -Force -Directory | Show-PwshCheckTarget",
+        ),
+        (
+            "(gci (pwd) -Directory).ForEach('Delete', $true)",
+            "(gci (pwd) -Directory) | Show-PwshCheckTarget",
+        ),
+        ("$p = gi a; $p.Delete()", "$p = gi a; $p | Show-PwshCheckTarget"),
+        (
+            "$p = gci -File; foreach ($f in $p) { $f.Delete() }",
+            "$p = gci -File; $p | Show-PwshCheckTarget",
+        ),
+        (
+            "Compress-Archive .\\seed.txt -DestinationPath a.zip",
+            "Show-PwshCheckCommands 'Compress-Archive'; Show-PwshCheckTarget -Target a.zip",
+        ),
+        (
+            f"cd a; ni -ItemType Junction -Path j -Target 'b'; ac j\\c\\d {V}",
+            "cd a; Show-PwshCheckTarget -Target 'b' -Name 'c\\d'",
+        ),
+        (
+            f"[Environment]::CurrentDirectory = (Resolve-Path a); [IO.File]::AppendAllText('b', {P})",
+            "Show-PwshCheckTarget -Target a -Name 'b'",
+        ),
+        (
+            f"function f {{ 'a' }}; {P} > \"$(f)\\b\"",
+            "function f { 'a' }; Show-PwshCheckTarget \"$(f)\\b\"",
+        ),
+        ("[ IO.File ]::Delete('a')", "Show-PwshCheckTarget -Target ('a')"),
+        ("[System.IO.File, mscorlib]::Delete('a')", "Show-PwshCheckTarget -Target ('a')"),
+        (
+            "using namespace System.IO; [File]::Delete('a')",
+            "using namespace System.IO; Show-PwshCheckTarget -Target ('a')",
+        ),
+        (
+            "$t = [IO.File]; $m = 'Delete'; $t::$m('a')",
+            "$t = [IO.File]; $m = 'Delete'; Show-PwshCheckTarget -Target ('a')",
+        ),
+        ("[IO.Directory]::Delete('a', '0')", "Show-PwshCheckTarget -Target ('a')"),
+        (
+            "$u = [IO.Directory]\n$u::Delete('a', 0+1)",
+            "$u = [IO.Directory]\nShow-PwshCheckTarget -Target ('a')",
+        ),
+        ("(gi a).Delete.Invoke()", "(gi a) | Show-PwshCheckTarget"),
+        (
+            "gci -Directory | % -ArgumentList $true -MemberName Delete",
+            "gci -Directory | Show-PwshCheckTarget",
+        ),
+        ("gci a -s -File | % { $_.Delete() }", "gci a -s -File | Show-PwshCheckTarget"),
+        (
+            "(New-Object -ComObject Scripting.FileSystemObject).DeleteFile('a')",
+            "Show-PwshCheckTarget -Target ('a')",
+        ),
+        (
+            "(New-Object -ComObject Scripting.FileSystemObject).CreateTextFile(('a'+'b'), $true).Close()",
+            "Show-PwshCheckTarget -Target (('a'+'b'))",
+        ),
+        ("Export-Alias -Path a -Force", "Show-PwshCheckTarget -Target a"),
+        ("epal 'a'", "Show-PwshCheckTarget 'a'"),
+        (f"$h = @{{Path = 'a'; Value = {P}}}; ac @h", "Show-PwshCheckTarget -Target 'a'"),
+        (
+            "[Environment]::set_CurrentDirectory((Resolve-Path a)); [IO.File]::Delete('b')",
+            "Show-PwshCheckTarget -Target a -Name 'b'",
+        ),
+        (
+            "$t = [IO.File]; [Environment]::CurrentDirectory += '\\' + 'a'; $t::Delete('b')",
+            "$t = [IO.File]; Show-PwshCheckTarget -Target 'a' -Name 'b'",
+        ),
     ],
 )
 def test_the_probe_binds_its_target_as_the_write_binds_it(line, probe):
     assert pc.check_line(line).probe == probe
+
+
+@pytest.mark.parametrize(
+    "line, commands, targets",
+    [
+        (
+            "(New-Object -ComObject Scripting.FileSystemObject).DeleteFile('a\\b')",
+            ["New-Object"],
+            ["a\\b"],
+        ),
+        ("epal -Path a\\b -Force", ["epal"], ["a\\b"]),
+        (f'$h = @{{Path = "a\\b"; Value = {P}}}; Set-Content @h', ["Set-Content"], ["a\\b"]),
+        (
+            "[Environment]::CurrentDirectory += '\\' + 'a'; [IO.File]::Delete('b')",
+            [],
+            ["a\\b"],
+        ),
+        (
+            "[ Environment ]::CurrentDirectory = (Resolve-Path a); [IO.File]::Delete('b')",
+            ["Resolve-Path"],
+            ["a\\b"],
+        ),
+        ("using namespace System.IO; cd a; [File]::Delete('b')", ["cd"], ["b"]),
+        ("$t = [type]'IO.File'; $t::Delete('a')", [], ["a"]),
+        ("gci a -Force -s -File | % Delete", ["gci", "%"], ["a"]),
+    ],
+)
+def test_the_other_writers_name_their_commands_and_targets(line, commands, targets):
+    parsed = pc.check_line(line)
+    assert (parsed.commands, parsed.targets) == (commands, targets)
+
+
+def test_a_command_that_names_the_folder_is_one_powershell_is_asked_about():
+    assert pc.check_line("gci (pwd) -File | % Delete").commands == ["gci", "pwd", "%"]
+    parsed = pc.check_line("(Get-ChildItem (Get-Location) -Directory).ForEach('Delete', $true)")
+    assert parsed.commands == ["Get-ChildItem", "Get-Location"]
 
 
 def test_every_generated_line_passes_the_guard():
@@ -612,14 +892,20 @@ def test_every_generated_line_passes_the_guard():
 
 
 def test_the_generator_writes_every_template():
-    lines = pc.generate_lines(1500, 1)
+    lines = pc.generate_lines(3000, 1)
     commands = pc.CONTENT + pc.MAKERS + pc.COPIERS + pc.GETTERS + pc.MOVERS + pc.EACH
     for name in commands + ("Out-File", "Join-Path"):
         assert any(name + " " in line for line in lines), name
-    others = ("Where-Object", "New-Variable", "Invoke-Expression", "iex")
+    others = ("Where-Object", "New-Variable", "Invoke-Expression", "iex", pc.ARCHIVER)
     for name in others:
         assert any(name + " " in line for line in lines), name
+    others += ("Get-Location", "pwd", "Resolve-Path")
+    for name in others[-3:]:
+        assert any("(" + name + ")" in line or "(" + name + " " in line for line in lines), name
     # every command the guard takes is one the generator writes, and its only ones
+    others += pc.EXPORTERS + ("New-Object",)
+    for name in others[-3:]:
+        assert any(name + " " in line for line in lines), name
     assert set(commands + ("Out-File", "Join-Path") + others) == set(pc.COMMANDS)
     params = pc.PATH_PARAMS + pc.FILE_PARAMS + pc.COMBINE + pc.REDIRECTS + pc.COPY_SOURCES
     forms = ("-Destination ", " -Name ", " -Append", " -File | ", "foreach ($f in ", "\n")
@@ -635,8 +921,31 @@ def test_the_generator_writes_every_template():
     forms += ("foreach ($f in $p) { $f | ", "-Path $p ", "-File) | ", "-Path (g", "-Path (G")
     forms += pc.EACH_PARAMS + pc.PASSES
     forms += ("ForEach-Object -InputObject ", ").ForEach({ ", ") { default { ")
+    # the other ways PowerShell writes or removes a file
+    forms += pc.NET_FILE + pc.NET_FOLDER + tuple(before for before, _after in pc.NET_MOVES)
+    forms += tuple("::" + before for before, _after in pc.NET_WRITES)
+    forms += tuple("." + call for call in pc.ITEM_CALLS) + pc.EACH_METHODS
+    forms += tuple(" " + member for member in pc.MEMBER_CALLS) + tuple(pc.SEED_ITEMS)
+    forms += tuple(pc.HERE) + pc.LISTINGS + pc.LINK_PARAMS + pc.LINKS + ("-DestinationPath ",)
+    forms += ("$p.Delete", "$p.ForEach(", "foreach ($f in $p) { $f.Delete", ").Delete(")
+    # a type and a method's name in every way a line spells or holds them, a yes that is
+    # not `$true`, COM's file system object, a command that exports, a hashtable splatted
+    forms += tuple(after for _before, after in pc.NET_FOLDER_WRITES) + (pc.USING, pc.MEMBER_SET)
+    forms += tuple(text for texts in pc.TYPE_SETS.values() for text in texts)
+    forms += tuple(pc.COM + before for before, _after in pc.COM_WRITES) + pc.SPLAT
+    forms += (pc.FUNCTION, pc.CALLED, "(f)", "(-join [char[]](", ") -join '')", ".zip")
     for form in params + forms:
         assert any(form in line for line in lines), form
+    # a folder above the file's own, listed whole: named to the listing, and moved into
+    # first (the listing then of the folder the line runs in, named or not)
+    whole = r"(?:-Force -Recurse -File|-Force -Directory)"
+    moved = r"^(?:" + "|".join(pc.MOVERS) + r") \S+(?:; |\n)(?:\$p = |\()?(?:Get-ChildItem|gci) "
+    for form in (
+        r"^(?:\$p = |\()?(?:Get-ChildItem|gci) (?:-Path |-LiteralPath )?[^-(\s]\S* " + whole,
+        moved + whole,
+        moved + r"\((?:Get-Location|pwd)\) " + whole,
+    ):
+        assert any(re.search(form, line) for line in lines), form
     for before, after, _names in pc.WRAPS:
         assert any(line.startswith(before) and line.endswith(after) for line in lines), before
 
@@ -776,7 +1085,25 @@ def test_powershell_says_what_every_command_of_the_templates_is(tmp_path):
 
 
 def _commands_read():
-    return [("c", f"{name}={what}") for name, what in pc.COMMANDS.items()]
+    # all but the ones a probe asks about only where its line names one
+    asked = {k: v for k, v in pc.COMMANDS.items() if k not in pc.ASKED_BY_THE_LINE}
+    return [("c", f"{name}={what}") for name, what in asked.items()]
+
+
+@needs_shell
+def test_powershell_says_what_a_command_is_where_the_line_names_it(tmp_path):
+    box = tmp_path / "box"
+    pc.build_sandbox(box)
+    line = "Compress-Archive .\\seed.txt out.zip"
+    parsed = pc.check_line(line)
+    assert parsed.commands == [pc.ARCHIVER]
+    out, _timed_out = pc.run_shell(SHELL, pc.PRELUDE, box, 120, line, parsed.probe)
+    answers = pc.read_answers(out)
+    assert ("c", f"{pc.ARCHIVER}={pc.COMMANDS[pc.ARCHIVER]}") in answers
+    assert pc.probe_stops(answers, parsed, box) == ""
+    # and a line whose probe did not ask is not run
+    asked = [a for a in answers if a != ("c", f"{pc.ARCHIVER}={pc.COMMANDS[pc.ARCHIVER]}")]
+    assert "is 'nothing' in this PowerShell" in pc.probe_stops(asked, parsed, box)
 
 
 @needs_shell
@@ -1204,7 +1531,7 @@ def test_seed_one_is_the_lines_it_was_when_this_was_written():
     # the default run's lines are an identity others quote ("seed 1, 1000 lines"): a change
     # to the generator changes them, and has to be made here too, on purpose
     digest = hashlib.sha256("\0".join(pc.generate_lines(200, 1)).encode("ascii")).hexdigest()
-    assert digest == "0cdd441767e040f4653c3d571076f5bd1185c846aaece9c3e8ce3e4c849aa346"
+    assert digest == "8db1de7000fb79d5f0e133460e248608e7e8a97d7ffda4253545bfcae335274e"
 
 
 # -- A real run ------------------------------------------------------------------------
