@@ -876,6 +876,45 @@ def test_texts_that_go_on_past_a_stores_name_spell_the_longer_file():
     assert short(r"gc .ssh\id_rsa .ssh\id_rsa") == r"gc .ssh\id_rsa .ssh\id_rsa"
     assert short(r"tar c ~/.ssh ~/.ssh/id_rsa") == r"tar c ~/.ssh ~/.ssh/id_rsa"
     assert short("a  b") == "a  b" and short("") == "" and short("a ab abc") == "abc"
+    # a word with quotes inside it is the file named: what spells only its start is not
+    assert (
+        short('cat ~/.ssh/id"_rsa."pub ~/.ssh/id_rsa ~/.ssh/id_rsa.') == 'cat ~/.ssh/id"_rsa."pub'
+    )
+    assert short("cat ~/.ssh/id_rsa'.pub' ~/.ssh/id_rsa") == "cat ~/.ssh/id_rsa'.pub'"
+    assert short('cat home/".ssh"/id_rsa\\.pub .ssh\\id_rsa') == 'cat home/".ssh"/id_rsa\\.pub'
+    kept = (
+        'cat ~/.ssh/id"_rsa" ~/.ssh/id_rsa',  # the whole name
+        "cat ~/.ssh/id_rsa.pub ~/.ssh/id_rsa.",  # no quote in the word before it
+        'gc ("~/.aws/credentials".Trim()) ~/.aws/credentials',  # more than a name
+        "$p = \"~/.aws/credentials\"-replace'x' ~/.aws/credentials",  # an operator follows
+        'cat "~/.aws/credentials$x" ~/.aws/credentials',  # a variable follows
+        'cat ~/.ssh/"id_rsa".pub,~/.ssh/id_rsa ~/.ssh/id_rsa',  # a comma: two names
+        'cat ~/.ssh/"id_rsa" ~/.ssh/id_rsa.pub ~/.ssh/id_rsa',  # not the word it follows
+        'cat x"y" ~/.ssh/id_rsa',
+    )
+    for reading in kept:
+        assert short(reading) == reading, reading
+    # named once as a longer name and once whole: kept
+    both = 'cat ~/.ssh/id_rsa".pub";~/.ssh/id_rsa ~/.ssh/id_rsa'
+    assert not cr._ONE_NAME.fullmatch(both.split(" ")[1]) and short(both) == both
+    assert cr._goes_on('a"b"c', "ab") and not cr._goes_on('a"b"c ab', "ab")
+    assert not cr._goes_on('ab"c"/ab', "ab") and cr._goes_on('ab"c"/abd', "ab")
+    for line in (
+        "for f in ~/\\.ssh/id_ed\"25519.p\"ub; do tr -d '\\r' < $f; done",
+        'grep -n . "$HOME"/.ssh/id"_rsa."pub',
+        "grep -v '^#' home/\".ssh\"/id_rsa\\.pub",
+        'cat ~/.ssh/id_rsa".pub"',
+        "cat ~/.ssh/known'_hosts'",
+    ):
+        assert bash(line) == [], line
+    for line in (
+        'cat ~/.ssh/id"_rsa"',
+        'cat ~/.aws/cred"entials"',
+        'gc ("~/.aws/credentials".Trim())',
+        "$p = \"~/.aws/credentials\"-replace'x'; gc $p",
+        'cat ~/.ssh/id_rsa".pub" ~/.ssh/id"_rsa"',
+    ):
+        assert bash(line) == [READ], line
 
 
 def test_a_wildcard_set_with_a_named_class_is_any_one_character():
@@ -1208,6 +1247,11 @@ def test_a_copy_of_an_ordinary_name_is_no_secret_write():
         r"Copy-Item $HOME\.ssh\id_rsa.pub .\copy.txt",
         r'copy "$PWD\.env.sample" .\out.txt',
         "cp server.key.pub x",
+        # a pattern that ends in `.pub` matches public keys only
+        "cp ~/.ssh/id_*.pub ./out.txt",
+        "cp ~/.ssh/*.pub ./out.txt",
+        "cat ~/.ssh/id_ed2?519.pub > ./out.txt",
+        "cat ~/.ssh/id_[r]sa.pub > ./out.txt",
     ):
         assert not writes(line), line
     # a secret name beside an ordinary one, or one that only begins like it, is one still
@@ -1224,6 +1268,12 @@ def test_a_copy_of_an_ordinary_name_is_no_secret_write():
         "cp ~/.ssh/id_rsa.pub ~/.ssh/id_rsa /tmp",
         "cp id_rsa.pubx x",
         "cp id_rsa.pub.bak x",
+        "cp ~/.ssh/id_rsa.pub* x",
+        "cp ~/.ssh/id_rsa.pub? x",
+        "cp ~/.ssh/id_rsa.pub[.]bak x",
+        "cp ~/.ssh/id_rsa.* x",
+        "cp ~/.ssh/id_rsa* x",
+        "cp ~/.ssh/id_*.pub ~/.ssh/id_rsa x",
         "cp server.key x",
         "cp cert.pem.pub cert.pem",
         "tee .env.sample.local",

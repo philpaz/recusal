@@ -306,9 +306,38 @@ def braced(line: str) -> str:
     return text if len(text) <= MAX_BRACED_CHARS else _BRACE_GROUP.sub("*", line)
 
 
+_QUOTE = re.compile("[\"'`]")
+#: a word that is one name and its quotes: no bracket, comma or operator in it
+_ONE_NAME = re.compile(r"[\w.~/\\$:{}\"'`%*?-]+")
+_NAME_GOES_ON = re.compile(r"[\w./]")
+
+
+def _goes_on(written: str, word: str) -> bool:
+    """Whether ``written``, a word of the line with quotes inside it, is a longer name
+    than ``word`` spells: with its quotes taken out it holds ``word``, and a letter, a
+    digit, a dot or a backslash (an escape in bash, a folder's end in PowerShell: no
+    file of that name either way) follows it there every time (``~/.ssh/id"_rsa."pub``
+    and ``~/.ssh/id_rsa.``; ``home/".ssh"/id_rsa\\.pub`` and ``.ssh\\id_rsa``)."""
+    if not _QUOTE.search(written) or not _ONE_NAME.fullmatch(written):
+        return False
+    whole = _QUOTE.sub("", written).replace("\\", "/")
+    mine = word.replace("\\", "/")
+    at = whole.find(mine)
+    if at < 0:
+        return False
+    while at >= 0:
+        end = at + len(mine)
+        if end >= len(whole) or not _NAME_GOES_ON.match(whole[end]):
+            return False
+        at = whole.find(mine, at + 1)
+    return True
+
+
 def without_shorter(reading: str) -> str:
     """A reading without each word that the next word goes on from inside a name
-    (``.ssh\\id_rsa`` before ``.ssh\\id_rsa.pub``): the longer word is the file named."""
+    (``.ssh\\id_rsa`` before ``.ssh\\id_rsa.pub``): the longer word is the file named.
+    And without a word that spells the start of the quoted word it follows: that word is
+    the file named, and it is judged where it stands."""
     words = reading.split(" ")
     kept = []
     for n, word in enumerate(words):
@@ -317,6 +346,13 @@ def without_shorter(reading: str) -> str:
         if word and len(longer) > len(word) and same:
             if longer[len(word)] not in "/\\":
                 continue
+        before = n - 1  # past the shorter spellings of this word, written before it
+        while before >= 0 and words[before] and len(words[before]) < len(word):
+            if not word.replace("\\", "/").startswith(words[before].replace("\\", "/")):
+                break
+            before -= 1
+        if word and before >= 0 and _goes_on(words[before], word):
+            continue
         kept.append(word)
     return " ".join(kept)
 

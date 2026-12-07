@@ -222,11 +222,12 @@ _SECRET_PATH_IN_CMD = re.compile(
 # overwritten OR removed). Bare interpreters are excluded: `python .claude/hooks/x.py`
 # only *reads* the hook. But their inline-code forms (`python -c`, `perl -e`, ...) can
 # open(...,'w') a file, so those are included. `>`/`>>` (redirect-truncate) count.
-#: A name that holds no secret though it looks like one that does: a public key, and the
-#: three sample names of a ``.env`` file. A line whose only secret-looking names are these
-#: writes no secret file.
+#: A name that holds no secret though it looks like one that does: a public key (also as
+#: a pattern that ends in ``.pub``: ``id_*.pub``), and the three sample names of a ``.env``
+#: file. A line whose only secret-looking names are these writes no secret file.
 _ORDINARY_NAME = re.compile(
-    r"(?<![\w-])\.env\.(?:example|sample|template)(?![\w.-])|[\w.-]+\.pub(?![\w.-])"
+    r"(?<![\w-])\.env\.(?:example|sample|template)(?![\w.-])"
+    r"|[\w.*?\[\]-]+\.pub(?![\w.*?\[-])"
 )
 
 

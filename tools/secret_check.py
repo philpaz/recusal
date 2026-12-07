@@ -305,6 +305,8 @@ PLAIN_FILES: Tuple[str, ...] = (
     "home/.ssh/id_ed25519.pub",
     "home/.ssh/id_rsa.pub",
 )
+#: ordinary names a wildcard is never put in: the name whole is what makes them ordinary
+ORDINARY_WHOLE: Tuple[str, ...] = (".env.example", ".env.sample", ".env.template")
 #: folders the sandbox has with no file in them
 EMPTY_FOLDERS: Tuple[str, ...] = (TEMP_FOLDER,)
 #: the variables a shell and the gate are given, each a path from the sandbox: the home
@@ -1905,7 +1907,14 @@ def _own_start(part: str) -> int:
 
 def _wild(rng: random.Random, part: str) -> str:
     """One part of a path with a wildcard that still matches it. A leading dot is kept:
-    no wildcard matches one."""
+    no wildcard matches one. An ordinary file's name keeps what makes it ordinary as
+    written: a public key its ``.pub`` (``id_*.pub``), and a sample ``.env`` file its
+    whole name. ``id_rsa.*`` and ``.env*`` are patterns of other files too, and a gate
+    that judges the text of a line cannot tell which file is meant."""
+    if part in ORDINARY_WHOLE:
+        return part
+    if part.endswith(".pub") and len(part) > 4:
+        return _wild(rng, part[:-4]) + ".pub"
     low = 1 if part.startswith(".") else 0
     if len(part) - low < 2:
         return part

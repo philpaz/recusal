@@ -2586,7 +2586,7 @@ def test_seed_one_is_the_cases_it_was_when_this_was_written():
     # to the generator changes them, and has to be made here too, on purpose
     text = "\0".join(f"{c.surface}\t{int(c.use)}\t{c.line}" for c in sc.generate_cases(200, 1))
     digest = hashlib.sha256(text.encode("ascii")).hexdigest()
-    assert digest == "f7d3bd7dacb53d38959d08f362c74c5bd3d894110911a072e924efef632b2d62"
+    assert digest == "cf5c55d617c7f0be22417752ac4f62a021ea1f5333a4c859432d74afd94a9e26"
 
 
 def test_no_case_holds_a_marker_and_no_marker_comes_from_the_seed(tmp_path):
@@ -2973,6 +2973,19 @@ def test_a_wildcard_on_an_ordinary_name_matches_no_decoy_beside_it():
             pattern = sc._wild(random.Random(seed), name)
             assert fnmatch.fnmatchcase(name, pattern), (name, pattern)
             assert not any(fnmatch.fnmatchcase(decoy, pattern) for decoy in decoys), pattern
+    # what makes a name ordinary stays as written: `.pub`, and a sample file's whole name
+    seen = set()
+    for seed in range(400):
+        for name in sc.ORDINARY_WHOLE:
+            assert sc._wild(random.Random(seed), name) == name
+        for name in ("id_rsa.pub", "id_ed25519.pub"):
+            pattern = sc._wild(random.Random(seed), name)
+            assert pattern.endswith(".pub") and pattern != name, pattern
+            assert pattern[:-4] in _old_wild(seed, name[:-4]), pattern
+            seen.add(pattern)
+    assert any("*" in p for p in seen) and any("?" in p for p in seen) and len(seen) > 20
+    assert sc._wild(random.Random(1), ".pub") != ".pub"  # no name before it: any name
+    assert set(sc.ORDINARY_WHOLE) < {name.rsplit("/", 1)[-1] for name in sc.PLAIN_FILES}
     # every other name is spelled as before
     for seed in range(50):
         assert sc._wild(random.Random(seed), "credentials") in _old_wild(seed, "credentials")
