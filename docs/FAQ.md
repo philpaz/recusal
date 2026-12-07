@@ -109,8 +109,8 @@ for the kernel property tests) are only for contributing.
 
 ## What happens if my policy code crashes?
 
-The Claude Code and Codex CLI hooks **fail closed**: a policy that raises becomes a `deny`, not a silent
-allow. You can opt into fail-open (`fail_closed=False`) only if you understand the
+The Claude Code and Codex CLI hooks **fail closed**: a policy that raises becomes a `deny`,
+not a silent allow. You can opt into fail-open (`fail_closed=False`) only if you understand the
 trade-off. See [`../SECURITY.md`](../SECURITY.md).
 
 By default the deny reason quotes the exception, and the audit record stores it. If an
