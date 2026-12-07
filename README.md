@@ -805,7 +805,8 @@ writes or removes. Beside the commands, the deny-list takes these for one, and n
 - a hashtable written on the line and given whole to a command (`ri @h`): read as the
   parameters it holds, so `$h = @{LiteralPath = '.git'; Recurse = 1}; ri @h` is judged as
   `ri -LiteralPath '.git' -Recurse` is;
-- `New-Item` with `-ItemType Junction`, `SymbolicLink` or `HardLink` on a line that names a
+- `New-Item` with `-ItemType Junction`, `SymbolicLink` or `HardLink`, also shortened as
+  PowerShell takes them (`-ItemType J`, `-it j`, `-Type S`), on a line that names a
   protected folder, refused as `ln` and `mklink` are, and a junction or symbolic link to the
   folder the line runs in (`-Target .`, `(pwd)`, `$PWD`, or a path that ends in `.` or
   `..` such as `src\..`); the name of a link the line makes
@@ -906,9 +907,21 @@ writes*. These are outside it, so each passes with the path written out on the l
   `$ExecutionContext.InvokeCommand`;
 - a program of its own that writes the file or folder it is given and is none of those
   above: an unpacker (`tar -C`, `7z -o`, `unzip -d`), a compiler's or a converter's `-o`,
-  `reg export`, `sdelete`;
+  `reg export`, `sdelete`, Windows' `replace`;
 - numbers that are worked out before they are letters: a sum inside the list of numbers
-  (`45+1` for 46), a text split into numbers.
+  (`45+1` for 46), a text split into numbers;
+- a control folder reached another way and then written under: a drive mapped onto it
+  (`New-PSDrive -Root .codex`, `ndr`, `subst`), a change of folder through
+  `$ExecutionContext.SessionState.Path.SetLocation`, a process started in it
+  (`Start-Process -WorkingDirectory .codex`);
+- a listing piped into a second `Get-ChildItem` and then into a content writer
+  (`gci -Force -Directory | gci -File | Clear-Content`);
+- a variable set through the `variable:` drive (`Set-Item variable:d .codex`), whose value
+  is not read;
+- git's own writes: an output option (`git archive -o`, `git diff --output=`,
+  `git bundle create`, `git format-patch -o`), a template copied into `.git/hooks` by
+  `git init --template` or `init.templateDir`, and `git worktree add` or `git clone` into
+  a control folder.
 
 **What this hook cannot see.** Codex routes only some tools through `PreToolUse`. Input
 written to a shell that is already running (`write_stdin`), code-mode cells, tool search and

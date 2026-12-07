@@ -155,15 +155,22 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   ways PowerShell writes*; a command looked up by `Get-Command` and run, or looked up by
   a pattern, a verb or a noun; a hashtable written on the line and given whole to a
   command, read as its parameters; a link made by
-  `New-Item` (`Junction`, `SymbolicLink`, `HardLink`); and
+  `New-Item` (`Junction`, `SymbolicLink`, `HardLink`, also shortened: `-ItemType J`); and
   `[Environment]::CurrentDirectory` (set by `=`, `+=` or its setter) or
   `[IO.Directory]::SetCurrentDirectory`, read as a
   change of folder. Outside the set, and passed with the path written out: a method of
   any other .NET type or COM object with none of those names, a file's `.Replace()` on an
   item held in a variable or piped, a command the line reaches without naming it (held in
   a variable it never sets, picked out of everything `Get-Command` lists), a program of
-  its own that writes what it is given (an unpacker, a compiler's `-o`, `reg export`), and
-  numbers worked out before they are letters. Beyond that it reads
+  its own that writes what it is given (an unpacker, a compiler's `-o`, `reg export`,
+  Windows' `replace`), numbers worked out before they are letters, a control folder
+  reached another way and written under (a drive mapped onto it by `New-PSDrive` or
+  `subst`, a change of folder through `$ExecutionContext.SessionState.Path.SetLocation`, a
+  process started in it by `Start-Process -WorkingDirectory`), a listing piped into a
+  second `Get-ChildItem` and then into a content writer, a variable set through the
+  `variable:` drive, and git's own writes (an output option such as `git archive -o` or
+  `git diff --output=`, `git bundle create`, a template copied into `.git/hooks` by
+  `git init --template`, `git worktree add` or `git clone` into a control folder). Beyond that it reads
   text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
   can still reach a protected path, and so can a variable the line never sets read as empty
   inside a path (`> .codex/${u}hooks.json`), a replacing form on a variable set empty

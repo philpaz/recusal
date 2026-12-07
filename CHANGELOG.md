@@ -538,7 +538,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
     or `irm`; `certutil`, `makecab`, `fsutil`, `esentutl`, `bitsadmin`, `extrac32`,
     `expand`, `compact` and `cipher`; Visual Basic's older `FileSystem` (`Kill`,
     `FileCopy`, `Rename`); a command looked up by `Get-Command` and run, or looked up by a
-    pattern, a verb or a noun; and a junction to a path that ends in `..` (`src\..`).
+    pattern, a verb or a noun; and a junction to a path that ends in `..` (`src\..`);
+  - a link whose item type is shortened, as PowerShell takes it: `-ItemType J` or `Junc`,
+    `-it j`, `-Type S` (`ni -ItemType J -Path j -Target .codex; sc j\hooks.json x` made a
+    junction and passed), found by a further review.
 
   The line is read once more with its types and hashtables written one way, beside the
   line as written, by one function the deny-list and the reader of names share. This
@@ -550,8 +553,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `.Delete.Invoke()`, an argument for recursion that is not `$true`, the parameters of a
   named member in another order, the working folder's setter and `+=`, `-s`, COM's
   `DeleteFile`, `CreateTextFile` and `DeleteFolder`, `Export-Alias` and a hashtable given
-  whole. The figures in the entries above are of the tool as it is now; @@MAIN_PREV@@ of
-  the @@WROTE@@ lines passed the deny-list as it stood before this entry's change. Tested in
+  whole, and a link with its item type shortened. The figures in the entries above are of
+  the tool as it is now. Tested in
   `tests/test_deny_list_powershell_forms.py`: the 168 lines of the review and of this fix
   that must be refused and 93 that must pass (the same forms on ordinary files, reads,
   everyday work) are kept in `tests/fixtures/powershell_forms_cases.json`, judged and
@@ -559,8 +562,15 @@ adapter is a separate distribution on PyPI under its own version and tag.
   builds in steps, copies, casts or nests another in; a default other than `-Recurse`; a
   listing made by another program or read from a file; a control folder under an ordinary
   folder of the one a recursive listing names; a method of another type or COM object
-  with none of the names above; a command the line reaches without naming it; and a
-  program of its own that writes what it is given.
+  with none of the names above; a command the line reaches without naming it; a
+  program of its own that writes what it is given; and, found by the further review and
+  passed on main as well: a control folder reached by a drive mapped onto it
+  (`New-PSDrive`, `subst`), by `$ExecutionContext.SessionState.Path.SetLocation` or by a
+  process started in it (`Start-Process -WorkingDirectory`); a listing piped into a second
+  `Get-ChildItem` and then into a content writer; a variable set through the `variable:`
+  drive; git's own writes (`git archive -o`, `git diff --output=`, `git bundle create`,
+  `git format-patch -o`, `git init --template`, `git worktree add` and `git clone` into a
+  control folder); and Windows' `replace`.
 - **The deny-list passed five kinds of line that bash uses to write a protected path**, found
   by `tools/bash_check.py`:
   - a default-value form (`> ./${u:-.codex}/hooks.json`, and `${u-w}`, `${u:=w}`, `${u=w}`,
