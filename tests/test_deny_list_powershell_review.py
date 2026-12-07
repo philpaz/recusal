@@ -34,6 +34,8 @@ ORDINARY = [case["line"] for case in CASES if case["ordinary"]]
 #: a listing of the folder the line runs in: PowerShell lists a dot name there on Windows,
 #: where only an attribute hides a file, and not elsewhere
 _LISTS_HERE = re.compile(r"(?:gci|Get-ChildItem)(?: -File)? \||\$f = gci -Directory;")
+#: the same, with a folder listing's short switch (`gci -ad`, `-Directory`)
+_LISTS_FOLDERS_HERE = re.compile(r"(?:gci|Get-ChildItem) -(?:ad|Directory) \|")
 
 
 def _hide(path):
@@ -95,7 +97,7 @@ def test_the_lines_that_remove_with_recursion_are_counted():
 
 @pytest.mark.parametrize("line", FLAT, ids=[line[:60] for line in FLAT])
 def test_a_recursive_removal_is_refused_by_what_it_names_too(decoys, line):
-    if os.name != "nt" and _LISTS_HERE.match(line):
+    if os.name != "nt" and (_LISTS_HERE.match(line) or _LISTS_FOLDERS_HERE.match(line)):
         pytest.skip("PowerShell lists no dot name here without -Force")
     assert _checks(line), "passed: " + line
 
