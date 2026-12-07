@@ -796,10 +796,80 @@ def test_the_guard_reads_a_line_into_its_probe_its_commands_and_its_targets():
             f"function f {{ 'a' }}; {P} > \"$(f)\\b\"",
             "function f { 'a' }; Show-PwshCheckTarget \"$(f)\\b\"",
         ),
+        ("[ IO.File ]::Delete('a')", "Show-PwshCheckTarget -Target ('a')"),
+        ("[System.IO.File, mscorlib]::Delete('a')", "Show-PwshCheckTarget -Target ('a')"),
+        (
+            "using namespace System.IO; [File]::Delete('a')",
+            "using namespace System.IO; Show-PwshCheckTarget -Target ('a')",
+        ),
+        (
+            "$t = [IO.File]; $m = 'Delete'; $t::$m('a')",
+            "$t = [IO.File]; $m = 'Delete'; Show-PwshCheckTarget -Target ('a')",
+        ),
+        ("[IO.Directory]::Delete('a', '0')", "Show-PwshCheckTarget -Target ('a')"),
+        (
+            "$u = [IO.Directory]\n$u::Delete('a', 0+1)",
+            "$u = [IO.Directory]\nShow-PwshCheckTarget -Target ('a')",
+        ),
+        ("(gi a).Delete.Invoke()", "(gi a) | Show-PwshCheckTarget"),
+        (
+            "gci -Directory | % -ArgumentList $true -MemberName Delete",
+            "gci -Directory | Show-PwshCheckTarget",
+        ),
+        ("gci a -s -File | % { $_.Delete() }", "gci a -s -File | Show-PwshCheckTarget"),
+        (
+            "(New-Object -ComObject Scripting.FileSystemObject).DeleteFile('a')",
+            "Show-PwshCheckTarget -Target ('a')",
+        ),
+        (
+            "(New-Object -ComObject Scripting.FileSystemObject).CreateTextFile(('a'+'b'), $true).Close()",
+            "Show-PwshCheckTarget -Target (('a'+'b'))",
+        ),
+        ("Export-Alias -Path a -Force", "Show-PwshCheckTarget -Target a"),
+        ("epal 'a'", "Show-PwshCheckTarget 'a'"),
+        (f"$h = @{{Path = 'a'; Value = {P}}}; ac @h", "Show-PwshCheckTarget -Target 'a'"),
+        (
+            "[Environment]::set_CurrentDirectory((Resolve-Path a)); [IO.File]::Delete('b')",
+            "Show-PwshCheckTarget -Target a -Name 'b'",
+        ),
+        (
+            "$t = [IO.File]; [Environment]::CurrentDirectory += '\\' + 'a'; $t::Delete('b')",
+            "$t = [IO.File]; Show-PwshCheckTarget -Target 'a' -Name 'b'",
+        ),
     ],
 )
 def test_the_probe_binds_its_target_as_the_write_binds_it(line, probe):
     assert pc.check_line(line).probe == probe
+
+
+@pytest.mark.parametrize(
+    "line, commands, targets",
+    [
+        (
+            "(New-Object -ComObject Scripting.FileSystemObject).DeleteFile('a\\b')",
+            ["New-Object"],
+            ["a\\b"],
+        ),
+        ("epal -Path a\\b -Force", ["epal"], ["a\\b"]),
+        (f'$h = @{{Path = "a\\b"; Value = {P}}}; Set-Content @h', ["Set-Content"], ["a\\b"]),
+        (
+            "[Environment]::CurrentDirectory += '\\' + 'a'; [IO.File]::Delete('b')",
+            [],
+            ["a\\b"],
+        ),
+        (
+            "[ Environment ]::CurrentDirectory = (Resolve-Path a); [IO.File]::Delete('b')",
+            ["Resolve-Path"],
+            ["a\\b"],
+        ),
+        ("using namespace System.IO; cd a; [File]::Delete('b')", ["cd"], ["b"]),
+        ("$t = [type]'IO.File'; $t::Delete('a')", [], ["a"]),
+        ("gci a -Force -s -File | % Delete", ["gci", "%"], ["a"]),
+    ],
+)
+def test_the_other_writers_name_their_commands_and_targets(line, commands, targets):
+    parsed = pc.check_line(line)
+    assert (parsed.commands, parsed.targets) == (commands, targets)
 
 
 def test_a_command_that_names_the_folder_is_one_powershell_is_asked_about():

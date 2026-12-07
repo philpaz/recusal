@@ -359,6 +359,10 @@ WRITERS = [
     "Compile-Thing -OutputModule {}",
     "Some-Thing -OutputFile {}",
     "Some-Thing -OutputPath {}",
+    "Trace-Command -Name x -Expression {{1}} -FilePath {}",
+    "Receive-Thing x -Destination {}",
+    "Unpack-Thing x -DestinationPath {}",
+    "Set-PSReadLineOption -HistorySavePath {}",
     "curl.exe -o {} http://x",
     "curl -sSLo {} http://x",
     "curl --output {} http://x",
@@ -378,7 +382,30 @@ WRITERS = [
     "cmd /c cipher /e {}",
     "& (gcm Set-Cont*) {} x",
     "& (Get-Command *-Content | select -First 1) {} x",
+    "& (gcm Clear-Con1ent) {}",
+    ". (gcm Clear-Con1ent) {}",
+    "git status; . (Get-Command Clear-Con1ent) {}",
+    "$c = gcm Set-Cont*; & $c {} x",
+    "$c = Get-Command S[e]t-Content; & $c {} x",
+    "gcm Set-Conten? | % {{ & $_ {} x }}",
+    "$c = gcm -Verb Set -Noun Content; & $c {} x",
+    "$c = Get-Command -No Content -V Set; & $c {} x",
+    "gcm -Verb Set | ? Noun -eq Content | % {{ & $_ {} x }}",
+    "gcm -Noun Content | select -First 1 | % {{ & $_ {} x }}",
 ]
+#: a command looked up to be read about is no writer
+LOOKED_UP = [
+    "gcm recusal; gc .codex\\hooks.json",
+    "Get-Command git | fl; cat .codex\\hooks.json",
+    "(gcm recusal).Source; gc .codex\\hooks.json",
+    "$x.(gcm) ; gc .codex\\hooks.json",
+    "gcm recusal -All; gc .codex\\hooks.json",
+]
+
+
+@pytest.mark.parametrize("line", LOOKED_UP)
+def test_a_command_looked_up_by_its_name_beside_a_read_passes(folders, line):
+    assert not _refused(line), "refused: " + line
 
 
 @pytest.mark.parametrize("writer", WRITERS)
@@ -402,8 +429,11 @@ OBJECT_CALLS = [
     "InvokeVerb({})",
     "InvokeVerbEx({})",
     "DownloadFile('http://x', {})",
+    "DownloadFileAsync('http://x', {})",
+    "DownloadFileTaskAsync('http://x', {})",
     "Save({})",
     "SaveAs({})",
+    "SaveToFile({}, 2)",
     "GetMethod('Delete').Invoke($null, @({}))",
     "GetMethods().Invoke($null, @({}))",
     "InvokeMember('Delete', 'InvokeMethod', $null, $null, @({}))",

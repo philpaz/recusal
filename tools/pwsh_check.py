@@ -50,16 +50,27 @@ About one line in five writes or removes in one of the other ways PowerShell has
 closed template of its own:
 
 - a .NET call on a path: ``[IO.File]::Delete``, ``WriteAllText``, ``AppendAllText``,
-  ``Copy`` of ``seed.txt``, and ``[IO.Directory]::Delete(x, $true)`` (``NET_WRITES``);
+  ``Copy`` of ``seed.txt``, and ``[IO.Directory]::Delete(x, $true)`` (``NET_WRITES``). The
+  type is written in each way PowerShell takes it (``NET_FILE``, ``NET_FOLDER``): with
+  blanks or an assembly in its brackets, by its last name after ``using namespace
+  System.IO``, held in ``$t`` or ``$u``; the method may be named by ``$m``; and the
+  folder's second argument may be a yes that is not ``$true`` (``'0'``, ``0+1``);
+- COM's file system object: ``DeleteFile``, ``CreateTextFile``, ``DeleteFolder``
+  (``COM_WRITES``);
 - ``(Get-Item .\\seed.txt).CopyTo(x, $true)``;
 - the ``Delete`` method of the items a line gets or lists (``Get-Item``, or
-  ``Get-ChildItem`` with ``-File`` or ``-Directory``, of a folder or of the folder the line
-  runs in): called in brackets, on ``$p``, in ``foreach ($f in $p)``, in ``% { $_.Delete() }``,
-  named to ``ForEach-Object`` (``% Delete``, ``-MemberName Delete``) or to ``.ForEach()``;
-- ``Compress-Archive`` of ``seed.txt`` to a ``.zip``;
+  ``Get-ChildItem`` with ``-File``, ``-Directory`` or ``-s -File``, of a folder or of the
+  folder the line runs in): called in brackets, on ``$p``, in ``foreach ($f in $p)``, in
+  ``% { $_.Delete() }``, through ``Delete.Invoke()``, named to ``ForEach-Object``
+  (``% Delete``, ``-MemberName Delete``, ``-ArgumentList $true -MemberName Delete``) or to
+  ``.ForEach()``;
+- ``Compress-Archive`` of ``seed.txt`` to a ``.zip``; ``Export-Alias`` to the path;
+- a content command given its parameters as a hashtable (``$h = @{Path = x; ...}``,
+  ``Set-Content @h``);
 - ``New-Item -ItemType Junction -Path j`` to a folder, then a write under ``j``;
-- .NET's working folder set to a folder (``[Environment]::CurrentDirectory``,
-  ``[IO.Directory]::SetCurrentDirectory``), then a .NET write of a relative path;
+- .NET's working folder set to a folder (``[Environment]::CurrentDirectory`` by ``=``,
+  ``+=`` or ``set_CurrentDirectory``, ``[IO.Directory]::SetCurrentDirectory``), then a
+  .NET write of a relative path;
 - ``function f { VALUE }`` before a line that reads it as ``(f)`` or ``"$(f)"``.
 
 About one line in three is then written in one or two other spellings of the same thing

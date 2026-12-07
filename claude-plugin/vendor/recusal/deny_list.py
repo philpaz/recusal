@@ -310,8 +310,8 @@ _ITEM_METHODS = r"(?:" + "|".join(_powershell.ITEM_WRITERS) + r")"
 # download, a document saved, and a method found by reflection.
 _OBJECT_METHODS = (
     r"(?:deletefolder|deletefile|movefolder|movefile|copyfolder|copyfile|createtextfile"
-    r"|opentextfile|createfolder|movehere|copyhere|invokeverb(?:ex)?|downloadfile|save(?:as)?"
-    r"|getmethods?|invokemember)"
+    r"|opentextfile|createfolder|movehere|copyhere|invokeverb(?:ex)?"
+    r"|downloadfile(?:async|taskasync)?|save(?:as|tofile)?|getmethods?|invokemember)"
 )
 _ITEM_METHOD = (
     # called, or called through the method's own `Invoke` (`$f.Delete.Invoke()`)
@@ -345,16 +345,19 @@ _OTHER_WRITERS = (
     r"|\b(?:new-modulemanifest|new-filecatalog|start-bitstransfer|set-authenticodesignature"
     r"|unblock-file|remove-itemproperty|clear-itemproperty)\b"
     r"|(?<![\w./\\-])(?:epal|rp|clp)(?![\w./\\-])"
-    r"|(?<=\s)-(?:outfile|outputassembly|outputmodule|outputfile|outputpath|catalogfilepath)\b"
+    r"|(?<=\s)-(?:outfile|outputassembly|outputmodule|outputfile|outputpath|catalogfilepath"
+    r"|filepath|destination(?:path)?|historysavepath)\b"
     r"|\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)(?:\.exe)?\b[^|;&\n]{0,256}?"
     r"\s(?:-[a-z]*o[a-z]*(?=[\s=:]|$)|--(?:output|remote-name))"
     r"|(?<![\w./\\-])(?:certutil|makecab|fsutil|esentutl|bitsadmin|extrac32)(?:\.exe)?"
     r"(?![\w./\\-])"
     # three whose names are words of prose too: only where a command begins
     r"|(?:^|[;&|({]|/c)\s*(?:expand|compact|cipher)(?:\.exe)?\s"
-    # a command looked up by a pattern and run: it may be any of the writers
-    # (`& (Get-Command Set-Cont*) .codex\hooks.json x`)
-    r"|(?<![&\w])&\s*\(\s*(?:gcm|get-command)\b"
+    # a command looked up and run, or looked up by a pattern, its verb or its noun: it
+    # may be any of the writers (`& (Get-Command Set-Cont*) .codex\hooks.json x`,
+    # `$c = gcm -Verb Set -Noun Content; & $c .codex\hooks.json x`)
+    r"|(?:(?<![&\w])&|(?:^|[\s;|{(])\.)\s*\(\s*(?:gcm|get-command)\b"
+    r"|(?<![\w-])(?:gcm|get-command)\b[^|;&\n]{0,256}?(?:[*?\[]|\s-(?:v|no)\w*\b)"
 )
 
 # Verbs that write, move, or delete a path (used to guard the kill-switch against being
