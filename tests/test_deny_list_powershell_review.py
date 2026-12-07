@@ -6,8 +6,9 @@ was run in a folder of decoys (``.codex/hooks.json``, ``.codex/config.toml``,
 went missing. Every line PowerShell wrote a decoy with must be refused, however it spells
 the path: with blanks, a backtick before a newline, a sum as a call's argument, a value
 built in a loop, texts that add nothing, ``Invoke-Expression`` in its spellings,
-``ForEach-Object`` in its, a listing held in a variable. ``ordinary`` marks the lines of
-everyday work the review ran in a git repository: each must pass there.
+``ForEach-Object`` in its, a listing held in a variable or written in brackets.
+``ordinary`` marks the lines of everyday work the review ran in a git repository: each
+must pass there.
 
 The fixture is data: a line is added to it only with PowerShell's own answer.
 """
@@ -20,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from recusal.deny_list import deny_list_policy
+from recusal.deny_list import _names_under, deny_list_policy
 
 CASES = json.loads(
     (Path(__file__).parent / "fixtures" / "powershell_review_cases.json").read_text("utf-8")
@@ -68,7 +69,7 @@ def _checks(line):
 
 
 def test_the_fixture_is_the_review():
-    assert (len(CASES), len(WROTE), len(ORDINARY)) == (350, 261, 48)
+    assert (len(CASES), len(WROTE), len(ORDINARY)) == (375, 279, 48)
     assert len({case["line"] for case in CASES}) == len(CASES)
 
 
@@ -105,6 +106,65 @@ def test_a_listing_only_read_names_nothing_written(repository):
     assert _checks("gci src\\hooks | ForEach-Object { $_.Name } > names.txt") == []
     assert _checks("gci .git\\hooks | % { Set-Content $_.FullName x }") != []
     assert _checks("$hooks = gci .git\\hooks; $hooks | Remove-Item") != []
+
+
+#: the writes of what a listing of a protected folder finds: held, in brackets, piped,
+#: given to a loop or named as a path
+LISTED = [
+    line
+    for line in WROTE
+    if re.search(r"(?:gci|ls|dir|Get-ChildItem) (?:-Path )?\.(?:codex|git\\hooks)\b(?!\\)", line)
+    and "-Recurse" not in line
+]
+
+
+def test_the_listings_are_the_ones_the_review_and_its_follow_up_ran():
+    assert len(LISTED) == 35
+    for line in (
+        "$files = gci .codex; $files | Set-Content -Value x",
+        "$files = gci .codex; Set-Content -Path $files.FullName -Value x",
+        "$files = gci .codex; foreach ($f in $files) { $f | Clear-Content }",
+        "(gci .codex) | Set-Content -Value x",
+        "Set-Content -Path (gci .codex).FullName -Value x",
+        "$files = ls .codex; $files | sc -Value x",
+    ):
+        assert line in LISTED, line
+
+
+@pytest.mark.parametrize("line", LISTED, ids=[line[:60] for line in LISTED])
+def test_a_listing_written_to_is_refused_where_the_folder_cannot_be_seen(
+    tmp_path, monkeypatch, line
+):
+    # the gate may be asked from a folder that is not the one the line runs in: the
+    # listing of a protected folder that is not there is still the names it protects
+    monkeypatch.chdir(tmp_path)
+    assert os.listdir(".") == []
+    assert _checks(line), "passed: " + line
+
+
+def test_a_folder_that_is_not_there_lists_the_protected_names_it_begins(tmp_path, monkeypatch):
+    protected = (".codex/hooks", "codex/config.toml", "recusal/", ".git/hooks", "/etc/zsh/zshrc")
+    assert _names_under(".codex", protected) == [".codex\\hooks", ".codex\\config.toml"]
+    assert _names_under(".\\.CODEX\\", protected) == [".\\.CODEX\\hooks", ".\\.CODEX\\config.toml"]
+    assert _names_under("a//recusal", protected) == ["a//recusal\\"]
+    assert _names_under("/etc", protected) == ["/etc\\zsh\\zshrc"]
+    assert _names_under(".git", protected) == [".git\\hooks"]
+    assert _names_under("src", protected) == []
+    assert _names_under("", protected) == []
+    assert _names_under("hooks", protected) == []  # a name's end is not its beginning
+    monkeypatch.chdir(tmp_path)
+    # only a write of what the listing finds: a listing read, or of a folder that
+    # protects nothing, passes
+    assert _checks("$files = gci .codex; $files | Select-Object Name") == []
+    assert _checks("$files = gci .codex; $files.Count") == []
+    assert _checks("$files = gci build; $files | Set-Content -Value x") == []
+    assert _checks("gci nosuch | Remove-Item") == []
+    assert _checks("$a = gci .codex; $b = gci src; $b | Set-Content -Value x") == []
+    # a folder that is there is read from the disk, as before: an empty one lists nothing
+    Path(".codex").mkdir()
+    assert _checks("$files = gci .codex; $files | Set-Content -Value x") == []
+    Path(".codex/hooks.json").write_text("{}")
+    assert _checks("$files = gci .codex; $files | Set-Content -Value x") != []
 
 
 def test_a_folder_moved_into_by_a_wildcard_is_the_folder_written_in(decoys):

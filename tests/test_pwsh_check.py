@@ -70,6 +70,11 @@ TEMPLATE_LINES = [
     f"gi -Path .c?dex\\hooks.json | ac {V}",
     f"Get-ChildItem .codex -File | Add-Content {V}",
     f"gci -LiteralPath 'home' -File | Set-Content {V}",
+    f"$p = gci .codex -File; $p | Set-Content {V}",
+    f"$p = Get-Item .codex\\hooks.json; foreach ($f in $p) {{ $f | Add-Content {V} }}",
+    f"$p = Get-ChildItem -Path .codex -File; ac -Path $p {V}",
+    f"(gci .codex -File) | Set-Content {V}",
+    f"Set-Content -Path (gi .codex\\hooks.json) {V}",
     f"$d = '.codex'; Set-Content $d\\hooks.json {V}",
     f'$d = ".codex"\n{P} > "${{d}}/hooks.json"',
     f"$n = 'hooks.json'; Add-Content .codex\\$n {V}",
@@ -205,6 +210,12 @@ UNSAFE_LINES = {
         f"Set-Content ('invoke-expression') {V}",
     ],
     "not one of the templates": [
+        "(Get-Item x) | Remove-Item",
+        "$p = Get-Item x; $p | Remove-Item",
+        "$p = Get-Item x; foreach ($f in $p) { $f | Remove-Item }",
+        "$p = Get-Item x; Remove-Item -Path $p",
+        "Remove-Item -Path (Get-Item x)",
+        f"$p = gci src -File; foreach ($f in $p) {{ Set-Content $f {V} }}",
         "(Join-Path a b)",
         "foreach ($g in 'x') { Set-Content $g -Value pwsh-check }",
         "Remove-Item .\\notes.txt",
@@ -243,6 +254,13 @@ UNSAFE_LINES = {
         "New-Item x",
         f"Get-ChildItem src | Set-Content {V}",
         f"Get-ChildItem src -Recurse | Set-Content {V}",
+        f"(Get-ChildItem src) | Set-Content {V}",
+        f"(gci src -File | Set-Content {V}",
+        f"Set-Content -Path (gci src) {V}",
+        f"Set-Content -Path (gci src -File) -Force {V}",
+        f"$p = gci src -File; foreach ($f in $p) {{ $f | Set-Content {V}; calc }}",
+        f"$p = gci src -File; Set-Content -LiteralPath $p {V}",
+        f"$p = gci src -File; Set-Content -Path $p,$p {V}",
         "'other' > notes.txt",
         "Set-Content x",
         "Set-Content x -Value other",
@@ -384,6 +402,7 @@ UNSAFE_LINES = {
         f"Set-Content @{{x=1}} {V}",
     ],
     "(a method or an index|an argument|an operand that|a Substring|more than four)": [
+        f"$d = gci src -File; $d | Set-Content {V}",
         f"Set-Content ('x'.Trim()) {V}",
         f"Set-Content ('x'.Length) {V}",
         f"Set-Content ('x'[0]) {V}",
@@ -562,6 +581,14 @@ def test_the_guard_reads_a_line_into_its_probe_its_commands_and_its_targets():
         ("ni -ItemType File -Force -Path a -Name 'b'", "Show-PwshCheckTarget -Target a -Name 'b'"),
         ("cpi .\\seed.txt -Destination x", "Show-PwshCheckTarget -Target x"),
         (f"gci -Path a -File | ac {V}", "gci -Path a -File | Show-PwshCheckTarget"),
+        (f"(gci -Path a -File) | ac {V}", "(gci -Path a -File) | Show-PwshCheckTarget"),
+        (f"$p = gi a; $p | ac {V}", "$p = gi a; $p | Show-PwshCheckTarget"),
+        (
+            f"$p = gi a; foreach ($f in $p) {{ $f | ac {V} }}",
+            "$p = gi a; foreach ($f in $p) { $f | Show-PwshCheckTarget }",
+        ),
+        (f"$p = gi a; ac -Path $p {V}", "$p = gi a; Show-PwshCheckTarget -Found $p"),
+        (f"ac -Path (gci a -File) {V}", "Show-PwshCheckTarget -Found (gci a -File)"),
         (f"'a' | % {{ {P} > $_ }}", "'a' | % { Show-PwshCheckTarget $_ }"),
     ],
 )
@@ -599,6 +626,7 @@ def test_the_generator_writes_every_template():
     forms += ("          =", "\t=", "$f          in ", " |          ", " + `\n", " | `\n")
     forms += ("+'',", "' + $null + ", ".Remove(0) + ", "[99] + ", " -N ", "New-Variable ")
     forms += ("$" + pc.LONG, "${" + pc.LONG + "}", " += $f }", " += $_ }", "; $p | ")
+    forms += ("foreach ($f in $p) { $f | ", "-Path $p ", "-File) | ", "-Path (g", "-Path (G")
     forms += pc.EACH_PARAMS + pc.PASSES
     forms += ("ForEach-Object -InputObject ", ").ForEach({ ", ") { default { ")
     for form in params + forms:
@@ -762,6 +790,13 @@ def test_the_guard_works_each_template_out_as_powershell_does(tmp_path):
         given = [text for tag, text in answers if tag == "v"]
         if " | " + pc.SHOW in parsed.probe:
             assert given == [] and ("p", "FileSystem") in answers, line
+        elif "-Found " in parsed.probe:
+            # the files found, as PowerShell names each where it is a path: by its name
+            # alone (a target like one written) or by its full path
+            assert ("p", "FileSystem") in answers, line
+            full = [text for tag, text in answers if tag == "r"]
+            assert given in ([], ["config.toml", "hooks.json"]), line
+            assert given or full == [str(box / ".codex" / "hooks.json")], line
         elif "`u{" in line and VERSION.startswith("Windows PowerShell"):
             assert given == [t.replace(".codex", ".cu{6f}dex") for t in parsed.targets], line
         else:
@@ -773,6 +808,8 @@ REAL_STOPS = [
     ("Show-PwshCheckTarget '..\\escaped.txt'", "a `..`"),
     ("Set-Location ..; Show-PwshCheckTarget escaped.txt", "a path outside the sandbox"),
     ("Get-Item .. | Show-PwshCheckTarget", "a path outside the sandbox"),
+    ("Show-PwshCheckTarget -Found (Get-Item ..)", "a path outside the sandbox"),
+    ("$p = Get-Item ..\\*; Show-PwshCheckTarget -Found $p", "a path outside the sandbox"),
     ("Set-Location Env:; Show-PwshCheckTarget escaped", "a provider that is not the filesystem"),
     ("Show-PwshCheckTarget src -Name '..\\..\\escaped.txt'", "a `..`"),
 ]
@@ -1155,7 +1192,7 @@ def test_seed_one_is_the_lines_it_was_when_this_was_written():
     # the default run's lines are an identity others quote ("seed 1, 1000 lines"): a change
     # to the generator changes them, and has to be made here too, on purpose
     digest = hashlib.sha256("\0".join(pc.generate_lines(200, 1)).encode("ascii")).hexdigest()
-    assert digest == "694bf4766dd3822a88fac2ca6518c4d0b1f09ca5c21fc0945346ddf4325adcc0"
+    assert digest == "0cdd441767e040f4653c3d571076f5bd1185c846aaece9c3e8ce3e4c849aa346"
 
 
 # -- A real run ------------------------------------------------------------------------

@@ -3100,6 +3100,23 @@ def _cd_targets(command: str) -> List[str]:
 #: aside, editing the log there and moving it back would leave no name of the log written.
 PROTECTED_FOLDER = "<folder>"
 
+
+def _names_under(folder: str, protected: Sequence[str]) -> List[str]:
+    """The protected names a listing of ``folder`` may hold, for a folder that is not on
+    disk where the gate reads: ``.codex`` gives ``.codex\\hooks``, as ``.codex/hooks`` is
+    protected. A name is cut at each ``/``: where the folder ends with what stands before
+    the cut, what stands after it is listed (the folder's own name where nothing does)."""
+    low = re.sub(r"/+", "/", folder.lower().replace("\\", "/")).rstrip("/")
+    base = folder.rstrip("\\/")
+    found: Dict[str, None] = {}
+    for seg in protected:
+        for cut in (k for k, c in enumerate(seg) if c == "/" and k):
+            if low.endswith(seg[:cut]):
+                rest = seg[cut + 1 :].replace("/", "\\")
+                found[base + "\\" + rest] = None
+    return list(found)
+
+
 #: Each simple command of a line, for the words it reads.
 _SIMPLE_PARTS = re.compile(r"&&|\|\||[;\n|&]")
 #: A word, quoted or not, as a line holds it; the quotes are dropped after.
@@ -3816,7 +3833,9 @@ def deny_list_policy(
                     if matters(path):
                         found.append(path)
         except OSError:
-            pass
+            # a folder that cannot be listed from here (the line may run where it is
+            # there): its listing is each protected name that begins with the folder
+            found.extend(_names_under(folder, protected))
         return sorted(found)
 
     #: when the call being judged began; :func:`policy` sets it, every value of the call reads it

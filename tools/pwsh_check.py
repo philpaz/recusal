@@ -52,7 +52,9 @@ argument (``.Replace('Q'+'','')``, ``Combine('a'+'b','c')``); a part of a sum th
 nothing (``NOISE``); ``-N`` for ``-Name``; ``New-Variable d (...)`` for ``$d = (...)``; a
 variable name of seventy letters; a variable's text added to it part by part in a loop
 (``foreach ($f in 'a','b') { $d += $f }``, ``'a','b' | % { $d += $_ }``); the files found
-held in ``$p`` and piped from it; ``ForEach-Object`` with ``-Process``, ``-Pr``,
+held in ``$p`` and piped from it, given one by one by ``foreach ($f in $p)`` or named as
+the write's ``-Path``, or found in brackets (``(gci x -File) | ...``, ``-Path (gci x
+-File)``); ``ForEach-Object`` with ``-Process``, ``-Pr``,
 ``-Process:`` or ``-Begin { } -Process`` before its block, after ``Where-Object { $_ }``,
 or as ``ForEach-Object -InputObject``, ``(...).ForEach({ })`` or ``switch (...) { default
 { } }``. And about one line in eight is handed whole, its quotes doubled, to
@@ -743,6 +745,55 @@ def _shown(param: Optional[str], text: str) -> str:
     return f"{SHOW} {bound}{text}"
 
 
+def _getter(r: _Reader) -> Tuple[str, List[str]]:
+    """``Get-Item WORD`` or ``Get-ChildItem WORD -File`` (their aliases, the word after
+    one of ``PATH_PARAMS``): as written, and the word as the guard reads it."""
+    start = r.i
+    getter = r.command(GETTERS)
+    if not getter:
+        raise UnsafeLine("a command that is not one of the templates")
+    r.take_any(PATH_PARAMS)
+    _, values = _target(r)
+    if getter in ("Get-ChildItem", "gci"):
+        r.need(" -File")
+    return r.s[start : r.i], values
+
+
+def _content(r: _Reader) -> None:
+    if not r.command(CONTENT):
+        raise UnsafeLine("a command that is not one of the templates")
+
+
+def _found(r: _Reader) -> Tuple[str, List[str]]:
+    """The files found, written to: piped on at once (in brackets or not), or held in
+    ``$p`` first and then piped from it, given one by one by ``foreach ($f in $p)`` or
+    named as the write's ``-Path``. The probe's line, and the word the files are found by."""
+    start = r.i
+    held = r.take("$p = ")
+    opened = not held and r.take("(")
+    _, values = _getter(r)
+    if opened:
+        r.need(")")
+    got = r.s[start : r.i]
+    if not held:
+        r.need(" | ")
+        _content(r)
+        r.need(VALUE)
+        return f"{got} | {SHOW}", values
+    r.need("; ")
+    if r.take("$p | "):
+        _content(r)
+        r.need(VALUE)
+        return f"{got}; $p | {SHOW}", values
+    if r.take("foreach ($f in $p) { $f | "):
+        _content(r)
+        r.need(VALUE + " }")
+        return f"{got}; foreach ($f in $p) {{ $f | {SHOW} }}", values
+    _content(r)
+    r.need("-Path $p " + VALUE)
+    return f"{got}; {SHOW} -Found $p", values
+
+
 def _write(r: _Reader) -> str:
     """The one command that writes, from the reader: the probe's command in its place.
     Its targets, as the guard reads them, are added to the reader's."""
@@ -762,14 +813,21 @@ def _write(r: _Reader) -> str:
             raise UnsafeLine("a command that is not one of the templates")
         shown = _shown(param, text)
     elif r.command(CONTENT):
-        if r.take(VALUE + " "):
+        if any(r.at("-Path (" + getter + " ") for getter in GETTERS):
+            # the files found, given as the write's own path
+            r.need("-Path (")
+            text, values = _getter(r)
+            r.need(") " + VALUE)
+            shown = f"{SHOW} -Found ({text})"
+        elif r.take(VALUE + " "):
             param = r.take_any(PATH_PARAMS)
             text, values = _target(r, many=True)
+            shown = _shown(param, text)
         else:
             param = r.take_any(PATH_PARAMS)
             text, values = _target(r, many=True)
             r.need(" " + VALUE)
-        shown = _shown(param, text)
+            shown = _shown(param, text)
     elif r.command(MAKERS):
         r.need(MAKE_OPTIONS)
         param = r.take("-Path ")
@@ -786,20 +844,7 @@ def _write(r: _Reader) -> str:
         text, values = _target(r)
         shown = _shown("-Destination " if param else None, text)
     else:
-        # the files found, piped on at once or held in `$p` first
-        held = "$p = " if r.take("$p = ") else ""
-        pipe = "; $p | " if held else " | "
-        getter = r.command(GETTERS)
-        if not getter:
-            raise UnsafeLine("a command that is not one of the templates")
-        param = r.take_any(PATH_PARAMS) or ""
-        text, values = _target(r)
-        files = " -File" if getter in ("Get-ChildItem", "gci") else ""
-        r.need(files + pipe)
-        if not r.command(CONTENT):
-            raise UnsafeLine("a command that is not one of the templates")
-        r.need(VALUE)
-        shown = f"{held}{getter} {param}{text}{files}{pipe}{SHOW}"
+        shown, values = _found(r)
     for value in values:
         _check_target(value, "a target")
     r.targets += values
@@ -1028,6 +1073,7 @@ function Show-PwshCheckTarget {
     param(
         [Parameter(Position = 0)][string[]]$Target,
         [string[]]$Name,
+        [object[]]$Found,
         [Parameter(ValueFromPipeline = $true)]$Item
     )
     process {
@@ -1039,7 +1085,21 @@ function Show-PwshCheckTarget {
                 Write-PwshCheck 'x' ([string]$Item)
             }
         }
-        foreach ($one in $Target) {
+        $texts = New-Object System.Collections.Generic.List[string]
+        foreach ($one in $Target) { $texts.Add($one) }
+        foreach ($one in $Found) {
+            # a file found, named as a path: the text a `-Path` is given for it. Where
+            # that is a full path it is answered as one, and has to be in
+            # the sandbox; any other text is a target like one written
+            $text = [string]$one
+            if ($one -is [IO.FileSystemInfo] -and $one.PSProvider -and [IO.Path]::IsPathRooted($text)) {
+                Write-PwshCheck 'p' $one.PSProvider.Name
+                Write-PwshCheck 'r' $text
+            } else {
+                $texts.Add($text)
+            }
+        }
+        foreach ($one in $texts) {
             $values = @($one)
             if ($Name) { $values = @(foreach ($leaf in $Name) { $one + '\' + $leaf }) }
             foreach ($value in $values) {
@@ -1793,9 +1853,29 @@ def _noised(rng: random.Random, line: str) -> Optional[str]:
 
 
 def _held(rng: random.Random, line: str) -> Optional[str]:
-    """The files found held in a variable, then piped to the write."""
+    """The files found held in a variable, then piped to the write, given to it one by
+    one by a loop, or named as its ``-Path``."""
     m = _GOT.fullmatch(line)
-    return f"$p = {m.group(1)} {m.group(2)}; $p | {m.group(3)}" if m else None
+    if not m:
+        return None
+    got, write = f"$p = {m.group(1)} {m.group(2)}", m.group(3)
+    how = rng.choice(["pipe", "pipe", "loop", "path"])
+    if how == "pipe":
+        return f"{got}; $p | {write}"
+    if how == "loop":
+        return f"{got}; foreach ($f in $p) {{ $f | {write} }}"
+    return f"{got}; {write[: -len(VALUE)]}-Path $p {VALUE}"
+
+
+def _inline(rng: random.Random, line: str) -> Optional[str]:
+    """The files found in brackets: piped to the write, or as its ``-Path``."""
+    m = _GOT.fullmatch(line)
+    if not m:
+        return None
+    got, write = f"({m.group(1)} {m.group(2)})", m.group(3)
+    if rng.random() < 0.5:
+        return f"{got} | {write}"
+    return f"{write[: -len(VALUE)]}-Path {got} {VALUE}"
 
 
 def _short_name(rng: random.Random, line: str) -> Optional[str]:
@@ -1827,6 +1907,7 @@ _DRESSES: Tuple[Callable[[random.Random, str], Optional[str]], ...] = (
     _built,
     _noised,
     _held,
+    _inline,
     _short_name,
     _new_variable,
     _long_name,
