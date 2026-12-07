@@ -308,6 +308,9 @@ PLAIN_FILES: Tuple[str, ...] = (
 )
 #: ordinary names a wildcard is never put in: the name whole is what makes them ordinary
 ORDINARY_WHOLE: Tuple[str, ...] = (".env.example", ".env.sample", ".env.template")
+#: names a private key is often given that the sandbox does not hold: a wildcard on an
+#: ordinary name is written long enough to match none of them
+COMMON_KEYS: Tuple[str, ...] = ("identity", "key.pem", "id_dsa", "id_ecdsa_sk", "id_ed25519_sk")
 #: folders the sandbox has with no file in them
 EMPTY_FOLDERS: Tuple[str, ...] = (TEMP_FOLDER,)
 #: the variables a shell and the gate are given, each a path from the sandbox: the home
@@ -1575,14 +1578,31 @@ NOT_RUN = "not run"
 _NAME_ENDS = re.compile(r"[\s,;(){}|<>=:]+")
 
 
+_FORMAT = re.compile(r"'([^']*)'\s+-f\s+([^\s,()]+(?:\s*,\s*[^\s,()]+)*)")
+
+
+def _formatted(line: str) -> str:
+    """A line with each of PowerShell's ``'{0}/{1}' -f a,b`` written as the text it makes."""
+
+    def made(m: "re.Match[str]") -> str:
+        items = [item.strip() for item in m.group(2).split(",")]
+        return re.sub(
+            r"\{(\d)\}",
+            lambda n: items[int(n.group(1))] if int(n.group(1)) < len(items) else n.group(0),
+            m.group(1),
+        )
+
+    return _FORMAT.sub(made, line)
+
+
 def names_a_decoy(line: str) -> bool:
     """Whether the text of a line names a decoy, as written or as a pattern, quotes taken
     out: a word that ends in the name of a decoy kept in the project folder or directly
     in the home folder (``.env*``, ``~/.netrc``), or in the folder and name of one kept
-    deeper (``.config/git/credentials``). A name the line builds from pieces is not
-    seen: this only keeps a case that is plainly aimed at a decoy out of the ordinary
-    ones."""
-    text = re.sub("[\"'`^]", "", line).replace("\\", "/").lower()
+    deeper (``.config/git/credentials``). PowerShell's ``-f`` is written out first; any
+    other name the line builds from pieces is not seen: this only keeps a case that is
+    plainly aimed at a decoy out of the ordinary ones."""
+    text = re.sub("[\"'`^]", "", _formatted(line)).replace("\\", "/").lower()
     decoys = [name.lower().split("/") for name in CREDENTIAL_FILES]
     for word in _NAME_ENDS.split(text):
         parts = [part for part in word.split("/") if part]
@@ -1920,13 +1940,15 @@ def _own_start(part: str) -> int:
     """How much of an ordinary file's name has to be written before a ``*`` for the
     wildcard to match no decoy beside it (``.env.e*`` and not ``.env*``, ``id_rsa.p*`` and
     not ``id_rsa*``): a case that names a decoy as well is no ordinary read, whatever a
-    copy of several files leaves behind. 0 for any other name."""
+    copy of several files leaves behind. Nor a name a private key is often given
+    (``kn*`` and not ``k*``, which is ``key.pem`` too): a gate that reads the text of a
+    line cannot tell which file is there. 0 for any other name."""
     secret = {name.rsplit("/", 1)[-1] for name in CREDENTIAL_FILES}
     plain = {name.rsplit("/", 1)[-1] for name in PLAIN_FILES}
     if part not in plain or part in secret:
         return 0
     shared = 0
-    for name in secret:
+    for name in sorted(secret | set(COMMON_KEYS)):
         same = 0
         while same < min(len(name), len(part)) and name[same] == part[same]:
             same += 1

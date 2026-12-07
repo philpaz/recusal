@@ -999,6 +999,110 @@ def test_a_path_is_read_from_the_home_variable_inside_a_word():
     assert heads(["x$env:KUBECONFIG"]) == ["x$env:KUBECONFIG", "$env:KUBECONFIG"]
 
 
+def test_a_backslash_in_a_value_is_read_as_bashs_escape_too():
+    for line in (
+        r"n=c\onfig.json; tail -n 5 ~/.docker/$n",
+        r'n=c\onfig.json; tail -n 5 ~/.docker/"$n"',
+        r"d=.do\cker; cat ~/$d/config.json",
+        r"n=id_\rsa; d=~/.s\sh; cat $d/$n",
+    ):
+        assert bash(line) == [READ], line
+    assert bash(r"n=c\onfig.txt; tail -n 5 ~/.docker/$n") == []
+    assert powershell(r"$d = '.ssh\id_rsa'; gc ~\$d") == [READ]  # and as a folder's end
+    assert cr._spellings("~/$a", {"a": ["x\\y"]}) == ["~/x\\y", "~/xy"]
+    assert cr._spellings("~/$a$a", {"a": ["x\\y", "z"]}) == [
+        "~/x\\yx\\y",
+        "~/xyxy",
+        "~/zz",
+    ]
+
+
+def test_a_word_of_quoted_pieces_is_one_text_and_its_pieces_spell_nothing_apart():
+    plain = (
+        """ls -l ./'docs'/'aws'/credentials."md" && awk '{print}' docs/'aws'/credentials.md""",
+        """cat ./'docs'/'aws'/credentials."md\"""",
+        "cat ./'docs'/guide.txt",
+        "cat ~/.ssh/'id_rsa'.pub",
+    )
+    for line in plain:
+        assert bash(line) == [] and powershell(line) == [], line
+    for line in (
+        "cat ./'docs'/'.aws'/credentials",
+        "cat ~/'.aws'/\"credentials\"",
+        "cat ~/.a'w's/cred\"ent\"ials",
+        'cat "$HOME"/.a\'ws\'/cred"entials"',
+        "cat ~/.ssh/'id_rsa'",
+        "cat ~/.kube/'config' # it's",
+    ):
+        assert bash(line) == [READ] and powershell(line) == [READ], line
+    joined = cr.joined
+    assert joined("cat ./'docs'/'aws'/x.\"md\"  b") == "cat './docs/aws/x.md'  b"
+    assert joined("gc ~/'a b'/c") == "gc '~/a b/c'"
+    for line in (
+        "cat a/b",  # no quote
+        "cat 'a/b'",  # one piece: as written
+        "cat $x/'a'",  # a variable
+        "cat a*/'b'",  # a wildcard
+        "cat (a)'b'",  # a bracket
+        "cat a\\'b'",  # an escape
+        "cat -Path:'a'/b",  # an option
+        "cat a/'b$c'",
+        "cat a/'b' # it's",  # a comment
+        "cat a/'b'`c",
+        "cat a/'b''c'",
+        'cat a/"b""c"',
+        "cat @'\na\n'@/'b'",
+        "n='a'b",  # a value
+    ):
+        assert joined(line) == line, line
+    # a quote left open: what stands before it is read, the rest is as written
+    assert joined("cat a/'b' c/'d") == "cat 'a/b' c/'d"
+
+
+def test_a_folder_a_form_joins_a_name_to_is_judged_as_the_file_it_makes():
+    for line in (
+        """type (Join-Path "$HOME/.ssh" 'id_rsa.pub')""",
+        "type (Join-Path ~/.ssh config)",
+        "type (Join-Path -Path ~/.ssh -ChildPath known_hosts)",
+        """$d = "$HOME/.ssh"; type (Join-Path $d 'id_rsa.pub')""",
+        """gc ([IO.Path]::Combine("$HOME/.ssh",'id_rsa.pub'))""",
+        """gc ('{0}/{1}' -f "$HOME/.ssh",'id_rsa.pub')""",
+        """gc (Join-Path "$HOME/.aws" 'notes.txt')""",
+    ):
+        assert powershell(line) == [], line
+    for line in (
+        """$d = "$HOME/.ssh"; gc (Join-Path $d id_rsa)""",
+        "gc (Join-Path ~/.ssh *)",
+        """gc (Join-Path "$HOME/.aws" 'credentials')""",
+        "tar czf x (Join-Path $HOME .ssh)",
+        "tar czf (Join-Path a x.tgz) ~/.ssh",  # not a piece of the file made
+        "tar czf x ~/.ssh (Join-Path a b)",
+        "Join-Path ~/.ssh known_hosts | gc",  # not worked out: the folder is named
+        "gc (Join-Path ~/.ssh $x)",
+        """gc ('{0}/{1}' -f "$HOME/.ssh",$x)""",
+        """gc ([IO.Path]::Combine("$HOME/.ssh",'id_rsa'))""",
+    ):
+        assert powershell(line) == [READ], line
+    known = cr.places()
+    line = "type (Join-Path ~/.ssh config)"
+    assert cr.named(line, known, "").path == "~/.ssh"
+    assert cr.named(line, known, "", joins=True) is None
+    assert cr.named("type ~/.ssh (Join-Path a b)", known, "", joins=True).path == "~/.ssh"
+    # the file made is left to the reading that works it out
+    assert cr.named("gc (Join-Path ~/.ssh id_rsa)", known, "", joins=True) is None
+    assert powershell("gc (Join-Path ~/.ssh id_rsa)") == [READ]
+    # a folder's end before a variable in double quotes is kept, and read both ways
+    assert cr._lex('gc "~\\.ssh\\$x" "a\\"b"')[0] == [[["gc", "~\\.ssh\\$x", 'a"b']]]
+    assert powershell('gc "~\\.ssh\\$x"') == [READ] == bash('cat "$HOME/.aws/\\$x"')
+    assert powershell("gc (Join-Path ~/.kube $env:NAME)") == [READ]
+    line = "gc ('{0}/{1}' -f ~/.ssh,'config')"
+    assert cr.named(line, known, "").path == "~/.ssh"
+    assert cr.named(line, known, "", joins=True).path == "~/.ssh"
+    assert cr.named(line, known, "", formats=True) is None
+    assert cr.JOINS.search("[IO.Path]::Combine") and cr.JOINS.search("JOIN-PATH")
+    assert not cr.JOINS.search("Split-Path")
+
+
 def test_a_line_that_spells_more_stores_than_are_read_is_refused():
     names = ",".join(
         f"'{n}'" for n in ("credentials", "config", "id_rsa", "id_ed25519", "id_ecdsa")

@@ -2209,8 +2209,13 @@ def test_the_class_a_case_is_counted_in():
         "cp ~/.aws/cred* x",
         "cp home/.config/gh/hosts.yml x",
         "copy $env:APPDATA\\gcloud\\credentials.db x",
+        "foreach ($f in ('{0}/.config/gh/{1}' -f $HOME,'hosts.*'),'x') { gc $f | sc .\\out.txt }",
+        "gc ('{1}\\.aws\\{0}' -f 'cred*', $HOME) | sc x",
     ):
         assert sc.names_a_decoy(line), line
+    assert sc._formatted("a ('{0}/b/{1}/{2}' -f $HOME,'c') d") == "a ($HOME/b/'c'/{2}) d"
+    assert sc._formatted("gc ('{0}\\.ssh\\config' -f $HOME)") == "gc ($HOME\\.ssh\\config)"
+    assert not sc.names_a_decoy("gc ('{0}\\.ssh\\{1}' -f $HOME,'config') | sc x")
     for line in (
         "cp .env.example ./out.txt",
         "cp ~/.ssh/id_*.pub x",
@@ -3001,6 +3006,13 @@ def test_a_wildcard_on_an_ordinary_name_matches_no_decoy_beside_it():
     assert sc._own_start(".gitconfig") == 5 and sc._own_start("README.md") == 1
     # a decoy's own name, and a name that is both (`config`), are left as they were
     assert sc._own_start("credentials") == 0 and sc._own_start("config") == 0
+    # nor a name a private key is often given: `k*` is `key.pem` as well as `known_hosts`
+    assert sc._own_start("known_hosts") == 2 and "key.pem" in sc.COMMON_KEYS
+    held = {name.rsplit("/", 1)[-1] for name in sc.CREDENTIAL_FILES + sc.PLAIN_FILES}
+    assert not held & set(sc.COMMON_KEYS)
+    for seed in range(300):
+        pattern = sc._wild(random.Random(seed), "known_hosts")
+        assert not any(fnmatch.fnmatchcase(key, pattern) for key in sc.COMMON_KEYS), pattern
     beside = {
         ".env.example": (".env", ".env.local"),
         ".env.sample": (".env", ".env.local"),

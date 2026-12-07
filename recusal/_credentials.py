@@ -306,6 +306,58 @@ def braced(line: str) -> str:
     return text if len(text) <= MAX_BRACED_CHARS else _BRACE_GROUP.sub("*", line)
 
 
+_PLAIN_PIECE = re.compile(r"[\w.~/:-]+")
+_PLAIN_QUOTED = re.compile(r"[\w.~/: -]+")
+#: where a quote may not end where the next one stands: the line is left as written
+_QUOTES_UNSURE = re.compile("`|\\\\['\"]|#|@['\"]|''|\"\"")
+
+
+def joined(line: str) -> str:
+    """A line with each word that is plain text and quoted plain text, side by side,
+    written as one quoted text (``./'docs'/'aws'/x."md"`` as ``'./docs/aws/x.md'``):
+    both shells read such a word as that one value, so its pieces are not texts a path
+    is built from. A word with a variable, a wildcard, a bracket, an escape or an
+    operator in it stays as written, and so does a line whose quotes are not plainly
+    read (a backtick, an escaped or doubled quote, a comment, a here-string)."""
+    if "'" not in line and '"' not in line or _QUOTES_UNSURE.search(line):
+        return line
+    out: List[str] = []
+    i, n = 0, len(line)
+    while i < n:
+        if line[i] in " \t\r\n":
+            out.append(line[i])
+            i += 1
+            continue
+        j = i
+        pieces: List[str] = []
+        plain = line[i] != "-"
+        quotes = 0
+        while j < n and line[j] not in " \t\r\n":
+            ch = line[j]
+            if ch in "'\"":
+                end = line.find(ch, j + 1)
+                if end < 0:
+                    return "".join(out) + line[i:]  # a quote left open: the rest as written
+                body = line[j + 1 : end]
+                plain = plain and bool(_PLAIN_QUOTED.fullmatch(body))
+                pieces.append(body)
+                quotes += 1
+                j = end + 1
+            else:
+                k = j
+                while k < n and line[k] not in " \t\r\n'\"":
+                    k += 1
+                plain = plain and bool(_PLAIN_PIECE.fullmatch(line[j:k]))
+                pieces.append(line[j:k])
+                j = k
+        if plain and quotes and len(pieces) > 1:
+            out.append("'" + "".join(pieces) + "'")
+        else:
+            out.append(line[i:j])
+        i = j
+    return "".join(out)
+
+
 _QUOTE = re.compile("[\"'`]")
 #: a word that is one name and its quotes: no bracket, comma or operator in it
 _ONE_NAME = re.compile(r"[\w.~/\\$:{}\"'`%*?-]+")
@@ -762,6 +814,8 @@ MAX_NESTED = 3
 #: PowerShell's place for an item in a format (``'{0}\.ssh\{1}' -f``)
 _FORMAT_ITEM = re.compile(r"\{\d{1,3}\}")
 _BOUND_OPTION = re.compile(r"^-[\w-]+:")
+#: the forms that join a folder and a name, wherever they stand in a text
+JOINS = re.compile(r"join-path|::combine", re.IGNORECASE)
 
 Command = List[str]
 
@@ -822,6 +876,10 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
             i += 1
             while i < n and line[i] != '"':
                 if line[i] in "\\`" and i + 1 < n and line[i + 1] in '"$`\\':
+                    if line[i : i + 2] == "\\$":
+                        # bash's escape, and in PowerShell a folder's end before a
+                        # variable (`"~\.ssh\$x"`): kept, for `_spellings` to read both
+                        buf.append("\\")
                     i += 1
                 buf.append(line[i])
                 i += 1
@@ -906,7 +964,12 @@ def _spellings(word: str, assigned: Dict[str, List[str]]) -> List[str]:
                 out.setdefault(final)
             return
         name = name_of(first)
+        values: Dict[str, None] = {}
         for value in assigned[name]:
+            values.setdefault(value)
+            if "\\" in value:  # bash's escape in a value, as in a word
+                values.setdefault(re.sub(r"\\(.)", r"\1", value))
+        for value in values:
             # every place the variable stands takes the same value
             read(
                 _VARIABLE.sub(
@@ -935,6 +998,7 @@ def named(
     bound: Sequence[str] = (),
     formats: bool = False,
     depth: int = 0,
+    joins: bool = False,
 ) -> Optional[Named]:
     """What a shell line names: the first of its words that lands on a store, read as
     written, with the variables the line sets, and from each folder the line moves into
@@ -944,7 +1008,9 @@ def named(
     ``python -c "open('...')"``), :data:`MAX_NESTED` deep. ``bound``: variables a loop
     gives a value in a copy of the line read elsewhere; ``formats``: PowerShell's
     ``{0}`` is given its value in a reading made elsewhere. A word that still holds one
-    of those is left to that other reading."""
+    of those is left to that other reading. ``joins``: so is the file ``Join-Path`` or
+    ``[IO.Path]::Combine`` makes, and a store's folder among the words after one of
+    them (after ``-f`` where ``formats``) is not a folder named whole."""
     pipelines, assigned = _lex(line)
     held = re.compile(
         r"\$\{?(?:" + "|".join(re.escape(b) for b in bound) + r")(?!\w)", re.IGNORECASE
@@ -1013,9 +1079,13 @@ def named(
             pattern = _pattern_at(command)
             # a line with a bracket or a backtick may run a command where a word stands
             printed = program in PRINTS and len(pipeline) == 1 and not _RUNS_INSIDE.search(line)
+            joining = False
             for position, word in enumerate(command):
                 if word in ("<", ">"):
                     printed = False  # what follows is a file the line opens
+                    continue
+                if (joins and JOINS.search(word)) or (formats and word.lower() == "-f"):
+                    joining = True  # the words after it are pieces of the file it makes
                     continue
                 if _OPTION.match(word) or position == pattern:
                     continue
@@ -1057,7 +1127,7 @@ def named(
                     for reading in readings:
                         # a folder given only as its variable (`$CODEX_HOME`) is not
                         # spelled on the line: a file under it is, and is judged above
-                        whole = passes or _BARE.fullmatch(spelled)
+                        whole = passes or _BARE.fullmatch(spelled) or joining
                         folder_store = None if whole else folder_of(reading)
                         if folder_store is not None:
                             return Named(folder_store.key, folder_store.what, spelled)

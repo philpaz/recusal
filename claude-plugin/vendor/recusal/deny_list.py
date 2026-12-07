@@ -4326,7 +4326,10 @@ def deny_list_policy(
                 except _TooManyNames:
                     pass
             try:
-                spelled += _powershell_words(copy, deadline, _credentials.NEEDLES)
+                # a word of quoted pieces side by side is one text: its pieces spell
+                # nothing apart (`./'docs'/'aws'/credentials."md"` is no `.aws` folder)
+                whole = _credentials.joined(copy)
+                spelled += _powershell_words(whole, deadline, _credentials.NEEDLES)
             except _TooManyNames:
                 # more store names than the reader writes: refused, as the line it is,
                 # unless what is read below names a store outright
@@ -4350,10 +4353,13 @@ def deny_list_policy(
         ]
         # and a `{0}` only where the readings worked the format out
         formats = bool(worked) and not any(_credentials._FORMAT_ITEM.search(w) for w in worked)
-        texts: List[Tuple[str, Sequence[str], bool]] = []
+        # and a folder a form joins a name to (`Join-Path ~/.ssh config`) only where the
+        # readings worked the form out: the file it makes is judged there
+        joins = bool(worked) and not any(_credentials.JOINS.search(w) for w in worked)
+        texts: List[Tuple[str, Sequence[str], bool, bool]] = []
         if looped:
-            texts.append((judged, looped + given, formats))
-        texts += [(copy, given, formats) for copy in copies]
+            texts.append((judged, looped + given, formats, joins))
+        texts += [(copy, given, formats, joins) for copy in copies]
         known = _credentials.places()
         for other in worked:
             # the names a listing gives, where the listing is piped only to programs
@@ -4369,14 +4375,14 @@ def deny_list_policy(
                 ]
                 other = copy + " ".join(kept)
                 break
-            texts.append((other, (), False))
-        texts += [(reading, given, True) for reading in spelled]
+            texts.append((other, (), False, False))
+        texts += [(reading, given, True, joins) for reading in spelled]
         try:
             here = os.getcwd()
         except OSError:
             here = ""
         seen: Dict[str, None] = {}
-        for text, held, formats in texts:
+        for text, held, formats, joins in texts:
             readings = [text]
             if "$'" in text:
                 readings.append(_ansi_c_words(text))
@@ -4388,7 +4394,9 @@ def deny_list_policy(
                 if reading in seen:
                     continue
                 seen[reading] = None
-                found = _credentials.named(reading, known, here, env_file_reads, held, formats)
+                found = _credentials.named(
+                    reading, known, here, env_file_reads, held, formats, joins=joins
+                )
                 if found is not None:
                     return [credential_finding(found)]
         return [credential_finding(_credentials.TOO_MANY)] if unread else []
