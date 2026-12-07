@@ -14,9 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 STATUSES = {"Tested", "Coming", "Wanted"}
-#: Every row is Tested: the Codex CLI row moved there with 0.20.0, after its live Codex
-#: session (issue 290's "Done means"); a row added here later is named in this set
-NOT_YET_TESTED: set = set()
+#: Coming until it has run in a live Codex session (issue 290's "Done means")
+NOT_YET_TESTED = {"Codex CLI, `PreToolUse` hook"}
 ISSUE = re.compile(r"^\[#(\d+)\]\(https://github\.com/philpaz/recusal/(?:issues|pull)/(\d+)\)$")
 LINK = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 
