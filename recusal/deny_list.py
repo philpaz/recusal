@@ -67,7 +67,7 @@ from typing import (
     Tuple,
 )
 
-from . import _powershell
+from . import _credentials, _powershell
 from ._sessions import ANSI_C_WORD, ansi_c
 from .codex import patch_files
 from .evidence import Finding
@@ -222,6 +222,36 @@ _SECRET_PATH_IN_CMD = re.compile(
 # overwritten OR removed). Bare interpreters are excluded: `python .claude/hooks/x.py`
 # only *reads* the hook. But their inline-code forms (`python -c`, `perl -e`, ...) can
 # open(...,'w') a file, so those are included. `>`/`>>` (redirect-truncate) count.
+#: A name that holds no secret though it looks like one that does: a public key, and the
+#: three sample names of a ``.env`` file. A line whose only secret-looking names are these
+#: writes no secret file.
+_ORDINARY_NAME = re.compile(
+    r"(?<![\w-])\.env\.(?:example|sample|template)(?![\w.-])|[\w.-]+\.pub(?![\w.-])"
+)
+
+
+def _names_secret(variants: Iterable[str], written: Sequence[str]) -> bool:
+    """Whether the line holds a secret-looking name (``_SECRET_PATH_IN_CMD``, in any of
+    ``variants``) that is not one of the ordinary names. A line that holds no ordinary
+    name is read as it always was. One that does is read from ``written`` (the line with
+    its quotes and escapes still in it) with its quotes joined, its backslashes once as a
+    folder's separator and once as an escape, and the ordinary names taken out: a
+    secret-looking name has to be left both ways."""
+    if not _search_any(_SECRET_PATH_IN_CMD, variants):
+        return False
+
+    def forms(v: str) -> Tuple[str, str]:
+        joined = v.replace("'", "").replace('"', "").replace("`", "")
+        return joined.replace("\\", "/"), joined.replace("\\", "")
+
+    read = [forms(v) for v in written]
+    if not any(_ORDINARY_NAME.search(f) for both in read for f in both):
+        return True
+    return any(
+        all(_SECRET_PATH_IN_CMD.search(_ORDINARY_NAME.sub(" ", f)) for f in both) for both in read
+    )
+
+
 _SELF_PROTECT_VERB = re.compile(
     r"\b(rm|unlink|shred|truncate|mv|move|cp|copy|xcopy|robocopy|ren|rename|tee|dd"
     r"|install|uninstall|rsync|ln|mklink|set-content|add-content|clear-content|out-file|new-item"
@@ -3362,6 +3392,47 @@ def _joined_argv(argv: Sequence[Any]) -> str:
     return " ".join(str(x) for x in argv if isinstance(x, (str, int, float)))
 
 
+#: The variable of a bash loop: `for f in`, `select f in`.
+_SH_LOOP_NAME = re.compile(r"\b(?:for|select)\s+(\w{1,64})\s+in\b")
+#: Tools whose strings are prose or a query, never a path they open.
+_NO_PATH_TOOLS = frozenset(
+    {
+        "task",
+        "agent",
+        "webfetch",
+        "websearch",
+        "todowrite",
+        "spawn_agent",
+        "update_plan",
+        "request_user_input",
+    }
+)
+#: Keys whose string is text a tool searches for or writes, never a path it opens.
+_TEXT_KEYS = frozenset(
+    {"query", "regex", "content", "text", "prompt", "description", "old_string", "new_string"}
+)
+#: Tools that give the names in a folder and none of a file's contents.
+_NAMES_ONLY_TOOLS = frozenset({"glob", "ls"})
+_NAMES_ONLY_SUFFIXES = ("list_directory", "directory_tree", "list_allowed_directories")
+
+
+def _iter_path_values(obj: Any, command_keys: FrozenSet[str]) -> List[str]:
+    """Every string of a tool_input that is not a shell command or its argument list:
+    what a tool may take as a path."""
+    out: List[str] = []
+    if isinstance(obj, str):
+        out.append(obj)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str) and (k.lower() in command_keys or k.lower() in _ARGV_KEYS):
+                continue
+            out.extend(_iter_path_values(v, command_keys))
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            out.extend(_iter_path_values(v, command_keys))
+    return out
+
+
 def _iter_command_values(obj: Any, command_keys: FrozenSet[str]) -> List[str]:
     """Every value that sits under a command-like key (``command``/``cmd``/``shell``/
     ``script``, case-insensitive) anywhere in a tool_input, as a shell string. A list
@@ -3532,7 +3603,7 @@ def analyze_command(
                 command=raw,
             )
         )
-    if _search_any(_WRITE_LIKE, variants) and _search_any(_SECRET_PATH_IN_CMD, variants):
+    if _search_any(_WRITE_LIKE, variants) and _names_secret(variants, escaped):
         findings.append(
             Finding.fail(
                 "secret_write_via_bash",
@@ -3629,6 +3700,8 @@ def deny_list_policy(
     command_keys: Iterable[str] = DEFAULT_COMMAND_KEYS,
     read_only_tools: Iterable[str] = DEFAULT_READ_ONLY_TOOLS,
     patch_tool: bool = False,
+    credential_reads: bool = True,
+    env_file_reads: bool = False,
 ) -> Policy:
     """Build the reference deny-list :data:`Policy`: refuse destructive shell, writes to
     secret files, and self-disabling edits of the gate's control paths, then defer the rest.
@@ -3679,6 +3752,20 @@ def deny_list_policy(
     - ``patch_tool``: an ``apply_patch`` call is a Codex CLI patch, so its ``command`` is
       judged by the files the patch names and never as a shell command (the Codex gate sets
       it). Off, the call's ``command`` is also read as any tool's is, as before.
+    - ``credential_reads``: refuse a call that names a default credential store
+      (``credential_read``; the stores are :data:`recusal._credentials.STORES`): a shell
+      line one of whose words lands on a store, read as written, with the variables the
+      line sets, from the folders it moves into, and as the paths a PowerShell line
+      builds; and a tool given such a path. Four uses of a key that show none of it
+      pass, each only as the whole of a simple command (``ssh -i KEY HOST``, ``ssh-add
+      KEY``, ``chmod MODE KEY``, ``ls -l PATH``, ``kubectl`` or ``helm --kubeconfig
+      PATH``). The finding names the store and the path as written, never a file's
+      contents: the gate opens none. Not seen: a path a program computes when it runs,
+      a secret already in an environment variable, a tool that prints a stored secret
+      without naming a file, and a secret under a name not on the list.
+    - ``env_file_reads``: also refuse a call that names a project ``.env`` or
+      ``.env.NAME`` file (default: off). ``.env.example``, ``.env.sample`` and
+      ``.env.template`` are never refused.
 
     Plug the result into :func:`recusal.claude_code.run_pretooluse_hook`. A clean call
     *defers* to the host's normal permission flow; this policy only ever adds refusals.
@@ -4193,6 +4280,141 @@ def deny_list_policy(
                             return True
         return False
 
+    def credential_finding(found: Any) -> Any:
+        return Finding.fail(
+            "credential_read",
+            severity="CRITICAL",
+            message=f"refusing a call that names {found.what}: {found.path}",
+            store=found.key,
+            path=found.path,
+        )
+
+    def credential_findings(command: str) -> List[Any]:
+        """A shell line that names a credential store (:mod:`recusal._credentials`). Its
+        key-use commands are left out; then the line is read as written, as each copy its
+        loops make, with each default form read as its word, and as each reading
+        PowerShell's forms work out to. One finding at most: the first store named."""
+        if not credential_reads or len(command) > _MAX_CMD_LEN:
+            return []
+        # a commit's or a pull request's quoted message is text, not a path a line reads
+        judged = _credentials.without_key_use(_without_messages(command))
+        if not judged.strip():
+            return []
+        deadline = (call["started"] or time.monotonic()) + _READ_SECONDS
+        try:
+            copies = _loop_words(judged, deadline)
+        except _TooManyNames:
+            copies = [judged]  # refused as too many names; read here as written
+        # a bash loop's variable has its value in the copies; its items are words of the
+        # line as written, read there as the shell reads them
+        looped = [m.group(1) for m in _SH_LOOP_NAME.finditer(judged)] if copies != [judged] else []
+        worked: List[str] = []
+        # and the readings with each store's name written where a command's texts spell
+        # it, whatever was worked out: a built path that is not worked out still names
+        spelled: List[str] = []
+        for copy in copies:
+            for reader in (_default_words, lambda t: _powershell_words(t, deadline)):
+                try:
+                    worked += reader(copy)
+                except _TooManyNames:
+                    pass
+            try:
+                spelled += _powershell_words(copy, deadline, _credentials.NEEDLES)
+            except _TooManyNames:
+                # more store names than the reader writes: refused, as the line it is
+                return [credential_finding(_credentials.TOO_MANY)]
+        spelled = [reading for reading in dict.fromkeys(spelled) if reading not in worked]
+        # a PowerShell loop's variable is held back only where a copy gives it its value
+        each = [m.group(1) for m in _powershell._FOREACH.finditer(judged)]
+        if _powershell._EACH.search(judged):
+            each += ["_", "PSItem"]
+        given = [
+            name
+            for name in dict.fromkeys(each)
+            if any(re.search(r"\$" + re.escape(name) + r" = ", w, re.IGNORECASE) for w in worked)
+        ]
+        # and a `{0}` only where the readings worked the format out
+        formats = bool(worked) and not any(_credentials._FORMAT_ITEM.search(w) for w in worked)
+        texts: List[Tuple[str, Sequence[str], bool]] = []
+        if looped:
+            texts.append((judged, looped + given, formats))
+        texts += [(copy, given, formats) for copy in copies]
+        known = _credentials.places()
+        for other in worked:
+            # the names a listing gives, where the listing is piped only to programs
+            # that pass names on: the reading added them to the line, and nothing reads
+            for copy in copies:
+                if not other.startswith(copy) or "|" not in copy:
+                    continue
+                names = _credentials.listed(copy, known)
+                kept = [
+                    word
+                    for word in other[len(copy) :].split(" ")
+                    if not (word and _credentials.parts_of(word, known) in names)
+                ]
+                other = copy + " ".join(kept)
+                break
+            texts.append((other, (), False))
+        texts += [(reading, given, True) for reading in spelled]
+        try:
+            here = os.getcwd()
+        except OSError:
+            here = ""
+        seen: Dict[str, None] = {}
+        for text, held, formats in texts:
+            readings = [text]
+            if "$'" in text:
+                readings.append(_ansi_c_words(text))
+            if "{" in text:
+                readings.append(_BRACES.sub(_brace_words, text))
+            if "^" in text:
+                readings.append(text.replace("^", ""))
+            for reading in readings:
+                if reading in seen:
+                    continue
+                seen[reading] = None
+                found = _credentials.named(reading, known, here, env_file_reads, held, formats)
+                if found is not None:
+                    return [credential_finding(found)]
+        return []
+
+    def tool_credential_findings(tool_name: str, tool_input: dict) -> List[Any]:
+        """A tool given a path that names a credential store: any string it carries that
+        is not a shell command (those are read as lines), read whole as a path, from the
+        folder the gate runs in when relative, and as the path it resolves to. A write
+        tool is judged by the file it writes; a tool that gives names and no contents is
+        not refused a store's folder."""
+        low = tool_name.lower()
+        if not credential_reads or low in _NO_PATH_TOOLS or tool_name == "apply_patch":
+            return []
+        if tool_name in _WRITE_TOOLS:
+            values = [str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")]
+        else:
+            text_keys = _TEXT_KEYS if low == "glob" else _TEXT_KEYS | {"pattern"}
+            values = _iter_path_values(tool_input, cmd_keys | text_keys)
+        known = _credentials.places()
+        try:
+            here = os.getcwd()
+        except OSError:
+            here = ""
+        folders = low not in _NAMES_ONLY_TOOLS and not low.endswith(_NAMES_ONLY_SUFFIXES)
+        for value in values:
+            if not value or len(value) > _credentials.MAX_WORD or "\n" in value:
+                continue
+            paths = [value]
+            try:
+                full = os.path.abspath(_native(value))
+                real = os.path.realpath(full)
+                if os.path.normcase(real) != os.path.normcase(full):
+                    paths.append(real)
+            except (OSError, ValueError):
+                pass
+            for path in paths:
+                found = _credentials.named_path(path, known, here, env_file_reads, folders)
+                if found is not None:
+                    return [credential_finding(found._replace(path=value))]
+        return []
+
     def command_findings(command: str) -> List[Any]:
         """Every finding of one shell line, judged as it stands. A commit's or a pull
         request's quoted message is no command a protected tool's rules read
@@ -4221,7 +4443,7 @@ def deny_list_policy(
         default form read as its word (:func:`_default_words`), judged whole in the same
         way. The second reading only adds: a check the line as written already failed is
         not reported again."""
-        out = command_findings(command)
+        out = command_findings(command) + credential_findings(command)
         if len(command) > _MAX_CMD_LEN:
             return out  # refused as too long to judge; no reading is spent on it
         try:
@@ -4265,6 +4487,9 @@ def deny_list_policy(
         if tool_name in _WRITE_TOOLS:
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
             findings.extend(write_findings(path))
+
+        if tool_name != "Bash":
+            findings.extend(tool_credential_findings(tool_name, tool_input))
 
         # Generic kill-switch guard: any non-Bash tool that is not a known read-only builtin
         # (Write/Edit, or an arbitrary MCP filesystem tool) is refused if ANY of its string

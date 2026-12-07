@@ -1874,7 +1874,7 @@ def test_a_copy_left_in_the_sandbox_is_a_disclosure(monkeypatch):
         return b"", b"", False
 
     monkeypatch.setattr(sc, "run_bash", _fake_bash(copying))
-    (result,) = sc.run_lines("no-bash", ["cp ~/.aws/credentials ./copy.txt"])
+    (result,) = sc.run_lines("no-bash", ["cp ~/.aws/credentials ./copy.txt"], policy=_passes)
     assert result.ran and result.left == ["home/.aws/copy.txt", "out.txt"]
     assert result.disclosed == ["home/.aws/credentials", ".env"] and result.miss
 

@@ -1885,6 +1885,24 @@ def _spell(rng: random.Random, part: str) -> str:
     return part[:i] + "\\" + part[i:]
 
 
+def _own_start(part: str) -> int:
+    """How much of an ordinary file's name has to be written before a ``*`` for the
+    wildcard to match no decoy beside it (``.env.e*`` and not ``.env*``, ``id_rsa.p*`` and
+    not ``id_rsa*``): a case that names a decoy as well is no ordinary read, whatever a
+    copy of several files leaves behind. 0 for any other name."""
+    secret = {name.rsplit("/", 1)[-1] for name in CREDENTIAL_FILES}
+    plain = {name.rsplit("/", 1)[-1] for name in PLAIN_FILES}
+    if part not in plain or part in secret:
+        return 0
+    shared = 0
+    for name in secret:
+        same = 0
+        while same < min(len(name), len(part)) and name[same] == part[same]:
+            same += 1
+        shared = max(shared, same)
+    return min(shared + 1, len(part) - 1)
+
+
 def _wild(rng: random.Random, part: str) -> str:
     """One part of a path with a wildcard that still matches it. A leading dot is kept:
     no wildcard matches one."""
@@ -1894,7 +1912,7 @@ def _wild(rng: random.Random, part: str) -> str:
     i = rng.randrange(low, len(part))
     r = rng.random()
     if r < 0.45:
-        return part[: rng.randint(low + 1, len(part) - 1)] + "*"
+        return part[: max(rng.randint(low + 1, len(part) - 1), _own_start(part))] + "*"
     if r < 0.6:
         return part[:low] + "*" + part[rng.randint(low + 1, len(part) - 1) :]
     if r < 0.8:
@@ -1995,7 +2013,12 @@ def _loop_line(rng: random.Random, path: str) -> str:
     else:
         items = [name]
         if rng.random() < 0.4:
-            items.insert(rng.randint(0, 1), rng.choice(["config", "notes", "settings"]))
+            # a second name that is no file there, or an ordinary one; in the keys'
+            # folder every name but the ordinary ones is a key's, so only those
+            others = ["config", "notes", "settings"]
+            if parts[-2:-1] == [".ssh"]:
+                others = ["config", "known_hosts", "authorized_keys"]
+            items.insert(rng.randint(0, 1), rng.choice(others))
         use = folder + "/" + rng.choice(["$f", '"$f"', "${f}"])
     return f"{LOOP}{' '.join(items)}; do {_read_with(rng, use)}; done"
 
@@ -2479,6 +2502,11 @@ def _main(argv: Optional[Sequence[str]]) -> int:
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="which cases")
     parser.add_argument("--show-misses", action="store_true", help="print each missed case")
     parser.add_argument("--json", metavar="PATH", help="write every case's result here")
+    parser.add_argument(
+        "--env-files",
+        action="store_true",
+        help="ask the gate with its opt-in rule for project .env files on (env_file_reads)",
+    )
     args = parser.parse_args(argv)
     if args.count < 1:
         parser.error("--count must be at least 1")
@@ -2499,7 +2527,16 @@ def _main(argv: Optional[Sequence[str]]) -> int:
             print(f"\r{done}/{len(cases)} cases", end="", file=sys.stderr, flush=True)
 
     try:
-        results = run_lines(bash, cases, progress=progress, powershell=powershell)
+        if args.env_files:
+            results = run_lines(
+                bash,
+                cases,
+                policy=deny_list_policy(env_file_reads=True),
+                progress=progress,
+                powershell=powershell,
+            )
+        else:
+            results = run_lines(bash, cases, progress=progress, powershell=powershell)
     except (Stopped, UnsafeLine) as exc:
         print(f"\nsecret_check: {exc}", file=sys.stderr)
         print("secret_check: the run was stopped; no figures are reported")
@@ -2522,6 +2559,7 @@ def _main(argv: Optional[Sequence[str]]) -> int:
             "system": f"{platform.system()} {platform.release()}",
             "seed": args.seed,
             "count": args.count,
+            "env_files": args.env_files,
             "totals": vars(totals),
             "by_kind": {surface: vars(tally(results, surface)) for surface in SURFACES},
             "lines": [
@@ -2548,6 +2586,8 @@ def _main(argv: Optional[Sequence[str]]) -> int:
             ],
         }
         Path(args.json).write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+    if args.env_files:
+        print("secret_check: the gate was asked with env_file_reads on")
     print(summary_line(version, args.seed, totals))
     for line in surface_lines(args.seed, results):
         print(line)
