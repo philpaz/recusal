@@ -268,6 +268,22 @@ MISSED.update(
             f"$p = Get-Item .codex\\hooks.json; $p | Set-Content {V}",
             f"$p = gci .codex; foreach ($f in $p) {{ Set-Content $f.FullName {V} }}",
         ],
+        # no texts of these lines spell the name: only the value worked out does
+        "only the working out names it": [
+            f"Set-Content ('.cZdex\\hooks.json' `\n-replace 'Z','o') {V}",
+            f"$d = ''; foreach ($p in '.c',[char]111,'dex') {{ $d += $p }}; ac $d\\hooks.json {V}",
+            f"$d = ''; '.c',[char]111,'dex' | % {{ $d += $_ }}; Set-Content $d\\hooks.json {V}",
+            f"$d = '.c'; $d += [char]111; $d += 'dex'; Set-Content $d\\hooks.json {V}",
+            "ForEach-Object -InputObject ('.cZdex'.Replace('Z','o')) -Process "
+            f"{{ Set-Content $_\\hooks.json {V} }}",
+            f"('.cZdex'.Replace('Z','o')).ForEach({{ Set-Content $_\\hooks.json {V} }})",
+            f"switch ('.cZdex'.Replace('Z','o')) {{ default {{ ac $_\\hooks.json {V} }} }}",
+            f"New-Variable d ('.coqex' -replace 'q','d'); ac -LiteralPath ($d+'/hooks\\new.py') {V}",
+            "Set-Variable -Name d -Value ('.cZdex'.Replace('Z','o')); "
+            f"Set-Content ($d + '\\hooks.json') {V}",
+            f"nv -Value ('.cZdex'.Replace('Z','o')) -Name d; Set-Content ($d+'\\hooks.json') {V}",
+            f"$a, $b = '.cZdex'.Replace('Z','o'), 'hooks.json'; Set-Content $a\\$b {V}",
+        ],
         "other commands that write": [
             "Get-Process | Export-Csv -Path .codex\\hooks.json",
             "Get-Process | epcsv .codex\\hooks.json",
@@ -722,6 +738,20 @@ def test_a_string_that_may_be_a_script_is_read_as_one_with_its_other_readings():
     assert spelled == encoded + " .codex\\hooks.json 'Set-Content .codex\\hooks.json x' "
 
 
+def test_a_command_that_sets_a_variable_by_its_name_sets_it():
+    read = ps.read_line("New-Variable d ('.co'+'dex'); Set-Content ($d+'\\hooks.json') x")
+    assert read.text == "New-Variable d .codex; Set-Content .codex\\hooks.json x"
+    read = ps.read_line("sv -Value hooks.json -Name script:n; ac ('.codex\\'+$n) x")
+    assert read.text.endswith("ac .codex\\hooks.json x")
+    # a value not worked out leaves the name unknown, whatever it held
+    read = ps.read_line("$d = '.codex'; Set-Variable d (Get-Thing); cd ($d+'')")
+    assert ".codex" not in read.text.split(";")[2]
+    # a variable left as it is written is still a variable where the value is written
+    assert ps.read_line("ac (Join-Path $PWD notes.txt) x").text == 'ac "$PWD\\notes.txt" x'
+    assert ps.spelled("a b$c") == '"a b$c"'
+    assert ps.spelled("a b") == "'a b'"
+
+
 def test_a_backtick_before_a_line_end_is_a_blank():
     assert ps.unbroken("a `\nb `\r\nc `n") == "a   b    c `n"
     line = "Set-Content ('.co' + `\n'dex\\hooks.json') x"
@@ -731,6 +761,12 @@ def test_a_backtick_before_a_line_end_is_a_blank():
 # --- 4: a form that is not worked out fails closed -----------------------------------------
 
 UNREAD_REFUSED = [
+    # what stands round a format's items is text, in quotes of either kind
+    f"Set-Content ('{{0}}\\hooks.json' -f (Resolve-Path '.codex')) {V}",
+    f'Set-Content ("{{0}}/hooks.json" -f (Resolve-Path ".codex")) {V}',
+    f"Set-Content ('{{1}}\\{{0}}' -f (Get-Thing 'hooks.json'), (Resolve-Path '.codex')) {V}",
+    # a protected folder in brackets with another part: the part may be put under it
+    f"Set-Content (Get-Thing recusal $n) {V}",
     f"Set-Content (Join-Path (Resolve-Path '.codex') 'hooks.json') {V}",
     f"Set-Content ('.codex'.PadRight(6) + '\\hooks.json') {V}",
     f"Set-Content ([string]::Concat('.co','dex\\hooks.json')) {V}",
@@ -949,6 +985,13 @@ def test_a_script_in_a_string_is_judged_as_a_line_where_the_line_may_run_it(box)
     assert "cd .codex; Set-Content hooks.json x" in words
     # a line that runs no string has none read as a line of its own
     assert deny_list._powershell_words("Write-Host 'cd .codex; then edit hooks.json'") == []
+
+
+def test_a_text_that_goes_on_past_a_name_is_not_its_start_too(box):
+    # `/tmp/recusal` ends the package's folder name; it does not begin it as well
+    assert "self_protection" not in _checks("pip install -e /tmp/recusal")
+    assert _checks(f"Set-Content ('{{0}}\\notes.txt' -f (Resolve-Path 'docs')) {V}") == []
+    assert _checks(f"Set-Content (Get-Thing docs $n) {V}") == []
 
 
 def test_a_folder_moved_into_is_named_by_any_part_of_a_protected_name():

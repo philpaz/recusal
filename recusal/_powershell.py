@@ -125,6 +125,13 @@ _LISTERS = frozenset({"get-childitem", "gci", "ls", "dir"})
 _JOIN_PATH = {"path": True, "childpath": True, "additionalchildpath": True, "resolve": False}
 _NEW_ITEM = {"path": True, "name": True, "itemtype": True, "type": True, "value": True}
 _NEW_ITEM.update({"credential": True, "force": False, "whatif": False, "confirm": False})
+#: the commands that set a variable by its name, and their parameters
+_VARIABLE_SETTERS = frozenset({"new-variable", "nv", "set-variable", "sv", "set"})
+_SET_VARIABLE = {"name": True, "value": True, "scope": True, "option": True}
+_SET_VARIABLE.update({"description": True, "visibility": True, "include": True})
+_SET_VARIABLE.update({"exclude": True, "force": False, "passthru": False})
+_SET_VARIABLE.update({"whatif": False, "confirm": False})
+_VARIABLE_NAME = re.compile(r"(?:(?:script|global|local|private):)?(\w+)", re.IGNORECASE)
 _GET_CHILDITEM = {"path": True, "literalpath": True, "filter": True, "include": True}
 _GET_CHILDITEM.update({"exclude": True, "depth": True, "attributes": True, "recurse": False})
 _GET_CHILDITEM.update({"force": False, "file": False, "directory": False, "name": False})
@@ -234,6 +241,9 @@ def spelled(value: Value) -> str:
     value = value.replace("\r", " ").replace("\n", " ")
     if _PLAIN.fullmatch(value) and value[0] != "-":
         return value
+    if "$" in value and '"' not in value and "`" not in value:
+        # a variable left as it is written (`$PWD\.codex`) is still read as one
+        return '"' + value + '"'
     if "'" not in value:
         return "'" + value + "'"
     if '"' not in value:
@@ -578,6 +588,8 @@ class _Line:
         self.partial: List[str] = []
         #: where a bracket read on inside closes: the command it is a word of
         self.after: Dict[int, Optional[Tuple[str, List[Tuple[str, str]]]]] = {}
+        #: the commands, by their words, that hold a word not worked out
+        self.unread: Dict[int, bool] = {}
 
     # -- small things --------------------------------------------------------------------
     def keep(self, value: Value) -> None:
@@ -1130,6 +1142,27 @@ class _Line:
                 for folder in folders:
                     self.put(" " + spelled(join_path(folder, leaf)))
                     self.worked += 1
+        unread = self.unread.pop(id(words), False)
+        if name in _VARIABLE_SETTERS:
+            self.set_variable(words, unread)
+
+    def set_variable(self, words: List[Tuple[str, str]], unread: bool) -> None:
+        """``New-Variable d X``, ``Set-Variable -Name d -Value X``: the name holds the
+        value from here on, as after ``$d = X``; a value not worked out leaves the name
+        unknown."""
+        named, placed = self.parameters(words, _SET_VARIABLE, strict=False)
+        names = named.get("name") or (placed.pop(0) if placed else [])
+        value = named.get("value") or (placed.pop(0) if placed else [])
+        m = _VARIABLE_NAME.fullmatch(names[0]) if len(names) == 1 else None
+        if not m:
+            return
+        name = m.group(1).lower()
+        if unread or not value:
+            self.env.pop(name, None)
+            return
+        if name not in self.env and len(self.env) >= MAX_VARIABLES:
+            raise TooMuch
+        self.env[name] = _sized(value[0] if len(value) == 1 else list(value))
 
     def note(self, kind: str, text: str) -> None:
         """One more word of the command being read."""
@@ -1444,6 +1477,8 @@ class _Line:
             for item in _items(value):
                 self.note("=", item)
             return end
+        if self.command is not None:
+            self.unread[id(self.command[1])] = True
         if s[i] == "(" and self.close.get(i, -1) > i:
             # read on inside it; the command it is a word of goes on where it closes
             self.note("=", s[i : self.close[i] + 1])
@@ -1740,11 +1775,15 @@ class _Names:
             raise TooMuch
         cmd.parts, cmd.plain, cmd.open, cmd.more = [], True, False, False
 
-    def text(self, cmd: _Command, text: str) -> None:
+    def holds(self, cmd: _Command, text: str) -> None:
+        """``text`` is one of the texts of ``cmd``."""
         cmd.texts.append(text)
         if "{" in text and _FORMAT_ITEM.search(text):
             # what stands round a format's items (`'{0}\hooks.json' -f $d`) is text too
             cmd.texts.extend(piece for piece in _FORMAT_ITEMS.split(text) if piece)
+
+    def text(self, cmd: _Command, text: str) -> None:
+        self.holds(cmd, text)
         cmd.parts.append(text)
         cmd.open = True
         if text[:9].lower() == "variable:":
@@ -2077,7 +2116,7 @@ class _Names:
         cmd.open = True
         if quote == "'":
             content = s[a:b] if here else s[a:b].replace("''", "'")
-            cmd.texts.append(content)
+            self.holds(cmd, content)
             cmd.parts.append(content)
         else:
             raw: List[str] = []
@@ -2107,7 +2146,7 @@ class _Names:
                     k += 1
                     continue
                 if seg:
-                    cmd.texts.append("".join(seg))
+                    self.holds(cmd, "".join(seg))
                     raw.append("".join(seg))
                     seg = []
                 cmd.plain = False
@@ -2124,7 +2163,7 @@ class _Names:
                     raw.append(s[k : opened + 1])
                     k = opened + 1
             if seg:
-                cmd.texts.append("".join(seg))
+                self.holds(cmd, "".join(seg))
                 raw.append("".join(seg))
             if cmd.plain:
                 cmd.parts.append("".join(raw))
