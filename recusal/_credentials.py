@@ -803,7 +803,54 @@ def _from_heads(words: Sequence[str]) -> List[str]:
             name = (found.group(1) or found.group(2) or found.group(3)).lower()
             if found.start() and (name in _HOME_NAMES or name in _MOVED):
                 out.append(word[found.start() :])
+        # and where no variable marks the path's start (`[IO.File]::ReadAllTexthome\.npmrc`),
+        # from each letter of the name it is glued to
+        method = _METHOD_GLUED.match(word)
+        if method and len(method.group(1)) <= MAX_METHOD:
+            out += [word[at:] for at in range(method.start(1) + 1, method.end(1) + 1)]
     return out
+
+
+#: a static method's name with a path glued to it, and the longest such name read
+_METHOD_GLUED = re.compile(r"^\[[\w.]+\]::(\w+)(?=[\\/.~:])")
+MAX_METHOD = 64
+
+
+def _join_child(
+    command: Sequence[str], spell: Callable[[str], List[str]]
+) -> Optional[Tuple[int, str]]:
+    """Where a command holds ``Join-Path FOLDER NAME`` and no other word after it: the
+    place of FOLDER and NAME, a plain name (letters, digits, ``.``, ``_``, ``-``). The
+    file read is FOLDER/NAME, so FOLDER is judged with NAME under it and not as a folder
+    named whole. None for any other shape: options out of order, a name with a variable,
+    a wildcard or a separator in it, or a third word, but for one that is the end of
+    FOLDER/NAME written again (a reading adds the names a command's texts spell)."""
+    for at, word in enumerate(command):
+        if word.lower() != "join-path":
+            continue
+        rest = list(enumerate(command[at + 1 :], at + 1))
+        plain = [(n, w) for n, w in rest if not _OPTION.match(w)]
+        if len(plain) < 2 or not _PLAIN_NAME.fullmatch(plain[1][1]):
+            return None
+        folder, name = plain[0][0], plain[1][0]
+        before = [w.lower() for n, w in rest if n < folder]
+        between = [w.lower() for n, w in rest if folder < n < name]
+        if any(not w.startswith("-p") for w in before) or len(before) > 1:
+            return None
+        if any(not w.startswith("-c") for w in between) or len(between) > 1:
+            return None
+        made = [
+            _slashes(s).rstrip("/").lower() + "/" + plain[1][1].lower() for s in spell(plain[0][1])
+        ]
+        for _, again in plain[2:]:
+            end = _slashes(again).lower()
+            if not (end.startswith("/") and any(m.endswith(end) for m in made)):
+                return None
+        return folder, plain[1][1]
+    return None
+
+
+_PLAIN_NAME = re.compile(r"(?!\.{1,2}$)[\w.-]+")
 
 
 _ASSIGNED_NAME = re.compile(r"^\$?(?:(?:env|global|script|local|private):)?([A-Za-z_]\w*)$")
@@ -814,8 +861,6 @@ MAX_NESTED = 3
 #: PowerShell's place for an item in a format (``'{0}\.ssh\{1}' -f``)
 _FORMAT_ITEM = re.compile(r"\{\d{1,3}\}")
 _BOUND_OPTION = re.compile(r"^-[\w-]+:")
-#: the forms that join a folder and a name, wherever they stand in a text
-JOINS = re.compile(r"join-path|::combine", re.IGNORECASE)
 
 Command = List[str]
 
@@ -998,7 +1043,6 @@ def named(
     bound: Sequence[str] = (),
     formats: bool = False,
     depth: int = 0,
-    joins: bool = False,
 ) -> Optional[Named]:
     """What a shell line names: the first of its words that lands on a store, read as
     written, with the variables the line sets, and from each folder the line moves into
@@ -1008,9 +1052,8 @@ def named(
     ``python -c "open('...')"``), :data:`MAX_NESTED` deep. ``bound``: variables a loop
     gives a value in a copy of the line read elsewhere; ``formats``: PowerShell's
     ``{0}`` is given its value in a reading made elsewhere. A word that still holds one
-    of those is left to that other reading. ``joins``: so is the file ``Join-Path`` or
-    ``[IO.Path]::Combine`` makes, and a store's folder among the words after one of
-    them (after ``-f`` where ``formats``) is not a folder named whole."""
+    of those is left to that other reading. The folder ``Join-Path`` is given is read
+    with the plain name it is joined to (:func:`_join_child`)."""
     pipelines, assigned = _lex(line)
     held = re.compile(
         r"\$\{?(?:" + "|".join(re.escape(b) for b in bound) + r")(?!\w)", re.IGNORECASE
@@ -1079,13 +1122,10 @@ def named(
             pattern = _pattern_at(command)
             # a line with a bracket or a backtick may run a command where a word stands
             printed = program in PRINTS and len(pipeline) == 1 and not _RUNS_INSIDE.search(line)
-            joining = False
+            child = _join_child(command, spell) if index == len(pipeline) - 1 else None
             for position, word in enumerate(command):
                 if word in ("<", ">"):
                     printed = False  # what follows is a file the line opens
-                    continue
-                if (joins and JOINS.search(word)) or (formats and word.lower() == "-f"):
-                    joining = True  # the words after it are pieces of the file it makes
                     continue
                 if _OPTION.match(word) or position == pattern:
                     continue
@@ -1105,6 +1145,8 @@ def named(
                 if position and command[position - 1] == "+":
                     glued = _GLUE + glued
                 for spelled in _from_heads(spell(glued)):
+                    if child is not None and position == child[0]:
+                        spelled = spelled.rstrip("/\\") + "/" + child[1]
                     parts = parts_of(spelled, known)
                     if not parts:
                         continue
@@ -1112,7 +1154,9 @@ def named(
                     if found is not None:
                         return found
                     readings = [parts]
-                    if not _rooted(parts) and position:
+                    # the program's own name is no file read, but for a method's name
+                    # with its path glued to it
+                    if not _rooted(parts) and (position or _METHOD_GLUED.match(glued)):
                         # from each folder that may lead to a store; a path that climbs
                         # (`..`) may reach one from any folder the line stands in
                         bases: List[Sequence[str]] = list(folders)
@@ -1127,7 +1171,7 @@ def named(
                     for reading in readings:
                         # a folder given only as its variable (`$CODEX_HOME`) is not
                         # spelled on the line: a file under it is, and is judged above
-                        whole = passes or _BARE.fullmatch(spelled) or joining
+                        whole = passes or _BARE.fullmatch(spelled)
                         folder_store = None if whole else folder_of(reading)
                         if folder_store is not None:
                             return Named(folder_store.key, folder_store.what, spelled)

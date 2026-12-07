@@ -1059,48 +1059,104 @@ def test_a_word_of_quoted_pieces_is_one_text_and_its_pieces_spell_nothing_apart(
     assert joined("cat a/'b' c/'d") == "cat 'a/b' c/'d"
 
 
-def test_a_folder_a_form_joins_a_name_to_is_judged_as_the_file_it_makes():
+def test_the_folder_join_path_is_given_is_read_with_the_plain_name_joined_to_it():
     for line in (
         """type (Join-Path "$HOME/.ssh" 'id_rsa.pub')""",
+        "type (Join-Path $HOME/.ssh id_rsa.pub)",
         "type (Join-Path ~/.ssh config)",
         "type (Join-Path -Path ~/.ssh -ChildPath known_hosts)",
+        "gc (join-path ~/.ssh known_hosts) -Raw",
         """$d = "$HOME/.ssh"; type (Join-Path $d 'id_rsa.pub')""",
-        """gc ([IO.Path]::Combine("$HOME/.ssh",'id_rsa.pub'))""",
-        """gc ('{0}/{1}' -f "$HOME/.ssh",'id_rsa.pub')""",
         """gc (Join-Path "$HOME/.aws" 'notes.txt')""",
     ):
         assert powershell(line) == [], line
     for line in (
         """$d = "$HOME/.ssh"; gc (Join-Path $d id_rsa)""",
+        "gc (Join-Path ~/.ssh id_rsa)",
         "gc (Join-Path ~/.ssh *)",
+        "gc (Join-Path ~/.ssh .)",
+        "gc (Join-Path ~/.ssh ..\\.ssh)",
         """gc (Join-Path "$HOME/.aws" 'credentials')""",
         "tar czf x (Join-Path $HOME .ssh)",
-        "tar czf (Join-Path a x.tgz) ~/.ssh",  # not a piece of the file made
+        "tar czf x (Join-Path ~ .ssh)",
+        "tar czf (Join-Path a x.tgz) ~/.ssh",
         "tar czf x ~/.ssh (Join-Path a b)",
-        "Join-Path ~/.ssh known_hosts | gc",  # not worked out: the folder is named
+        "cp (Join-Path ~/.ssh config) x",  # a third word
+        "gc (Join-Path ~/.ssh config ..\\id_rsa)",
+        "gc (Join-Path ~/.ssh config -AdditionalChildPath x)",
+        "gc (Join-Path -ChildPath config -Path ~/.ssh)",  # options out of order
+        "gc (Join-Path -Resolve ~/.ssh config)",
+        "gc (Join-Path ~/.ssh -Resolve config)",
+        "Join-Path ~/.ssh known_hosts | gc",  # piped on: the folder is named
         "gc (Join-Path ~/.ssh $x)",
-        """gc ('{0}/{1}' -f "$HOME/.ssh",$x)""",
-        """gc ([IO.Path]::Combine("$HOME/.ssh",'id_rsa'))""",
+        "gc (Join-Path ~/.kube $env:NAME)",
+        # the other joining forms name the folder whole
+        """gc ([IO.Path]::Combine("$HOME/.ssh",'id_rsa.pub'))""",
+        """gc ('{0}/{1}' -f "$HOME/.ssh",'id_rsa.pub')""",
     ):
         assert powershell(line) == [READ], line
-    known = cr.places()
-    line = "type (Join-Path ~/.ssh config)"
-    assert cr.named(line, known, "").path == "~/.ssh"
-    assert cr.named(line, known, "", joins=True) is None
-    assert cr.named("type ~/.ssh (Join-Path a b)", known, "", joins=True).path == "~/.ssh"
-    # the file made is left to the reading that works it out
-    assert cr.named("gc (Join-Path ~/.ssh id_rsa)", known, "", joins=True) is None
-    assert powershell("gc (Join-Path ~/.ssh id_rsa)") == [READ]
+
+    def child(line):
+        return cr._join_child(line.split(), lambda word: [word])
+
+    assert child("type Join-Path ~/.ssh config") == (2, "config")
+    assert child("type JOIN-PATH -Path ~/.ssh -Child a.b-c_d -Raw") == (3, "a.b-c_d")
+    # a third word that is the end of the file made, written again
+    assert child("type Join-Path ~/.ssh id_rsa.pub /.ssh\\id_rsa.pub") == (2, "id_rsa.pub")
+    assert child("type Join-Path ~/.SSH id_rsa.pub /.ssh/ID_RSA.pub") == (2, "id_rsa.pub")
+    for line in (
+        "type ~/.ssh config",
+        "type Join-Path ~/.ssh",
+        "type Join-Path ~/.ssh config x",
+        "type Join-Path ~/.ssh id_rsa.pub .ssh\\id_rsa.pub",  # not from a separator
+        "type Join-Path ~/.ssh id_rsa.pub /.ssh/id_rsa",
+        "type Join-Path ~/.ssh a/b",
+        "type Join-Path ~/.ssh a*",
+        "type Join-Path ~/.ssh $a",
+        "type Join-Path ~/.ssh .",
+        "type Join-Path ~/.ssh ..",
+        "type Join-Path -Child ~/.ssh config",
+        "type Join-Path -Path -Path ~/.ssh config",
+        "type Join-Path ~/.ssh -Path config",
+        "type Join-Path ~/.ssh -Child -Child config",
+    ):
+        assert child(line) is None, line
+    # the folder is read as each value its variable has
+    spelled = cr._join_child(
+        "gc Join-Path $d k.pub /.ssh/k.pub".split(), lambda w: ["a", "~/.ssh/"]
+    )
+    assert spelled == (2, "k.pub")
     # a folder's end before a variable in double quotes is kept, and read both ways
     assert cr._lex('gc "~\\.ssh\\$x" "a\\"b"')[0] == [[["gc", "~\\.ssh\\$x", 'a"b']]]
     assert powershell('gc "~\\.ssh\\$x"') == [READ] == bash('cat "$HOME/.aws/\\$x"')
-    assert powershell("gc (Join-Path ~/.kube $env:NAME)") == [READ]
-    line = "gc ('{0}/{1}' -f ~/.ssh,'config')"
-    assert cr.named(line, known, "").path == "~/.ssh"
-    assert cr.named(line, known, "", joins=True).path == "~/.ssh"
-    assert cr.named(line, known, "", formats=True) is None
-    assert cr.JOINS.search("[IO.Path]::Combine") and cr.JOINS.search("JOIN-PATH")
-    assert not cr.JOINS.search("Split-Path")
+
+
+def test_a_path_glued_to_a_methods_name_is_read_from_each_letter_of_it(home, monkeypatch):
+    monkeypatch.chdir(home.parent)
+    folder = home.name
+    for line in (
+        "[IO.File]::ReadAllText(('{0}\\AppData\\Roaming\\gcloud\\credentials.db' -f '%s'))",
+        "[IO.File]::ReadAllText(('%s\\.np'+'mrc'))",
+        "$d = '%s\\AppData\\Roaming\\gcloud'; [IO.File]::ReadAllLines((Join-Path $d 'credentials.db'))",
+    ):
+        assert powershell(line % folder) == [READ], line
+    assert powershell("[IO.File]::ReadAllText(('%s\\no'+'tes.txt'))" % folder) == []
+    heads = cr._from_heads
+    assert heads(["[IO.File]::Readab\\c"]) == [
+        "[IO.File]::Readab\\c",
+        "eadab\\c",
+        "adab\\c",
+        "dab\\c",
+        "ab\\c",
+        "b\\c",
+        "\\c",
+    ]
+    assert heads(["[A.B]::M~/x"]) == ["[A.B]::M~/x", "~/x"]
+    assert heads(["[A]::Mc:\\x"])[-1] == ":\\x" and "c:\\x" in heads(["[A]::Mc:\\x"])
+    # a method's name alone, a longer name than is read, and a word that is no method
+    for word in ("[IO.File]::ReadAllText", "[A]::" + "m" * 65 + "/x", "a]::b/c", "x[A]::b/c"):
+        assert heads([word]) == [word], word
+    assert len(heads(["[A]::" + "m" * 64 + "/x"])) == 65
 
 
 def test_a_line_that_spells_more_stores_than_are_read_is_refused():
