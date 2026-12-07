@@ -192,6 +192,28 @@ _GIT_BRANCH_FORCE = re.compile(
     r"(?i:" + _GIT + r"branch\b)[^|&;\n]{0,256}?\s"
     r"-[" + _GIT_BRANCH_SHORT + r"]{0,8}[DMC][" + _GIT_BRANCH_SHORT + r"]{0,8}(?=[\s;&|)]|$)"
 )
+# A folder removed with everything under it, in each way PowerShell spells it beside
+# `Remove-Item -Recurse`: the command's aliases and a shortened `-Recurse` (`ri -r`,
+# `del -Rec`), and the method that takes the same switch as its argument, called on an
+# item (`$_.Delete($true)`), named for each item (`% Delete $true`, `.ForEach('Delete',
+# $true)`) or on the folder type (`[IO.Directory]::Delete(x, $true)`). What is under the
+# folder is not read, so the removal is refused as `Remove-Item -Recurse` is, whatever
+# the folder. An argument written `$false` or `0` is no recursion.
+_RECURSE_GIVEN = r"(?![\"']?(?:\$false\b|0\b))[^\s)]"
+_RECURSIVE_REMOVAL = (
+    r"(?<![\w.\\/$-])(?:remove-item|ri|rd|rmdir|del|erase)\b[^|&;\n]{0,256}\s"
+    r"-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?![\w-])"
+    r"|\.delete\s*\(\s*"
+    + _RECURSE_GIVEN
+    + r"|\[?(?:system\.)?io\.directory\]?::delete\s*\([^;\n]{0,256}?,\s*"
+    + _RECURSE_GIVEN
+    + r"|\.foreach\(\s*[\"']?delete[\"']?\s*,\s*"
+    + _RECURSE_GIVEN
+    # named for each item, the argument is the word after the name: `$true`, a number
+    # or what `-ArgumentList` is given (a reading writes the items' names there too)
+    + r"|(?<![\w-])(?:%|foreach|foreach-object)\s+(?:-m\w*[\s:]+)?[\"']?delete[\"']?\s+"
+    r"(?:[\"']?(?:\$true\b|[1-9])|-a\w*[\s:]+" + _RECURSE_GIVEN + r")"
+)
 # Destructive commands beyond `rm`: POSIX (shred, find -delete / -exec rm, truncate -s 0,
 # unlink), git working-tree loss (clean -f, checkout -- / -f / ., switch -f /
 # --discard-changes, restore, worktree remove --force, stash drop / clear; reset --hard is
@@ -205,7 +227,7 @@ _EXTRA_DESTRUCTIVE = re.compile(
     r"|\b(rd|rmdir)\b[^|&;]{0,256}\s/s\b"
     r"|\bdel\b[^|&;]{0,256}\s/[sq]\b"
     r"|\bremove-item\b[^|&;]{0,256}-recurse\b"
-    r"|" + "|".join(_GIT + verb for verb in _GIT_WORKTREE_LOSS)
+    r"|" + _RECURSIVE_REMOVAL + r"|" + "|".join(_GIT + verb for verb in _GIT_WORKTREE_LOSS)
 )
 _MAX_CMD_LEN = 4096  # commands longer than this are refused, not adjudicated (DoS guard)
 # \S{0,256} (bounded), not \S*, so a long run of '>' can't make this O(n^2) (ReDoS guard).
@@ -2775,6 +2797,11 @@ def _home_folder() -> str:
 
 
 _SPELLED_OTHERWISE = re.compile(r"~\d|[*?\[]")
+#: A word that is no path under the folder the line runs in: one from a root, a drive, the
+#: home folder or a variable.
+_ROOTED_WORD = re.compile(r"[\\/~$%]|[A-Za-z]:")
+#: Folders one line may move into and have its wildcards read under; more refuse the line.
+_MAX_MOVES = 16
 #: Longer words are left as written: no path Windows or a shell resolves is this long.
 _MAX_WORD = 4096
 #: The short names Windows gives the protected folders, read when the name cannot be
@@ -3160,6 +3187,33 @@ def _long_names(
                 raise _TooManyNames from None
         return reals[f]
 
+    moved: List[str] = []  # each folder the line moves into, worked out once
+    moves_read = [False]
+
+    def moved_to() -> List[str]:
+        """Each folder the line moves into (``cd``, ``Set-Location``, .NET's own working
+        folder), as written and as it is after the moves before it, the home folder read
+        where this system has it: `cd ~; Remove-Item .c*` names what `Remove-Item ~/.c*`
+        does. More of them than ``_MAX_MOVES`` refuse the line."""
+        if not moves_read[0]:
+            moves_read[0] = True
+
+            def native(target: str) -> str:
+                target = _HOME_HEAD.sub(lambda _: _home_folder(), target, count=1)
+                return target.replace("\\", "/")
+
+            moved.extend(native(target) for target in _cd_targets(command))
+            running = ""
+            for step in _CD.finditer(command):  # one move after another, in the line's order
+                target = native(step.group(2))
+                rooted = _ROOTED_WORD.match(target) is not None
+                running = target if rooted or not running else f"{running}/{target}"
+                moved.append(running)
+            moved[:] = list(dict.fromkeys(moved))
+            if len(moved) > _MAX_MOVES:
+                raise _TooManyNames
+        return moved
+
     def expand(match: "re.Match[str]") -> str:
         token = match.group(0)
         if token not in expanded:
@@ -3180,7 +3234,11 @@ def _long_names(
             found = []
             # `\` a folder's separator (Windows) and, beside it, an escape (`.\c?dex` is
             # bash's `.c?dex`)
-            for spelling in dict.fromkeys((token, _unescaped(token))):
+            spellings = list(dict.fromkeys((token, _unescaped(token))))
+            if not _ROOTED_WORD.match(token):
+                # a relative one names files under each folder the line moves into too
+                spellings += [f"{folder}/{s}" for folder in moved_to() for s in spellings]
+            for spelling in spellings:
                 try:
                     found += _bounded_glob(spelling, entries, listed, dot_names, no_case)
                 except (OSError, ValueError, re.error):
@@ -3273,11 +3331,25 @@ def _listing_folder(folder: str, sep: str) -> str:
     """The folder ``Get-ChildItem`` is given, as this system opens it: PowerShell takes a
     ``\\`` for a separator on every system, and where the system's own is ``/`` the
     folder is opened with that. A volume's own name is read as its drive; no folder is
-    the one the line runs in."""
-    folder = _local_spelling(folder)
+    the one the line runs in, and the home folder is read where this system has it
+    (``~``, ``$HOME``, ``$env:USERPROFILE``), as a wildcard under it is."""
+    folder = _HOME_HEAD.sub(lambda _: _home_folder(), _local_spelling(folder), count=1)
     if sep == "/":
         folder = folder.replace("\\", "/")
     return folder or "."
+
+
+def _way_here(folder: str) -> Optional[str]:
+    """The name, in ``folder``, of the folder on the way to the one the line runs in: the
+    one a listing of ``folder`` holds with everything under it. None where the line runs
+    in ``folder`` itself or outside it."""
+    try:
+        rel = os.path.relpath(os.getcwd(), folder)
+    except (OSError, ValueError):  # another drive, or a folder that cannot be read
+        return None
+    if rel in (os.curdir, os.pardir) or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
+        return None
+    return rel.replace("\\", "/").split("/", 1)[0]
 
 
 #: Whether a file is hidden by an attribute (Windows) or by a dot before its name
@@ -3327,7 +3399,8 @@ _VARIABLE_READ = re.compile(r"\$\{?(?:env:)?([a-z_]\w{0,63})\}?|%([a-z_]\w{0,63}
 _POSIX_DRIVE = re.compile(r"^/(?:mnt/)?([a-z])(?=/|$)", re.IGNORECASE)
 #: The home folder as a shell names it at the start of a word.
 _HOME_HEAD = re.compile(
-    r"^(?:~|\$home|\$\{home\}|\$env:userprofile|\$\{env:userprofile\}|%userprofile%)(?=[\\/]|$)",
+    r"^(?:~|\$home|\$\{home\}|\$env:(?:userprofile|home)|\$\{env:(?:userprofile|home)\}"
+    r"|%userprofile%)(?=[\\/]|$)",
     re.IGNORECASE,
 )
 #: Programs that move or remove what they name; ``_MOVE_WORDS`` take a destination last.
@@ -4004,8 +4077,9 @@ def deny_list_policy(
         low = pattern.lower()
         if _SHORT_NAME.search(low):
             low = "*"  # a short name (`CODEX~1`) is no name read here: it may be any item
+        opened = _listing_folder(folder, os.sep)
         try:
-            with os.scandir(_listing_folder(folder, os.sep)) as entries:
+            with os.scandir(opened) as entries:
                 for count, entry in enumerate(entries):
                     if count >= _MAX_ENTRIES:
                         raise _TooManyNames
@@ -4027,6 +4101,12 @@ def deny_list_policy(
             # a folder that cannot be listed from here (the line may run where it is
             # there): its listing is each protected name that begins with the folder
             found.extend(_names_under(folder, protected))
+        way = _way_here(opened) if dirs else None
+        if way is not None and fnmatch.fnmatchcase(way.lower(), low):
+            # the folder the line runs in is under one of the items: what is done to that
+            # item is done to what it holds, and so on down to the line's own folder
+            below = folder.rstrip("\\/") + "\\" + way
+            found.extend(listed_names(below, "*", True, True, True))
         return sorted(found)
 
     #: when the call being judged began; :func:`policy` sets it, every value of the call reads it

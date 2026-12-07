@@ -122,6 +122,11 @@ _FUNCTION = re.compile(
     r"(?:function|filter)\s+(?:(?:script|global|local|private):)?([A-Za-z_][\w-]*)\s*(?=\{)",
     re.IGNORECASE,
 )
+#: the home folder as a variable holds it, where a value begins
+_HOME_VALUE = re.compile(
+    r"(?:\$home|\$\{home\}|\$env:(?:userprofile|home)|\$\{env:(?:userprofile|home)\})(?=[\\/]|$)",
+    re.IGNORECASE,
+)
 _CHAR_CAST = re.compile(r"\[char\]\s*(?:0x([0-9a-f]{1,6})|(\d{1,7}))(?![\w.])", re.IGNORECASE)
 _OPERATOR = re.compile(r"-([ic]?)(replace|join|f)(?![\w-])", re.IGNORECASE)
 _PARAMETER = re.compile(r"-([A-Za-z][\w-]*)(:?)")
@@ -1552,7 +1557,11 @@ class _Line:
             finally:
                 self.lenient = False
             if self.worked == before:
-                value = None
+                # nothing in it was worked out: kept only where it is the home folder or
+                # a path under it (`$h = $HOME`, `$d = "$env:USERPROFILE\src"`), held as `~`
+                held_as = value if isinstance(value, str) else ""
+                home = _HOME_VALUE.match(held_as)
+                value = "~" + held_as[home.end() :] if home else None
         if value is None:
             self.env.pop(name, None)
             self.put(self.kept())
@@ -1717,6 +1726,10 @@ _MOVERS = frozenset(
 #: the commands that give the folder the line runs in, and what .NET and PowerShell call it
 _WHERE = frozenset({"pwd", "gl", "get-location"})
 _WHERE_NAMED = ("currentdirectory", "currentlocation")
+#: a path's last part, after the folders it is under
+_LAST_PART = re.compile(r"(?s)(.*?)([\\/]?)([^\\/]*)$")
+#: the variables that hold the home folder: each is read as `~`, where a path begins
+_HOME_NAMED = frozenset({"home", "env:userprofile", "env:home"})
 #: .NET's own listings of a folder: `[IO.Directory]::GetFiles(X)`, `(Get-Item X).GetDirectories()`
 _NET_LISTER = re.compile(
     r"(?:::|\.)(?:get|enumerate)(?:files|directories|filesystementries|filesysteminfos)$",
@@ -1795,7 +1808,7 @@ class _Command(_Bag):
 
     __slots__ = (
         "name", "words", "at", "parts", "plain", "open", "first", "more", "given", "value",
-        "inner", "called", "here", "lists",
+        "inner", "called", "here", "lists", "piped",
     )  # fmt: skip
 
     def __init__(self) -> None:
@@ -1819,6 +1832,7 @@ class _Command(_Bag):
         #: may be that one
         self.here = False
         self.lists = False  #: it calls one of .NET's listings of a folder (`_NET_LISTER`)
+        self.piped: Optional["_Command"] = None  #: the stage piped into it
 
 
 class _Script:
@@ -1945,6 +1959,7 @@ class _Names:
         cmd.inner = up is not None
         if prev is not None:
             cmd.bags.append(prev)
+            cmd.piped = prev
         sc.commands.append(cmd)
         self.all.bags.append(cmd)
         return cmd
@@ -2032,6 +2047,14 @@ class _Names:
             cmd.refs.extend((text.lower(), None) for text in plain)
         elif name in _GETTERS:
             cmd.sources.extend((id(cmd), "item", text, "", True, True, True) for text in plain)
+            if any(k in "-:" and len(t) > 1 and "force".startswith(t.lower()) for k, t in words):
+                # `-Force` gets the hidden items too: where a dot hides a name, a wildcard
+                # that begins a name (`*`, `src\?odex`) is one that begins with a dot too
+                for text in plain:
+                    head, sep, last = _LAST_PART.match(text).groups()  # type: ignore[union-attr]
+                    if last[:1] in ("*", "?"):
+                        dotted = head + sep + "." + last
+                        cmd.sources.append((id(cmd), "item", dotted, "", True, True, True))
         elif name in _LISTERS:
             self.listing(cmd)
         if cmd.lists:
@@ -2131,6 +2154,23 @@ class _Names:
             or any(getattr(b, "here", False) for ref, _ in cmd.refs for b in self.vars.get(ref, ()))
         ):
             folders.append(".")  # not worked out, and read from the folder the line runs in
+        if nowhere or not folders:
+            # a folder it is given by a command that gets it: in its brackets
+            # (`gci (Resolve-Path ..)`), held (`$p = gi ~; gci $p`), or piped in where
+            # the listing names none itself (`gi .. | gci`)
+            given: List[_Bag] = list(cmd.bags) if nowhere else [cmd.piped or _Bag()]
+            given += [b for ref, _ in cmd.refs for b in self.vars.get(ref, ()) if nowhere]
+            for bag in given:
+                if not isinstance(bag, _Command):
+                    continue
+                got = []
+                if (bag.name or "") in _GETTERS:
+                    got = [text for kind, text in bag.words[1:] if kind in "=,"]
+                elif not bag.called and len(bag.words) == 1 and bag.words[0][0] == "=":
+                    got = [bag.words[0][1]]  # a text alone: `'..' | gci`
+                folders.extend(t for t in got if t.rstrip("\\/") not in ("", "."))
+            if folders and not nowhere:
+                folders.append(".")  # and the folder the line runs in, as with none piped in
         if unknown:
             patterns = []
             if not folders:
@@ -2281,6 +2321,8 @@ class _Names:
                     path = _PWD_PATH.match(s, i, end)
                     if path:
                         i = path.end()  # `$PWD.Path`
+                elif name in _HOME_NAMED and not cmd.open:
+                    cmd.parts.append("~")  # the home folder: `$HOME\.codex` is `~\.codex`
                 else:
                     cmd.plain = False
                 cmd.open = True
@@ -2405,6 +2447,8 @@ class _Names:
                     if name == "pwd":
                         # the folder the line runs in: `"$PWD\src"` is `.\src`
                         raw.append(".")
+                    elif name in _HOME_NAMED and not raw:
+                        raw.append("~")  # `"$HOME\.codex"` is `~\.codex`
                     else:
                         cmd.plain = False
                         raw.append(m.group(0))
@@ -2623,6 +2667,10 @@ class _Names:
                     given.append(join_path(path, "." + pattern))
                 if kind == "tree":
                     given.append(join_path(path, "**\\" + pattern))
+                    if hidden:
+                        # and in each hidden folder there, where a dot hides a name and
+                        # a wildcard skips it: `-Force -Recurse` lists `.codex\hooks.json`
+                        given.append(join_path(path, ".*\\" + pattern))
                 if path not in cmd.texts and path != ".":
                     given.append(path)  # `Get-ChildItem .codex\* -Include hooks.json`
             else:

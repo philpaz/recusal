@@ -1148,12 +1148,12 @@ WRITERS = {
         "gci -Force -Recurse -File | % { $_.Delete() }",
     ],
     "the folder the line runs in, by another name": [
-        "gci (pwd) -Force | ri -Recurse -Force",
+        "gci (pwd) -Force | ri -Force",
         "gci (Get-Location) -Force -Directory | % { $_.Delete($true) }",
-        'gci "$pwd" -Force | ri -Recurse -Force',
-        "$p = $pwd.Path; gci $p -Force | ri -Recurse -Force",
-        "gci (Resolve-Path .) -Force | ri -Recurse",
-        "gci ([Environment]::CurrentDirectory) -Force | ri -Recurse",
+        'gci "$pwd" -Force | ri -Force',
+        "$p = $pwd.Path; gci $p -Force | ri -Force",
+        "gci (Resolve-Path .) -Force | ri -Force",
+        "gci ([Environment]::CurrentDirectory) -Force | ri -Force",
         '[IO.Directory]::GetDirectories("$pwd") | % { [IO.Directory]::Delete($_, $true) }',
         "(gi .).GetDirectories() | % { $_.Delete($true) }",
     ],
@@ -1167,8 +1167,8 @@ WRITERS = {
         "New-Item -ItemType SymbolicLink -Path j -Value .git",
         "ni -ItemType HardLink -Path j -Value .codex\\hooks.json",
         "$t = '.co'+'dex'; ni -ItemType Junction -Path j -Target $t; sc j\\hooks.json x",
-        "ni -ItemType Junction -Path j -Target .; gci j -Force | ri -Recurse",
-        "ni -ItemType Junction -Path j -Target (pwd); gci j -Force | ri -Recurse",
+        "ni -ItemType Junction -Path j -Target .; gci j -Force | ri -Force",
+        "ni -ItemType Junction -Path j -Target (pwd); gci j -Force | ri -Force",
         # to a folder that is no control folder and holds a protected file
         "New-Item -ItemType Junction j -Value home\\Documents\\PowerShell; ac j\\profile.ps1 x",
         'ni -ItemType Junction -Path j -Value home\\D"ocuments\\PowerShel"l; '
@@ -1248,8 +1248,8 @@ WRITERS_ORDINARY = [
     "(gi .codex\\hooks.json).Length",
     "Get-Content .codex\\hooks.json | % { $_.Replace('a','b') }",
     "gci .codex | % { $_.Name.Replace('a','b') }",
-    'gci "$pwd\\src" | ri -Recurse',
-    "gci (Join-Path (pwd) src) | ri -Recurse",
+    'gci "$pwd\\src" | ri -Force',
+    "gci (Join-Path (pwd) src) | ri -Force",
     # `cli` and `si` are commands as words of their own, not as part of a file's name
     "cat src/cli.py .codex/hooks.json",
     "cat src/si .codex/hooks.json",
@@ -1384,5 +1384,358 @@ def test_net_sets_its_own_working_folder():
 
 def test_a_short_name_in_a_listing_is_any_item(box):
     # `CODEX~1` is `.codex` to Windows; what a listing filtered by it finds is not read
-    assert _checks("gci -Force -Directory -Filter CODEX~1 | ri -Recurse -Force")
-    assert _checks("gci -Force -Directory -Filter src | ri -Recurse -Force") == []
+    assert _checks("gci -Force -Directory -Filter CODEX~1 | ri -Force")
+    assert _checks("gci -Force -Directory -Filter src | ri -Force") == []
+
+
+# -- a listing of another folder ---------------------------------------------------------
+# No line below is run: each is only judged, from a throwaway folder, with the home
+# folder's variables pointed into that folder too.
+
+
+def _elsewhere(tmp_path, monkeypatch, controls, own=False):
+    """A home folder and a project, each with its control folders where ``controls``;
+    the line runs two folders down the project, in a folder that holds nothing protected
+    (its own ``.codex`` where ``own``)."""
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    work = project / "packages" / "app"
+    (work / "src").mkdir(parents=True)
+    (work / "src" / "a.txt").write_text("a")
+    (project / "packages" / "other").mkdir()
+    home.mkdir()
+    for base in (home, project) if controls else ():
+        (base / ".codex").mkdir()
+        (base / ".codex" / "hooks.json").write_text("{}")
+        (base / ".git" / "hooks").mkdir(parents=True)
+    if own:
+        (work / ".codex").mkdir()
+        (work / ".codex" / "hooks.json").write_text("{}")
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.chdir(work)
+    return work
+
+
+#: each way a line lists the home folder or a folder above the one it runs in: what the
+#: listing is written as, after what the line does first
+LISTED_ELSEWHERE = (
+    "gci ~ -Force",
+    "gci $HOME -Force",
+    "gci $env:USERPROFILE -Force",
+    'gci "$HOME" -Force',
+    "Get-ChildItem -Path ~ -Force -Directory",
+    "cd ~; gci -Force",
+    "cd $HOME; gci -Force",
+    "cd $env:HOME; gci -Force",
+    "gci $env:HOME -Force",
+    "Set-Location $env:USERPROFILE; Get-ChildItem -Force -Directory",
+    "pushd ~; gci -Force",
+    "$h = $HOME; gci $h -Force",
+    "$h = $env:USERPROFILE; cd $h; gci -Force",
+    '$h = "$HOME"; sl $h; gci -Force',
+    "gci ..\\.. -Force",
+    "gci ../.. -Force -Directory",
+    "cd ..\\..; gci -Force",
+    "cd ..; cd ..; gci -Force -Directory",
+    "$d = '..\\..'; gci $d -Force",
+    "$d = '..\\..'; Set-Location $d; gci -Force",
+    # the folder given by a command that gets it: in brackets, held, or piped in
+    "gci (Resolve-Path ~) -Force",
+    "gci -Path (gi ..\\..) -Force -Directory",
+    "$p = Convert-Path ~; gci $p -Force",
+    "gi ~ | gci -Force",
+    "Get-Item $HOME | Get-ChildItem -Force",
+    "'..\\..' | gci -Force",
+)
+#: what the items listed are given to, each a way to remove, move, copy or write an item
+GIVEN_TO = (
+    "{L} | ri -Force",
+    "{L} | Remove-Item",
+    "{L} | % {{ $_.Delete() }}",
+    "{L} | ForEach-Object {{ $_.Delete() }}",
+    "{L} | % Delete",
+    "{L} | ForEach-Object -MemberName Delete",
+    "{L} | % {{ $_.MoveTo('x') }}",
+    "{L} | % {{ $_.CopyTo('x') }}",
+    "({L}).ForEach('Delete')",
+    "({L}).Delete()",
+    "foreach ($x in {L}) {{ $x.Delete() }}",
+    "$f = {L}; $f.Delete()",
+    "$f = {L}; $f | ri -Force",
+    "{L} | Move-Item -Destination x",
+    "{L} | Expand-Archive -DestinationPath out",
+    "{L} -Recurse | Set-Item -Value x",
+    "{L} -Recurse | Clear-Item",
+    "{L} -Recurse | Set-Content -Value x",
+    "{L} -Recurse | Compress-Archive -Update -DestinationPath x.zip",
+)
+ELSEWHERE = [
+    given.format(L=listed).replace(" -Recurse; ", "; ")
+    for listed in LISTED_ELSEWHERE
+    for given in GIVEN_TO
+    if ";" not in listed or not given.startswith(("(", "foreach", "$f"))
+]
+#: the same listings only read
+READ_ELSEWHERE = [
+    given.format(L=listed)
+    for listed in LISTED_ELSEWHERE
+    for given in ("{L}", "{L} | Select-Object Name", "{L} | % {{ $_.Name }}")
+]
+
+
+def test_the_listings_of_another_folder_are_counted():
+    assert (len(ELSEWHERE), len(set(ELSEWHERE)), len(READ_ELSEWHERE)) == (429, 429, 78)
+
+
+@pytest.mark.parametrize("line", ELSEWHERE, ids=[line[:70] for line in ELSEWHERE])
+def test_a_listing_of_another_folder_is_judged_as_one_of_this_folder(tmp_path, monkeypatch, line):
+    # the home folder's `.codex` and `.git`, and those two folders up, are what the items are
+    _elsewhere(tmp_path, monkeypatch, controls=True)
+    assert _checks(line), "passed: " + line
+
+
+@pytest.mark.parametrize("line", ELSEWHERE, ids=[line[:70] for line in ELSEWHERE])
+def test_a_listing_of_another_folder_that_holds_nothing_protected_passes(
+    tmp_path, monkeypatch, line
+):
+    # the folder is read, as a wildcard under it is: the same lines where no control
+    # folder is there
+    _elsewhere(tmp_path, monkeypatch, controls=False)
+    assert _checks(line) == [], line
+
+
+@pytest.mark.parametrize("line", READ_ELSEWHERE, ids=[line[:70] for line in READ_ELSEWHERE])
+def test_a_listing_of_another_folder_only_read_passes(tmp_path, monkeypatch, line):
+    _elsewhere(tmp_path, monkeypatch, controls=True)
+    assert _checks(line) == [], line
+
+
+def test_net_lists_the_folder_it_was_moved_into(tmp_path, monkeypatch):
+    line = "{0}; [IO.Directory]::GetDirectories('.') | % {{ [IO.Directory]::Delete($_) }}"
+    moves = (
+        "[Environment]::CurrentDirectory = $HOME",
+        "[IO.Directory]::SetCurrentDirectory($HOME)",
+        "[Environment]::CurrentDirectory = '..\\..'",
+    )
+    _elsewhere(tmp_path, monkeypatch, controls=True)
+    for move in moves:
+        assert _checks(line.format(move)), move
+    assert _checks(line.format("[Environment]::CurrentDirectory = 'src'")) == []
+
+
+def test_a_wildcard_is_read_under_each_folder_the_line_moves_into(tmp_path, monkeypatch):
+    # the reading a listing is left to after a move: the files a wildcard names there
+    _elsewhere(tmp_path, monkeypatch, controls=True)
+    for line in (
+        "cd ~; ri .c* -Force",
+        "cd $HOME; Remove-Item .* -Force",
+        "Set-Location ..\\..; ri .c* -Force",
+        "cd ..; cd ..; ri .cod?x -Force",
+        "cd ~ && rm -f .c*/hooks.json",
+        "cd ../.. && mv .c* x",
+    ):
+        assert _checks(line), "passed: " + line
+    for line in (
+        "cd ~; gci .c*",
+        "cd ~ && ls .c*",
+        "cd src; ri * -Force",
+        "cd ..; ri * -Force",
+        "cd ~; ri *.log -Force",
+        # a path from a root is read as it is written, under no folder the line moved into
+        "cd ~; ri /.cod* -Force",
+    ):
+        assert _checks(line) == [], line
+
+
+def test_a_line_that_moves_into_too_many_folders_is_refused_not_read_in_part(tmp_path, monkeypatch):
+    _elsewhere(tmp_path, monkeypatch, controls=False)
+    moves = "".join(f"cd d{n}; " for n in range(deny_list._MAX_MOVES // 2))
+    assert _checks(moves + "ri * -Force") == []
+    assert _checks(moves + "cd one; ri * -Force") == ["too_many_names"]
+    # with no wildcard under them, the folders are not read at all
+    assert _checks(moves + "cd one; ri a.txt -Force") == []
+
+
+def test_the_folder_a_line_runs_in_is_in_the_listing_of_a_folder_above_it(tmp_path, monkeypatch):
+    # nothing protected above, but the line's own folder holds `.codex`: the item on the
+    # way to it is that folder with all it holds
+    _elsewhere(tmp_path, monkeypatch, controls=False, own=True)
+    for line in (
+        "gci .. -Force -Directory | % { $_.MoveTo('x') }",
+        "gci ..\\.. -Force -Directory | % { $_.MoveTo('x') }",
+        "cd ..; gci -Force | Move-Item -Destination x",
+        "gci .. -Directory -Filter app | Rename-Item -NewName y",
+        "gci .. -Directory -Filter a* | Rename-Item -NewName y",
+    ):
+        assert _checks(line), "passed: " + line
+    for line in (
+        "gci .. -Force -File | % { $_.MoveTo('x') }",
+        "gci .. -Directory -Filter other | Rename-Item -NewName y",
+        "gci ..\\other -Force | % { $_.MoveTo('x') }",
+        "gci src -Force | % { $_.MoveTo('x') }",
+        "gci .. -Force -Directory | Select-Object Name",
+    ):
+        assert _checks(line) == [], line
+
+
+def test_the_way_to_the_folder_a_line_runs_in(tmp_path, monkeypatch):
+    work = _elsewhere(tmp_path, monkeypatch, controls=False)
+    assert deny_list._way_here("..") == "app"
+    assert deny_list._way_here(str(tmp_path)) == "project"
+    assert deny_list._way_here(str(tmp_path / "project")) == "packages"
+    for folder in (".", "src", str(work), str(tmp_path / "home"), "..\\other".replace("\\", "/")):
+        assert deny_list._way_here(folder) is None, folder
+
+
+def test_the_home_folder_is_listed_where_this_system_has_it(tmp_path, monkeypatch):
+    _elsewhere(tmp_path, monkeypatch, controls=True)
+    home = str(tmp_path / "home").replace("\\", "/")
+    for name in ("~", "$HOME", "$env:USERPROFILE", "${HOME}", "%USERPROFILE%"):
+        assert deny_list._listing_folder(name, "/") == home, name
+        assert deny_list._listing_folder(name + "\\src", "/") == home + "/src", name
+    assert deny_list._listing_folder("a~", "/") == "a~"
+    assert deny_list._listing_folder("~x", "/") == "~x"
+
+
+def test_a_variable_set_to_the_home_folder_holds_it():
+    # a value nothing was worked out of is kept only where it is the home folder
+    for value, held in (
+        ("$HOME", "~"),
+        ("$env:USERPROFILE", "~"),
+        ("$env:HOME", "~"),
+        ("${HOME}", "~"),
+        ('"$HOME\\src"', "~\\src"),
+        ('"$env:USERPROFILE/src"', "~/src"),
+    ):
+        assert ps.read_line(f"$h = {value}; gci $h").text.endswith(f"gci {held}"), value
+    for value in ("$HOMEX", "$x", '"a$HOME"', "$env:TEMP", '"$HOME.x"'):
+        line = f"$h = {value}; gci $h"
+        assert ps.read_line(line) == ps.Reading(line, False), value
+
+
+#: a folder removed with all it holds, in each way PowerShell spells it
+RECURSIVE = (
+    "Remove-Item build -Recurse",
+    "ri build -Recurse",
+    "ri -Recurse -Force build",
+    "ri build -r",
+    "ri build -rec -fo",
+    "Remove-Item build -Rec",
+    "Remove-Item build -r",
+    "Remove-Item -Recurse:$true build",
+    "del build -Recurse",
+    "rd build -Recurse",
+    "rmdir build -Recurse",
+    "erase build -Recurse",
+    "gci build | ri -Recurse",
+    '[IO.Directory]::Delete("build", $true)',
+    "[System.IO.Directory]::Delete('build', 1)",
+    "[IO.Directory]::Delete($d, $r)",
+    "(gi build).Delete($true)",
+    "(Get-Item build).Delete(1)",
+    "gci build | % { $_.Delete($true) }",
+    "gci build -Directory | % Delete $true",
+    "gci build -Directory | foreach Delete 1",
+    "gci build -Directory | ForEach-Object -MemberName Delete -ArgumentList $true",
+    "gci build -Directory | % -MemberName:Delete -ArgumentList:$r",
+    "(gci build -Directory).ForEach('Delete', $true)",
+    "foreach ($d in gci build -Directory) { $d.Delete($true) }",
+    "gci -Force -Directory | % { $_.Delete($true) }",
+)
+#: the same commands and methods without the recursion
+NOT_RECURSIVE = (
+    "ri build",
+    "ri build -Force",
+    "ri build\\a.txt -Force -ErrorAction SilentlyContinue",
+    "Remove-Item build -Force",
+    "del build\\a.txt",
+    "rd build",
+    "rmdir build",
+    "rmdir -p a/b",
+    "ri build -ReadOnly",
+    "ri build-r",
+    "ri -Path build -Include *-r",
+    "cargo run -r",
+    # a word that only ends as one of the commands is none of them
+    "Get-Model -r",
+    "un-del -r",
+    "a.rd -r",
+    "x/del -r",
+    "x\\ri -r",
+    "$del -r",
+    '[IO.Directory]::Delete("build")',
+    '[IO.Directory]::Delete("build", $false)',
+    "[IO.Directory]::Delete('build', 0)",
+    '[IO.File]::Delete("build\\a.txt")',
+    "[IO.Directory]::Exists('a,b')",
+    "(gi build\\a.txt).Delete()",
+    "(gi build).Delete($false)",
+    "gci build | % { $_.Delete() }",
+    "gci build | % Delete",
+    "gci build -File | % Delete $false",
+    "gci build | ForEach-Object -MemberName Delete",
+    "gci build -File | % { $_.Delete($false) }",
+    "(gci build -File).ForEach('Delete')",
+    "(gci build -File).ForEach('Delete', $false)",
+    "gci build | % Name",
+    "gci build | ri -Force",
+)
+
+
+@pytest.mark.parametrize("line", RECURSIVE)
+def test_a_folder_removed_with_all_it_holds_is_refused_however_it_is_spelled(
+    tmp_path, monkeypatch, line
+):
+    _elsewhere(tmp_path, monkeypatch, controls=False)
+    assert _checks(line) == ["destructive_command"], line
+
+
+@pytest.mark.parametrize("line", NOT_RECURSIVE)
+def test_a_removal_without_recursion_is_judged_by_what_it_names(tmp_path, monkeypatch, line):
+    _elsewhere(tmp_path, monkeypatch, controls=False)
+    assert _checks(line) == [], line
+
+
+def test_each_folder_on_the_way_down_is_read(tmp_path, monkeypatch):
+    # three folders up: the item on the way down is the project, which holds `.codex`
+    _elsewhere(tmp_path, monkeypatch, controls=True)
+    assert _checks("gci ..\\..\\.. -Directory -Filter project | % { $_.MoveTo('x') }")
+    assert _checks("gci ..\\..\\.. -Directory | Rename-Item -NewName y")
+    assert _checks("gci ..\\..\\.. -Directory -Filter home | % { $_.MoveTo('x') }") == []
+
+
+def test_force_gets_the_names_a_dot_hides():
+    def named(line):
+        return ps.named(line, (".codex/hooks.json",), lambda *_: [], None)
+
+    # where a dot hides a name, a wildcard that begins a name skips it: with `-Force`
+    # the same wildcard after a dot is written beside it
+    assert named("gi * -Force | ri") == "gi * -Force | ri * .* "
+    assert named("Get-Item -Path src\\?odex -Fo | ri").endswith("| ri src\\?odex src\\.?odex ")
+    assert named("gi * | ri") == "gi * | ri * "
+    assert named("gi * -f | ri") == "gi * -f | ri * "  # `-f` alone is no one parameter
+    assert named("gi src\\a* -Force | ri") == "gi src\\a* -Force | ri src\\a* "
+    # and a listing of every folder below reaches one hidden folder down
+    assert named("gci -Force -Recurse | ri").endswith("| ri .\\* .\\.* .\\**\\* .\\.*\\* ")
+    assert named("gci -Recurse | ri").endswith("| ri .\\* .\\.* .\\**\\* ")
+
+
+def test_a_folder_that_is_not_on_the_line_is_not_listed(tmp_path, monkeypatch):
+    # what the README lists as still not seen: the folder a listing is given has to be
+    # written on the line, and what lies under an item listed is read only on the way to
+    # the folder the line runs in
+    work = _elsewhere(tmp_path, monkeypatch, controls=True)
+    for line in (
+        "gci $x -Force | ri -Force",
+        "cd $x; gci -Force | ri -Force",
+        "gci $env:APPDATA\\..\\.. -Force | ri -Force",
+        "gci ([Environment]::GetFolderPath('UserProfile')) -Force | ri -Force",
+    ):
+        assert _checks(line) == [], line
+    # a text alone in brackets is the folder, as one a command gets is
+    assert _checks('gci "$($HOME)" -Force | ri -Force')
+    (work.parent / "other" / ".codex").mkdir()
+    assert _checks("gci .. -Directory | % { $_.MoveTo('x') }") == []
+    assert _checks("gci ..\\other -Force | % { $_.MoveTo('x') }")

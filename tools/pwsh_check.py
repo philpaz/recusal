@@ -2128,16 +2128,29 @@ def _removed_line(rng: random.Random, comps: Sequence[str]) -> str:
     wild = rng.random() < 0.35 and "Literal" not in param
     setup, call = "", "Delete()"
     r = rng.random()
-    if r < 0.3 or len(comps) == 1 and r < 0.7:
+    if r < 0.25 or len(comps) == 1 and r < 0.7:
         word = _simple_word(rng, _path_text(rng, comps, wild))
         got = f"{rng.choice(['Get-Item', 'gi'])} {param}{word}"
-    elif r < 0.55:
+    elif r < 0.45:
         folder = _simple_word(rng, _path_text(rng, comps[:-1], wild))
         got = f"{getter} {param}{folder}{rng.choice([' -File', ' -Force -File'])}"
-    elif r < 0.7:
+    elif r < 0.55:
         folder = _spelled(rng, _path_text(rng, comps[:-1]))
         setup = f"{rng.choice(MOVERS)} {folder}{_joint(rng)}"
         got = f"{getter} {rng.choice(['-File', '-Force -File'])}"
+    elif r < 0.85 and len(comps) > 2:
+        # a folder above the file's own, listed whole: named to the listing, or moved
+        # into first, so the line names neither the file nor the folder it is in
+        k = rng.randrange(1, len(comps) - 1)
+        flags = rng.choice(LISTINGS[:2])[1:]
+        call = "Delete($true)" if flags.endswith("-Directory") else "Delete()"
+        if rng.random() < 0.5:
+            folder = _simple_word(rng, _path_text(rng, comps[:k], wild))
+            got = f"{getter} {param}{folder} {flags}"
+        else:
+            folder = _spelled(rng, _path_text(rng, comps[:k]))
+            setup = f"{rng.choice(MOVERS)} {folder}{_joint(rng)}"
+            got = f"{getter} {rng.choice(['', '', '(Get-Location) ', '(pwd) '])}{flags}"
     else:
         here = rng.choice(["", "", "(Get-Location) ", "(pwd) "])
         flags = rng.choice(LISTINGS)[1:]

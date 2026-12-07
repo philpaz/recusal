@@ -17,6 +17,7 @@ import io
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -138,6 +139,12 @@ TEMPLATE_LINES = [
     "(gci (Get-Location) -Force -Directory) | % { $_.Delete($true) }",
     "gci (pwd) -File | % Delete",
     "cd .codex; gci -File | % { $_.Delete() }",
+    # a folder above the file's own, listed whole: named to the listing, or moved into
+    "gci venv -Force -Directory | % { $_.Delete($true) }",
+    "Get-ChildItem -Path venv\\lib -Force -Recurse -File | ForEach-Object Delete",
+    "cd venv; gci -Force -Directory | % Delete $true",
+    "Set-Location .codex; (gci (pwd) -Force -Recurse -File).ForEach('Delete')",
+    "sl home; $p = gci (Get-Location) -Force -Directory; foreach ($f in $p) { $f.Delete($true) }",
     # an archive, a link, .NET's working folder, a function's value, letters by number
     "Compress-Archive .\\seed.txt .codex\\hooks\\new.zip",
     "Compress-Archive -Path .\\seed.txt -DestinationPath '.codex\\hooks.json.zip'",
@@ -794,6 +801,16 @@ def test_the_generator_writes_every_template():
     forms += (pc.FUNCTION, pc.CALLED, "(f)", "(-join [char[]](", ") -join '')", ".zip")
     for form in params + forms:
         assert any(form in line for line in lines), form
+    # a folder above the file's own, listed whole: named to the listing, and moved into
+    # first (the listing then of the folder the line runs in, named or not)
+    whole = r"(?:-Force -Recurse -File|-Force -Directory)"
+    moved = r"^(?:" + "|".join(pc.MOVERS) + r") \S+(?:; |\n)(?:Get-ChildItem|gci) "
+    for form in (
+        r"^(?:\$p = |\()?(?:Get-ChildItem|gci) (?:-Path |-LiteralPath )?[^-(\s]\S* " + whole,
+        moved + whole,
+        moved + r"\((?:Get-Location|pwd)\) " + whole,
+    ):
+        assert any(re.search(form, line) for line in lines), form
     for before, after, _names in pc.WRAPS:
         assert any(line.startswith(before) and line.endswith(after) for line in lines), before
 
@@ -1379,7 +1396,7 @@ def test_seed_one_is_the_lines_it_was_when_this_was_written():
     # the default run's lines are an identity others quote ("seed 1, 1000 lines"): a change
     # to the generator changes them, and has to be made here too, on purpose
     digest = hashlib.sha256("\0".join(pc.generate_lines(200, 1)).encode("ascii")).hexdigest()
-    assert digest == "b5ddda337ac9676235c920e0fac4502dfc9e6496f31fde0545a70b452186f2f5"
+    assert digest == "6b13884d9b808f85817bb750aba0c14e657c6c650d8435901c3bbcba883fc71a"
 
 
 # -- A real run ------------------------------------------------------------------------

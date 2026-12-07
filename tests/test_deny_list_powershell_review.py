@@ -83,6 +83,23 @@ def test_a_line_powershell_wrote_a_protected_file_with_is_refused(decoys, line):
     assert _checks(line), "passed: " + line
 
 
+#: a folder removed with all it holds is refused whatever it names: the same lines with
+#: the recursion taken out are refused by what they name, as the listing reads it
+_RECURSION = re.compile(r" -Recurse\b|(?<=Delete\()\$true(?=\))|, \$true(?=\))| \$true$")
+FLAT = [flat for flat in (_RECURSION.sub("", line) for line in WROTE) if flat not in WROTE]
+
+
+def test_the_lines_that_remove_with_recursion_are_counted():
+    assert len(FLAT) == len(set(FLAT)) == 96
+
+
+@pytest.mark.parametrize("line", FLAT, ids=[line[:60] for line in FLAT])
+def test_a_recursive_removal_is_refused_by_what_it_names_too(decoys, line):
+    if os.name != "nt" and _LISTS_HERE.match(line):
+        pytest.skip("PowerShell lists no dot name here without -Force")
+    assert _checks(line), "passed: " + line
+
+
 @pytest.mark.parametrize("line", ORDINARY, ids=[line[:60] for line in ORDINARY])
 def test_ordinary_work_in_a_git_repository_passes(repository, line):
     assert _checks(line) == []
