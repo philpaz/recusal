@@ -703,13 +703,16 @@ decorated tool. `recusal-crewai` still carries its own copy.
 
 ## The Codex CLI hook (in `recusal`)
 
-**Where it stands.** In review, not released. The hook is a mode of the kernel's own gate
-(`recusal/codex.py`), installed with `python -m recusal init --host codex` and checked with
-`python -m recusal doctor --host codex`. It is on the pull request
+**Where it stands.** Released in 0.20.0 (Beta), review continuing. The hook is a mode of the
+kernel's own gate (`recusal/codex.py`), installed with `python -m recusal init --host codex`
+and checked with `python -m recusal doctor --host codex`. It came in with the pull request
 [#398](https://github.com/philpaz/recusal/pull/398) (refs
 [#290](https://github.com/philpaz/recusal/issues/290)). Codex's hook contract was read from its
-source at the release tag `rust-v0.174.0`. No live Codex session has run the hook yet, so the
-README's Works with row still says Coming. Every round below was a pass over the branch by a
+source at the release tag `rust-v0.174.0`. One live Codex session ran the hook on 2026-12-06,
+on the code before 0.20.0 (the README's Codex status gives what it showed). The README's
+Works with row says Released (Beta), review continuing: issue 290 asks for review rounds until
+one finds nothing; round twenty-seven found no blocker but changed the documentation, and the
+first run on Linux and macOS after it fixed three findings. Every round below was a pass over the branch by a
 reviewer working from the code, and each fixed finding is pinned by a test in
 `tests/test_codex_review*.py`. Each fix's test was also run against the code with the fix taken
 back out, and failed.
@@ -825,7 +828,7 @@ back out, and failed.
 **What it refuses that the line alone would pass.** On Windows, `*` is read as PowerShell reads
 it, reaching dot folders, so a bash line such as `(cd */ && npm install)` is refused there.
 
-Not covered yet: a live Codex session, and Codex releases other than 0.174.0.
+Not covered yet: Codex releases other than 0.174.0, and live Codex sessions beyond the one on 2026-12-06 (Windows).
 
 ## `recusal-crewai`
 

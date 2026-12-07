@@ -39,6 +39,9 @@ run_pretooluse_hook(policy)  # a clean verdict defers; a non-clean one denies
 with `sys.exit(run_codex_hook(policy))` (from `recusal.codex`), so a recipe body goes in the
 `policy` it passes there. Codex names a file edit `apply_patch`, with the patch text under
 `command`, so a recipe that matches Claude Code's `Write` or `Edit` needs that name too.
+The scaffolded `policy` is a `deny_list_policy` given `gate_protected_paths(__file__)`, so it
+also refuses changes to the gate's own files: a recipe that replaces it drops that
+protection. Keep the starter and add the recipe, returning both policies' findings together.
 
 **Any agent loop** (tested and coming runtimes are listed under
 [Works with](../README.md#works-with)):
