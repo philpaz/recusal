@@ -77,8 +77,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   Standard library only; `--count`, `--seed`, `--shell`, `--show-misses` and `--json`; the
   exit status is 1 when there is a miss. On Windows PowerShell 5.1.26100 under Windows 11,
   `python tools/pwsh_check.py --count 1000 --seed 1` and `--count 2000` with `--seed 2` to
-  `--seed 7` ran 13,000 lines, of which 9,774 wrote a protected path. Judged by the
-  deny-list as it stood before the fix listed under Fixed, 2,392 of those passed; with
+  `--seed 7` ran 13,000 lines, of which 9,707 wrote a protected path. Judged by the
+  deny-list as it stood before the fix listed under Fixed, 2,310 of those passed; with
   the fix, each of the seven commands counts 0. Tested in `tests/test_pwsh_check.py`.
 - **A `NOTICE` file.** The repository root and each adapter now carry a `NOTICE` with the
   copyright line, and every package lists it in `license-files` beside `LICENSE`, so each wheel
@@ -356,16 +356,22 @@ adapter is a separate distribution on PyPI under its own version and tag.
   now as a Bash command, by the Codex policy and under another tool's command key, with the
   lines of ordinary work that still pass and the longest lines timed in a child process,
   in `tests/test_deny_list_powershell_build.py`; the review's lines, each with PowerShell's
-  own answer (261 that wrote a protected file, 48 of ordinary work in a git repository), are
+  own answer (282 that wrote a protected file, 48 of ordinary work in a git repository), are
   `tests/fixtures/powershell_review_cases.json`, tested in
   `tests/test_deny_list_powershell_review.py`. The tool's count of over-refusals (lines
   refused after which no protected path differed) over its seven runs went from
-  392 to 520: of the 128 lines added, 78 aim at a protected path through a `` `u{...} ``
-  escape, which PowerShell 7 reads and Windows PowerShell 5.1 does not; 25 list a protected
-  folder through a wildcard in the folder's name; 11 name a protected folder with a trailing
-  dot or copy a file into one; and 14 are lines of ordinary work refused at the cap of 16
-  texts in a form that is not worked out. The README and `SECURITY.md` state what this
-  reading costs and what it still does not see.
+  412 to 544: of the 132 lines added, 63 aim at a protected path through a `` `u{...} ``
+  escape, which PowerShell 7 reads and Windows PowerShell 5.1 does not; 55 list a protected
+  folder through a wildcard in the folder's name, or give what the listing finds to a
+  write as its `-Path`, where Windows PowerShell 5.1 takes the files' names alone and
+  writes them in the folder the line runs in; 6 spell a protected folder with a trailing
+  dot before a change of folder or with quotes inside a bare word; and 8 are lines of
+  ordinary work refused at the cap of 16 texts in a form that is not worked out. A listing
+  of a folder that is not there where the gate reads is judged as the protected names that
+  begin with the folder, so `$files = gci .codex; $files | Set-Content -Value x` is
+  refused from whatever folder the gate is asked in; the tool writes the files a listing
+  finds held in a variable, in brackets, given one by one by a loop and as a `-Path`. The
+  README and `SECURITY.md` state what this reading costs and what it still does not see.
 - **The deny-list passed five kinds of line that bash uses to write a protected path**, found
   by `tools/bash_check.py`:
   - a default-value form (`> ./${u:-.codex}/hooks.json`, and `${u-w}`, `${u:=w}`, `${u=w}`,

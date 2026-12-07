@@ -105,8 +105,10 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   of the command. A string the line may run as a script (`Invoke-Expression`,
   `powershell -Command` or `-EncodedCommand`, `cmd /c`, `[scriptblock]::Create`, the call
   operator) is read as a line of its own, and what `Get-ChildItem` lists is read from the
-  folder where the listing is piped to or held for a command that may write. It refuses a
-  line past 16 copies from its loops, 64 readings or 16,384 characters in them, 256 items,
+  folder where the listing is piped to or held for a command that may write (a folder that
+  is not there where the gate reads lists the protected names that begin with it). It
+  refuses a line past 16 copies from its loops, 64 readings or 16,384 characters in them,
+  256 items,
   64 variables, a 4,096-character value, 16 texts in a form not worked out, brackets 64
   deep, scripts eight strings deep, 64 names spelled or 100,000 steps. Not seen in
   PowerShell: letters that are no text of the line (an index or a range, `-split`, a

@@ -674,8 +674,9 @@ before a newline joins two lines), `+`, `-f`, `-join`, `-replace` (`-ireplace`,
 `-creplace`), a character from its number (`[char]46`), `.Replace()`, `.ToLower()`,
 `.ToUpper()`, `.Substring()`, `.Remove()`, `.Insert()`, `.Trim()`, `.TrimStart()`,
 `.TrimEnd()`, `Join-Path`, `[IO.Path]::Combine`, `[string]::Concat`, `[string]::Join`,
-parentheses, `@()` and `$(...)`; a variable the line sets (`$d = '.co'+'dex'`, `+=`,
-`New-Variable`, `Set-Variable`), also from another variable or built up in a loop
+parentheses, `@()` and `$(...)`; `$null` as a text that adds nothing; a variable the line
+sets (`$d = '.co'+'dex'`, `+=`, `New-Variable`, `Set-Variable`), also from another
+variable or built up in a loop
 (`foreach (...) { $d += $p }`); each item of `foreach ($f in ...) { }`, of
 `... | ForEach-Object { }` (`foreach`, `%`, with `-Process` or `-InputObject`, `$_` or
 `$PSItem`), of `(...).ForEach({ })` and of `switch (...) { }`; and
@@ -695,8 +696,11 @@ script, or `-EncodedCommand`), to `cmd /c`, to `[scriptblock]::Create`, to `Invo
 `-Directory`, `-Filter`, a hidden item only with `-Force` or `-Hidden`) where the listing is
 piped to, or held in a variable given to, any command but one that only reads; with
 `-Recurse` or `-Depth`, after a change of folder, or with a wildcard in the folder's name,
-the listing is judged as a wildcard instead. A folder the line moves into through a
-wildcard (`cd ve?v/lib/site-pa?kages`) is read as the folder the wildcard names.
+the listing is judged as a wildcard instead. A folder that is not there where the gate
+reads (the gate may be asked from another folder than the line runs in) lists the protected
+names that begin with it: `$files = gci .codex; $files | Set-Content -Value x` is refused
+from any folder. A folder the line moves into through a wildcard
+(`cd ve?v/lib/site-pa?kages`) is read as the folder the wildcard names.
 
 What this costs. A line that writes anywhere and whose texts spell a protected name is
 refused though it writes somewhere else, as a line that writes and names a protected path
@@ -716,10 +720,10 @@ reading it takes more than 100,000 steps.
 
 `tools/pwsh_check.py` ran 13,000 generated lines in Windows PowerShell 5.1 (seed 1 with
 `--count 1000`, seeds 2 to 7 with `--count 2000`): PowerShell wrote a protected path on
-9,774 of them and the deny-list refused every one (run
+9,707 of them and the deny-list refused every one (run
 `python tools/pwsh_check.py --count 2000 --seed 2` for one of the seven). The lines a review
 ran in Windows PowerShell 5.1 are kept with PowerShell's answer to each in
-`tests/fixtures/powershell_review_cases.json`: 261 wrote a protected file and each is
+`tests/fixtures/powershell_review_cases.json`: 282 wrote a protected file and each is
 refused; 48 are ordinary work in a git repository and each passes.
 
 What is still not seen. The name has to be on the line: worked out by the forms above, or

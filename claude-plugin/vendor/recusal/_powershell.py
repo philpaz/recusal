@@ -635,7 +635,11 @@ class _Line:
 
     def variable(self, m: "re.Match[str]") -> Value:
         self.step()
-        held = self.env.get(self.name_of(m))
+        name = self.name_of(m)
+        if name == "null":
+            self.worked += 1  # `$null` adds nothing to a text: `'.co' + $null + 'dex'`
+            return ""
+        held = self.env.get(name)
         if held is None:
             if self.lenient:
                 return m.group(0)
