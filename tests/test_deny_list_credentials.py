@@ -1335,6 +1335,16 @@ def test_the_env_rule_for_a_tool_and_what_the_finding_says(tmp_path):
     assert cr.env_file(["a", ".env"]) and cr.env_file([".env.local"]) and cr.env_file([".e*"])
     assert not cr.env_file([]) and not cr.env_file([".env", "x"]) and not cr.env_file(["*"])
     assert cr.ENV_ORDINARY == (".env.example", ".env.sample", ".env.template")
+    # a wildcard is tried against `.env` and the names it is most often given
+    for pattern in (".env.?ocal", ".env.l*", ".[e]nv.local", ".*l", ".env.lo?al", ".env.p*", ".e*"):
+        assert cr.env_file([pattern]), pattern
+        assert bash("cat ./" + pattern, env_file_reads=True) == [READ], pattern
+        assert bash("cat ./" + pattern) == [], pattern
+    # and a pattern of an ordinary name alone, or one with no dot first, names none
+    for pattern in (".env.e*", ".env.s*", ".env.t*", ".env.exa?ple", "*.local", "?env", ".envx*"):
+        assert not cr.env_file([pattern]), pattern
+    assert all(cr._ENV_FILE.match(name) for name in cr.ENV_NAMES)
+    assert not any(name.startswith((".env.e", ".env.s", ".env.t")) for name in cr.ENV_NAMES)
 
 
 # ==== Tools ===========================================================================

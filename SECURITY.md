@@ -224,6 +224,10 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
     taken for a key when it is `id_*`, `identity`, or ends in `.pem`, `.key`, `.ppk`,
     `_rsa`, `_dsa`, `_ecdsa` or `_ed25519`. Written with its folder (`~/.ssh/work`), every
     file but `*.pub`, `config`, `known_hosts*` and `authorized_keys*` is taken for a key;
+  - with `env_file_reads=True`, a project `.env` file reached only by a wildcard that
+    matches none of `.env`, `.env.local`, `.env.development`, `.env.production`,
+    `.env.dev`, `.env.prod` and the `.local` forms of the two long names (`cat .env.st*`
+    for `.env.staging`); a name written out (`.env.staging`) is refused;
   - the Windows folders of Terraform and GnuPG: only the paths under the home folder
     (`~/.terraform.d/credentials.tfrc.json`, `~/.gnupg`) are listed;
   - a tool that gives names and no contents (`Glob`, `LS`, an MCP server's

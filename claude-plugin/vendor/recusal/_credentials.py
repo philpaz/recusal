@@ -59,6 +59,18 @@ _SSH_KEY_NAME = re.compile(
 #: ``.env`` and ``.env.NAME``; the three names below hold no secret by convention
 _ENV_FILE = re.compile(r"^\.env(?:\.[\w.-]+)?$")
 ENV_ORDINARY: Tuple[str, ...] = (".env.example", ".env.sample", ".env.template")
+#: the names a wildcard is tried against: ``.env`` and the names it is most often given.
+#: None begins like an ordinary name (``.env.e*``, ``.env.s*`` and ``.env.t*`` name none).
+ENV_NAMES: Tuple[str, ...] = (
+    ".env",
+    ".env.local",
+    ".env.development",
+    ".env.production",
+    ".env.dev",
+    ".env.prod",
+    ".env.development.local",
+    ".env.production.local",
+)
 ENV_KEY = "env"
 ENV_WHAT = "a project .env file"
 _WILD = re.compile(r"[*?\[" + COMPUTED + "]")
@@ -596,13 +608,14 @@ def key_name(word: str) -> bool:
 
 def env_file(parts: Sequence[str]) -> bool:
     """Whether a path's last part is a project ``.env`` file: ``.env`` or ``.env.NAME``,
-    the three ordinary names apart. A wildcard that begins with the dot is tried."""
+    the three ordinary names apart. A wildcard that begins with the dot is tried against
+    :data:`ENV_NAMES`."""
     if not parts:
         return False
     last = parts[-1]
     if _WILD.search(last):
         pattern = last.replace("[^", "[!").replace(COMPUTED, "*")
-        return last.startswith(".") and fnmatch.fnmatchcase(".env", pattern)
+        return last.startswith(".") and any(fnmatch.fnmatchcase(n, pattern) for n in ENV_NAMES)
     return bool(_ENV_FILE.match(last)) and last not in ENV_ORDINARY
 
 
