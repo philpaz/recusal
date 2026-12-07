@@ -1723,11 +1723,85 @@ _AGENT_EVAL = re.compile(
 USED_KEY = "used-key"
 #: the programs that use a key, a store's mode or its rights without showing any of it
 _USERS = re.compile(r"(?<![\w./\\$-])(ssh|ssh-add|chmod|icacls)(?:\.exe)?(?=[ \t])", re.I)
-#: where a command begins: the line's start, a separator, assignments and a runner
-_STARTS = re.compile(
-    r"(?:^|[;&|({\n])\s*(?:\w+=(?:\"[^\"]*\"|'[^']*'|[^\s;&|]*)\s+)*"
-    r"(?:(?:sudo|exec|command|nohup|time|env)\s+)*$"
-)
+#: the parts of a command's beginning, for :func:`_ends_at_command_start`
+_WORD_CHAR = re.compile(r"\w")
+_SPACE_CHAR = re.compile(r"\s")
+_BARE_CHAR = re.compile(r"[^\s;&|]")
+_RUNNER = re.compile(r"(?:sudo|exec|command|nohup|time|env)(?=\s)")
+_STARTERS = frozenset(";&|({\n")
+
+
+def _ends_at_command_start(text: str) -> bool:
+    """True when ``text`` ends where a command begins: after the line's start or one of
+    ``; & | ( {`` and a newline, spaces, any ``NAME=value`` assignments (the value quoted
+    with ``"`` or ``'``, or a bare word) each followed by spaces, and any of ``sudo``,
+    ``exec``, ``command``, ``nohup``, ``time``, ``env`` each followed by spaces.
+
+    It answers what ``re.search`` gave for the expression
+    ``(?:^|[;&|({\\n])\\s*(?:\\w+=(?:"[^"]*"|'[^']*'|[^\\s;&|]*)\\s+)*``
+    ``(?:(?:sudo|exec|command|nohup|time|env)\\s+)*$``, which took exponential time on a
+    line such as ``\\n0=`` followed by many ``"" 0=`` (each ``""`` read as a quoted and as
+    a bare value, every combination tried again). Here the work is linear in the length:
+
+    - after a start and after a value, only the longest run of spaces matters: a shorter
+      one leaves a space no later part begins with;
+    - the expression's ``$`` also matched before a final newline, but that is never
+      needed: the newline is a space (the longest run passes it) and itself a start, so
+      the end of the text is reached too;
+    - ``NAME=`` is the whole run of word characters before ``=``;
+    - a value ends in at most three places: the next ``"``, the next ``'``, or the end of
+      the bare run (a bare value must be followed by a space, so only its longest run);
+    - at most one runner word fits a position.
+
+    So the places a command may begin are a set of positions, each entered once in one
+    forward pass, with the run ends and the next quotes found in one pass from the right.
+    """
+    n = len(text)
+    is_space = [bool(_SPACE_CHAR.match(c)) for c in text]
+    is_word = [bool(_WORD_CHAR.match(c)) for c in text]
+    is_bare = [bool(_BARE_CHAR.match(c)) for c in text]
+    # from each index: where its run of spaces, word or bare characters ends, and the
+    # next double and single quote at or after it (-1 when there is none)
+    space_end = [n] * (n + 1)
+    word_end = [n] * (n + 1)
+    bare_end = [n] * (n + 1)
+    next_dq = [-1] * (n + 1)
+    next_sq = [-1] * (n + 1)
+    for i in range(n - 1, -1, -1):
+        space_end[i] = space_end[i + 1] if is_space[i] else i
+        word_end[i] = word_end[i + 1] if is_word[i] else i
+        bare_end[i] = bare_end[i + 1] if is_bare[i] else i
+        next_dq[i] = i if text[i] == '"' else next_dq[i + 1]
+        next_sq[i] = i if text[i] == "'" else next_sq[i + 1]
+
+    assigning = [False] * (n + 1)  # a place more assignments may follow
+    for i in range(n + 1):
+        if i == 0 or text[i - 1] in _STARTERS:
+            assigning[space_end[i]] = True
+    running = [False] * (n + 1)  # a place more runner words may follow
+    for p in range(n + 1):  # every step moves forward: one pass in order sees them all
+        if assigning[p]:
+            running[p] = True
+            w = word_end[p]
+            if p < w < n and text[w] == "=":
+                q = w + 1
+                ends = [bare_end[q]]
+                if q < n and text[q] == '"' and next_dq[q + 1] != -1:
+                    ends.append(next_dq[q + 1] + 1)
+                if q < n and text[q] == "'" and next_sq[q + 1] != -1:
+                    ends.append(next_sq[q + 1] + 1)
+                for v in ends:
+                    if v < n and is_space[v]:
+                        assigning[space_end[v]] = True
+        if running[p]:
+            if p == n:
+                return True
+            m = _RUNNER.match(text, p)
+            if m:
+                running[space_end[m.end()]] = True
+    return False
+
+
 #: and a command inside quotes: an ssh command given in a variable or an option
 _QUOTED_START = re.compile(r"(?:^|[\s=])([\"'])$")
 #: ssh's options that take a value (``man ssh``)
@@ -1882,7 +1956,7 @@ def without_key_use(line: str) -> str:
     for m in _USERS.finditer(line):
         before = line[: m.start()]
         quoted = _QUOTED_START.search(before)
-        if _STARTS.search(before):
+        if _ends_at_command_start(before):
             quote = ""
         elif quoted:
             quote = quoted.group(1)
