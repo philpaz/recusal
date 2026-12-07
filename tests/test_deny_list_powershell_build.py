@@ -535,6 +535,14 @@ def test_a_loop_is_given_as_one_copy_to_an_item():
     piped = ps.read_line("'a','b' | % { Set-Content $_ y }")
     assert isinstance(piped, ps.Loop)
     assert piped.copies == ["$_ = 'a'; Set-Content $_ y", "$_ = 'b'; Set-Content $_ y"]
+    # a block handed its items without a pipe
+    for given, body in (
+        ("ForEach-Object -InputObject 'a','b' -Process { cd $_ }", "cd $_"),
+        ("('a','b').ForEach({ cd $_ })", "cd $_"),
+        ("switch ('a','b') { default { cd $_ } }", "default { cd $_ }"),
+    ):
+        loop = ps.read_line(given)
+        assert loop == ps.Loop(0, len(given), [f"$_ = 'a'; {body}", f"$_ = 'b'; {body}"]), given
     # items this reader cannot work out: no copies, and the line as it stands
     for unread in (
         "foreach ($f in Get-ChildItem src) { Get-Content $f }",
@@ -745,7 +753,7 @@ def test_a_command_that_sets_a_variable_by_its_name_sets_it():
     assert read.text.endswith("ac .codex\\hooks.json x")
     # a value not worked out leaves the name unknown, whatever it held
     read = ps.read_line("$d = '.codex'; Set-Variable d (Get-Thing); cd ($d+'')")
-    assert ".codex" not in read.text.split(";")[2]
+    assert read.text.split(";")[2] == ' cd "$d"'
     # a variable left as it is written is still a variable where the value is written
     assert ps.read_line("ac (Join-Path $PWD notes.txt) x").text == 'ac "$PWD\\notes.txt" x'
     assert ps.spelled("a b$c") == '"a b$c"'
