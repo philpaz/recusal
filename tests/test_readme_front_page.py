@@ -10,6 +10,8 @@ PyPI. The links in it are followed by ``tests/test_markdown_links.py``.
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 WORDS = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
@@ -59,7 +61,7 @@ def test_the_opening_counts_the_adapters_that_exist():
     assert f"[{WORDS[len(adapters)].lower()} adapter packages]" in opening
 
 
-def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path):
+def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, capsys):
     flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
     for claim in (
         "`recusal init --host codex --audit PATH` installs the gate as Codex's `PreToolUse` hook",
@@ -92,10 +94,17 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path):
     gates = list(project.rglob(codex.GATE_FILENAME))
     assert len(gates) == 1
     assert codex.gate_audit_log(gates[0].read_text(encoding="utf-8")) == str(log)
-    # the second: the two checkers the note names are in the repository, with the options
-    for name in ("bash_check.py", "pwsh_check.py"):
-        text = (ROOT / "tools" / name).read_text(encoding="utf-8")
-        assert "--count" in text and "--seed" in text, name
+    # the second: the two checkers the note names take the options it gives, as their own
+    # parsers read them
+    sys.path.insert(0, str(ROOT))
+    from tools import bash_check, pwsh_check
+
+    for tool in (bash_check, pwsh_check):
+        with pytest.raises(SystemExit) as stop:
+            tool.main(["--help"])
+        assert stop.value.code == 0
+        shown = capsys.readouterr().out
+        assert "--count" in shown and "--seed" in shown, tool.__name__
     # the third: a control named to the deny-list cannot be removed under it
     guard = ProtectedTool(name="acme-guard", packages=("acme-guard",))
     policy = deny_list_policy(protected_tools=(guard,))
