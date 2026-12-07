@@ -616,6 +616,8 @@ HELD = [
     "ni -ItemType:sym -Path j -Target .git; ri j\\hooks\\pre-commit",
     "ni -ty 'h' x .codex\\hooks.json",
     "ni -ItemType J -Path j -Target .; sc j\\.codex\\hooks.json x",
+    # a shortened link to a folder that is no control folder but holds a protected file
+    "ni -ItemType J -Path j -Target $HOME\\Documents\\WindowsPowerShell; sc j\\profile.ps1 x",
 ]
 NOT_HELD = [
     "$m=(gi build\\out.txt).MoveTo; $m.Invoke('x')",
