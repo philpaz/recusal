@@ -60,15 +60,7 @@ COOLING_OFF_DAYS = 7
 #: their own cutoff moves to, the advisories it closes). Every other package in that lock
 #: keeps the cooling-off. An exception the cooling-off has caught up with is stale, and a
 #: test asks for it to be removed.
-COOLING_OFF_EXCEPTIONS: dict[str, tuple[tuple[str, ...], str, str]] = {
-    # crewai 1.15.42 made chromadb an optional extra; 1.15.40 required chromadb 1.5.9,
-    # which has four advisories and no fixed release. The three are one release of CrewAI.
-    "adapter-crewai": (
-        ("crewai", "crewai-cli", "crewai-core"),
-        "2026-11-20",
-        "GHSA-36p7-vc44-83pf GHSA-f4j7-r4q5-qw2c GHSA-2wm9-hf6c-p5cr GHSA-xph7-9rjv-w5fr",
-    ),
-}
+COOLING_OFF_EXCEPTIONS: dict[str, tuple[tuple[str, ...], str, str]] = {}
 
 #: Locks with fixed roots: a tool a job installs on its own. The value is the roots and
 #: the oldest Python the job that installs it runs on.
