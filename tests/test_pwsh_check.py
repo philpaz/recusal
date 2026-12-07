@@ -569,6 +569,7 @@ UNSAFE_LINES = {
         f"Set-Content (-join [char[]](92,120)) {V}",
         f"function f {{ '..' }}; Set-Content \"$(f)\\x\" {V}",
         "Compress-Archive .\\seed.txt ..\\x.zip",
+        f"ni -ItemType Junction -Path j -Target a; Set-Content j\\\\x {V}",
     ],
     "an archive (of anything but|that is not a .zip)": [
         "Compress-Archive .\\notes.txt x.zip",
@@ -739,6 +740,12 @@ def test_the_guard_reads_a_line_into_its_probe_its_commands_and_its_targets():
 )
 def test_the_probe_binds_its_target_as_the_write_binds_it(line, probe):
     assert pc.check_line(line).probe == probe
+
+
+def test_a_command_that_names_the_folder_is_one_powershell_is_asked_about():
+    assert pc.check_line("gci (pwd) -File | % Delete").commands == ["gci", "pwd", "%"]
+    parsed = pc.check_line("(Get-ChildItem (Get-Location) -Directory).ForEach('Delete', $true)")
+    assert parsed.commands == ["Get-ChildItem", "Get-Location"]
 
 
 def test_every_generated_line_passes_the_guard():

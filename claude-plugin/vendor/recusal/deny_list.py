@@ -3337,9 +3337,6 @@ _REMOVE_WORDS = frozenset(
 )
 #: More words joined with more folders than this in one line are refused, never read in part.
 _MAX_JOINED = 1 << 15
-#: what a call is given, in its brackets (`[IO.File]::Delete('hooks.json')`): each of its
-#: arguments is a word a folder the line moved into is read with
-_CALL_GIVEN = re.compile(r"[\w\]]\(([^()\n]{1,512})\)")
 
 
 def _line_words(command: str) -> List[List[str]]:
@@ -4281,12 +4278,6 @@ def deny_list_policy(
                 path = _path_word(word)
                 if path is not None:
                     words.append(path)
-        if dirs:
-            for given in _CALL_GIVEN.findall(command):
-                for piece in given.split(","):
-                    path = _path_word(piece.strip())
-                    if path is not None:
-                        words.append(path)
         words = list(dict.fromkeys(words))
         read: List[str] = []
         for word in words:

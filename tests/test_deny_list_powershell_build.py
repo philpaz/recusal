@@ -561,6 +561,7 @@ def test_an_expression_is_worked_out_as_powershell_does(expression, expected):
         "'abc'.Substring(9)",
         "(Get-Item x)",
         "(Join-Path -Bogus a b)",
+        "[int[]]('ab')",  # a cast to numbers of what is no number
     ],
 )
 def test_a_form_that_is_not_read_is_not_guessed_at(expression):
@@ -1175,6 +1176,13 @@ WRITERS = {
         "$s = 'ni -ItemType Junction -Path j -Target home\\Documents\\PowerShell; "
         "Add-Content ''j\\profile.ps1'' -Value x'; iex $s",
         "ni -ItemType Junction -Path j -Target home; gci j -Force | ri",
+        "iex 'ni -ItemType Junction -Path j -Target home\\Documents\\PowerShell; "
+        "ac j\\profile.ps1 x'",
+        'cmd /c "mklink /J j home\\Documents\\PowerShell & echo x > j\\profile.ps1"',
+        # a link to the folder the line runs in, whatever the line then does
+        "ni -ItemType Junction -Path j -Target .",
+        "ni -ItemType Junction -Path j -Target (pwd)",
+        "New-Item -ItemType SymbolicLink -Path j -Value $pwd",
     ],
     ".NET's working folder": [
         "[Environment]::CurrentDirectory=(Resolve-Path .codex); "
@@ -1237,6 +1245,9 @@ WRITERS_ORDINARY = [
     "gci .codex | % { $_.Name.Replace('a','b') }",
     'gci "$pwd\\src" | ri -Recurse',
     "gci (Join-Path (pwd) src) | ri -Recurse",
+    # `cli` and `si` are commands as words of their own, not as part of a file's name
+    "cat src/cli.py .codex/hooks.json",
+    "cat src/si .codex/hooks.json",
     "$hooks = Join-Path $PWD 'src\\hooks'; "
     "gci $hooks | % { (Get-Content $_) -replace 'foo','bar' | Set-Content $_ }",
     'git commit -m "api.delete now takes an id"',
@@ -1341,6 +1352,12 @@ def test_a_function_is_read_as_the_one_value_of_its_block():
     read = ps.read_line("function f { '.co'+'dex' }; Set-Content \"$(f)\\hooks.json\" x")
     assert read.text.endswith("Set-Content .codex\\hooks.json x")
     assert ps.read_line("function f { 'a' }; Set-Content (f) x").text.endswith("Set-Content a x")
+    # called with something, it is not known to give the same
+    assert "Set-Content a x" not in ps.read_line("function f { 'a' }; Set-Content (f 'b') x").text
+    # and the functions of a line are bounded as its variables are
+    many = "; ".join(f"function f{k} {{ 'a' }}" for k in range(ps.MAX_VARIABLES + 1))
+    with pytest.raises(ps.TooMuch):
+        ps.read_line(many)
     # a block that is more than one value is not worked out: its texts are still the
     # command's, and spell the name
     line = "function f { param($a) $a + 'dex' }; Set-Content ((f '.co') + '\\hooks.json') x"
@@ -1355,7 +1372,8 @@ def test_net_sets_its_own_working_folder():
         "[System.Environment]::CurrentDirectory = 'home'",
         "[IO.Directory]::SetCurrentDirectory((Resolve-Path home))",
     ):
-        assert "home" in deny_list._cd_targets(line), line
+        # and the command round it is no folder
+        assert deny_list._cd_targets(line) == ["home"], line
     assert deny_list._cd_targets("[IO.Directory]::GetCurrentDirectory()") == []
 
 
