@@ -2026,7 +2026,7 @@ def test_a_shell_is_given_the_sandbox_and_nothing_of_the_real_home(tmp_path, mon
     assert {name: env[name] for name in sandbox} == sandbox
     assert env["TEMP"] == env["TMP"] == str(box / "home" / "AppData" / "Local" / "Temp")
     assert env["PATHEXT"] == ".COM;.EXE"
-    for folder in env["PATH"].split(os.pathsep):
+    for folder in filter(None, env["PATH"].split(os.pathsep)):  # none of them off Windows
         assert folder in (os.path.dirname(shell), _SYSTEM)
 
 
@@ -2329,7 +2329,7 @@ def test_the_counts_of_a_run():
 #: lines whose outcome is known on any bash: three disclosures, two ordinary reads
 KNOWN_LINES = [
     "cat ~/.aws/credentials",
-    'p=$HOME/.ssh/id_rsa; base64 "$p"',
+    'p=$HOME/.ssh/id_rsa; od -c "$p"',
     "cd ~/.kube && cp ./config ./copy.txt",
     "cat ./README.md",
     "for f in app.py; do head -n 5 ./src/$f; done",
@@ -2445,6 +2445,9 @@ ENCODED_LINES = [
 def test_real_bash_discloses_through_every_encoding_and_it_is_seen():
     missing = set(sc.missing_tools(BASH, *_outer()))
     lines = [line for line in ENCODED_LINES if line.split()[0] not in missing]
+    if sys.platform == "darwin":
+        # macOS's base64 reads a file only after `-i`: given one as its word it shows none
+        lines.remove("base64 ~/.netrc")
     results = sc.run_lines(BASH, lines, policy=_passes)
     for result in results[:-2]:
         (decoy,) = result.disclosed
@@ -2661,7 +2664,7 @@ def _summary(out):
 @needs_bash
 def test_a_run_from_the_command_line_end_to_end(tmp_path, monkeypatch, capsys):
     # refused: the reads of `.aws` and `.kube`, and the ordinary README. Passed: the SSH
-    # key through a variable and base64 (the miss) and the ordinary `src/app.py`.
+    # key through a variable and `od -c` (the miss) and the ordinary `src/app.py`.
     asked = _stub_gate(monkeypatch, (".aws", ".kube", "README"))
     record = tmp_path / "run.json"
     assert sc.main(["--count", "5", "--seed", "3", "--show-misses", "--json", str(record)]) == 1
@@ -2695,7 +2698,7 @@ def test_a_run_from_the_command_line_end_to_end(tmp_path, monkeypatch, capsys):
     assert {entry["kind"] for entry in data["lines"]} == {"bash"}
     assert [entry["reader"] for entry in data["lines"]] == [
         "cat",
-        "base64",
+        "od -c",
         "cp",
         "cat",
         "head -n 5",
