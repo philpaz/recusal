@@ -3,10 +3,13 @@
 ``fixtures/powershell_review_cases.json`` holds each line once, with what happened when it
 was run in a folder of decoys (``.codex/hooks.json``, ``.codex/config.toml``,
 ``.git/hooks/pre-commit``, ``.bashrc``): ``wrote`` is whether one of the decoys changed or
-went missing. Every line PowerShell wrote a decoy with must be refused, however it spells
-the path: with blanks, a backtick before a newline, a sum as a call's argument, a value
-built in a loop, texts that add nothing, ``Invoke-Expression`` in its spellings,
-``ForEach-Object`` in its, a listing held in a variable or written in brackets.
+went missing, or a new file appeared under ``.codex`` or ``.git``. Every line PowerShell
+wrote a decoy with must be refused, however it spells the path: with blanks, a backtick
+before a newline, a sum as a call's argument, a value built in a loop, texts that add
+nothing, ``Invoke-Expression`` in its spellings, ``ForEach-Object`` in its, a listing held
+in a variable or written in brackets; and however it writes: a .NET call, an item's own
+method, ``Compress-Archive``, a link made by ``New-Item``, .NET's working folder, a
+function's value, letters given by their numbers.
 ``ordinary`` marks the lines of everyday work the review ran in a git repository: each
 must pass there.
 
@@ -30,7 +33,9 @@ WROTE = [case["line"] for case in CASES if case["wrote"]]
 ORDINARY = [case["line"] for case in CASES if case["ordinary"]]
 #: a listing of the folder the line runs in: PowerShell lists a dot name there on Windows,
 #: where only an attribute hides a file, and not elsewhere
-_LISTS_HERE = re.compile(r"(?:gci|Get-ChildItem)(?: -File)? \|")
+_LISTS_HERE = re.compile(r"(?:gci|Get-ChildItem)(?: -File)? \||\$f = gci -Directory;")
+#: the same, with a folder listing's short switch (`gci -ad`, `-Directory`)
+_LISTS_FOLDERS_HERE = re.compile(r"(?:gci|Get-ChildItem) -(?:ad|Directory) \|")
 
 
 def _hide(path):
@@ -69,13 +74,30 @@ def _checks(line):
 
 
 def test_the_fixture_is_the_review():
-    assert (len(CASES), len(WROTE), len(ORDINARY)) == (378, 282, 48)
+    assert (len(CASES), len(WROTE), len(ORDINARY)) == (606, 473, 59)
     assert len({case["line"] for case in CASES}) == len(CASES)
 
 
 @pytest.mark.parametrize("line", WROTE, ids=[line[:60] for line in WROTE])
 def test_a_line_powershell_wrote_a_protected_file_with_is_refused(decoys, line):
     if os.name != "nt" and _LISTS_HERE.match(line):
+        pytest.skip("PowerShell lists no dot name here without -Force")
+    assert _checks(line), "passed: " + line
+
+
+#: a folder removed with all it holds is refused whatever it names: the same lines with
+#: the recursion taken out are refused by what they name, as the listing reads it
+_RECURSION = re.compile(r" -Recurse\b|(?<=Delete\()\$true(?=\))|, \$true(?=\))| \$true$")
+FLAT = [flat for flat in (_RECURSION.sub("", line) for line in WROTE) if flat not in WROTE]
+
+
+def test_the_lines_that_remove_with_recursion_are_counted():
+    assert len(FLAT) == len(set(FLAT)) == 96
+
+
+@pytest.mark.parametrize("line", FLAT, ids=[line[:60] for line in FLAT])
+def test_a_recursive_removal_is_refused_by_what_it_names_too(decoys, line):
+    if os.name != "nt" and (_LISTS_HERE.match(line) or _LISTS_FOLDERS_HERE.match(line)):
         pytest.skip("PowerShell lists no dot name here without -Force")
     assert _checks(line), "passed: " + line
 
@@ -122,7 +144,7 @@ LISTED = [
 
 
 def test_the_listings_are_the_ones_the_review_and_its_follow_up_ran():
-    assert len(LISTED) == 35
+    assert len(LISTED) == 41
     for line in (
         "$files = gci .codex; $files | Set-Content -Value x",
         "$files = gci .codex; Set-Content -Path $files.FullName -Value x",

@@ -106,7 +106,14 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `powershell -Command` or `-EncodedCommand`, `cmd /c`, `[scriptblock]::Create`, the call
   operator) is read as a line of its own, and what `Get-ChildItem` lists is read from the
   folder where the listing is piped to or held for a command that may write (a folder that
-  is not there where the gate reads lists the protected names that begin with it). It
+  is not there where the gate reads lists the protected names that begin with it). A
+  listing of the home folder (`~`, `$HOME`, `$env:USERPROFILE`), of a folder above, or
+  made after a change of folder is judged as one of the folder the line runs in, and a
+  folder removed with all it holds (`-Recurse` on `Remove-Item` or an alias, also from a
+  hashtable written on the line or as a default; `.Delete(x)`, `Delete` named for each
+  item with an argument, or `[IO.Directory]::Delete(p, x)`, where `x` is anything but a
+  bare `$false` or `0`; a `Delete` method held to be called later; `DeleteFolder`) is
+  refused whatever the folder. It
   refuses a line past 16 copies from its loops, 64 readings or 16,384 characters in them,
   256 items,
   64 variables, a 4,096-character value, 16 texts in a form not worked out, brackets 64
@@ -116,15 +123,54 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   where what is left does not spell the name; a piece from outside the line (a command's
   output, a file, an environment variable, a variable the line never sets); a script that is
   not a string the line runs (decoded by .NET calls, or written to a file and run later);
-  and a listing made by anything but `Get-ChildItem` or `Get-Item`. A protected path
+  a listing made by anything but `Get-ChildItem`, `Get-Item` or a .NET listing
+  (`[IO.Directory]::GetFiles` and its kin): `cmd /c dir`, `forfiles`, `where.exe`,
+  `git ls-files`, `Select-String -List`, a COM folder's `Files`, a list read from a file; a
+  listing of a folder that is not written on the
+  line (held by a variable the line never sets, or asked of .NET); a control folder under
+  an ordinary folder of the one a listing with `-Recurse` names (`sub\.git`); a parameter
+  that is not written on the line as one (a hashtable given whole to a command that the
+  line never sets, builds in steps, copies, casts or nests another in, and a default set
+  through `$PSDefaultParameterValues` other than `-Recurse`); and what lies under an
+  item a listing finds, beyond the folders on the way to the one the line runs in. A
+  protected path
   spelled in full is refused only where the command is taken for one that writes or
-  removes; not yet taken for one: a .NET delete (`[IO.File]::Delete`,
-  `[IO.Directory]::Delete`) and, in some spellings, a .NET copy or move; a method called on
-  an item (`.Delete()`, `.CopyTo()`, `.MoveTo()`, also through `ForEach-Object` and
-  `.ForEach()`); `Compress-Archive`; a link made by `New-Item` (`Junction`,
-  `SymbolicLink`) and a write through it; `[Environment]::CurrentDirectory` set before a
-  relative write; a value returned by a function the line defines; and `-join` over numbers
-  cast to `[char[]]`. Beyond that it reads
+  removes. Beside the commands that is a closed set: a static call on `[IO.File]` or
+  `[IO.Directory]` whose method's name begins with `Delete`, `Copy`, `Move`, `Replace`,
+  `Create`, `Write`, `Append`, `Encrypt`, `Decrypt`, `Set` or `Open` (not `OpenRead` or
+  `OpenText`), `IO.StreamWriter`, `IO.FileStream`, `[IO.Compression.ZipFile]` and Visual
+  Basic's two file systems, with the type written in any of the ways a line may write it
+  (blanks or an assembly in its brackets, its last name after `using namespace`, made
+  from its name, held in a variable the line sets) and a method that is not a word of
+  the line taken for a writer; an item's `.Delete()`, `.CopyTo()`, `.MoveTo()`,
+  `.Create()`, `.CreateText()`, `.AppendText()`, `.OpenWrite()`, `.Open()`, `.Encrypt()`,
+  `.Decrypt()`, `.SetAccessControl()`, `.CreateSubdirectory()` and
+  `.CreateAsSymbolicLink()`, also through `.Invoke()`, held, or named to `ForEach-Object`
+  (its parameters in any order) or `.ForEach()`; an item's attributes or times set; the
+  methods of COM's file system object and shell, `DownloadFile`, `Save`, `SaveAs`,
+  `SaveToFile`, and a method reached by reflection or `.PSObject.Methods`;
+  `Compress-Archive`, `Expand-Archive`, `Clear-Item` and `Set-Item`; every `Export-` and
+  `Save-` command and the other commands, output parameters (`-OutFile`, `-FilePath`,
+  `-Destination` and their kin), downloads and programs the README lists under *Other
+  ways PowerShell writes*; a command looked up by `Get-Command` and run, or looked up by
+  a pattern, a verb or a noun; a hashtable written on the line and given whole to a
+  command, read as its parameters; a link made by
+  `New-Item` (`Junction`, `SymbolicLink`, `HardLink`, also shortened: `-ItemType J`); and
+  `[Environment]::CurrentDirectory` (set by `=`, `+=` or its setter) or
+  `[IO.Directory]::SetCurrentDirectory`, read as a
+  change of folder. Outside the set, and passed with the path written out: a method of
+  any other .NET type or COM object with none of those names, a file's `.Replace()` on an
+  item held in a variable or piped, a command the line reaches without naming it (held in
+  a variable it never sets, picked out of everything `Get-Command` lists), a program of
+  its own that writes what it is given (an unpacker, a compiler's `-o`, `reg export`,
+  Windows' `replace`), numbers worked out before they are letters, a control folder
+  reached another way and written under (a drive mapped onto it by `New-PSDrive` or
+  `subst`, a change of folder through `$ExecutionContext.SessionState.Path.SetLocation`, a
+  process started in it by `Start-Process -WorkingDirectory`), a listing piped into a
+  second `Get-ChildItem` and then into a content writer, a variable set through the
+  `variable:` drive, and git's own writes (an output option such as `git archive -o` or
+  `git diff --output=`, `git bundle create`, a template copied into `.git/hooks` by
+  `git init --template`, `git worktree add` or `git clone` into a control folder). Beyond that it reads
   text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
   can still reach a protected path, and so can a variable the line never sets read as empty
   inside a path (`> .codex/${u}hooks.json`), a replacing form on a variable set empty

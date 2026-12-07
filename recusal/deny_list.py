@@ -192,6 +192,54 @@ _GIT_BRANCH_FORCE = re.compile(
     r"(?i:" + _GIT + r"branch\b)[^|&;\n]{0,256}?\s"
     r"-[" + _GIT_BRANCH_SHORT + r"]{0,8}[DMC][" + _GIT_BRANCH_SHORT + r"]{0,8}(?=[\s;&|)]|$)"
 )
+# A folder removed with everything under it, in each way PowerShell spells it beside
+# `Remove-Item -Recurse`: the command's aliases and a shortened `-Recurse` (`ri -r`,
+# `del -Rec`), and the method that takes the same switch as its argument, called on an
+# item (`$_.Delete($true)`), named for each item (`% Delete $true`, `.ForEach('Delete',
+# $true)`) or on the folder type (`[IO.Directory]::Delete(x, $true)`). What is under the
+# folder is not read, so the removal is refused as `Remove-Item -Recurse` is, whatever
+# the folder. PowerShell makes the argument a yes or a no, and any text but an empty one
+# is a yes (`'0'`, `"$false"`), as is anything worked out (`0+1`, `0 -eq 0`): so only an
+# argument that is exactly `$false` or `0`, or none at all, is read as no recursion.
+_NO_RECURSION = r"(?:\$false|0)"
+_RECURSE_GIVEN = r"(?!\s*\)|\s*" + _NO_RECURSION + r"\s*\))"
+#: `ForEach-Object` by any of its names, and one of its parameters with what it is given
+_EACH = r"(?<![\w-])(?:%|foreach|foreach-object)"
+_EACH_PARAMETER = r"(?:\s+-\w+(?:(?::\s*|\s+)(?![-{|;&])[^\s|;&{},]+(?:\s*,\s*[^\s|;&{},]+){0,8})?)"
+_RECURSIVE_REMOVAL = (
+    r"(?<![\w.\\/$-])(?:remove-item|ri|rd|rmdir|del|erase)\b[^|&;\n]{0,256}\s"
+    r"-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?![\w-])"
+    r"|\.delete(?:\.invoke)?\s*\("
+    + _RECURSE_GIVEN
+    # the method held, to be called later with whatever it is then given
+    # (`$m = (Get-Item build).Delete; $m.Invoke($true)`)
+    + r"|(?:[)\]]|\$[\w:]+)\.delete(?![\w(.]|\s*[(.])"
+    # COM's removal of a folder, which always takes all the folder holds
+    r"|\.deletefolder\s*\("
+    r"|\[?(?:system\.)?io\.directory\]?::delete\s*\([^;\n]{0,256}?,(?!\s*"
+    + _NO_RECURSION
+    + r"\s*\))"
+    r"|\.foreach\(\s*[\"']?delete[\"']?\s*,(?!\s*"
+    + _NO_RECURSION
+    + r"\s*\))"
+    # named for each item (`% Delete $true`, `% -ArgumentList $true -MemberName Delete`):
+    # the argument is the word after the name, or what `-ArgumentList` is given wherever
+    # it stands. A reading writes the items after `-InputObject`, which is no argument.
+    + r"|"
+    + _EACH
+    + r"(?=[^|;&\n{}]{0,256}?[\s:][\"']?delete(?:\.invoke)?[\"']?(?=[\s)]|$))"
+    r"(?:[^|;&\n{}]{0,256}?\s-a\w*(?::\s*|\s+)(?!-|" + _NO_RECURSION + r"(?=[\s)]|$))\S"
+    r"|[^|;&\n{}]{0,256}?[\s:][\"']?delete(?:\.invoke)?[\"']?\s+(?!-|"
+    + _NO_RECURSION
+    + r"(?=[\s)|;&}]|$))[^\s|;&})])"
+)
+# `Scripting.FileSystemObject` asked to remove, move, copy or make what the line does not
+# write out (`$fso.DeleteFolder($d)`): what it names is not read, so the call is refused.
+_COM_UNREAD = (
+    r"scripting\.filesystemobject[^\n]{0,1024}?\.(?:deletefolder|deletefile|movefolder|movefile"
+    r"|copyfolder|copyfile|createtextfile|opentextfile|createfolder)\s*\([^)\n]{0,256}"
+    r"(?:\$(?!(?:true|false|null)\b)|\()"
+)
 # Destructive commands beyond `rm`: POSIX (shred, find -delete / -exec rm, truncate -s 0,
 # unlink), git working-tree loss (clean -f, checkout -- / -f / ., switch -f /
 # --discard-changes, restore, worktree remove --force, stash drop / clear; reset --hard is
@@ -205,6 +253,9 @@ _EXTRA_DESTRUCTIVE = re.compile(
     r"|\b(rd|rmdir)\b[^|&;]{0,256}\s/s\b"
     r"|\bdel\b[^|&;]{0,256}\s/[sq]\b"
     r"|\bremove-item\b[^|&;]{0,256}-recurse\b"
+    r"|" + _RECURSIVE_REMOVAL + r"|" + _COM_UNREAD +
+    # `-Recurse` made the default of a command that follows
+    r"|\$psdefaultparametervalues\b[^;\n]{0,256}:r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?[\"'\]\s=]"
     r"|" + "|".join(_GIT + verb for verb in _GIT_WORKTREE_LOSS)
 )
 _MAX_CMD_LEN = 4096  # commands longer than this are refused, not adjudicated (DoS guard)
@@ -218,6 +269,97 @@ _WRITE_LIKE = re.compile(
 _SECRET_PATH_IN_CMD = re.compile(
     r"(\.env(?:\.[^\s'\"/\\]+)?|\.pem\b|\.key\b|\.p12\b|id_rsa\b|id_ed25519\b)"
 )
+# What .NET and PowerShell call a write or a removal: a closed set, each part of it
+# named here. Nothing else a line calls on a type or an item is taken for a writer.
+#
+# A static call on a file or folder type (`[IO.File]::Delete(...)`,
+# `[System.IO.Directory]::Move(...)`), by how the method's name begins: Delete, Copy, Move,
+# Replace, Create (`CreateText`, `CreateDirectory`, `CreateSymbolicLink`), Write
+# (`WriteAllText`, `WriteAllBytes`), Append (`AppendAllText`), Encrypt, Decrypt, Set
+# (`SetAttributes`, `SetAccessControl`, `SetLastWriteTime`) and Open, but for `OpenRead`
+# and `OpenText`. A read (`ReadAllText`, `Exists`, `GetFiles`, `EnumerateFiles`) is none.
+_NET_METHODS = (
+    r"(?:delete|copy|move|replace|create|write|append|encrypt|decrypt|set|open(?!read|text))"
+)
+# A method that is not named by a word of the line (`[IO.File]::$m(...)`, `$f.$m()`,
+# `$f.('Del' + 'ete')()`) may be any of them, so it is taken for a writer.
+_NOT_NAMED = r"[$(\"']"
+_NET_WRITER = (
+    r"\[?(?:system\.)?io\.(?:file|directory)\]?::(?:" + _NET_METHODS + r"|" + _NOT_NAMED + r")"
+    # the same call on a type the line holds in a variable or gets from a call, where
+    # that is not worked out (`$t::Delete(...)`, `(f)::Delete(...)`)
+    r"|(?:\$[\w:]+|\))::(?:" + _NET_METHODS + r"|" + _NOT_NAMED + r")"
+    # the types that are a writer when made (`[IO.StreamWriter]::new`, `New-Object
+    # IO.FileStream`), the archive type, each of whose methods packs or unpacks files
+    # (`[IO.Compression.ZipFile]::CreateFromDirectory`), and Visual Basic's two file
+    # systems (`[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile`,
+    # `[Microsoft.VisualBasic.FileSystem]::Kill`)
+    r"|\b(?:system\.)?io\.(?:streamwriter|filestream)\b"
+    r"|\bio\.compression\.zipfile(?:extensions)?\]?::"
+    r"|\b(?:fileio|visualbasic)\.filesystem\]?::(?:"
+    + _NET_METHODS
+    + r"|kill|filecopy|rename|mkdir|rmdir|fileopen|setattr|"
+    + _NOT_NAMED
+    + r")"
+)
+# A method called on an item (`(Get-Item x).Delete()`, `$f.CopyTo('y')`, `$_.MoveTo('z')`):
+# the names in `_powershell.ITEM_WRITERS`, the one list the reader of a line shares.
+_ITEM_METHODS = r"(?:" + "|".join(_powershell.ITEM_WRITERS) + r")"
+# What a COM object or another .NET object is asked to write, by the method's name: the
+# `Scripting.FileSystemObject` methods, the `Shell.Application` ones, a web client's
+# download, a document saved, and a method found by reflection.
+_OBJECT_METHODS = (
+    r"(?:deletefolder|deletefile|movefolder|movefile|copyfolder|copyfile|createtextfile"
+    r"|opentextfile|createfolder|movehere|copyhere|invokeverb(?:ex)?"
+    r"|downloadfile(?:async|taskasync)?|save(?:as|tofile)?|getmethods?|invokemember)"
+)
+_ITEM_METHOD = (
+    # called, or called through the method's own `Invoke` (`$f.Delete.Invoke()`)
+    r"\." + _ITEM_METHODS + r"(?:\.invoke)?\s*\("
+    # held to be called later (`$m = (Get-Item x).Delete; $m.Invoke()`)
+    r"|(?:[)\]]|\$[\w:]+)\." + _ITEM_METHODS + r"(?![\w(.]|\s*[(.])"
+    # not named by a word of the line
+    r"|\.(?:\$\w+|\([^()\n]{0,64}\)|[\"']\w{1,64}[\"'])\s*\("
+    r"|\." + _OBJECT_METHODS + r"\s*\("
+    r"|\.psobject\.methods\b"
+    # a property of an item set: its attributes, its times
+    r"|\.(?:attributes|isreadonly|(?:lastwrite|creation|lastaccess)time(?:utc)?)\s*=(?!=)"
+    # `.Replace(` is a string's method on any line that builds a path. It is taken for a
+    # file's (the file takes another's place) only where it is called on an item got in
+    # brackets or made by a cast: `(Get-Item a).Replace('b', $null)`
+    r"|\((?:get-item|gi|get-childitem|gci|ls|dir)\b[^()\n]{0,256}\)\.replace\s*\("
+    r"|\[(?:system\.)?io\.fileinfo\][^\n]{0,256}\.replace\s*\("
+)
+# the same method named for each item: `% Delete $true`, `ForEach-Object -MemberName Delete`,
+# `% -ArgumentList $true -MemberName Delete`, `(...).ForEach('Delete', $true)`; or named
+# by a variable (`% $m`)
+_MEMBER_NAMED = (
+    r"(?:" + _EACH + _EACH_PARAMETER + r"{0,8}?\s+(?:-m\w*(?::\s*|\s+))?|\.foreach\(\s*)"
+    r"(?:[\"']?" + _ITEM_METHODS + r"\b|\$\w)"
+)
+# PowerShell's and Windows' other writers of a file they are given by name: a command
+# that exports or saves, a parameter that names the file to write, a download, and the
+# programs that decode, unpack or change a file in place.
+_OTHER_WRITERS = (
+    r"\b(?:export|save)-\w+\b"
+    r"|\b(?:new-modulemanifest|new-filecatalog|start-bitstransfer|set-authenticodesignature"
+    r"|unblock-file|remove-itemproperty|clear-itemproperty)\b"
+    r"|(?<![\w./\\-])(?:epal|rp|clp)(?![\w./\\-])"
+    r"|(?<=\s)-(?:outfile|outputassembly|outputmodule|outputfile|outputpath|catalogfilepath"
+    r"|filepath|destination(?:path)?|historysavepath)\b"
+    r"|\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)(?:\.exe)?\b[^|;&\n]{0,256}?"
+    r"\s(?:-[a-z]*o[a-z]*(?=[\s=:]|$)|--(?:output|remote-name))"
+    r"|(?<![\w./\\-])(?:certutil|makecab|fsutil|esentutl|bitsadmin|extrac32)(?:\.exe)?"
+    r"(?![\w./\\-])"
+    # three whose names are words of prose too: only where a command begins
+    r"|(?:^|[;&|({]|/c)\s*(?:expand|compact|cipher)(?:\.exe)?\s"
+    # a command looked up and run, or looked up by a pattern, its verb or its noun: it
+    # may be any of the writers (`& (Get-Command Set-Cont*) .codex\hooks.json x`,
+    # `$c = gcm -Verb Set -Noun Content; & $c .codex\hooks.json x`)
+    r"|(?:(?<![&\w])&|(?:^|[\s;|{(])\.)\s*\(\s*(?:gcm|get-command)\b"
+    r"|(?<![\w-])(?:gcm|get-command)\b[^|;&\n]{0,256}?(?:[*?\[]|\s-(?:v|no)\w*\b)"
+)
+
 # Verbs that write, move, or delete a path (used to guard the kill-switch against being
 # overwritten OR removed). Bare interpreters are excluded: `python .claude/hooks/x.py`
 # only *reads* the hook. But their inline-code forms (`python -c`, `perl -e`, ...) can
@@ -250,6 +392,15 @@ _SELF_PROTECT_VERB = re.compile(
     r"|\brscript\s+-\w*e\b"
     r"|\b(?:groovy|elixir)\s+-\w*e\b"
     r"|\[?io\.file\]?::\w{0,64}(write|append)"
+    r"|" + _NET_WRITER + r"|" + _ITEM_METHOD + r"|" + _MEMBER_NAMED + r"|" + _OTHER_WRITERS +
+    # PowerShell's other commands that write or empty what they are given by name
+    # (`Compress-Archive x .codex\hooks.json.zip`, `Clear-Item`, `Set-Item`); the two
+    # short names are a word of their own, no part of a path (`recusal/cli.py`)
+    # and what the two are given is a file, not a variable of the session
+    # (`Set-Item env:PATH ...`)
+    r"|\b(?:compress-archive|expand-archive)\b"
+    r"|(?:\b(?:clear-item|set-item)\b|(?<![\w./\\-])(?:cli|si)(?![\w./\\-]))"
+    r"(?!\s+(?:-\w+:?\s*)?[\"']?(?:env|variable|function|alias):)"
     r"|\breg(?:\.exe)?\s+(?:add|import|copy|restore|load)\b"
     # Codex puts `apply_patch` on PATH; after a `cd` it patches the folder it is in. Named
     # anywhere, as a program can start it from any position (`time`, `env`, `xargs`, `sh -c`)
@@ -261,6 +412,9 @@ _SELF_PROTECT_VERB = re.compile(
     r"|>>?"
 )
 
+
+#: Windows' short name of a file (`CODEX~1` for `.codex`), in a listing's pattern
+_SHORT_NAME = re.compile(r"~\d")
 
 #: One level of bash's brace expansion in a word: `pre{a,b}post`.
 _BRACES = re.compile(r"([^\s{},;&|<>]*)\{([^\s{}]{0,256},[^\s{}]{0,256})\}([^\s{},;&|<>]*)")
@@ -285,12 +439,35 @@ _GIT_HOOK_REDIRECT = re.compile(r"\bgit\s+config\b[^|&;]{0,256}core\.hookspath\b
 # directory-token regexes are tuned to the standard control dirs (.claude/.git/recusal);
 # override `protected_paths` for the substring checks, and these still cover the universal
 # .claude/.git for any Claude Code adopter.
+#: the kind of item `New-Item` makes when it makes a link: the word in full anywhere, or a
+#: shortened `-ItemType` (`-it`, `-Type`, `-ty`) given any start of `Junction`,
+#: `SymbolicLink` or `HardLink`, as PowerShell takes it (`ni -ItemType J`, `-it j`, `-Type S`)
+_LINK_TYPE = (
+    r"(?:\b(?:junction|symboliclink|hardlink)\b"
+    r"|(?<![\w-])-(?:i|it\w*|ty\w*)(?:\s*:\s*|\s+)['\"]?[jsh][a-z]*(?![\w.\\/-]))"
+)
 _CONTROL_DIR_OP = re.compile(
-    r"\b(mv|move|ren|rename|cp|copy|xcopy|robocopy|rm|rmdir|rd|del|remove-item|ln|mklink"
+    r"(?:\b(mv|move|ren|rename|cp|copy|xcopy|robocopy|rm|rmdir|rd|del|remove-item|ln|mklink"
     r"|install"
-    r"|ri|erase|move-item|mi|copy-item|cpi|rename-item|rni"
+    r"|ri|erase|move-item|mi|copy-item|cpi|rename-item|rni|expand-archive"
     # git commands that take a folder's files away or put others back
     r"|git\s+(?:stash|clean|restore|checkout))\b"
+    # .NET's and an item's own ways to remove, move or copy a folder
+    # (`[IO.Directory]::Delete('.codex', $true)`, `(Get-Item .codex).Delete($true)`)
+    r"|"
+    + _NET_WRITER
+    + r"|"
+    + _ITEM_METHOD
+    + r"|"
+    + _MEMBER_NAMED
+    + r"|"
+    + _OTHER_WRITERS
+    +
+    # PowerShell's `ln` and `mklink`: a link to the folder, under another name
+    # (`New-Item -ItemType Junction -Path j -Target .codex`)
+    r"|(?<![\w-])(?:new-item|ni)\b(?=[^;&|\n]{0,256}"
+    + _LINK_TYPE
+    + r"))"
     # `/` is excluded from neither look-around, so a leading `./`/`../` or a trailing `/`
     # (`mv ./recusal x`, `mv .claude/ x`) no longer exempts the control-dir token; `.` stays
     # excluded so `foo.recusal`/`recusal.egg-info` don't match, `-` so `recusal-docs` doesn't.
@@ -300,6 +477,18 @@ _CONTROL_DIR_OP = re.compile(
     r"[^|&;]{0,256}(?<![\w.])(?:\.(?:claude|git|codex)|recusal|site-packages|dist-packages"
     r"|fish[\\/]conf\.d)"
     r"\.*(?![\w.-])"
+    # a folder made an item by a cast, its method called after it
+    # (`([IO.DirectoryInfo]'.codex').Delete($true)`)
+    r"|(?<![\w.])(?:\.(?:claude|git|codex)|recusal|site-packages|dist-packages"
+    r"|fish[\\/]conf\.d)"
+    r"\.*(?![\w.-])[^|&;]{0,256}(?:" + _ITEM_METHOD + r")"
+    # a link to the folder the line runs in, or to the one above it: every control folder
+    # in it is then under the link's name (`ni -ItemType Junction -Path j -Target .`)
+    r"|(?<![\w-])(?:new-item|ni)\b(?=[^;&|\n]{0,256}" + _LINK_TYPE + r")"
+    r"[^;&|\n]{0,256}?\s-(?:ta|v)\w*[\s:][^;&|\n]{0,256}?"
+    # (`src\..` is the folder too: a path that ends in `.` or `..` may be either)
+    r"(?:(?<![\w.$-])(?:[^\s;&|'\"]{0,256}[\\/])?\.{1,2}[\\/]*(?![\w.\\/-])|\$pwd(?:\.path)?(?![\w\\/])"
+    r"|(?<![\w$-])(?:pwd|gl|get-location)\b|current(?:directory|location))"
 )
 
 # `cd .claude && rm settings.json` splits the protected path across the `&&`: the
@@ -321,6 +510,11 @@ _CD_INTO_CONTROL = re.compile(
     r"(?:\.(?:claude|git|codex)|recusal)(?![\w.-])"
     r"|(?:^|[\s;&|(])\w+=[\"']?(?:~|\$home|\$\{home\})?\.?/?(?:\.(?:claude|git|codex)|recusal)"
     r"(?![\w.-])"
+    # .NET's own working folder, set as `Set-Location` sets PowerShell's: a relative path
+    # a .NET call is given afterwards is read under it
+    r"|(?:\[?(?:system\.)?environment\]?::currentdirectory\s*="
+    r"|\[?(?:system\.)?io\.directory\]?::setcurrentdirectory\s*\()[^;&|\n]{0,256}?"
+    r"(?<![\w.])(?:\.(?:claude|git|codex)|recusal)(?![\w.-])"
 )
 
 # Package-manager mutation of the enforcement package itself. `pip uninstall recusal`
@@ -1664,11 +1858,85 @@ _POWERSHELL_CHARS = 4 * _MAX_CMD_LEN
 _POWERSHELL_READINGS = 64
 
 
+#: a link made on the line: `New-Item -ItemType Junction -Path j -Target T` (`ni`,
+#: `SymbolicLink`), `mklink /J j T`, `ln -s T j`. A path under the link's name is one
+#: under its target
+_LINK_MADE = re.compile(
+    r"(?<![\w-])(new-item|ni|mklink|ln)(?![\w-])([^;&|\n]{1,512})", re.IGNORECASE
+)
+_LINK_WORD = re.compile(r"(?:[^\s'\"]|'[^'\n]*'|\"[^\"\n]*\")+")
+_LINK_KIND = re.compile(_LINK_TYPE, re.IGNORECASE)
+#: the links of one line that are read
+_MAX_LINKS = 4
+
+
+def _links(text: str) -> List[Tuple[str, str]]:
+    """Each link ``text`` makes, as the name it is made under and the folder it is to."""
+    out: List[Tuple[str, str]] = []
+    for m in _LINK_MADE.finditer(text):
+        verb, rest = m.group(1).lower(), m.group(2)
+        words = [w.strip("'\"") for w in _LINK_WORD.findall(rest)]
+        name = target = ""
+        if verb in ("new-item", "ni"):
+            if not _LINK_KIND.search(rest):
+                continue
+            plain: List[str] = []
+            k = 0
+            while k < len(words):
+                word = words[k]
+                k += 1
+                if not word.startswith("-"):
+                    plain.append(word)
+                    continue
+                option, colon, value = word[1:].lower().partition(":")
+                if not colon and option not in ("force", "f", "fo", "confirm", "whatif"):
+                    value, k = (words[k] if k < len(words) else ""), k + 1
+                value = value.strip("'\"")
+                if option and "path".startswith(option) or option in ("literalpath", "lp"):
+                    name = value
+                elif option and ("target".startswith(option) or "value".startswith(option)):
+                    target = value
+            name = name or (plain[0] if plain else "")
+        else:
+            plain = [w for w in words if not w.startswith("-") and not _MKLINK_FLAG.match(w)]
+            if len(plain) < 2:
+                continue
+            name, target = (plain[0], plain[1]) if verb == "mklink" else (plain[-1], plain[0])
+        name = _DOT_SLASH.sub("", name).rstrip("\\/")
+        target = target.rstrip("\\/")
+        if name and target and name != target and not name.startswith("$"):
+            out.append((name, target))
+        if len(out) >= _MAX_LINKS:
+            break
+    return out
+
+
+_MKLINK_FLAG = re.compile(r"/[a-z]$", re.IGNORECASE)
+_DOT_SLASH = re.compile(r"^(?:\.[\\/])+")
+
+
+def _linked(text: str) -> Optional[str]:
+    """``text`` with the name of each link it makes, alone or before a path under it,
+    written as the link's target (`ni -ItemType Junction -Path j -Target home; sc
+    j\\.bashrc x` writes `home\\.bashrc`, and `gci j` lists `home`), or None where it
+    makes no link."""
+    if not _LINK_MADE.search(text):
+        return None
+    out = text
+    for name, target in _links(text):
+        under = re.compile(
+            r"(?<![\w.$\\/-])(?:\.[\\/])?" + re.escape(name) + r"(?=[\\/\s;|)'\"]|$)",
+            re.IGNORECASE,
+        )
+        out = under.sub(target.replace("\\", "\\\\"), out)
+    return out if out != text else None
+
+
 def _powershell_words(
     cmd: str,
     deadline: float = float("inf"),
     needles: Tuple[str, ...] = (),
-    listed: Optional[Callable[[str, str, bool, bool, bool], List[str]]] = None,
+    listed: Optional[Callable[..., List[str]]] = None,
 ) -> List[str]:
     """``cmd`` read again as PowerShell (:mod:`recusal._powershell`), in two ways, each
     reading judged whole beside the line as written and never in its place.
@@ -1719,7 +1987,11 @@ def _powershell_words(
     out: List[str] = []
     scripts: List[str] = []
     try:
-        for text in [line] + evaluated(line):
+        # the line, and the line with what PowerShell lets it spell many ways spelled one
+        # way (a type, a hashtable given whole): each is worked out and read for its names
+        bases = list(dict.fromkeys((line, _powershell.canonical(line))))
+        texts = list(dict.fromkeys(t for base in bases for t in [base] + evaluated(base)))
+        for text in texts + [made for made in map(_linked, texts) if made is not None]:
             out.append(text)
             spelled = _powershell.named(text, needles, listed, evaluated, budget, scripts)
             if spelled is not None:
@@ -1727,7 +1999,9 @@ def _powershell_words(
     except _powershell.TooMuch:
         raise _TooManyNames from None
     # a string the line may run as a script is a line too: `iex 'cd .codex; sc hooks.json x'`
-    out = [reading for reading in dict.fromkeys(out + scripts) if reading != cmd]
+    out = list(dict.fromkeys(out + scripts))
+    out += [made for made in map(_linked, out) if made is not None]
+    out = [reading for reading in dict.fromkeys(out) if reading != cmd]
     if len(out) > _POWERSHELL_READINGS or sum(len(r) for r in out) > _POWERSHELL_CHARS:
         raise _TooManyNames
     return out
@@ -2623,6 +2897,11 @@ def _home_folder() -> str:
 
 
 _SPELLED_OTHERWISE = re.compile(r"~\d|[*?\[]")
+#: A word that is no path under the folder the line runs in: one from a root, a drive, the
+#: home folder or a variable.
+_ROOTED_WORD = re.compile(r"[\\/~$%]|[A-Za-z]:")
+#: Folders one line may move into and have its wildcards read under; more refuse the line.
+_MAX_MOVES = 16
 #: Longer words are left as written: no path Windows or a shell resolves is this long.
 _MAX_WORD = 4096
 #: The short names Windows gives the protected folders, read when the name cannot be
@@ -3008,6 +3287,33 @@ def _long_names(
                 raise _TooManyNames from None
         return reals[f]
 
+    moved: List[str] = []  # each folder the line moves into, worked out once
+    moves_read = [False]
+
+    def moved_to() -> List[str]:
+        """Each folder the line moves into (``cd``, ``Set-Location``, .NET's own working
+        folder), as written and as it is after the moves before it, the home folder read
+        where this system has it: `cd ~; Remove-Item .c*` names what `Remove-Item ~/.c*`
+        does. More of them than ``_MAX_MOVES`` refuse the line."""
+        if not moves_read[0]:
+            moves_read[0] = True
+
+            def native(target: str) -> str:
+                target = _HOME_HEAD.sub(lambda _: _home_folder(), target, count=1)
+                return target.replace("\\", "/")
+
+            moved.extend(native(target) for target in _cd_targets(command))
+            running = ""
+            for step in _CD.finditer(command):  # one move after another, in the line's order
+                target = native(step.group(2))
+                rooted = _ROOTED_WORD.match(target) is not None
+                running = target if rooted or not running else f"{running}/{target}"
+                moved.append(running)
+            moved[:] = list(dict.fromkeys(moved))
+            if len(moved) > _MAX_MOVES:
+                raise _TooManyNames
+        return moved
+
     def expand(match: "re.Match[str]") -> str:
         token = match.group(0)
         if token not in expanded:
@@ -3028,7 +3334,11 @@ def _long_names(
             found = []
             # `\` a folder's separator (Windows) and, beside it, an escape (`.\c?dex` is
             # bash's `.c?dex`)
-            for spelling in dict.fromkeys((token, _unescaped(token))):
+            spellings = list(dict.fromkeys((token, _unescaped(token))))
+            if not _ROOTED_WORD.match(token):
+                # a relative one names files under each folder the line moves into too
+                spellings += [f"{folder}/{s}" for folder in moved_to() for s in spellings]
+            for spelling in spellings:
                 try:
                     found += _bounded_glob(spelling, entries, listed, dot_names, no_case)
                 except (OSError, ValueError, re.error):
@@ -3071,6 +3381,18 @@ def _names_protected(low: str, protected: Sequence[str]) -> bool:
 
 
 _CD_WORDS = ("cd", "pushd", "chdir", "set-location", "sl", "push-location")
+#: .NET's own working folder set, as `Set-Location` sets PowerShell's: a relative path a
+#: .NET call is given afterwards is read under it. What follows, to the statement's end
+_NET_CD = re.compile(
+    r"(?:\[(?:system\.)?environment\]::currentdirectory\s*="
+    r"|\[(?:system\.)?io\.directory\]::setcurrentdirectory\s*\()([^;&|\n]{0,512})",
+    re.IGNORECASE,
+)
+_NET_CD_WORD = re.compile(r"[^\s()'\",]+")
+#: the commands that may stand round the folder there: no folder themselves
+_NET_CD_GETTERS = frozenset(
+    {"resolve-path", "rvpa", "convert-path", "cvpa", "get-item", "gi", "join-path"}
+)
 
 
 def _cd_targets(command: str) -> List[str]:
@@ -3091,6 +3413,10 @@ def _cd_targets(command: str) -> List[str]:
                     found.append(w)
                 elif ":" in w:
                     found.append(w.split(":", 1)[1].strip("'\""))
+    for m in _NET_CD.finditer(command):
+        for word in _NET_CD_WORD.findall(m.group(1)):
+            if not word.startswith("-") and word.lower() not in _NET_CD_GETTERS:
+                found.append(word)
     return found
 
 
@@ -3105,11 +3431,25 @@ def _listing_folder(folder: str, sep: str) -> str:
     """The folder ``Get-ChildItem`` is given, as this system opens it: PowerShell takes a
     ``\\`` for a separator on every system, and where the system's own is ``/`` the
     folder is opened with that. A volume's own name is read as its drive; no folder is
-    the one the line runs in."""
-    folder = _local_spelling(folder)
+    the one the line runs in, and the home folder is read where this system has it
+    (``~``, ``$HOME``, ``$env:USERPROFILE``), as a wildcard under it is."""
+    folder = _HOME_HEAD.sub(lambda _: _home_folder(), _local_spelling(folder), count=1)
     if sep == "/":
         folder = folder.replace("\\", "/")
     return folder or "."
+
+
+def _way_here(folder: str) -> Optional[str]:
+    """The name, in ``folder``, of the folder on the way to the one the line runs in: the
+    one a listing of ``folder`` holds with everything under it. None where the line runs
+    in ``folder`` itself or outside it."""
+    try:
+        rel = os.path.relpath(os.getcwd(), folder)
+    except (OSError, ValueError):  # another drive, or a folder that cannot be read
+        return None
+    if rel in (os.curdir, os.pardir) or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
+        return None
+    return rel.replace("\\", "/").split("/", 1)[0]
 
 
 #: Whether a file is hidden by an attribute (Windows) or by a dot before its name
@@ -3159,7 +3499,8 @@ _VARIABLE_READ = re.compile(r"\$\{?(?:env:)?([a-z_]\w{0,63})\}?|%([a-z_]\w{0,63}
 _POSIX_DRIVE = re.compile(r"^/(?:mnt/)?([a-z])(?=/|$)", re.IGNORECASE)
 #: The home folder as a shell names it at the start of a word.
 _HOME_HEAD = re.compile(
-    r"^(?:~|\$home|\$\{home\}|\$env:userprofile|\$\{env:userprofile\}|%userprofile%)(?=[\\/]|$)",
+    r"^(?:~|\$home|\$\{home\}|\$env:(?:userprofile|home)|\$\{env:(?:userprofile|home)\}"
+    r"|%userprofile%)(?=[\\/]|$)",
     re.IGNORECASE,
 )
 #: Programs that move or remove what they name; ``_MOVE_WORDS`` take a destination last.
@@ -3826,16 +4167,97 @@ def deny_list_policy(
             or under_home(found)
         )
 
-    def listed_names(folder: str, pattern: str, files: bool, dirs: bool, hidden: bool) -> List[str]:
+    def listed_below(
+        opened: str, shown: str, low: str, files: bool, dirs: bool, hidden: bool
+    ) -> List[str]:
+        """Of everything under the folder ``opened`` (written ``shown``), at any depth, the
+        items this policy protects that ``Get-ChildItem -Recurse`` lists: looked for where
+        the policy says they are, not by walking every folder. For each protected name
+        that lies under the folder, the items it names and, where one is a folder, what is
+        in it (``_GLOBSTAR_DEPTH`` folders deep). A folder that is hidden is not entered,
+        and an item that is hidden not listed, unless hidden ones are asked for."""
+        found: Dict[str, None] = {}
+        spent = [0]
+
+        def entries_of(path: str) -> List[Tuple[str, bool, Any]]:
+            out: List[Tuple[str, bool, Any]] = []
+            try:
+                with os.scandir(path) as entries:
+                    for entry in entries:
+                        spent[0] += 1
+                        if spent[0] > _MAX_ENTRIES:
+                            raise _TooManyNames
+                        try:
+                            out.append(
+                                (entry.name, entry.is_dir(), entry.stat(follow_symlinks=False))
+                            )
+                        except OSError:
+                            continue
+            except OSError:
+                pass
+            return out
+
+        def below(path: str, written: str, depth: int) -> None:
+            for name, is_dir, info in entries_of(path):
+                if not hidden and _listing_hides(name, info, _HIDDEN_BY_ATTRIBUTE):
+                    continue
+                if (dirs if is_dir else files) and fnmatch.fnmatchcase(name.lower(), low):
+                    found[written + "\\" + name] = None
+                if is_dir and depth < _GLOBSTAR_DEPTH:
+                    below(os.path.join(path, name), written + "\\" + name, depth + 1)
+
+        for seg in protected:
+            parts = [part for part in seg.split("/") if part]
+            if not parts or "$" in seg:
+                continue
+            path, written = opened, shown
+            for part in parts[:-1]:
+                step = next(
+                    (
+                        (name, info)
+                        for name, is_dir, info in entries_of(path)
+                        if is_dir and name.lower() == part
+                    ),
+                    None,
+                )
+                if step is None or (
+                    not hidden and _listing_hides(step[0], step[1], _HIDDEN_BY_ATTRIBUTE)
+                ):
+                    break
+                path, written = os.path.join(path, step[0]), written + "\\" + step[0]
+            else:
+                # the name's last part may be the start of an item's name (`.claude/settings`
+                # names `settings.json`) or all of it
+                for name, is_dir, info in entries_of(path):
+                    if parts[-1] not in name.lower():
+                        continue
+                    if not hidden and _listing_hides(name, info, _HIDDEN_BY_ATTRIBUTE):
+                        continue
+                    if (dirs if is_dir else files) and fnmatch.fnmatchcase(name.lower(), low):
+                        found[written + "\\" + name] = None
+                    if is_dir:
+                        below(os.path.join(path, name), written + "\\" + name, 1)
+        return list(found)
+
+    def listed_names(
+        folder: str, pattern: str, files: bool, dirs: bool, hidden: bool, deep: bool = False
+    ) -> List[str]:
         """The items of ``folder`` that PowerShell's ``Get-ChildItem`` lists and this
         policy protects (:func:`matters`), each as a path: those whose name matches
         ``pattern``, files or folders as asked, a hidden one only where asked for (on
         Windows by its attribute, elsewhere by its dot, as PowerShell reads it). The
-        folder is opened with this system's separator (:func:`_listing_folder`)."""
+        folder is opened with this system's separator (:func:`_listing_folder`). ``deep``:
+        the protected items under the folder at any depth instead, as ``-Recurse`` lists
+        them (:func:`listed_below`)."""
         found: List[str] = []
         low = pattern.lower()
+        if _SHORT_NAME.search(low):
+            low = "*"  # a short name (`CODEX~1`) is no name read here: it may be any item
+        opened = _listing_folder(folder, os.sep)
+        if deep:
+            return sorted(listed_below(opened, folder.rstrip("\\/"), low, files, dirs, hidden))
         try:
-            with os.scandir(_listing_folder(folder, os.sep)) as entries:
+            with os.scandir(opened) as entries:
                 for count, entry in enumerate(entries):
                     if count >= _MAX_ENTRIES:
                         raise _TooManyNames
@@ -3857,6 +4279,12 @@ def deny_list_policy(
             # a folder that cannot be listed from here (the line may run where it is
             # there): its listing is each protected name that begins with the folder
             found.extend(_names_under(folder, protected))
+        way = _way_here(opened) if dirs else None
+        if way is not None and fnmatch.fnmatchcase(way.lower(), low):
+            # the folder the line runs in is under one of the items: what is done to that
+            # item is done to what it holds, and so on down to the line's own folder
+            below = folder.rstrip("\\/") + "\\" + way
+            found.extend(listed_names(below, "*", True, True, True))
         return sorted(found)
 
     #: when the call being judged began; :func:`policy` sets it, every value of the call reads it

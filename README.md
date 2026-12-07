@@ -671,7 +671,10 @@ judges each reading beside the line as written, never in its place.
 
 First it works values out: quoted strings and here-strings, backtick escapes (a backtick
 before a newline joins two lines), `+`, `-f`, `-join`, `-replace` (`-ireplace`,
-`-creplace`), a character from its number (`[char]46`), `.Replace()`, `.ToLower()`,
+`-creplace`), a character from its number (`[char]46`), letters from a list of numbers
+(cast to `[char[]]` or passed through `ForEach-Object { [char]$_ }`, then joined by
+`-join`, `[string]::new`, `[string]::Join` or `[string]::Concat`; or a `[byte[]]` list given
+to `[Text.Encoding]::ASCII.GetString` or `UTF8.GetString`), `.Replace()`, `.ToLower()`,
 `.ToUpper()`, `.Substring()`, `.Remove()`, `.Insert()`, `.Trim()`, `.TrimStart()`,
 `.TrimEnd()`, `Join-Path`, `[IO.Path]::Combine`, `[string]::Concat`, `[string]::Join`,
 parentheses, `@()` and `$(...)`; `$null` as a text that adds nothing; a variable the line
@@ -679,8 +682,11 @@ sets (`$d = '.co'+'dex'`, `+=`, `New-Variable`, `Set-Variable`), also from anoth
 variable or built up in a loop
 (`foreach (...) { $d += $p }`); each item of `foreach ($f in ...) { }`, of
 `... | ForEach-Object { }` (`foreach`, `%`, with `-Process` or `-InputObject`, `$_` or
-`$PSItem`), of `(...).ForEach({ })` and of `switch (...) { }`; and
-`New-Item -Path X -Name Y` as the one file it makes.
+`$PSItem`), of `(...).ForEach({ })` and of `switch (...) { }`;
+`New-Item -Path X -Name Y` as the one file it makes; a function the line defines whose
+block is one value (`function f { '.co'+'dex' }`), read where the line calls it as `(f)`
+or `$(f)`; and what a call is given in its brackets
+(`$f.CopyTo('.co'+'dex\hooks.json', $true)`).
 
 Then, whatever was or was not worked out, it takes the quoted texts and bare words of each
 command (its words, its brackets, what is piped to it, the variables it uses, the loop it
@@ -695,13 +701,123 @@ script, or `-EncodedCommand`), to `cmd /c`, to `[scriptblock]::Create`, to `Invo
 (`gci`, `ls`, `dir`) lists are read from the folder as PowerShell lists them (`-File`,
 `-Directory`, `-Filter`, a hidden item only with `-Force` or `-Hidden`: hidden by its
 attribute on Windows, by a dot before its name elsewhere) where the listing is piped to,
-or held in a variable given to, any command but one that only reads; with
+or held in a variable given to, any command but one that only reads. Its parameters are
+read by the short names PowerShell gives them too (`-s` is `-Recurse`, `-af` is `-File`,
+`-ad` and `-d` are `-Directory`, `-h` and `-ah` are `-Hidden`, `-lp` is `-LiteralPath`),
+with a value after a colon (`-Force:$true`), and from a hashtable written on the line
+(`$a = @{Recurse = 1; File = 1}; gci @a | Clear-Content`). With
 `-Recurse` or `-Depth`, after a change of folder, or with a wildcard in the folder's name,
-the listing is judged as a wildcard instead. A folder that is not there where the gate
+the listing is judged as a wildcard instead; with `-Recurse` or `-Depth` on a folder that
+can be read, the protected items under each control folder that folder holds are named
+as well, at any depth (`gci -Force -Recurse -Filter pre-commit | Remove-Item`). A folder that is not there where the gate
 reads (the gate may be asked from another folder than the line runs in) lists the protected
 names that begin with it: `$files = gci .codex; $files | Set-Content -Value x` is refused
 from any folder. A folder the line moves into through a wildcard
-(`cd ve?v/lib/site-pa?kages`) is read as the folder the wildcard names.
+(`cd ve?v/lib/site-pa?kages`) is read as the folder the wildcard names. The folder the line
+runs in is read as that folder where a listing names it another way: `(pwd)`,
+`(Get-Location)`, `$PWD`, `(Get-Item .)`, `(Resolve-Path .)`,
+`[Environment]::CurrentDirectory`. A .NET listing (`[IO.Directory]::GetFiles`,
+`GetDirectories`, the `Enumerate` calls, and the same methods on an item) is judged as a
+wildcard under each folder written in its brackets. A listing filtered by a Windows short
+name (`-Filter CODEX~1`) is taken to find any item.
+
+A listing of another folder is judged as one of the folder the line runs in. The home
+folder (`~`, `$HOME`, `$env:USERPROFILE`, `$env:HOME`, or a variable the line sets to one of
+them) is read where this system has it, and a folder above (`..`) from the folder the gate
+runs in. After a change of folder (`cd ~`, `Set-Location ..`, .NET's working folder set) a
+wildcard, and a listing judged as one, is read under each folder the line moves into too:
+`cd ~; gci -Force | % { $_.Delete() }` is judged as `Remove-Item ~\*` is. A line that moves
+into more than 16 folders and has a wildcard is refused. The folder may be given by a
+command that gets it: in brackets (`gci (Resolve-Path ~)`), held in a variable, or piped in
+(`gi .. | gci`). A listing of a folder above the one the line runs in holds the folder on
+the way down to it, so what is done to that item is judged as done to what each folder on
+the way holds: `gci .. -Directory | % { $_.MoveTo('x') }` is refused where the line's own
+folder holds `.codex`. With `-Force`, a wildcard given to `Get-Item` gets the names that
+begin with a dot too, and so does a listing with `-Recurse`, one folder down.
+
+A folder removed with all it holds is refused whatever the folder, as `Remove-Item -Recurse`
+and `rm -r` are, because what is under it is not read: by the aliases `ri`, `rd`, `rmdir`,
+`del` and `erase`, with `-Recurse` shortened or not (`ri build -r`), given in a hashtable
+written on the line (`$h = @{Recurse = $true}; ri build @h`) or made a default
+(`$PSDefaultParameterValues['Remove-Item:Recurse'] = $true`); by `.Delete(x)` on an item,
+called or called through the method's own `Invoke`; by `Delete` named for each item with
+an argument (`% Delete $true`, `% -ArgumentList $true -MemberName Delete`,
+`.ForEach('Delete', $true)`); by `[IO.Directory]::Delete('build', x)`; by a `Delete`
+method held to be called later (`$m = (Get-Item build).Delete`); and by
+`DeleteFolder` called on any object, as COM's file system object has it. PowerShell turns
+the argument into a yes or a no, and a text is a yes even when it reads `'0'`, so the
+argument counts as no recursion only when there is none or it is exactly `$false` or `0`.
+
+**Other ways PowerShell writes.** A protected path is refused where the command is one that
+writes or removes. Beside the commands, the deny-list takes these for one, and no others:
+
+- a static call on `[IO.File]` or `[IO.Directory]` (with or without `System.`) whose
+  method's name begins with `Delete`, `Copy`, `Move`, `Replace`, `Create`, `Write`,
+  `Append`, `Encrypt`, `Decrypt`, `Set` or `Open` (but not `OpenRead` or `OpenText`);
+  `IO.StreamWriter` and `IO.FileStream` wherever they are named; every method of
+  `[IO.Compression.ZipFile]`; the same method names on Visual Basic's
+  `FileIO.FileSystem`, and on its older `FileSystem` those and `Kill`, `FileCopy`,
+  `Rename`, `MkDir`, `RmDir`, `FileOpen` and `SetAttr`;
+- the type in each way a line may write it: with blanks or an assembly in its brackets
+  (`[ IO.File ]`, `[System.IO.File, mscorlib]`), with blanks round the `::`, by its last
+  name as `using namespace` allows (`[File]`, `[Directory]`, `[FileInfo]`,
+  `[DirectoryInfo]`, `[StreamWriter]`, `[FileStream]`, `[ZipFile]`, `[FileSystem]`), made
+  from its name (`[type]'IO.File'`, `'IO.File' -as [type]`,
+  `[type]::GetType('System.IO.File')`), or held in a variable the line sets to it
+  (`$t = [IO.File]; $t::Delete(...)`). A static call on any other variable, or on what
+  brackets give, counts when its method's name is one of those above
+  (`$t::Delete(...)`), and so does a static call on a file type whose method is not a
+  word of the line (`[IO.File]::$m(...)`, `[IO.File]::('Del' + 'ete')(...)`);
+- a method called on an item: `.Delete()`, `.CopyTo()`, `.MoveTo()`, `.Create()`,
+  `.CreateText()`, `.AppendText()`, `.OpenWrite()`, `.Open()`, `.Encrypt()`, `.Decrypt()`,
+  `.SetAccessControl()`, `.CreateSubdirectory()` and `.CreateAsSymbolicLink()`, called on
+  the item, on a variable or on `$_`, through the method's own `Invoke`
+  (`$f.Delete.Invoke()`), held to be called later (`$m = $f.MoveTo`), or named for each
+  item with its parameters in any order (`% Delete`, `ForEach-Object -MemberName Delete`,
+  `% -ArgumentList x -MemberName MoveTo`, `.ForEach('Delete')`); a method that is not a
+  word of the line, called on anything (`$f.$m()`, `$f.('Del' + 'ete')()`,
+  `$f."Delete"()`, `% $m`); a method called on what a listing finds is judged as a write of
+  what it lists (`gci -Force -Directory | % { $_.Delete($true) }`);
+- a property of an item set: `.Attributes`, `.IsReadOnly`, `.LastWriteTime`,
+  `.CreationTime`, `.LastAccessTime` and the same three in `Utc`;
+- a method of another object by its name: COM's file system object (`DeleteFolder`,
+  `DeleteFile`, `MoveFolder`, `MoveFile`, `CopyFolder`, `CopyFile`, `CreateTextFile`,
+  `OpenTextFile`, `CreateFolder`) and shell (`MoveHere`, `CopyHere`, `InvokeVerb`,
+  `InvokeVerbEx`), `DownloadFile` and its `Async` forms, `Save`, `SaveAs`, `SaveToFile`,
+  and a method reached by reflection (`GetMethod`, `GetMethods`, `InvokeMember`,
+  `.PSObject.Methods`). A line that names `Scripting.FileSystemObject` and gives one of
+  its nine methods a variable or a call as an argument is refused whatever it names,
+  because what it names is not read (`$fso.DeleteFile($p)`);
+- `Compress-Archive`, `Expand-Archive`, `Clear-Item` and `Set-Item` (`cli`, `si`; not
+  `Set-Item env:` and the other session drives);
+- the commands that write a file and are no content writers: every `Export-` and `Save-`
+  command, `New-ModuleManifest`, `New-FileCatalog`, `Start-BitsTransfer`,
+  `Set-AuthenticodeSignature`, `Unblock-File`, `Remove-ItemProperty`, `Clear-ItemProperty`
+  (`epal`, `rp`, `clp`); any command given `-OutFile`, `-OutputAssembly`, `-OutputModule`,
+  `-OutputFile`, `-OutputPath`, `-CatalogFilePath`, `-FilePath`, `-Destination`,
+  `-DestinationPath` or `-HistorySavePath`; `curl`, `wget`, `iwr`, `irm`,
+  `Invoke-WebRequest` and `Invoke-RestMethod` with a one-dash option that holds an `o`, `--output`
+  or `--remote-name`; the programs `certutil`, `makecab`, `fsutil`, `esentutl`, `bitsadmin`
+  and `extrac32`; and `expand`, `compact` and `cipher` where a command begins;
+- a command the line looks up and runs, or looks up by a pattern, a verb or a noun
+  (`& (Get-Command Set-Cont*) x`, `$c = gcm -Verb Set -Noun Content; & $c x`): it may be
+  any of the writers;
+- a hashtable written on the line and given whole to a command (`ri @h`): read as the
+  parameters it holds, so `$h = @{LiteralPath = '.git'; Recurse = 1}; ri @h` is judged as
+  `ri -LiteralPath '.git' -Recurse` is;
+- `New-Item` with `-ItemType Junction`, `SymbolicLink` or `HardLink`, also shortened as
+  PowerShell takes them (`-ItemType J`, `-it j`, `-Type S`), on a line that names a
+  protected folder, refused as `ln` and `mklink` are, and a junction or symbolic link to the
+  folder the line runs in (`-Target .`, `(pwd)`, `$PWD`, or a path that ends in `.` or
+  `..` such as `src\..`); the name of a link the line makes
+  (by `New-Item`, `mklink` or `ln`, up to four of them) is also read as the folder it is
+  to, so `ni -ItemType Junction -Path j -Target home; sc j\.bashrc x` is judged as a write
+  of `home\.bashrc`;
+- `[Environment]::CurrentDirectory` set (by `=`, by `+=` or by its setter
+  `set_CurrentDirectory`), or `[IO.Directory]::SetCurrentDirectory` called on the type
+  in any of the ways above:
+  read as a change of folder, so `[IO.File]::WriteAllText('hooks.json','x')` after it is
+  judged under that folder.
 
 What this costs. A line that writes anywhere and whose texts spell a protected name is
 refused though it writes somewhere else, as a line that writes and names a protected path
@@ -711,9 +827,18 @@ every line, in whatever shell it is written. The words of one quoted text are no
 each other (`Set-Content notes.txt 'hooks.json lives in .codex'` passes), but on a line that
 may run a string as a script the words of a quoted message count as texts
 (`powershell -Command "git commit -m 'fix hooks in .git docs'"` is refused;
-`git commit -m "touch .git hooks"` passes). And a line past a cap is refused whatever it
+`git commit -m "touch .git hooks"` passes). A read of a control file beside one of the
+other writers is refused though the line writes elsewhere
+(`Get-Content .codex\hooks.json | Export-Csv out.csv`), and so is a copy out of a control
+folder by an item's own method (`gci -Force | % { $_.CopyTo('build\' + $_.Name) }`). A
+removal is refused on any object, whatever it is: `.Delete(x)` with any argument but
+`$false` or `0` (`$table.Delete('x')`), a `Delete` member read without a call
+(`$row.Delete`), `DeleteFolder`, and one of the nine methods of
+`Scripting.FileSystemObject` given a variable on a line that names that object. And a line
+past a cap is refused whatever it
 does: when its loops make more than 16 copies of it; it has more than 64 readings in all, or
-16,384 characters in them, or one reading longer than 4,096 characters; a list or a loop
+16,384 characters in them, or one reading longer than 4,096 characters; with its types and
+hashtables written out it passes 16,384 characters; a list or a loop
 holds more than 256 items; it sets more than 64 variables; a value passes 4,096 characters;
 a form that is not worked out holds more than 16 texts; its brackets nest deeper than 64; a
 script lies more than eight strings deep; its texts spell more than 64 protected names; or
@@ -721,11 +846,14 @@ reading it takes more than 100,000 steps.
 
 `tools/pwsh_check.py` ran 13,000 generated lines in Windows PowerShell 5.1 (seed 1 with
 `--count 1000`, seeds 2 to 7 with `--count 2000`): PowerShell wrote a protected path on
-9,707 of them and the deny-list refused every one (run
-`python tools/pwsh_check.py --count 2000 --seed 2` for one of the seven). The lines a review
-ran in Windows PowerShell 5.1 are kept with PowerShell's answer to each in
-`tests/fixtures/powershell_review_cases.json`: 282 wrote a protected file and each is
-refused; 48 are ordinary work in a git repository and each passes.
+9,813 of them and the deny-list refused every one (run
+`python tools/pwsh_check.py --count 2000 --seed 2` for one of the seven). About one of its
+lines in five writes or removes by one of the other ways above. The lines two reviews ran
+in Windows PowerShell 5.1 are kept with PowerShell's answer to each in
+`tests/fixtures/powershell_review_cases.json`: 473 wrote a protected file and each is
+refused; 59 are ordinary work in a git repository and each passes. The forms a later
+review found are kept in `tests/fixtures/powershell_forms_cases.json`, judged and never
+run: 168 lines that must be refused and 93 that must pass.
 
 What is still not seen. The name has to be on the line: worked out by the forms above, or
 spelled by texts written on the line. A protected path can still be written when it is
@@ -741,30 +869,59 @@ neither:
 - a script that is not a string the line runs: text decoded by .NET calls and then run
   (`[Convert]::FromBase64String`), a script file written by one command and run by a later
   one, an encoded command given to anything but `powershell` or `pwsh`;
-- a listing made by anything but `Get-ChildItem` or `Get-Item` (`[IO.Directory]::GetFiles`,
-  `cmd /c dir`);
+- a listing made by anything but `Get-ChildItem`, `Get-Item` or the .NET listings above
+  (`cmd /c dir`, `forfiles`, `where.exe`, `git ls-files`, `Select-String -List`, the
+  `Files` of a COM folder), or read from a file (`Get-Content list.txt | Remove-Item`);
+- a control folder that lies under an ordinary folder of the one a listing with
+  `-Recurse` names: `gci -Force -Recurse -File | Clear-Content` is refused for what is
+  under `.git` in the folder listed, and passes where the only one is `sub\.git`;
+- a parameter that is not written on the line as one: a hashtable given whole to a
+  command that the line never sets, builds in steps, copies from another variable, casts
+  (`[ordered]@{...}`) or nests another hashtable in
+  (`$h = @{}; $h.Recurse = $true; ri build @h` passes), and a default set through
+  `$PSDefaultParameterValues` other than `-Recurse` (`['Get-ChildItem:Force']`, after
+  which a listing shows the hidden folders). A protected name written in such a
+  hashtable is still read as a text of the line;
+- a folder a listing is given that is not written on the line: one held by a variable the
+  line never sets or by an environment variable other than the home folder's
+  (`gci $env:APPDATA\..\.. -Force | ri`), or the home folder asked of .NET
+  (`[Environment]::GetFolderPath('UserProfile')`);
+- what lies under an item that is moved, copied or removed without recursion: of the items
+  a listing finds, only the folders on the way to the one the line runs in are read
+  (`gci .. -Directory | % { $_.MoveTo('x') }` passes where a folder beside the line's own
+  holds `.codex`);
 - names other than the policy's protected ones: only those are looked for in the texts.
 
 And a protected path spelled in full is refused only where the deny-list takes the command
-for one that writes or removes. It does not yet take these for one, so each passes with the
-path written out on the line:
+for one that writes or removes: the commands, and the set under *Other ways PowerShell
+writes*. These are outside it, so each passes with the path written out on the line:
 
-- a delete made by a .NET call (`[IO.File]::Delete('.codex\hooks.json')`,
-  `[IO.Directory]::Delete('.codex', $true)`); a copy or a move made by one
-  (`[IO.File]::Copy`, `[IO.File]::Move`) is refused in the plain spellings tried and is not
-  relied on in others;
-- a method called on an item: `.Delete()`, `.CopyTo()`, `.MoveTo()`
-  (`(Get-Item .codex\hooks.json).Delete()`), also through `ForEach-Object` and `.ForEach()`
-  (`gci .codex | ForEach-Object { $_.Delete() }`);
-- `Compress-Archive` with a protected file as its `-DestinationPath`;
-- a link made by `New-Item` (`-ItemType Junction`, `SymbolicLink`) to a protected folder,
-  then a write through the link (`Set-Content j\hooks.json x`);
-- `[Environment]::CurrentDirectory` set to a protected folder before a .NET call writes a
-  relative path;
-- a value returned by a function the line defines
-  (`function f { '.codex' }; Set-Content "$(f)\hooks.json" x`);
-- `-join` over numbers cast to `[char[]]`: the numbers 46, 99, 111, 100, 101 and 120,
-  cast and joined, are `.codex`.
+- a method of any other .NET type or COM object that writes a file and has none of the
+  names above (`[Xml.XmlWriter]::Create('x')`, a stream another type opens);
+- a file's `.Replace()` called on an item held in a variable or piped: `.Replace()` is a
+  string's method on most lines, and is read as a file's only on an item got in brackets
+  (`(Get-Item a).Replace('b', $null)`) or cast to `[IO.FileInfo]`;
+- a command the line reaches without naming it: one held in a variable the line never
+  sets (`& $c x`), one picked out of everything `Get-Command` lists
+  (`gcm | ? Name -like 'Set-Cont*' | % { & $_ x }`), one asked of
+  `$ExecutionContext.InvokeCommand`;
+- a program of its own that writes the file or folder it is given and is none of those
+  above: an unpacker (`tar -C`, `7z -o`, `unzip -d`), a compiler's or a converter's `-o`,
+  `reg export`, `sdelete`, Windows' `replace`;
+- numbers that are worked out before they are letters: a sum inside the list of numbers
+  (`45+1` for 46), a text split into numbers;
+- a control folder reached another way and then written under: a drive mapped onto it
+  (`New-PSDrive -Root .codex`, `ndr`, `subst`), a change of folder through
+  `$ExecutionContext.SessionState.Path.SetLocation`, a process started in it
+  (`Start-Process -WorkingDirectory .codex`);
+- a listing piped into a second `Get-ChildItem` and then into a content writer
+  (`gci -Force -Directory | gci -File | Clear-Content`);
+- a variable set through the `variable:` drive (`Set-Item variable:d .codex`), whose value
+  is not read;
+- git's own writes: an output option (`git archive -o`, `git diff --output=`,
+  `git bundle create`, `git format-patch -o`), a template copied into `.git/hooks` by
+  `git init --template` or `init.templateDir`, and `git worktree add` or `git clone` into
+  a control folder.
 
 **What this hook cannot see.** Codex routes only some tools through `PreToolUse`. Input
 written to a shell that is already running (`write_stdin`), code-mode cells, tool search and
