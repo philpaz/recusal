@@ -148,6 +148,7 @@ def test_a_folder_that_is_not_there_lists_the_protected_names_it_begins(tmp_path
     assert _names_under(".\\.CODEX\\", protected) == [".\\.CODEX\\hooks", ".\\.CODEX\\config.toml"]
     assert _names_under("a//recusal", protected) == ["a//recusal\\"]
     assert _names_under("/etc", protected) == ["/etc\\zsh\\zshrc"]
+    assert _names_under("\\etc\\\\zsh", protected) == ["\\etc\\\\zsh\\zshrc"]
     assert _names_under(".git", protected) == [".git\\hooks"]
     assert _names_under("src", protected) == []
     assert _names_under("", protected) == []
