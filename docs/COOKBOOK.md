@@ -1067,6 +1067,37 @@ that makes them trustworthy is the same one the whole library is built on: the v
 has no model in the decision path, so the same normalized evidence and policy inputs,
 under the same recusal version, get the same answer, including the **no**.
 
+## 26. Require a person for a refund or payment above a limit
+
+A refund or payment can be valid in kind but too large for an agent to issue alone.
+This recipe binds one tool and one argument to a positive whole-cent limit. An amount
+at or under the limit defers to the host's permissions; an amount above it refuses
+with a `CRITICAL` finding that says a person must approve it.
+
+A missing amount, text such as `"100"`, a boolean, a fraction, zero or a negative
+number also refuses: the policy cannot safely read it as a positive whole number of
+cents. No rounding or currency conversion is performed. Any other tool defers.
+
+The runnable [tested example](../examples/amount_limit_policy.py) and
+[regressions](../tests/test_amount_limit_policy_example.py) cover amounts below,
+at and above the limit, unreadable values, and an unrelated tool.
+
+```python
+from examples.amount_limit_policy import make_amount_limit
+
+policy = make_amount_limit(tool="refund", field="amount_cents", limit=10_000)
+# policy("refund", {"amount_cents": 10_000})  # [] = defer, not auto-allow
+```
+
+Run `python examples/amount_limit_policy.py` from a clone for an offline demonstration.
+
+This policy judges one call at a time. Many refunds or payments below the limit still
+pass, so use recipe 7 (cap runaway action volume) as well when the number of calls
+also needs a bound. A clean result defers to the host's existing permissions; it does
+not authorize the payment.
+
+---
+
 ## 27. Cap how many records one call changes
 
 A single call such as `delete_records` with a long list of ids can change thousands
