@@ -393,7 +393,15 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   ~/.config/myapp`), as do the uses that pass for a home folder (`ls ~/.config`, `cp
   settings.json ~/.config`, `find / -name '*.log'`, `du -sh /`, `tar -xzf a.tgz -C /`). A
   `/` that is no folder passes: arithmetic (`expr 4 / 2`), a separator (`cut -d /`, `awk
-  -F/`, `sort -t /`), and a root given to a program the gate knows no action of.
+  -F/`, `sort -t /`), and a root given to a program the gate knows no action of. A tool is
+  judged the same way, on every one of these folders and on a home folder: one that reads
+  what is in files (`Grep` in every output mode, `Read`, an MCP server's `read_file` and
+  `read_multiple_files`) or moves them (`move_file`) is refused one, as it is a store's
+  folder, and `Grep` given no `path` is read for the folder it runs in (refused in a home
+  folder, passed in a project); a tool that gives names only (`Glob`, `LS`,
+  `list_directory`, `directory_tree`, `search_files`) passes. `Grep`'s `glob` is read
+  down the folders as the search goes, so a search of a home folder filtered to any name
+  is refused too: a store's folder such as `~/.ssh` may hold a file of that name.
 - **A Codex patch that reaches a credential store is refused (Beta).** In the Codex gate's
   configuration, `credential_read` judges every file an `apply_patch` adds, updates,
   deletes, moves onto or moves away from, as a `Write` of that file is judged: the

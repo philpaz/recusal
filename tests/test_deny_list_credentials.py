@@ -2186,6 +2186,73 @@ def test_a_folder_that_holds_stores_only_listed_entered_or_written_into_passes(t
     assert READ not in checks(tool, {"command": line})
 
 
+#: the folders that hold stores a tool may be given, and one that holds none
+_HOLDING = ["~", "~/.config", "C:\\Users", "/home", "/", "~/.."]
+
+
+@pytest.mark.parametrize("path", _HOLDING)
+@pytest.mark.parametrize(
+    ("tool", "args", "action"),
+    [
+        ("Grep", {"pattern": "token", "output_mode": "content"}, "read"),
+        ("Grep", {"pattern": "token", "output_mode": "files_with_matches"}, "read"),
+        ("Grep", {"pattern": "token"}, "read"),
+        ("Read", {}, "read"),
+        ("mcp__fs__read_file", {}, "read"),
+        ("mcp__fs__move_file", {"destination": "/tmp/x"}, "move"),
+    ],
+)
+def test_a_tool_that_reads_or_moves_a_folder_that_holds_stores_is_refused(
+    tool, args, action, path, home
+):
+    key = "file_path" if tool == "Read" else "source" if "move" in tool else "path"
+    given = {**args, key: path}
+    assert named(tool, given) in cr.WHOLE_KEYS
+    assert _message(tool, given).startswith(f"refusing {action} of every item of ")
+    # written out in full too (`C:\Users\me\.config`); this test's home folder lies in a
+    # temporary folder, so the one above it is no folder of home folders here
+    if path.startswith("~") and path != "~/..":
+        full = path.replace("~", str(home))
+        assert named(tool, {**args, key: full}) in cr.WHOLE_KEYS
+
+
+@pytest.mark.parametrize("path", _HOLDING + ["~/proj"])
+@pytest.mark.parametrize(
+    ("tool", "key"),
+    [
+        ("Glob", "path"),
+        ("LS", "path"),
+        ("mcp__fs__list_directory", "path"),
+        ("mcp__fs__directory_tree", "path"),
+        ("mcp__fs__search_files", "path"),
+    ],
+)
+def test_a_tool_that_gives_names_only_passes_a_folder_that_holds_stores(tool, key, path):
+    assert named(tool, {key: path, "pattern": "*"}) is None
+
+
+def test_a_tool_given_a_program_s_folder_under_one_passes():
+    assert named("Grep", {"pattern": "x", "path": "~/proj"}) is None
+    assert named("Read", {"file_path": "~/.config/myapp/x.json"}) is None
+    assert named("Write", {"file_path": "~/.config/myapp/x.json", "content": "{}"}) is None
+    assert named("mcp__fs__move_file", {"source": "a.txt", "destination": "~/a.txt"}) is None
+
+
+def test_grep_reads_the_folder_it_runs_in_when_given_no_path(home, monkeypatch):
+    (home / "proj").mkdir()
+    monkeypatch.chdir(home / "proj")
+    assert named("Grep", {"pattern": "token"}) is None
+    assert named("Grep", {"pattern": "token", "path": "."}) is None
+    monkeypatch.chdir(home)
+    assert named("Grep", {"pattern": "token"}) == cr.HOME_KEY
+    assert named("Grep", {"pattern": "token", "path": "."}) == cr.HOME_KEY
+    assert named("Grep", {"pattern": "token", "path": "./"}) == cr.HOME_KEY
+    # its glob is read down the folders as the search goes, as for a `path` (a `.bashrc`
+    # may lie in `~/.ssh`, where every file but the public ones is taken for a key)
+    assert named("Grep", {"pattern": "token", "glob": ".bashrc"}) == "ssh"
+    assert named("Grep", {"pattern": "token", "path": "~", "glob": ".bashrc"}) == "ssh"
+
+
 def test_a_store_the_line_names_comes_before_the_folder_that_holds_it():
     assert named("Bash", {"command": "cp -r ~/.config/gh /tmp/x"}) == named(
         "Bash", {"command": "cat ~/.config/gh/hosts.yml"}

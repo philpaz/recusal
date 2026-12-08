@@ -1080,6 +1080,8 @@ def named_path(
     texts = list(dict.fromkeys([path, spelled_homes(path)]))
     for text in texts:
         readings = [parts_of(text, known)]
+        if not readings[0] and (_ROOT_WORD.fullmatch(text) or _CLIMBS_TO_ROOT.match(text)):
+            readings = [[""]]  # a tool's path is a path: `/` is the root folder
         if readings[0] and not _rooted(readings[0]) and cwd:
             readings.append(parts_of(cwd.rstrip("\\/") + "/" + text, known))
         for parts in readings:
@@ -1096,6 +1098,12 @@ def named_path(
             folder = folder_of(parts) if contents else None
             if folder is not None:
                 return Named(folder.key, folder.what, path)
+            # a folder that holds stores (a home folder, `~/.config`, one above a home
+            # folder), given to a tool that reads what is in its files or moves it, as a
+            # store's folder is; a tool that gives names only passes it
+            whole = holds_stores(parts) if contents else None
+            if whole is not None:
+                return Named(whole[0], whole[1], path)
     return None
 
 

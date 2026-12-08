@@ -5028,7 +5028,10 @@ def deny_list_policy(
         # the folder is then judged by the names the glob takes, not whole
         glob = tool_input.get("glob") if low == "grep" else None
         within = [glob] if isinstance(glob, str) and glob else []
-        searched = tool_input.get("path") if within else None
+        values = list(values)
+        if low == "grep" and not tool_input.get("path"):
+            values.append(".")  # Grep searches the folder it runs in
+        searched = (tool_input.get("path") or ".") if within else None
         for value in values:
             if not value or len(value) > _credentials.MAX_WORD or "\n" in value:
                 continue
@@ -5036,6 +5039,10 @@ def deny_list_policy(
             paths = [value]
             try:
                 full = os.path.abspath(_native(value))
+                # `.`, the folder the tool runs in, has no part of its own to read from
+                # there: it is read as the folder it is
+                if _credentials._THIS_FOLDER.fullmatch(value):
+                    paths.append(full)
                 real = os.path.realpath(full)
                 if os.path.normcase(real) != os.path.normcase(full):
                     paths.append(real)

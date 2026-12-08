@@ -43,7 +43,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
   judged the same way: one between a home folder and a store (`~/.config`, `~\AppData` and
   `~\AppData\Roaming`) and one above a home folder (`/home`, `/Users`, `C:\Users`, a
   drive's root, `/`): `cp -r ~/.config /tmp/x` and `grep -r token /` are refused, `cp -r
-  ~/.config/nvim /tmp/x` and `find / -name '*.log'` pass. The
+  ~/.config/nvim /tmp/x` and `find / -name '*.log'` pass. A file or MCP tool that reads
+  or moves one of these folders, or a home folder (`Grep`, `Read`, `read_file`,
+  `move_file`), is refused as for a store's folder, and so is `Grep` with no `path` run in
+  a home folder; a tool that lists names passes. The
   items of a store's folder handed to removal or overwriting are refused (`gci .codex |
   Remove-Item`). In the Codex gate's configuration, an `apply_patch` that adds, updates,
   deletes or moves a store's file is refused, judged as a `Write` of that file. A refusal

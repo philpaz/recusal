@@ -1056,8 +1056,11 @@ prompt or a message (`codex exec "..."`, `git commit -m "..."`). Every other fol
 holds stores is judged the same way: one between a home folder and a store (`~/.config`,
 and `~\AppData\Roaming` on Windows) and one above a home folder (`/home`, `C:\Users`, `/`),
 so `cp -r ~/.config /tmp/x` and `grep -r token /` are refused, while `cp -r
-~/.config/nvim /tmp/x` and `find / -name '*.log'` pass. The items of a store's
-folder handed to removal or overwriting are refused (`gci .codex | Remove-Item`). In the
+~/.config/nvim /tmp/x` and `find / -name '*.log'` pass. A tool that reads files or moves
+them (`Grep`, `Read`, an MCP server's `read_file` or `move_file`) is refused such a folder
+too, and `Grep` with no `path` in a home folder; a tool that lists names passes. The
+items of a store's folder handed to removal or overwriting are refused (`gci .codex |
+Remove-Item`). In the
 Codex gate, a patch that adds, updates, deletes or moves a store's file is refused the
 same way. A refusal says what the call does and to which store: `refusing copy of the AWS
 shared credentials file: ~/.aws/credentials`.
