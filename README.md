@@ -13,6 +13,8 @@
 the unsafe or unapproved ones before the tool runs. No model makes that decision; your
 policy functions do.**
 
+Zero dependencies. Runs beside the tools you already have.
+
 ```bash
 pip install recusal
 ```
@@ -88,26 +90,26 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.19.3**
+> **New with 0.20.0**
 >
-> **Existing Claude Code projects:** after upgrading, run `recusal init --repair-launcher` once in each
-> repository you set up with `recusal init`, and `recusal doctor` to check the result. If your team
-> tracks `.claude/settings.json` in Git, commit the change. New projects get the current launcher. If
-> you only use the Python kernel or an adapter, you can skip this. The hook does not read
-> `PYTHONPATH`, so recusal has to be installed in the interpreter.
+> - **A Codex CLI hook.** `recusal init --host codex --audit PATH` installs the gate as
+>   Codex's `PreToolUse` hook, with a tamper-evident audit log; `recusal doctor --host codex` checks it.
+> - **Check the deny-list yourself.** `tools/bash_check.py` and `tools/pwsh_check.py` run
+>   generated command lines in a throwaway folder in your own bash or PowerShell and count
+>   every line that wrote a protected file and still passed the gate. From a clone, try
+>   `python tools/pwsh_check.py --count 2000 --seed 4`.
+> - **The deny-list reads more of PowerShell**: paths it builds from parts, its aliases,
+>   .NET and COM writers, links and listings. The README lists what it still does not read.
+> - **`deny_list_policy(protected_tools=...)`** refuses switching off another
+>   control you run beside it: its packages, plugins, programs and environment variables.
 >
-> The features below came with 0.19.0:
+> **Existing Claude Code projects:** nothing to repair after 0.19.3.
 >
-> - **`recusal audit repair` recovers an audit log that ends in an incomplete record.** It
->   keeps a copy of the original first.
-> - **`recusal audit verify --print-head` prints the verified head**, in the form
->   `--expect-head` takes.
-> - **The audit log says deny where the caller was told deny**, also where a sink failed
->   after the first entry was written.
->
-> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.19.3
-> differs from 0.19.2 in the hook and the command line. The full list is in the
-> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0193---2026-12-04).
+> Each adapter is on PyPI under its own name and version. The newest is
+> `recusal-llamaindex`. Under `recusal/`, 0.20.0
+> differs from 0.19.3 in the deny-list and its reading of PowerShell, the interactive-session
+> check, the Codex and Claude Code hooks, the command line and the audit log. The full list is
+> in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0200---2026-12-07).
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -939,7 +941,10 @@ starts in another folder (`codex -C`); `--scope user` does. On Windows the hook
 expects PowerShell as Codex's shell; under `cmd` or a bash shell it refuses every call.
 **Status:**
 offline tests in this repository's CI, including the gate started through PowerShell and a
-POSIX shell exactly as Codex starts it; not yet run inside a live Codex session.
+POSIX shell exactly as Codex starts it, and one live Codex session on 2026-12-06, run on
+the code before this release: Codex CLI 0.174.0 on Windows, with the hook installed by `recusal init --host codex --audit` and trusted in
+Codex, ran `git status`, refused `rm -rf` on a folder that was still there after, and
+`recusal audit verify` found the log intact.
 
 ## Write the policy: two postures, one principle
 
@@ -1366,7 +1371,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.19.3   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.20.0   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl
