@@ -1900,18 +1900,28 @@ def named(
                 # a prompt or a message: a store spelled in it is named, every item of a
                 # home folder is not given to a program by it
                 prose = bool(_NESTED.search(word)) and _is_prose(command, position)
-                acting = action_of(command, position, into)
+                acted = action_of(command, position, into)
                 if program in FOLDER_PASS or program in _GETS_THE_FOLDER:
-                    acting = listing_action(pipeline, index, line)  # what its items get
-                if acting == "use" and (
+                    acted = listing_action(pipeline, index, line)  # what its items get
+                # a loop, a move, a print or a value that hands it on: what the next
+                # acting program does, in the braces after it or later. Worked out only
+                # where a word names something: the rest of the line is read for it, and
+                # a long line's every word would read it again
+                hands_on = acted == "use" and (
                     program in _HANDS_ON or program in PRINTS or _HOLDS.match(program)
-                ):
-                    # a loop, a move, a print or a value that hands it on: what the
-                    # next acting program does, in the braces after it or later
-                    acting = later_action([command[position + 1 :], *after])
+                )
+                later: List[str] = []
+
+                def acting() -> str:
+                    if not hands_on:
+                        return acted
+                    if not later:
+                        later.append(later_action([command[position + 1 :], *after]))
+                    return later[0]
+
                 if _NESTED.search(word) and depth < MAX_NESTED:
                     inner = named(word, known, cwd, env_files, bound, formats, depth + 1)
-                    inner = _acted(inner, acting)
+                    inner = None if inner is None else _acted(inner, acting())
                     if inner is not None and inner.key not in WHOLE_KEYS:
                         return inner
                     if not prose:
@@ -1948,7 +1958,8 @@ def named(
                             stood_in = [tuple(f) for f in folders] + [tuple(c) for c in chain]
                             readings = [list(r) for r in dict.fromkeys(stood_in)]
                     else:
-                        found = _acted(_judge(parts, spelled, env_files), acting)
+                        found = _judge(parts, spelled, env_files)
+                        found = None if found is None else _acted(found, acting())
                         if found is not None and found.key not in WHOLE_KEYS:
                             return found
                         home = home or found
@@ -1963,7 +1974,8 @@ def named(
                             bases += chain
                         for stood in bases:
                             under = _joined(stood, parts, roots)
-                            found = _acted(_judge(under, spelled, env_files, joined=True), acting)
+                            found = _judge(under, spelled, env_files, joined=True)
+                            found = None if found is None else _acted(found, acting())
                             if found is not None and found.key not in WHOLE_KEYS:
                                 return found
                             home = home or found
@@ -1976,7 +1988,7 @@ def named(
                             and not (
                                 is_root(reading)
                                 and (
-                                    acting in ("", "use")
+                                    acting() in ("", "use")
                                     or _SWITCH.fullmatch(spelled)
                                     or _BACKSLASH_LETTER.match(spelled)
                                 )
@@ -2000,7 +2012,7 @@ def named(
                             # that only lists, makes or enters it, is given it as a
                             # destination or builds a path of it. A store the line names is
                             # the finding before this one: the call is named for that store.
-                            home = Named(holds[0], holds[1], spelled, acting)
+                            home = Named(holds[0], holds[1], spelled, acting())
                         # a folder given only as its variable (`$CODEX_HOME`) is not
                         # spelled on the line: a file under it is, and is judged above
                         whole = passes or _BARE.fullmatch(spelled)
@@ -2010,7 +2022,7 @@ def named(
                             # from a folder above a store when it goes down the folders
                             folder_store = filtered(reading, only, deep)
                         if folder_store is not None:
-                            return Named(folder_store.key, folder_store.what, spelled, acting)
+                            return Named(folder_store.key, folder_store.what, spelled, acting())
     return home
 
 

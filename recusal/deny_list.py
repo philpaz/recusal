@@ -2155,6 +2155,7 @@ def _forget_paths() -> None:
     :func:`recusal._credentials.store_of`, :func:`recusal._credentials.leads`): each call
     starts as a hook's own process does, and no command's text is kept past its call."""
     _NORM_PATH_CACHE.cache_clear()
+    _full_path.cache_clear()
     _credentials.forget()
 
 
@@ -3460,6 +3461,49 @@ def _names_protected(low: str, protected: Sequence[str]) -> bool:
     return any(seg in normal or seg in deobfuscated for seg in protected)
 
 
+def _holds_a_part(text: str, protected: Sequence[str]) -> bool:
+    """Whether a part of a protected name (a piece between its `/`) is within a piece of
+    ``text`` in either path reading of it (:func:`_names_protected`). A folder and a word
+    joined with a `/` name a protected path only where one of the two holds a part: the
+    join cannot make a piece across them, and folding only takes pieces away. A name with
+    no part leaves nothing to look for, so then every text is said to hold one."""
+    parts = [part for seg in protected for part in seg.split("/") if part]
+    if any(not any(seg.split("/")) for seg in protected):
+        return True
+    low = text.lower()
+    # each piece once: a folder a line moves through holds the same ones again
+    pieces = {
+        piece
+        for reading in (_norm_path(low), _deobf_path(low))
+        for line in reading.split("\n")
+        for piece in line.split("/")
+    }
+    return any(part in piece for piece in pieces for part in parts)
+
+
+def _joined_may_name(folder: str, word: str, holds: Callable[[str], bool]) -> bool:
+    """Whether ``folder`` and ``word`` joined may name a protected path: one of the two
+    holds a part of one (``holds``, :func:`_holds_a_part`)."""
+    return holds(folder) or holds(word)
+
+
+class _CallMemo:
+    """A function's answers kept until :meth:`clear`, by every argument it was given: one
+    judgment's worth, so nothing a call reads is kept past it."""
+
+    def __init__(self, fn: Callable[..., Any]) -> None:
+        self.fn = fn
+        self.kept: Dict[Tuple[Any, ...], Any] = {}
+
+    def __call__(self, *args: Any) -> Any:
+        if args not in self.kept:
+            self.kept[args] = self.fn(*args)
+        return self.kept[args]
+
+    def clear(self) -> None:
+        self.kept.clear()
+
+
 _CD_WORDS = ("cd", "pushd", "chdir", "set-location", "sl", "push-location")
 #: .NET's own working folder set, as `Set-Location` sets PowerShell's: a relative path a
 #: .NET call is given afterwards is read under it. What follows, to the statement's end
@@ -3659,6 +3703,9 @@ def _native(path: str) -> str:
     return path
 
 
+#: kept for one judgment (:func:`_forget_paths`), as :func:`_norm_path` is: a line's loop
+#: copies join the same folders and words again and again
+@lru_cache(maxsize=4096)
 def _full_path(folder: str, word: str) -> Optional[str]:
     """``word`` read from ``folder`` (from the current folder when "") as an absolute path,
     or None when it cannot be."""
@@ -4430,6 +4477,13 @@ def deny_list_policy(
     def listed_names(
         folder: str, pattern: str, files: bool, dirs: bool, hidden: bool, deep: bool = False
     ) -> List[str]:
+        """:func:`listed_now`, asked once in a call for each listing: a line's loop copies
+        and readings ask for the same listing again and again."""
+        return list(listings(folder, pattern, files, dirs, hidden, deep))
+
+    def listed_now(
+        folder: str, pattern: str, files: bool, dirs: bool, hidden: bool, deep: bool = False
+    ) -> List[str]:
         """The items of ``folder`` that PowerShell's ``Get-ChildItem`` lists and this
         policy protects (:func:`matters`), each as a path: those whose name matches
         ``pattern``, files or folders as asked, a hidden one only where asked for (on
@@ -4479,6 +4533,11 @@ def deny_list_policy(
     call: Dict[str, float] = {"started": 0.0}
     #: whether a folder and a word, joined, name a protected path: each worked out once
     joined_names: Dict[Tuple[str, bool], bool] = {}
+    #: whether a folder or a word holds a part of a protected name, each worked out once
+    #: in a call (:func:`judged` empties it)
+    holds_a_part = _CallMemo(lambda text: _holds_a_part(text, protected))
+    #: each listing's answer, kept for one call (:func:`judged` empties it)
+    listings = _CallMemo(lambda *asked: tuple(listed_now(*asked)))
 
     def long_names(command: str) -> Optional[List[str]]:
         """The line with its other spellings read, then once more in each way a shell may
@@ -4824,11 +4883,17 @@ def deny_list_policy(
         for word in read:
             if reaches(word.lower(), protected):
                 return True
+        # each word's own reading once, not once for every folder
+        absolute = [(word, os.path.isabs(_native(word))) for word in words + read]
         for folder in dirs:
-            for word in words + read:
-                native = _native(word)
-                joined = word if os.path.isabs(native) else f"{folder}/{word}"
-                if reaches(joined.lower(), protected):
+            for word, is_abs in absolute:
+                joined = word if is_abs else f"{folder}/{word}"
+                # a joined path names a protected one only where the folder or the word
+                # holds a part of one: the join puts a `/` between them and folding only
+                # takes parts away, so no part is made across the two
+                if _joined_may_name(folder, word, holds_a_part) and reaches(
+                    joined.lower(), protected
+                ):
                     return True
                 full = _full_path(folder, word) if rooted else None
                 if full is not None and reaches(full.lower(), rooted):
@@ -5119,6 +5184,8 @@ def deny_list_policy(
         # one clock for the call: every command value it carries shares its time
         call["started"] = time.monotonic()
         joined_names.clear()
+        holds_a_part.clear()
+        listings.clear()
 
         if tool_name == "apply_patch":
             # the patch's files are judged; for Codex's own tool never its text as a shell

@@ -97,6 +97,18 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Fixed
 
+- **A long adversarial line is judged faster, with the same rulings.** The timing test,
+  which allows each of its adversarial lines 0.5 seconds, failed on macOS: one line took
+  0.64 seconds there. The credential rule read what a later command does for every word of
+  a command rather than only where a word named something, so a long line was read in time
+  that grew with the square of its length; a folder listing was read from disk again for
+  each reading of a line; and the self-protection check joined every folder a line moves
+  into with every word, though a join can name a protected path only where the folder or
+  the word holds a part of one. Each is now worked out once in a call, or only where it can
+  matter. The 0.5-second limit is unchanged. Over the 11,292 recorded calls no ruling
+  changed; tests now check the shortcuts directly, including that nothing worked out from
+  the current folder or the home folder is kept past its call.
+
 - **`recusal-langgraph` 0.3.1 and `recusal-google-adk` 0.2.5: a refusal no longer repeats a long
   tool name the model made up.** A call to a tool the application does not have was refused, and
   nothing ran, but the name was held whole, at any length, in the reason and on the audit log. A

@@ -1779,3 +1779,140 @@ def test_a_folder_that_is_not_on_the_line_is_not_listed(tmp_path, monkeypatch):
     (work.parent / "other" / ".codex").mkdir()
     assert _checks("gci .. -Directory | % { $_.MoveTo('x') }") == []
     assert _checks("gci ..\\other -Force | % { $_.MoveTo('x') }")
+
+
+# ==== The shortcuts that keep an adversarial line quick ===============================
+def _protected_for_joins():
+    """The protected names the gate joins folders and words against, as the policy does."""
+    return tuple(
+        seg
+        for seg in deny_list.DEFAULT_PROTECTED_PATHS
+        if not seg.startswith(deny_list.PROTECTED_FOLDER)
+    )
+
+
+def test_a_folder_and_a_word_name_a_protected_path_only_where_one_holds_a_part():
+    # the gate skips joining a folder and a word where neither holds a part of a protected
+    # name: whenever the two joined name one, one of them must hold a part, or the skip
+    # would pass a write the join refuses. Pieces that bend a path: protected parts split
+    # apart, `..`, dots and blanks a name may end in, quotes, $IFS, backslashes, streams
+    import random
+
+    protected = _protected_for_joins()
+    parts = sorted({p for seg in protected for p in seg.split("/") if p})
+    bits = [b for p in parts for b in (p, p[: len(p) // 2], p[len(p) // 2 :])]
+    bits += [
+        "..",
+        ".",
+        " ",
+        "'",
+        '"',
+        "`",
+        "$IFS",
+        "${IFS}",
+        "\\",
+        "/",
+        "//",
+        "::$DATA",
+        ":$I30:$INDEX_ALLOCATION",
+        "a",
+        "B",
+        ". ",
+        "x/..",
+    ]
+    # and protected names bent from inside: a quote, a stream, a detour, a blank put in a
+    # name, the whole then cut anywhere into a folder and a word
+    noise = [
+        "'",
+        '"',
+        "`",
+        "$IFS",
+        "::$DATA",
+        ":$I30:$INDEX_ALLOCATION",
+        "a/../",
+        "./",
+        "\\",
+        "//",
+        " ",
+        ".",
+    ]
+    rng = random.Random(20261208)
+    named = 0
+    for n in range(40000):
+        if n % 2:
+            folder = "".join(rng.choice(bits) for _ in range(rng.randint(1, 6)))
+            word = "".join(rng.choice(bits) for _ in range(rng.randint(1, 4)))
+        else:
+            text = rng.choice(bits) + rng.choice(protected) + rng.choice(["", "x", "/x"])
+            for _ in range(rng.randint(1, 2)):
+                at = rng.randint(0, len(text))
+                text = text[:at] + rng.choice(noise) + text[at:]
+            cut = rng.randint(1, len(text) - 1)
+            folder, word = text[:cut], text[cut:]
+        if deny_list._names_protected(f"{folder}/{word}".lower(), protected):
+            named += 1
+            assert deny_list._joined_may_name(
+                folder, word, lambda text: deny_list._holds_a_part(text, protected)
+            ), (folder, word)
+    assert named > 2000  # the pairs reach protected names often, not by luck
+    # a pair of plain pieces holds none, so it is skipped
+    assert not deny_list._holds_a_part("../a3/../a3", protected)
+    assert not deny_list._holds_a_part("x", protected)
+    assert deny_list._holds_a_part(".git/hooks", protected)
+
+
+def test_a_call_s_memo_keeps_each_answer_by_every_argument_until_cleared():
+    asked = []
+
+    def listing(folder, pattern, files, dirs, hidden, deep):
+        asked.append((folder, pattern, files, dirs, hidden, deep))
+        return (folder, pattern, files, dirs, hidden, deep)
+
+    memo = deny_list._CallMemo(listing)
+    first = memo(".", "seed*", True, True, False, False)
+    assert memo(".", "seed*", True, True, False, False) == first and len(asked) == 1
+    # any argument that differs is a listing of its own
+    for changed in (
+        ("..", "seed*", True, True, False, False),
+        (".", ".mcp*", True, True, False, False),
+        (".", "seed*", False, True, False, False),
+        (".", "seed*", True, False, False, False),
+        (".", "seed*", True, True, True, False),
+        (".", "seed*", True, True, False, True),
+    ):
+        assert memo(*changed) == changed
+    assert len(asked) == 7
+    memo.clear()
+    memo(".", "seed*", True, True, False, False)
+    assert len(asked) == 8  # cleared: asked again, as the next call would
+
+
+def test_a_path_worked_out_from_the_folder_or_the_home_is_never_kept_past_its_call(
+    tmp_path, monkeypatch
+):
+    # a word read as an absolute path depends on the folder the call runs in and on the
+    # home folder; the gate keeps those paths for one call only, so the next call, from
+    # another folder or with another home, works them out again
+    a, b = tmp_path / "a", tmp_path / "b"
+    for root in (a, b):
+        (root / "x").mkdir(parents=True)
+    target = str(a / "x" / "target").replace("\\", "/").lower()
+    policy = deny_list_policy(protected_paths=(target,))
+
+    def refused(line):
+        return "self_protection" in {f.check for f in policy("Bash", {"command": line})}
+
+    monkeypatch.chdir(a)
+    assert refused("cd x; rm target")
+    monkeypatch.chdir(b)
+    assert not refused("cd x; rm target")
+    monkeypatch.chdir(a)
+    assert refused("cd x; rm target")
+    # and from the home folder
+    monkeypatch.chdir(tmp_path)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(a))
+    assert refused("rm ~/x/target")
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(b))
+    assert not refused("rm ~/x/target")
