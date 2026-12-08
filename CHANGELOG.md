@@ -39,7 +39,11 @@ adapter is a separate distribution on PyPI under its own version and tag.
   on disk: `cp -r ~ /tmp/x`, `tar czf x.tgz ~`, `rm -rf ~/*`, `gci ~ -Force |
   Remove-Item`, and `cp -r . x` or `git add .` run from the home folder itself. A home
   folder only listed or entered, given as a destination, built on (`Join-Path`), or
-  spelled in a prompt or a commit message passes; a folder above it is not judged. The
+  spelled in a prompt or a commit message passes. Every other folder that holds stores is
+  judged the same way: one between a home folder and a store (`~/.config`, `~\AppData` and
+  `~\AppData\Roaming`) and one above a home folder (`/home`, `/Users`, `C:\Users`, a
+  drive's root, `/`): `cp -r ~/.config /tmp/x` and `grep -r token /` are refused, `cp -r
+  ~/.config/nvim /tmp/x` and `find / -name '*.log'` pass. The
   items of a store's folder handed to removal or overwriting are refused (`gci .codex |
   Remove-Item`). In the Codex gate's configuration, an `apply_patch` that adds, updates,
   deletes or moves a store's file is refused, judged as a `Write` of that file. A refusal

@@ -1052,7 +1052,11 @@ holds (`cp -r ~ /tmp/x`, `tar czf x.tgz ~`, `rm -rf ~/*`, `Compress-Archive ~ x.
 It passes where the folder is only listed or entered (`ls ~`, `cd ~`, `gci ~ -Force |
 Select-Object Name`), a destination (`cp report.pdf ~`, `Copy-Item x -Destination ~`,
 `tar -xzf a.tgz -C ~`), a path built on it (`Join-Path $HOME notes.txt`), or a word in a
-prompt or a message (`codex exec "..."`, `git commit -m "..."`). The items of a store's
+prompt or a message (`codex exec "..."`, `git commit -m "..."`). Every other folder that
+holds stores is judged the same way: one between a home folder and a store (`~/.config`,
+and `~\AppData\Roaming` on Windows) and one above a home folder (`/home`, `C:\Users`, `/`),
+so `cp -r ~/.config /tmp/x` and `grep -r token /` are refused, while `cp -r
+~/.config/nvim /tmp/x` and `find / -name '*.log'` pass. The items of a store's
 folder handed to removal or overwriting are refused (`gci .codex | Remove-Item`). In the
 Codex gate, a patch that adds, updates, deletes or moves a store's file is refused the
 same way. A refusal says what the call does and to which store: `refusing copy of the AWS

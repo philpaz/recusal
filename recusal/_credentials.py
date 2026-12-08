@@ -650,6 +650,29 @@ def _folders() -> Tuple[Tuple[Tuple[str, ...], Store], ...]:
 FOLDERS = _folders()
 
 
+def _holders() -> FrozenSet[Tuple[str, ...]]:
+    """The folders between the home folder and a store that are no store's folder
+    (``~/.config``, ``~/appdata``, ``~/appdata/roaming``): each holds stores of more than
+    one program, or a store's folder, and is worked out from :data:`STORES`."""
+    out = set()
+    folders = {names for names, _store in FOLDERS}
+    for store in STORES:
+        full = tuple((store.base or HOME).split("/")) + tuple(p.names[0] for p in store.parts)
+        for cut in range(2, len(full)):
+            folder = full[:cut]
+            if folder not in folders and store_of(folder) is None:
+                out.add(folder)
+    return frozenset(out)
+
+
+#: the folders under a home folder that hold a store's folder or file: every item of one
+#: is taken to hold credential stores, as every item of a home folder is
+HOLDERS = _holders()
+#: folders that hold home folders, written in full: every item of one holds every user's
+#: stores (`/home`, `/Users`, `C:\Users`; WSL's `/mnt/c/Users` is read as `C:\Users`)
+_HOMES_FOLDERS = re.compile(r"(?:|[a-z]:)/(?:home|users)")
+
+
 def folder_of(parts: Sequence[str]) -> Optional[Store]:
     """The store a folder holds, for a path that begins at the home folder and is one of
     the folders a store lies in (``~/.ssh``, ``~/.aws``, ``~/.aws/sso``). None otherwise."""
@@ -924,17 +947,71 @@ TOO_MANY = Named("unread", "more credential stores than the gate reads", "the te
 #: hold credential stores, whatever is in it when the gate looks (the gate never looks)
 HOME_KEY = "home"
 HOME_WHAT = "every item of a home folder, which holds credential stores"
+#: what a call names that acts on every item of another folder that holds stores: one
+#: between a home folder and a store (`~/.config`), or one that holds home folders
+HOLDS_KEY = "holds"
+HOLDS_WHAT = "every item of a folder that holds credential stores"
+#: the keys of a call named for every item of a folder, not for one store: a store the
+#: line names is the finding before one of these
+WHOLE_KEYS = frozenset({HOME_KEY, HOLDS_KEY})
 #: a part that matches any name: only wildcards and dots (`*`, `.*`, `**`, `*.*`)
 _EVERY_NAME = re.compile(r"[*?.]*\*[*?.]*")
+#: the first part of a drive's root (`c:`; WSL's `/mnt/c` is read as `c:`) and of the
+#: root folder (``)
+_A_ROOT = re.compile(r"[a-z]:|")
+
+
+def _whole_folder(parts: Sequence[str]) -> List[str]:
+    """The folder a path gives every item of: the path without the wildcards that end it
+    (``~/.config/*`` and ``~/.config/**/*`` are ``~/.config``)."""
+    core = list(parts)
+    while len(core) > 1 and _EVERY_NAME.fullmatch(core[-1]):
+        core.pop()
+    return core
+
+
+def holds_stores(parts: Sequence[str]) -> Optional[Tuple[str, str]]:
+    """The key and the words for a folder that holds credential stores, given whole or as
+    every item in it (wildcards after it: ``~/*``, ``~/.config/*``): a home folder; a
+    folder between one and a store (:data:`HOLDERS`); and a folder above one: ``~/..``,
+    a folder that holds home folders, a drive's root, the root folder. None otherwise.
+    The gate never looks inside: a folder is judged by what it is."""
+    core = _whole_folder(parts)
+    if not core:
+        return None
+    if core == [HOME]:
+        return HOME_KEY, HOME_WHAT
+    if core[0] == HOME:
+        above = len(core) > 1 and all(part == ".." for part in core[1:])
+        return (HOLDS_KEY, HOLDS_WHAT) if above or tuple(core) in HOLDERS else None
+    if is_root(core):
+        return HOLDS_KEY, HOLDS_WHAT  # also a climb above a root (`/..`): the root
+    written = "/".join(core)
+    if _HOMES_FOLDERS.fullmatch(written):
+        return HOLDS_KEY, HOLDS_WHAT
+    return None
+
+
+def is_root(parts: Sequence[str]) -> bool:
+    """Whether a path is a drive's root or the root folder: a word that is no more than
+    `/` or `c:` may be no path at all (`expr 4 / 2`), so it stands for every item there
+    only where the line does something named with it. A climb above a root (`/..`,
+    `c:/..`) stays at the root, and every item of one (`/*`) is the root's."""
+    core = _whole_folder(parts)
+    return (
+        bool(core)
+        and _A_ROOT.fullmatch(core[0]) is not None
+        and all(part == ".." for part in core[1:])
+    )
 
 
 def every_item(parts: Sequence[str]) -> bool:
-    """Whether a path is every item of the home folder: the home folder, then only parts
-    that match any name (``~/*``, ``~/.*``, ``~/**/*``)."""
+    """Whether a path is every item of a folder that holds stores: the folder, then only
+    parts that match any name (``~/*``, ``~/.*``, ``~/**/*``, ``~/.config/*``)."""
     return (
         len(parts) > 1
-        and parts[0] == HOME
-        and all(_EVERY_NAME.fullmatch(part) for part in parts[1:])
+        and _EVERY_NAME.fullmatch(parts[-1]) is not None
+        and holds_stores(parts) is not None
     )
 
 
@@ -943,10 +1020,11 @@ def _judge(
 ) -> Optional[Named]:
     store = store_of(parts)
     if store is not None and not (joined and store.key == "ssh" and not key_name(parts[-1])):
-        if every_item(parts):
-            # the wildcard names every item of the home folder, not the store it matched
+        whole = holds_stores(parts) if every_item(parts) else None
+        if whole is not None:
+            # the wildcard names every item of the folder, not the store it matched
             # first: the call is named for what it covers
-            return Named(HOME_KEY, HOME_WHAT, written)
+            return Named(whole[0], whole[1], written)
         return Named(store.key, store.what, written)
     if env_files and not joined and env_file(parts):
         return Named(ENV_KEY, ENV_WHAT, written)
@@ -1826,7 +1904,7 @@ def named(
                 if _NESTED.search(word) and depth < MAX_NESTED:
                     inner = named(word, known, cwd, env_files, bound, formats, depth + 1)
                     inner = _acted(inner, acting)
-                    if inner is not None and inner.key != HOME_KEY:
+                    if inner is not None and inner.key not in WHOLE_KEYS:
                         return inner
                     if not prose:
                         home = home or inner
@@ -1846,17 +1924,24 @@ def named(
                     readings: List[Sequence[str]]
                     if not parts:
                         if (
+                            position
+                            and (_ROOT_WORD.fullmatch(spelled) or _CLIMBS_TO_ROOT.match(spelled))
+                            and command[position - 1].lower() not in _SEPARATOR_OPTIONS
+                        ):
+                            readings = [[""]]  # the root folder, given whole or every item
+                        elif (
                             not position
                             or not _THIS_FOLDER.fullmatch(spelled)
                             or _NAMES_A_PATTERN.fullmatch(command[position - 1])
                         ):
                             continue
-                        # `.` is the folder the line stands in: each it may stand in
-                        stood_in = [tuple(f) for f in folders] + [tuple(c) for c in chain]
-                        readings = [list(r) for r in dict.fromkeys(stood_in)]
+                        else:
+                            # `.` is the folder the line stands in: each it may stand in
+                            stood_in = [tuple(f) for f in folders] + [tuple(c) for c in chain]
+                            readings = [list(r) for r in dict.fromkeys(stood_in)]
                     else:
                         found = _acted(_judge(parts, spelled, env_files), acting)
-                        if found is not None and found.key != HOME_KEY:
+                        if found is not None and found.key not in WHOLE_KEYS:
                             return found
                         home = home or found
                         readings = [parts]
@@ -1871,14 +1956,26 @@ def named(
                         for stood in bases:
                             under = _joined(stood, parts, roots)
                             found = _acted(_judge(under, spelled, env_files, joined=True), acting)
-                            if found is not None and found.key != HOME_KEY:
+                            if found is not None and found.key not in WHOLE_KEYS:
                                 return found
                             home = home or found
                             readings.append(under)
                     for reading in readings:
+                        holds = holds_stores(reading)
                         if (
                             home is None
-                            and tuple(reading) == (HOME,)
+                            and holds is not None
+                            and not (
+                                is_root(reading)
+                                and (
+                                    acting in ("", "use")
+                                    or _SWITCH.fullmatch(spelled)
+                                    or _BACKSLASH_LETTER.match(spelled)
+                                )
+                            )
+                            and not (
+                                holds[0] == HOLDS_KEY and _ONE_BACKSLASH_PART.fullmatch(spelled)
+                            )
                             and position
                             and not passes
                             and not prose
@@ -1889,12 +1986,13 @@ def named(
                                 and acts_on_nothing(line)
                             )
                         ):
-                            # a home folder given to a program that acts on what it holds
-                            # (copies, moves, archives, removes or reads it), not one that
-                            # only lists, makes or enters it, is given it as a destination
-                            # or builds a path of it. A store the line names is the
-                            # finding before this one: the call is named for that store.
-                            home = Named(HOME_KEY, HOME_WHAT, spelled, acting)
+                            # a folder that holds stores (a home folder, `~/.config`, one
+                            # above a home folder) given to a program that acts on what it
+                            # holds (copies, moves, archives, removes or reads it), not one
+                            # that only lists, makes or enters it, is given it as a
+                            # destination or builds a path of it. A store the line names is
+                            # the finding before this one: the call is named for that store.
+                            home = Named(holds[0], holds[1], spelled, acting)
                         # a folder given only as its variable (`$CODEX_HOME`) is not
                         # spelled on the line: a file under it is, and is judged above
                         whole = passes or _BARE.fullmatch(spelled)
@@ -1922,6 +2020,30 @@ CHDIR_OPTIONS: Dict[str, Tuple[str, ...]] = {
 #: programs whose first folder is where the names after it are read from
 _FROM_FOLDER = frozenset({"robocopy", "robocopy.exe"})
 
+#: `/`, `\`: the root folder, a word with no parts of its own
+_ROOT_WORD = re.compile(r"[/\\]+")
+#: a rooted path with a `..` in it that has no parts left: it climbs to the root
+#: (`/home/me/../..`)
+_CLIMBS_TO_ROOT = re.compile(r"[/\\].*\.\.")
+#: a cmd.exe switch (`robocopy src x /E`, `del /q x`, `rd /s`), which Git Bash would read
+#: as a drive (`/e` for `E:`): a drive's root is given as `E:`, `E:\`, `/e/` or `/mnt/e`
+_SWITCH = re.compile(r"/[a-z]", re.IGNORECASE)
+#: a folder of one letter below the current drive's root (`\x\*`): Git Bash makes a
+#: drive of `/x/` only, never of `\x\`
+_BACKSLASH_LETTER = re.compile(r"\\[a-z](?:\\|$)", re.IGNORECASE)
+#: options and operators whose value is a separator, never a folder, in lower case
+#: (`cut -d /`, `awk -F /`, `sort -t /`, `column -s /`, PowerShell's `-join '/'`,
+#: `-split '\'`, `-Delimiter`; also `-f`, whose values are written into a format)
+_SEPARATOR_OPTIONS = frozenset(
+    {
+        "-d", "--delimiter", "-f", "--field-separator", "-t", "-s", "--separator",
+        "-join", "-split", "-delimiter",
+    }
+)  # fmt: skip
+#: a word of one part after backslashes (`\`, `\home`, `\\home`): in bash a backslash
+#: escapes the letter after it (`for f in \ home`), and PowerShell writes `\` as a
+#: separator; a folder above a home folder is written with its drive or as `/home`
+_ONE_BACKSLASH_PART = re.compile(r"\\+[^\\/]*")
 #: `.`, `./`, `./.`: the folder a line stands in
 _THIS_FOLDER = re.compile(
     r"\.(?:[/\\]\.?)*[/\\]?"

@@ -4882,7 +4882,7 @@ def deny_list_policy(
             if not judged.strip():
                 continue
             found, missed = credential_reading(judged)
-            if found is not None and found.key != _credentials.HOME_KEY:
+            if found is not None and found.key not in _credentials.WHOLE_KEYS:
                 return [credential_finding(found)]
             # a store another reading names is the finding before every item of a home folder
             home = home or found
@@ -4992,7 +4992,7 @@ def deny_list_policy(
                     continue
                 seen[reading] = None
                 found = _credentials.named(reading, known, here, env_file_reads, held, formats)
-                if found is not None and found.key != _credentials.HOME_KEY:
+                if found is not None and found.key not in _credentials.WHOLE_KEYS:
                     return found, unread
                 # every item of a home folder: the finding where no reading names a store
                 home = home or found

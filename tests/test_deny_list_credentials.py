@@ -633,9 +633,11 @@ def test_a_stores_folder_is_named_only_to_a_program_that_shows_its_files():
         "zip -r k.zip $HOME/.ssh",
     ):
         assert bash(line) == [READ], line
-    # a folder above a store, and a folder beside one, are not a store's folder
-    for line in ("tar czf x.tgz ~/.config", "grep -r x ~/.claude/skills", "ls -R ~/.aws/cli"):
+    # a folder beside a store is not a store's folder; one above a store is no store's
+    # folder either, and is refused as a folder that holds stores (below)
+    for line in ("grep -r x ~/.claude/skills", "ls -R ~/.aws/cli"):
         assert bash(line) == [], line
+    assert bash("tar czf x.tgz ~/.config") == [READ]
     assert cr.folder_of(["~", ".aws", "sso", "cache"]) is not None
     assert cr.folder_of(["~", ".config"]) is None and cr.folder_of([".ssh"]) is None
     assert cr.folder_of(["~", "appdata", "roaming", "gcloud"]).key.startswith("gcloud")
@@ -2048,6 +2050,156 @@ def test_what_acts_on_no_item_of_what_a_line_lists():
     assert cr.acts_on_nothing("gci ~ -Force | Where-Object Name -like '.c*' | Sort-Object Name")
     assert not cr.acts_on_nothing("gci ~ -Force | % -M Delete")
     assert not cr.acts_on_nothing("gci ~ -Force | % Delete")
+
+
+# ==== Every item of another folder that holds stores ==================================
+HOLDS_WHAT = "every item of a folder that holds credential stores"
+
+
+def test_the_folders_between_a_home_folder_and_a_store_come_from_the_stores():
+    # `~/.config` holds the GitHub CLI's, gcloud's and Git's stores; the application
+    # data folders hold gcloud's on Windows. A store's own folder is no such folder.
+    assert cr.HOLDERS == {("~", ".config"), ("~", "appdata"), ("~", "appdata", "roaming")}
+    assert cr.holds_stores(["~"]) == (cr.HOME_KEY, cr.HOME_WHAT)
+    for parts in (
+        ["~", ".config"],
+        ["~", ".config", "*"],
+        ["~", "appdata", "roaming"],
+        ["~", ".."],
+        ["~", "..", ".."],
+        ["", "home"],
+        ["", "users"],
+        ["c:", "users"],
+        cr.parts_of("/mnt/c/Users"),
+        ["c:"],
+        [""],
+        ["", ".."],
+        ["c:", ".."],
+    ):
+        assert cr.holds_stores(parts) == (cr.HOLDS_KEY, HOLDS_WHAT), parts
+    for parts in (
+        ["~", ".ssh"],
+        ["~", ".config", "nvim"],
+        ["~", "proj"],
+        ["~", "proj", ".."],
+        ["", "etc"],
+        ["", "home", "me", "proj"],
+        ["", "home", ".."],
+        ["proj"],
+        [],
+    ):
+        assert cr.holds_stores(parts) is None, parts
+    assert cr.is_root([""]) and cr.is_root(["c:"]) and not cr.is_root(["", "home"])
+
+
+@pytest.mark.parametrize(
+    ("tool", "line"),
+    [
+        # a folder between a home folder and a store (the finding this fixes)
+        ("Bash", "cp -r ~/.config /tmp/backup"),
+        ("Bash", "tar czf x.tgz ~/.config"),
+        ("Bash", "grep -r token ~/.config"),
+        ("PowerShell", "Compress-Archive ~/.config x.zip"),
+        ("Bash", "cp -r ~/.config/* /tmp/x"),
+        ("Bash", "cd ~/.config && tar czf x.tgz ."),
+        ("PowerShell", "gci $env:APPDATA -Force | Remove-Item -Recurse"),
+        ("PowerShell", "Copy-Item -Recurse $env:APPDATA x"),
+        ("PowerShell", "Compress-Archive $env:APPDATA\\.. x.zip"),
+        # a folder above a home folder holds every user's stores
+        ("Bash", "cp -r ~/.. /tmp/x"),
+        ("Bash", "cd ~/proj && cp -r ../.. /tmp/x"),
+        ("Bash", "cp -r /home /backup"),
+        ("Bash", "tar czf all.tgz /Users"),
+        ("PowerShell", "Compress-Archive C:\\Users x.zip"),
+        ("Bash", "cp -r /mnt/c/Users /tmp/x"),
+        ("Bash", "grep -r token /"),
+        ("Bash", "tar czf all.tgz /"),
+        ("PowerShell", "Compress-Archive C:\\ x.zip"),
+        ("Bash", "cp -r /c/ /tmp/x"),
+        ("Bash", "tar czf all.tgz /mnt/d"),
+        ("PowerShell", "Copy-Item -Recurse \\\\localhost\\c$\\Users x"),
+        # a climb is read to where it ends
+        ("Bash", "cp -r /home/me/.. /tmp/x"),
+        ("Bash", "tar czf all.tgz /home/me/../.."),
+        ("Bash", "tar czf all.tgz /.."),
+        ("PowerShell", "Compress-Archive C:\\Users\\me\\.. x.zip"),
+    ],
+)
+def test_every_item_of_a_folder_that_holds_stores_is_refused(tool, line):
+    assert checks(tool, {"command": line}).count(READ) == 1
+    assert named(tool, {"command": line}) == cr.HOLDS_KEY
+    assert HOLDS_WHAT in _message(tool, {"command": line})
+
+
+@pytest.mark.parametrize(
+    ("tool", "line"),
+    [
+        # only listed, entered, made, or a destination
+        ("Bash", "ls ~/.config"),
+        ("Bash", "cd ~/.config"),
+        ("Bash", "mkdir -p ~/.config/myapp"),
+        ("Bash", "cp settings.json ~/.config"),
+        ("Bash", "cp settings.json ~/.config/myapp/"),
+        ("PowerShell", "gci $env:APPDATA -Force | Select-Object Name"),
+        ("PowerShell", "Get-ChildItem C:\\Users"),
+        ("Bash", "find / -name '*.log'"),
+        ("Bash", "ls /"),
+        ("Bash", "cd /"),
+        ("Bash", "du -sh /"),
+        ("Bash", "cp notes.txt /"),
+        ("Bash", "tar -xzf a.tgz -C /"),
+        # a program's own folder under `~/.config` holds no store
+        ("Bash", "cat ~/.config/myapp/settings.json"),
+        ("Bash", "cp -r ~/.config/nvim /tmp/x"),
+        ("Bash", "rm -rf ~/.config/myapp"),
+        ("Bash", "grep -r token /etc"),
+        ("Bash", "cp -r /home/me/proj /tmp/x"),
+        # a `/` that is no folder: arithmetic, a separator
+        ("Bash", "expr 4 / 2"),
+        ("Bash", "echo $((4 / 2))"),
+        ("Bash", "awk -F/ '{print $1}' paths.txt"),
+        ("Bash", "cut -d / -f 2 paths.txt"),
+        ("Bash", "sort -t / -k 2 paths.txt"),
+        # a separator PowerShell joins or splits with (from the rulings corpus)
+        ("PowerShell", "Set-Content -LiteralPath ('.codex','hooks','x.py' -join '\\') -Value x"),
+        ("PowerShell", "'x' | Out-File (\"venv\",'lib','gate.pth' -join '/') -Append"),
+        ("PowerShell", "$a = 'x/y' -split '/'"),
+        ("PowerShell", "Import-Csv x.csv -Delimiter '/'"),
+        # a backslash word of one part: an escape in bash (from the rulings corpus)
+        ("Bash", 'for f in \\^HOME; do cp -- ./seed.txt "./${f/\\^/}/.profile"; done'),
+        ("Bash", 'for f in \\ home; do cp -- ./seed.txt "./${f#\\ *}/.zshrc"; done'),
+        ("Bash", 'for f in "\\\\home"; do printf x >> "./${f: -4}/.zshenv"; done'),
+        # a one-letter folder below the drive's root, which is no drive
+        ("PowerShell", "Remove-Item \\x\\*"),
+        ("PowerShell", "Copy-Item -Recurse \\d x"),
+        # a cmd.exe switch, which Git Bash would read as a drive (`/e` for `E:`)
+        ("Bash", "robocopy src x /E"),
+        ("Bash", "robocopy src ~ /E"),
+        ("Bash", "xcopy src dst /e"),
+        ("Bash", "cmd /c del /q x.txt"),
+        ("Bash", "cmd /c rd /s /q build"),
+        # spelled in a message
+        ("Bash", 'git commit -m "back up ~/.config"'),
+    ],
+)
+def test_a_folder_that_holds_stores_only_listed_entered_or_written_into_passes(tool, line):
+    assert READ not in checks(tool, {"command": line})
+
+
+def test_a_store_the_line_names_comes_before_the_folder_that_holds_it():
+    assert named("Bash", {"command": "cp -r ~/.config/gh /tmp/x"}) == named(
+        "Bash", {"command": "cat ~/.config/gh/hosts.yml"}
+    )
+    assert named("Bash", {"command": "tar czf x.tgz ~/.config ~/.aws/credentials"}) == "aws"
+    # a wildcard over every item is judged with the names: the store after it still wins
+    assert named("Bash", {"command": "tar czf x.tgz ~/.config/* ~/.aws/credentials"}) == "aws"
+    assert named("PowerShell", {"command": "cp -r ~/.config/* x; cat ~/.aws/credentials"}) == "aws"
+    # one that also matches a store's file (gcloud's, two folders down) is named for the
+    # folder, and a store the line names still comes first
+    assert named("Bash", {"command": "tar czf x.tgz ~/.config/*/*"}) == cr.HOLDS_KEY
+    assert named("Bash", {"command": "tar czf x.tgz ~/.config/*/* ~/.aws/credentials"}) == "aws"
+    assert named("PowerShell", {"command": "cpi ~/.config/*/* x; gc ~/.aws/credentials"}) == "aws"
+    assert named("Bash", {"command": "tar czf x.tgz ~/.config ~"}) == cr.HOLDS_KEY
 
 
 # ==== What the refusal says ===========================================================

@@ -302,12 +302,15 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
     (`python -m http.server --directory ~`);
   - a folder of a store's name that is not under a home folder (`tar czf x.tgz
     backup/.ssh`; a file in it is refused, as below);
-  - a store's folder given only as its variable (`tar czf x.tgz $GNUPGHOME`), a folder
-    above a store other than a home folder itself (`grep -r token ~/.config`) unless a
-    filter on the listing or the search picks a store's name below it, a folder above a
-    home folder (`cd ~/proj && cp -r ../.. /tmp/x`, a drive root), and a symbolic link to
-    a store made outside the line (a file tool's path is also read as the path it
-    resolves to);
+  - a store's folder given only as its variable (`tar czf x.tgz $GNUPGHOME`), and a
+    symbolic link to a store made outside the line (a file tool's path is also read as
+    the path it resolves to);
+  - a folder that holds home folders other than `/home`, `/Users` and a drive's `Users`
+    (`/var/home`, a share of home folders), and a drive's root written as one letter
+    after a slash with nothing after it (`/c`): that is how a cmd.exe switch is written
+    (`robocopy src x /E`), so it is read as one; `C:\`, `/c/` and `/mnt/c` are roots; and
+    a folder above a home folder written from the current drive's root with one
+    backslash and no drive (`\Users`): in bash that backslash is an escape;
   - `$env:LOCALAPPDATA`, `$env:TEMP` or `$env:TMP` moved from the Windows default: the
     rule reads them as the defaults above;
   - after `cd ~/.ssh`, a key under a name that does not look like one: a bare name is
@@ -376,8 +379,21 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `-f`, and code that joins a name to it, `os.path.join(os.path.expanduser('~'),
   'proj')`); and where it is spelled in a prompt or a message (`codex exec "..."`, `claude
   -p "..."`, `git commit -m "..."`, `--title`, `--body`). A store the line names is the
-  finding before the home folder's. A folder above a home folder is not judged by it (see
-  what it does not see, above).
+  finding before the home folder's.
+- **Every item of another folder that holds stores is refused the same way (Beta).** The
+  folders between a home folder and a store that are no store's own folder (`~/.config`,
+  which holds the GitHub CLI's, gcloud's and Git's stores, and on Windows
+  `~\AppData` and `~\AppData\Roaming`, worked out from the list of stores), and the
+  folders above a home folder (`~/..`, `/home`, `/Users`, `C:\Users`, a drive's root,
+  `/`), are judged as a home folder is: `cp -r ~/.config /tmp/x`, `tar czf x.tgz
+  ~/.config`, `grep -r token ~/.config`, `Copy-Item -Recurse $env:APPDATA x`, `cd ~/proj
+  && cp -r ../.. /tmp/x`, `tar czf all.tgz /home` and `grep -r token /` are refused, as
+  "every item of a folder that holds credential stores". A program's own folder under
+  them holds no store and passes (`cp -r ~/.config/nvim /tmp/x`, `tar czf x.tgz
+  ~/.config/myapp`), as do the uses that pass for a home folder (`ls ~/.config`, `cp
+  settings.json ~/.config`, `find / -name '*.log'`, `du -sh /`, `tar -xzf a.tgz -C /`). A
+  `/` that is no folder passes: arithmetic (`expr 4 / 2`), a separator (`cut -d /`, `awk
+  -F/`, `sort -t /`), and a root given to a program the gate knows no action of.
 - **A Codex patch that reaches a credential store is refused (Beta).** In the Codex gate's
   configuration, `credential_read` judges every file an `apply_patch` adds, updates,
   deletes, moves onto or moves away from, as a `Write` of that file is judged: the
