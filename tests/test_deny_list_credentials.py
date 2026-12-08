@@ -2575,3 +2575,112 @@ def test_the_default_policy_lists_names_refuses_a_store_and_a_control_change(hom
     assert "self_protection" in found(
         "Edit", {"file_path": ".claude/settings.json", "old_string": "a", "new_string": "b"}
     )
+
+
+# ==== The table of operations by surface ==============================================
+# One call per cell of the design's table: the action a refusal names, or None for a call
+# the rule leaves to the next check (a tool or line that gives names only).
+_AWS = "~/.aws/credentials"
+_TABLE = [
+    # bash
+    ("Bash", {"command": f"cat {_AWS}"}, "read"),
+    ("Bash", {"command": f"cp {_AWS} /tmp/x"}, "copy"),
+    ("Bash", {"command": f"cp /tmp/x {_AWS}"}, "overwrite"),
+    ("Bash", {"command": f"mv {_AWS} /tmp/x"}, "move"),
+    ("Bash", {"command": f"mv /tmp/x {_AWS}"}, "overwrite"),
+    ("Bash", {"command": f"echo x > {_AWS}"}, "write"),
+    ("Bash", {"command": f"rm {_AWS}"}, "remove"),
+    ("Bash", {"command": "cp -r ~ /tmp/x"}, "copy"),
+    ("Bash", {"command": "rm -rf ~/*"}, "remove"),
+    ("Bash", {"command": "ls ~/.aws"}, None),
+    # PowerShell
+    ("PowerShell", {"command": "Get-Content ~\\.aws\\credentials"}, "read"),
+    ("PowerShell", {"command": "Copy-Item ~\\.aws\\credentials x"}, "copy"),
+    ("PowerShell", {"command": "Copy-Item x ~\\.aws\\credentials"}, "overwrite"),
+    ("PowerShell", {"command": "Move-Item ~\\.aws\\credentials x"}, "move"),
+    ("PowerShell", {"command": "Move-Item x ~\\.aws\\credentials"}, "overwrite"),
+    ("PowerShell", {"command": "Set-Content ~\\.aws\\credentials x"}, "write"),
+    ("PowerShell", {"command": "Remove-Item ~\\.aws\\credentials"}, "remove"),
+    ("PowerShell", {"command": "Copy-Item ~ x -Recurse"}, "copy"),
+    ("PowerShell", {"command": "gci ~ -Force | Remove-Item -Recurse"}, "remove"),
+    ("PowerShell", {"command": "Get-ChildItem ~\\.aws"}, None),
+    # file tools
+    ("Read", {"file_path": _AWS}, "read"),
+    ("Grep", {"pattern": "x", "path": _AWS}, "read"),
+    ("Write", {"file_path": _AWS, "content": "x"}, "write"),
+    ("Edit", {"file_path": _AWS, "old_string": "a", "new_string": "b"}, "edit"),
+    ("MultiEdit", {"file_path": _AWS, "edits": [{"old_string": "a", "new_string": "b"}]}, "edit"),
+    ("NotebookEdit", {"notebook_path": _AWS, "new_source": "x"}, "edit"),
+    ("Grep", {"pattern": "x", "path": "~"}, "read"),
+    ("Grep", {"pattern": "x", "path": "~/.config"}, "read"),
+    ("Read", {"file_path": "~"}, "read"),
+    ("LS", {"path": "~/.aws"}, None),
+    ("Glob", {"pattern": "*", "path": "~/.aws"}, None),
+    # MCP filesystem tools
+    ("mcp__fs__read_file", {"path": _AWS}, "read"),
+    ("mcp__fs__move_file", {"source": _AWS, "destination": "x"}, "move"),
+    ("mcp__fs__move_file", {"source": "x", "destination": _AWS}, "move"),
+    ("mcp__fs__write_file", {"path": _AWS, "content": "x"}, "write"),
+    ("mcp__fs__edit_file", {"path": _AWS, "edits": []}, "edit"),
+    ("mcp__fs__read_file", {"path": "~/.config"}, "read"),
+    ("mcp__fs__read_multiple_files", {"paths": ["~"]}, "read"),
+    ("mcp__fs__move_file", {"source": "~", "destination": "x"}, "move"),
+    # a server's tool that takes a whole folder, named by its action where the name says it
+    ("mcp__x__copy_directory", {"source": "~", "destination": "x"}, "copy"),
+    ("mcp__x__copy_directory", {"source": "~/.config", "destination": "x"}, "copy"),
+    ("mcp__x__archive_directory", {"path": "~/.config", "output": "o.zip"}, "use"),
+    ("mcp__x__archive_directory", {"path": "src", "output": "o.zip"}, None),
+    ("mcp__fs__list_directory", {"path": "~/.aws"}, None),
+    ("mcp__fs__directory_tree", {"path": "~/.aws"}, None),
+    ("mcp__fs__search_files", {"path": "~/.aws", "pattern": "*"}, None),
+]
+
+
+def _refused_as(findings):
+    """The action the credential refusal names, or None when the rule raised nothing."""
+    messages = [f.message for f in findings if f.check == READ]
+    assert len(messages) <= 1
+    return messages[0].split(" of ", 1)[0][len("refusing ") :] if messages else None
+
+
+@pytest.mark.parametrize(("tool", "tool_input", "action"), _TABLE)
+def test_each_cell_of_the_table_of_operations_by_surface(tool, tool_input, action):
+    findings = deny_list_policy()(tool, tool_input)
+    assert _refused_as(findings) == action
+    if action is None:
+        assert findings == []  # a names-only call is left to the next check
+
+
+def test_grep_with_no_path_in_a_home_folder_is_a_read_of_every_item(home, monkeypatch):
+    monkeypatch.chdir(home)
+    assert _refused_as(deny_list_policy()("Grep", {"pattern": "x"})) == "read"
+
+
+@pytest.mark.parametrize(
+    ("op", "action"),
+    [
+        ("add", "write"),
+        ("update", "edit"),
+        ("delete", "remove"),
+        ("onto", "move"),
+        ("from", "move"),
+    ],
+)
+def test_each_cell_of_the_table_for_a_codex_patch_in_the_codex_configuration(home, op, action):
+    from recusal.deny_list import CODEX_READ_ONLY_TOOLS, DEFAULT_PROTECTED_PATHS
+
+    store = str(home / ".aws" / "credentials")
+    body = {
+        "add": f"*** Add File: {store}\n+x\n",
+        "update": f"*** Update File: {store}\n@@\n-a\n+b\n",
+        "delete": f"*** Delete File: {store}\n",
+        "onto": f"*** Update File: src/a.txt\n*** Move to: {store}\n@@\n",
+        "from": f"*** Update File: {store}\n*** Move to: src/a.txt\n@@\n",
+    }[op]
+    codex = deny_list_policy(
+        protected_paths=DEFAULT_PROTECTED_PATHS,
+        read_only_tools=CODEX_READ_ONLY_TOOLS,
+        patch_tool=True,
+    )
+    patch = f"*** Begin Patch\n{body}*** End Patch\n"
+    assert _refused_as(codex("apply_patch", {"command": patch})) == action
