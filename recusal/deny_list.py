@@ -1072,6 +1072,40 @@ CODEX_READ_ONLY_TOOLS: FrozenSet[str] = DEFAULT_READ_ONLY_TOOLS | frozenset(
     {"spawn_agent", "update_plan", "view_image", "request_user_input"}
 )
 _WRITE_TOOLS: Tuple[str, ...] = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+#: what a tool does to the file it is given, as a refusal of a credential store names it
+_TOOL_ACTIONS = {
+    "read": "read",
+    "write": "write",
+    "edit": "edit",
+    "multiedit": "edit",
+    "notebookedit": "edit",
+    "notebookread": "read",
+    "grep": "read",
+}
+#: a word of another tool's name, and what the tool does (`read_text_file`, `move_file`)
+_TOOL_WORDS = (
+    ("read", "read"),
+    ("write", "write"),
+    ("edit", "edit"),
+    ("copy", "copy"),
+    ("move", "move"),
+    ("delete", "remove"),
+    ("remove", "remove"),
+)
+
+
+def _tool_action(low: str, folders: bool) -> str:
+    """What a tool not named in :data:`_TOOL_ACTIONS` does, by a word of its name; a
+    tool that gives names is said to list, any other to use."""
+    words = re.split(r"[_\W]+", low.rsplit("__", 1)[-1])
+    for word, action in _TOOL_WORDS:
+        if word in words:
+            return action
+    return "use" if folders else "list"
+
+
+#: what each operation of a Codex patch does to a file
+_PATCH_ACTIONS = {"add": "write", "update": "edit", "delete": "remove", "move": "move"}
 
 
 def _norm(cmd: str) -> str:
@@ -4592,12 +4626,15 @@ def deny_list_policy(
 
     def touched_findings(touched: List[Any], dirs: List[str]) -> List[Any]:
         out: List[Any] = []
-        for operation, written in touched:
+        for n, (operation, written) in enumerate(touched):
+            # a file updated, then given a new name, is moved away
+            moved = n + 1 < len(touched) and touched[n + 1][0] == "move"
+            acted = "move" if operation == "update" and moved else operation
             found = None
             for base in dirs:
                 joined = written if not base or os.path.isabs(written) else f"{base}/{written}"
                 for path in _codex_path_forms(joined):
-                    found = path_findings(operation, path, written)
+                    found = path_findings(operation, path, written, acted)
                     if found:
                         break
                 if found:
@@ -4605,7 +4642,7 @@ def deny_list_policy(
             out.extend(found or [])
         return out
 
-    def path_findings(operation: str, path: str, written: str) -> List[Any]:
+    def path_findings(operation: str, path: str, written: str, acted: str = "") -> List[Any]:
         """One form of one patch path. ``written`` is the path as the patch names it."""
         low = path.lower()
         if (
@@ -4624,13 +4661,13 @@ def deny_list_policy(
                 )
             ]
         # a credential store the patch adds, updates, deletes or moves to or from
-        stored = patch_store_findings(path, written)
+        stored = patch_store_findings(path, written, _PATCH_ACTIONS.get(acted or operation, "use"))
         if stored:
             return stored
         # a secret file, or a name that a symlink lands on a protected path
         return write_findings(path, "delete" if operation == "delete" else "write to")
 
-    def patch_store_findings(path: str, written: str) -> List[Any]:
+    def patch_store_findings(path: str, written: str, action: str) -> List[Any]:
         """A patch path that lands on a credential store, judged as a write tool's file:
         the absolute path it lands on and the one a link resolves it to. A relative path
         is under the folder Codex patches in, so `~/x` there is a folder named `~` of the
@@ -4659,7 +4696,7 @@ def deny_list_policy(
                 landed, known, here, env_file_reads, True, [], deep=True
             )
             if found is not None:
-                return [credential_finding(found._replace(path=written))]
+                return [credential_finding(found._replace(path=written, action=action))]
         return []
 
     def reading_findings(
@@ -4812,10 +4849,16 @@ def deny_list_policy(
         return False
 
     def credential_finding(found: Any) -> Any:
+        """The refusal names what the call does to the store and the store, as
+        written: `refusing copy of the AWS shared credentials file: ~/.aws/...`."""
+        if found.key == _credentials.TOO_MANY.key:
+            message = f"refusing a call that names {found.what}: {found.path}"
+        else:
+            message = f"refusing {found.action or 'use'} of {found.what}: {found.path}"
         return Finding.fail(
             "credential_read",
             severity="CRITICAL",
-            message=f"refusing a call that names {found.what}: {found.path}",
+            message=message,
             store=found.key,
             path=found.path,
         )
@@ -5003,7 +5046,8 @@ def deny_list_policy(
                     path, known, here, env_file_reads, folders, filters, deep=True
                 )
                 if found is not None:
-                    return [credential_finding(found._replace(path=value))]
+                    acted = _TOOL_ACTIONS.get(low) or _tool_action(low, folders)
+                    return [credential_finding(found._replace(path=value, action=acted))]
         return []
 
     def command_findings(command: str) -> List[Any]:

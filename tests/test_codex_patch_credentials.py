@@ -92,6 +92,14 @@ WAYS = {
         "*** Update File: " + s, "*** Move to: " + o, "@@", "-a", "+b"
     ),
 }
+#: what the refusal says each way does to the store
+ACTIONS = {
+    "add": "write",
+    "update": "edit",
+    "delete": "remove",
+    "moved onto": "move",
+    "moved away": "move",
+}
 
 
 @pytest.mark.parametrize("way", list(WAYS))
@@ -101,8 +109,9 @@ def test_a_patch_that_reaches_a_store_by_absolute_path_is_denied_and_recorded(ga
     assert ran.returncode == 2, ran.stderr
     answer = json.loads(ran.stdout)["hookSpecificOutput"]
     assert answer["permissionDecision"] == "deny"
-    assert "AWS shared credentials file" in answer["permissionDecisionReason"]
-    assert store in answer["permissionDecisionReason"]
+    assert answer["permissionDecisionReason"].endswith(
+        f"refusing {ACTIONS[way]} of the AWS shared credentials file: {store}"
+    )
     assert record["action"]["decision"] == "deny"
     assert record["action"]["reason"] == answer["permissionDecisionReason"]
     assert [f["check"] for f in record["failures"]] == ["credential_read"]

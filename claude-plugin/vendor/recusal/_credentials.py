@@ -763,11 +763,157 @@ def env_file(parts: Sequence[str]) -> bool:
 
 
 class Named(NamedTuple):
-    """What a call names: the store's key, what the store is, and the path as written."""
+    """What a call names: the store's key, what the store is, the path as written, and
+    what the call does to it (:func:`action_of`; "" where nothing says)."""
 
     key: str
     what: str
     path: str
+    action: str = ""
+
+
+#: what each program does to a file it is given, as a refusal names it: a program not
+#: here is said to "use" the file
+_ACTIONS = {
+    "read": (
+        "cat", "type", "gc", "get-content", "less", "more", "head", "tail", "bat", "nl",
+        "od", "xxd", "hexdump", "format-hex", "fhx", "strings", "base64", "sed", "awk", "grep", "egrep",
+        "fgrep", "rg", "findstr", "select-string", "sls", "source", ".", "diff", "cmp",
+        "md5sum", "sha256sum", "sha1sum", "get-filehash", "certutil", "openssl",
+        "jq", "yq", "import-csv", "sort", "uniq", "wc", "cut", "paste", "iconv",
+    ),
+    "copy": (
+        "cp", "copy", "copy-item", "cpi", "scp", "rsync", "robocopy", "xcopy", "ditto",
+        "install", "pscp",
+    ),
+    "move": ("mv", "move", "move-item", "mi", "ren", "rename", "rename-item", "rni"),
+    "remove": (
+        "rm", "del", "erase", "remove-item", "ri", "rmdir", "rd", "shred", "unlink",
+        "srm", "clear-content", "clc", "clear-item", "cli", "truncate",
+    ),
+    "archive": (
+        "tar", "zip", "7z", "7za", "rar", "gzip", "bzip2", "xz", "zstd",
+        "compress-archive",
+    ),
+    "write": (
+        "set-content", "sc", "add-content", "ac", "out-file", "tee", "tee-object",
+        "new-item", "ni", "set-item", "si", "touch", "dd",
+    ),
+    "send": (
+        "curl", "wget", "nc", "ncat", "netcat", "invoke-webrequest", "iwr",
+        "invoke-restmethod", "irm", "ftp", "sftp", "mail", "sendmail",
+        "send-mailmessage",
+    ),
+    "edit": ("vi", "vim", "nvim", "nano", "emacs", "ed", "code", "notepad", "notepad.exe"),
+}  # fmt: skip
+_ACTION_OF = {program: action for action, names in _ACTIONS.items() for program in names}
+
+
+def _acted(found: Optional[Named], action: str) -> Optional[Named]:
+    """``found`` with the action of the command that names it, where it has none of
+    its own (a line read inside it names its own), or only says it uses it (a path
+    built inside the word a command reads: ``gc ([IO.Path]::Combine(...))``)."""
+    if found is None or found.action not in ("", "use") or not action:
+        return found
+    if found.action == "use" and action == "use":
+        return found
+    return found._replace(action=action)
+
+
+#: a .NET method a line calls on a path, by the start of its name, and what it does
+_DOTNET_ACTIONS = (
+    ("readall", "read"),
+    ("readlines", "read"),
+    ("opentext", "read"),
+    ("openread", "read"),
+    ("writeall", "write"),
+    ("appendall", "write"),
+    ("appendtext", "write"),
+    ("openwrite", "write"),
+    ("create", "write"),
+    ("copy", "copy"),
+    ("move", "move"),
+    ("replace", "overwrite"),
+    ("delete", "remove"),
+    ("encrypt", "write"),
+    ("decrypt", "write"),
+)
+#: what holds a store for a later command to act on: a loop over it, a move into it
+_HANDS_ON = frozenset({"for", "foreach", "in"}) | frozenset(
+    {"cd", "pushd", "chdir", "set-location", "sl", "push-location"}
+)
+
+
+#: a command that is a value, not a program: a bracket, a variable, a quoted text
+_HOLDS = re.compile(r"""[($\[{"']""")
+
+
+def later_action(commands: Sequence[Sequence[str]]) -> str:
+    """What the first command of ``commands`` that acts does: a loop's body, or the
+    commands after a move into a folder or a variable given a store, act on what
+    the line named before them; "use" where none says."""
+    for command in commands:
+        # the first word that is an acting program, a body in braces among them
+        for n, word in enumerate(command):
+            low = word.lower().lstrip("{(&")
+            if low in _ACTION_OF or "::" in low:
+                action = action_of([low, *command[n + 1 :]], 1)
+                if action != "use":
+                    return action
+    return "use"
+
+
+#: a method a PowerShell line calls on what it lists, and what it does to the item
+_METHOD_ACTIONS = {
+    "delete": "remove",
+    "copyto": "copy",
+    "moveto": "move",
+    "replace": "overwrite",
+    "opentext": "read",
+    "openread": "read",
+    "openwrite": "write",
+    "create": "write",
+}
+_METHOD_NAMED = re.compile(r"(?<![\w-])(" + "|".join(_METHOD_ACTIONS) + r")\b", re.IGNORECASE)
+
+
+def listing_action(pipeline: Sequence[Sequence[str]], index: int, line: str) -> str:
+    """What a line does to the items a listing at ``index`` gives: what the first command
+    after it that acts does to them, or a method it calls on them (``.Delete()``,
+    ``% CopyTo``); "use" where nothing says."""
+    for later in pipeline[index + 1 :]:
+        if later and later[0].lower() in _ACTS_ON_NO_ITEM:
+            continue  # selects, sorts or shows them
+        action = action_of(later, 1)
+        if action != "use":
+            return action
+    method = _METHOD_NAMED.search(line)
+    return _METHOD_ACTIONS[method.group(1).lower()] if method else "use"
+
+
+def action_of(command: Sequence[str], position: int, into: FrozenSet[int] = frozenset()) -> str:
+    """What the command does to the file at ``position``, as a refusal names it: the file a
+    ``>`` writes or a ``<`` reads, the destination a copier writes over (``into``), or what
+    its program does to what it is given (:data:`_ACTIONS`); "use" where nothing says."""
+    if position:
+        before = command[position - 1]
+        if before in (">", ">>"):
+            return "write"
+        if before == "<":
+            return "read"
+    program = os.path.basename((command[0] if command else "").lower().replace("\\", "/"))
+    program = re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", program)
+    action = _ACTION_OF.get(program, "use")
+    if "::" in program:
+        # each .NET method the command calls, the one inside another's brackets too
+        for method in re.findall(r"::(\w+)", " ".join(command).lower()):
+            found = next((a for start, a in _DOTNET_ACTIONS if method.startswith(start)), None)
+            if found:
+                action = found
+                break
+    if position in into and action in ("copy", "move"):
+        return "overwrite"
+    return action
 
 
 #: a line whose texts spell more store names than the PowerShell reading writes
@@ -1567,6 +1713,7 @@ def named(
     of those is left to that other reading. The folder ``Join-Path`` is given is read
     with the plain name it is joined to (:func:`_join_child`)."""
     pipelines, assigned = _lex(line)
+    every_command = [command for pipeline in pipelines for command in pipeline]
     held = re.compile(
         r"\$\{?(?:" + "|".join(re.escape(b) for b in bound) + r")(?!\w)", re.IGNORECASE
     )
@@ -1624,11 +1771,14 @@ def named(
                     parts = parts_of(piece, known)
                     found = _judge(parts, piece, env_files) if parts else None
                     if found is not None:
-                        return found
+                        return _acted(found, later_action(every_command))
     # every item of a home folder, named: the finding where the line names no store
     home: Optional[Named] = None
+    counted = 0
     for pipeline in pipelines:
         for index, command in enumerate(pipeline):
+            counted += 1
+            after = every_command[counted:]
             program = command[0].lower() if command else ""
             passes = _lists(pipeline, index)
             pattern = _pattern_at(command)
@@ -1664,8 +1814,18 @@ def named(
                 # a prompt or a message: a store spelled in it is named, every item of a
                 # home folder is not given to a program by it
                 prose = bool(_NESTED.search(word)) and _is_prose(command, position)
+                acting = action_of(command, position, into)
+                if program in FOLDER_PASS or program in _GETS_THE_FOLDER:
+                    acting = listing_action(pipeline, index, line)  # what its items get
+                if acting == "use" and (
+                    program in _HANDS_ON or program in PRINTS or _HOLDS.match(program)
+                ):
+                    # a loop, a move, a print or a value that hands it on: what the
+                    # next acting program does, in the braces after it or later
+                    acting = later_action([command[position + 1 :], *after])
                 if _NESTED.search(word) and depth < MAX_NESTED:
                     inner = named(word, known, cwd, env_files, bound, formats, depth + 1)
+                    inner = _acted(inner, acting)
                     if inner is not None and inner.key != HOME_KEY:
                         return inner
                     if not prose:
@@ -1695,7 +1855,7 @@ def named(
                         stood_in = [tuple(f) for f in folders] + [tuple(c) for c in chain]
                         readings = [list(r) for r in dict.fromkeys(stood_in)]
                     else:
-                        found = _judge(parts, spelled, env_files)
+                        found = _acted(_judge(parts, spelled, env_files), acting)
                         if found is not None and found.key != HOME_KEY:
                             return found
                         home = home or found
@@ -1710,7 +1870,7 @@ def named(
                             bases += chain
                         for stood in bases:
                             under = _joined(stood, parts, roots)
-                            found = _judge(under, spelled, env_files, joined=True)
+                            found = _acted(_judge(under, spelled, env_files, joined=True), acting)
                             if found is not None and found.key != HOME_KEY:
                                 return found
                             home = home or found
@@ -1734,7 +1894,7 @@ def named(
                             # only lists, makes or enters it, is given it as a destination
                             # or builds a path of it. A store the line names is the
                             # finding before this one: the call is named for that store.
-                            home = Named(HOME_KEY, HOME_WHAT, spelled)
+                            home = Named(HOME_KEY, HOME_WHAT, spelled, acting)
                         # a folder given only as its variable (`$CODEX_HOME`) is not
                         # spelled on the line: a file under it is, and is judged above
                         whole = passes or _BARE.fullmatch(spelled)
@@ -1744,7 +1904,7 @@ def named(
                             # from a folder above a store when it goes down the folders
                             folder_store = filtered(reading, only, deep)
                         if folder_store is not None:
-                            return Named(folder_store.key, folder_store.what, spelled)
+                            return Named(folder_store.key, folder_store.what, spelled, acting)
     return home
 
 
