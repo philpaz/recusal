@@ -4623,8 +4623,44 @@ def deny_list_policy(
                     path=written,
                 )
             ]
+        # a credential store the patch adds, updates, deletes or moves to or from
+        stored = patch_store_findings(path, written)
+        if stored:
+            return stored
         # a secret file, or a name that a symlink lands on a protected path
         return write_findings(path, "delete" if operation == "delete" else "write to")
+
+    def patch_store_findings(path: str, written: str) -> List[Any]:
+        """A patch path that lands on a credential store, judged as a write tool's file:
+        the absolute path it lands on and the one a link resolves it to. A relative path
+        is under the folder Codex patches in, so `~/x` there is a folder named `~` of the
+        project, never the home folder."""
+        if not credential_reads or not patch_tool:
+            return []  # another host's `apply_patch` is judged as any tool's is
+        try:
+            # Codex takes a patch path as written: no home name is read (`~`, `$HOME`),
+            # only a drive Git Bash writes as `/c/`, which can only add a refusal
+            if os.name == "nt":
+                path = _POSIX_DRIVE.sub(lambda m: m.group(1) + ":", path.replace("\\", "/"))
+            full = os.path.abspath(path)
+            here = os.getcwd()
+        except (OSError, ValueError):
+            return []
+        paths = [full]
+        try:
+            real = os.path.realpath(full)
+            if os.path.normcase(real) != os.path.normcase(full):
+                paths.append(real)
+        except (OSError, ValueError):
+            pass
+        known = _credentials.places()
+        for landed in paths:
+            found = _credentials.named_path(
+                landed, known, here, env_file_reads, True, [], deep=True
+            )
+            if found is not None:
+                return [credential_finding(found._replace(path=written))]
+        return []
 
     def reading_findings(
         command: str, tools: Tuple[ProtectedTool, ...], plugins: Tuple[str, ...]
