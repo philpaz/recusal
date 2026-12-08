@@ -35,8 +35,19 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `rm ~/.aws/credentials`), and it does not see a secret a program prints, a secret in an
   environment variable, a file that is not on the list, or a path the line works out only
   when it runs; the Windows folders of Terraform and GnuPG under `%APPDATA%` are not
-  listed. The full list of limits is in `SECURITY.md`. Tested in
-  `tests/test_deny_list_credentials.py`.
+  listed. A home folder holds the stores, so every item of one is refused too, whatever is
+  on disk: `cp -r ~ /tmp/x`, `tar czf x.tgz ~`, `rm -rf ~/*`, `gci ~ -Force |
+  Remove-Item`, and `cp -r . x` or `git add .` run from the home folder itself. A home
+  folder only listed or entered, given as a destination, built on (`Join-Path`), or
+  spelled in a prompt or a commit message passes; a folder above it is not judged. The
+  items of a store's folder handed to removal or overwriting are refused (`gci .codex |
+  Remove-Item`). In the Codex gate's configuration, an `apply_patch` that adds, updates,
+  deletes or moves a store's file is refused, judged as a `Write` of that file. A refusal
+  names what the call does: `refusing copy of the AWS shared credentials file:
+  ~/.aws/credentials` (read, copy, overwrite, move, remove, archive, write, send, edit,
+  list, or `use` where the line does not say). The full list of limits is in
+  `SECURITY.md`. Tested in `tests/test_deny_list_credentials.py` and, through a gate
+  `recusal init --host codex --audit` writes, `tests/test_codex_patch_credentials.py`.
 - **`tools/secret_check.py`: measure credential reads on your own machine.** It writes
   decoy stores into a throwaway folder, generates reads of them in bash, in Windows
   PowerShell and through the file tools, runs each one there with the home folder and the

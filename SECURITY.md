@@ -303,9 +303,11 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   - a folder of a store's name that is not under a home folder (`tar czf x.tgz
     backup/.ssh`; a file in it is refused, as below);
   - a store's folder given only as its variable (`tar czf x.tgz $GNUPGHOME`), a folder
-    above a store (`tar czf x.tgz ~`, `grep -r token ~/.config`) unless a filter on the
-    listing or the search picks a store's name below it, and a symbolic link to a store
-    made outside the line (a file tool's path is also read as the path it resolves to);
+    above a store other than a home folder itself (`grep -r token ~/.config`) unless a
+    filter on the listing or the search picks a store's name below it, a folder above a
+    home folder (`cd ~/proj && cp -r ../.. /tmp/x`, a drive root), and a symbolic link to
+    a store made outside the line (a file tool's path is also read as the path it
+    resolves to);
   - `$env:LOCALAPPDATA`, `$env:TEMP` or `$env:TMP` moved from the Windows default: the
     rule reads them as the defaults above;
   - after `cd ~/.ssh`, a key under a name that does not look like one: a bare name is
@@ -336,8 +338,10 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   to another command is read as the names it can give: copied or moved (`CopyTo`,
   `MoveTo`, `Move-Item`, `Compress-Archive`), the items of `gci ~ -Force` are the stores in
   the home folder, and the line is refused; removed, emptied or overwritten
-  (`Remove-Item`, `Delete()`, `Clear-Item`, `Set-Content -Value x`, `Expand-Archive`), they
-  are read by no one, and this rule passes the line. A wildcard in `~/.ssh` is tried
+  (`Remove-Item`, `Delete()`, `Clear-Item`, `Set-Content -Value x`, `Expand-Archive`), the
+  line is refused too, as a store can't be destroyed or replaced either (`gci .codex |
+  Remove-Item`); a listing whose items are only named (`Select-Object Name`, `% {
+  $_.Name }`, `Sort-Object`) passes. A wildcard in `~/.ssh` is tried
   against the names keys are commonly given, so `cat ~/.ssh/k*` is refused (`key.pem`)
   where `cat ~/.ssh/kn*` is not. A store's folder written as one piece of a path that a
   form joins is the folder named whole: `[IO.Path]::Combine("$HOME/.ssh",'config')`,
@@ -358,6 +362,37 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   the pattern of `grep`, `rg`, `findstr` or `Select-String` are not taken for paths.
   `credential_reads=False` turns the rule off. The earlier rule `secret_write_via_bash` no
   longer takes `.env.example`, `.env.sample`, `.env.template` and `*.pub` for secret files.
+- **Every item of a home folder is refused for what it is (Beta).** A home folder holds the
+  credential stores, so `credential_read` refuses one, in any spelling above, given to a
+  program that copies, moves, archives, removes or reads what it holds, whatever is on
+  disk: `cp -r ~ /tmp/x`, `tar czf x.tgz ~`, `rm -rf ~/*`, `Compress-Archive ~ x.zip`,
+  `gci ~ -Force | Remove-Item`, `gci $env:APPDATA\..\.. -Force | ri`. The folder `.` where
+  the line stands in a home folder (`cd ~ && cp -r . /tmp/x`, and `git add .` run from the
+  home folder itself) and a wildcard over every item (`~/*`, `~/.*`) count as the folder.
+  It passes where the folder is only listed, made or entered (`ls ~`, `cd ~`, `gci ~
+  -Force | Select-Object Name`, `gi ~ | gci -Force`); where it is a destination (`cp
+  report.pdf ~`, `cp -t ~ a b`, `Copy-Item x -Destination ~`, `tar -xzf a.tgz -C ~`,
+  `unzip a.zip -d ~`); where a path is built on it (`Join-Path`, `[IO.Path]::Combine`,
+  `-f`, and code that joins a name to it, `os.path.join(os.path.expanduser('~'),
+  'proj')`); and where it is spelled in a prompt or a message (`codex exec "..."`, `claude
+  -p "..."`, `git commit -m "..."`, `--title`, `--body`). A store the line names is the
+  finding before the home folder's. A folder above a home folder is not judged by it (see
+  what it does not see, above).
+- **A Codex patch that reaches a credential store is refused (Beta).** In the Codex gate's
+  configuration, `credential_read` judges every file an `apply_patch` adds, updates,
+  deletes, moves onto or moves away from, as a `Write` of that file is judged: the
+  absolute path it lands on and the one a link resolves it to. Codex takes a patch path as
+  written, so a relative path is under the folder Codex patches in and `~` there is a
+  folder of the project: `~/.npmrc` in a patch is no store, while a name that is a store in
+  any folder (`.aws/credentials`) is refused there as everywhere.
+- **The refusal names what the call does to the store.** `refusing copy of the AWS shared
+  credentials file: ~/.aws/credentials`, `refusing remove of every item of a home folder,
+  which holds credential stores: ~`. The action is read, copy, overwrite, move, remove,
+  archive, write, send, edit or list, taken from the program that names the store, a `>`
+  or `<`, a copier's destination, what a listing hands its items to, a .NET method, a loop
+  or a value's next acting program, a tool, or a patch's operation; it is `use` where the
+  line does not say (`python x.py ~/.npmrc`). The words are a guide for the person reading
+  the refusal; the finding's context holds the store and the path as written, as before.
 - **Exception text is quoted by default.** When a policy, the input fingerprint or the
   audit write raises, the deny reason the model reads and the finding stored on the audit
   record include the exception's text, which can carry whatever its raiser put there (a

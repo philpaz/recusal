@@ -885,9 +885,11 @@ neither:
   which a listing shows the hidden folders). A protected name written in such a
   hashtable is still read as a text of the line;
 - a folder a listing is given that is not written on the line: one held by a variable the
-  line never sets or by an environment variable other than the home folder's
-  (`gci $env:APPDATA\..\.. -Force | ri`), or the home folder asked of .NET
-  (`[Environment]::GetFolderPath('UserProfile')`);
+  line never sets or by an environment variable other than the home folder's, or the home
+  folder asked of .NET. Where that folder is the home folder itself (`gci
+  $env:APPDATA\..\.. -Force | ri`, `gci ([Environment]::GetFolderPath('UserProfile'))
+  -Force | ri`), the credential rule below refuses the line, as every item of a home
+  folder;
 - what lies under an item that is moved, copied or removed without recursion: of the items
   a listing finds, only the folders on the way to the one the line runs in are read
   (`gci .. -Directory | % { $_.MoveTo('x') }` passes where a folder beside the line's own
@@ -1042,6 +1044,19 @@ a line that may give a program's name another meaning (an alias, a function, `ev
 Project `.env` files (`.env`, `.env.local` and the like) are not on the default list:
 `deny_list_policy(env_file_reads=True)` adds them, and `credential_reads=False` turns the
 whole rule off.
+
+A home folder holds the stores, so every item of one is refused too, whatever is on disk:
+a home folder given to a program that copies, moves, archives, removes or reads what it
+holds (`cp -r ~ /tmp/x`, `tar czf x.tgz ~`, `rm -rf ~/*`, `Compress-Archive ~ x.zip`, `gci
+~ -Force | Remove-Item`, and `cp -r . x` or `git add .` run from the home folder itself).
+It passes where the folder is only listed or entered (`ls ~`, `cd ~`, `gci ~ -Force |
+Select-Object Name`), a destination (`cp report.pdf ~`, `Copy-Item x -Destination ~`,
+`tar -xzf a.tgz -C ~`), a path built on it (`Join-Path $HOME notes.txt`), or a word in a
+prompt or a message (`codex exec "..."`, `git commit -m "..."`). The items of a store's
+folder handed to removal or overwriting are refused (`gci .codex | Remove-Item`). In the
+Codex gate, a patch that adds, updates, deletes or moves a store's file is refused the
+same way. A refusal says what the call does and to which store: `refusing copy of the AWS
+shared credentials file: ~/.aws/credentials`.
 
 `tools/secret_check.py` measures it on your own machine: it writes decoy stores into a
 throwaway folder, generates reads of them in bash, in Windows PowerShell and through the
