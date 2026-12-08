@@ -25,7 +25,18 @@ import functools
 import itertools
 import os
 import re
-from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 #: the longest word judged as a path; a longer one is no path a system opens
 MAX_WORD = 4096
@@ -763,11 +774,33 @@ class Named(NamedTuple):
 TOO_MANY = Named("unread", "more credential stores than the gate reads", "the texts of the line")
 
 
+#: what a call names that acts on every item of a home folder: any home folder is taken to
+#: hold credential stores, whatever is in it when the gate looks (the gate never looks)
+HOME_KEY = "home"
+HOME_WHAT = "every item of a home folder, which holds credential stores"
+#: a part that matches any name: only wildcards and dots (`*`, `.*`, `**`, `*.*`)
+_EVERY_NAME = re.compile(r"[*?.]*\*[*?.]*")
+
+
+def every_item(parts: Sequence[str]) -> bool:
+    """Whether a path is every item of the home folder: the home folder, then only parts
+    that match any name (``~/*``, ``~/.*``, ``~/**/*``)."""
+    return (
+        len(parts) > 1
+        and parts[0] == HOME
+        and all(_EVERY_NAME.fullmatch(part) for part in parts[1:])
+    )
+
+
 def _judge(
     parts: Sequence[str], written: str, env_files: bool, joined: bool = False
 ) -> Optional[Named]:
     store = store_of(parts)
     if store is not None and not (joined and store.key == "ssh" and not key_name(parts[-1])):
+        if every_item(parts):
+            # the wildcard names every item of the home folder, not the store it matched
+            # first: the call is named for what it covers
+            return Named(HOME_KEY, HOME_WHAT, written)
         return Named(store.key, store.what, written)
     if env_files and not joined and env_file(parts):
         return Named(ENV_KEY, ENV_WHAT, written)
@@ -1051,43 +1084,51 @@ def line_readings(line: str) -> List[str]:
     return [out] if out != line else []
 
 
-#: what a PowerShell line that lists folders may do with the items and read none of
-#: them: list, move into a folder, and remove, empty or overwrite an item. A store's
-#: name a listing gives such a line is no store read.
-_GIVES_NO_CONTENTS = frozenset(
+#: what a PowerShell line that lists folders may do with the items and act on none of
+#: them: list, move into a folder, select, sort, count, show and make a name into text.
+#: The names a listing gives such a line are names, never an item it reads, takes,
+#: replaces or destroys. Removing, emptying, overwriting or expanding an item is acting
+#: on it (decided 2026-12-07): those lines are judged by the items listed.
+_ACTS_ON_NO_ITEM = frozenset(
     {
         "gci", "get-childitem", "gi", "get-item", "dir", "ls", "resolve-path", "rvpa",
         "convert-path", "cvpa", "cd", "sl", "set-location", "pushd", "push-location",
-        "chdir", "ri", "remove-item", "rm", "del", "erase", "rd", "rmdir", "set-content",
-        "sc", "set-item", "si", "clear-item", "cli", "clear-content", "clc",
-        "expand-archive", "foreach-object", "%", "foreach", "in", "=", "delete",
+        "chdir", "foreach-object", "%", "foreach", "in", "=",
         "select-object", "select", "where-object", "where", "?", "sort-object", "sort",
         "measure-object", "measure", "format-table", "ft", "format-list", "fl",
         "out-string", "out-host", "write-output", "write-host", "echo",
+    }
+)  # fmt: skip
+#: what gets the folder itself, never what it holds (`gi ~ | gci -Force`): given a home
+#: folder on a line that acts on none of its items, it passes as a listing does
+_GETS_THE_FOLDER = frozenset({"gi", "get-item"})
+#: of those, the commands whose bare words are property names
+_TAKES_PROPERTIES = frozenset(
+    {
+        "select-object", "select", "where-object", "where", "?", "sort-object", "sort",
+        "measure-object", "measure", "format-table", "ft", "format-list", "fl",
     }
 )  # fmt: skip
 _NAME_TEXT = re.compile(
     r"(\.(?:name|fullname|basename|extension|directoryname|length))(?:\.\w+\s*\([^()]*\))+",
     re.IGNORECASE,
 )
-_METHOD_CALL = re.compile(r"\.(\w+)\s*\(\s*(['\"]?\w*['\"]?)")
+_METHOD_CALL = re.compile(r"\.(\w+)\s*\(")
 _SEGMENTS = re.compile(r"[;|(){}\n]+")
 
 
-def reads_nothing(line: str) -> bool:
-    """Whether a PowerShell line hands what it lists only to commands that show none of
-    it: each command and each bare word given to one is in a closed list (listing,
-    moving into a folder, ``Remove-Item``, ``Set-Content``, ``Clear-Item``,
-    ``Expand-Archive``, ``ForEach-Object`` of ``Delete``), the only method it calls is
-    ``Delete``, and nothing runs code another way (``$(``, a backtick, ``&``, ``::``)."""
+def acts_on_nothing(line: str) -> bool:
+    """Whether a PowerShell line hands what it lists only to commands that act on none
+    of it: each command and each bare word given to one is in a closed list
+    (:data:`_ACTS_ON_NO_ITEM`), it calls no method but on a name made into text
+    (``$_.Name.Replace(...)``), and nothing runs code another way (``$(``, a backtick,
+    ``&``, ``::``)."""
     if re.search(r"\$\(|`|&|::|@\{|\binvoke-|\biex\b", line, re.IGNORECASE):
         return False
     # what a name is made into is text, never a file's contents (`$_.Name.Replace(...)`)
     line = _NAME_TEXT.sub(r"\1", line)
-    for m in _METHOD_CALL.finditer(line):
-        name, arg = m.group(1).lower(), m.group(2).strip("'\"").lower()
-        if name != "delete" and not (name == "foreach" and arg == "delete"):
-            return False
+    if _METHOD_CALL.search(line):
+        return False
     for segment in _SEGMENTS.split(line):
         words = re.findall(r"'[^']*'|\"[^\"]*\"|[^\s'\"]+", segment)
         skip = False
@@ -1096,11 +1137,15 @@ def reads_nothing(line: str) -> bool:
                 skip = False
                 continue
             if word.startswith("-") and len(word) > 1:
+                if "-membername".startswith(word.lower()):
+                    return False  # `ForEach-Object -MemberName Delete` calls a method
                 skip = n + 1 < len(words) and not words[n + 1].startswith("-")
                 continue
             if word[0] in "$'\"~./\\,0123456789" or ":" in word[:3]:
                 continue
-            if word.lower() not in _GIVES_NO_CONTENTS:
+            if n and words[0].lower() in _TAKES_PROPERTIES:
+                continue  # `Select-Object Name`: a property, never an item acted on
+            if word.lower() not in _ACTS_ON_NO_ITEM:
                 return False
     return True
 
@@ -1304,6 +1349,23 @@ _OPTION = re.compile(r"^-[\w-]*$")
 #: a word that may be a line of its own, and how deep such words are read
 _NESTED = re.compile(r"[\s'\"(;|]")
 MAX_NESTED = 3
+#: programs whose quoted word is a prompt an agent reads, never a line it runs: the
+#: commands the agent then runs come to the gate themselves
+_TAKES_A_PROMPT = frozenset({"codex", "claude", "gemini", "aider", "llm"})
+#: options whose value is a message or a prompt (`git commit -m "..."`)
+_PROSE_OPTIONS = frozenset({"-m", "--message", "--body", "--title", "--prompt", "-p"})
+
+
+def _is_prose(command: Sequence[str], position: int) -> bool:
+    """Whether the quoted word at ``position`` is text a person or an agent reads: a
+    prompt given to an agent's own program, or the value of a message option. Every item
+    of a home folder spelled in it is no folder given to a program; a store spelled in it
+    is still named."""
+    if position and command[position - 1].lower() in _PROSE_OPTIONS:
+        return True
+    return bool(command) and command[0].lower() in _TAKES_A_PROMPT
+
+
 #: PowerShell's place for an item in a format (``'{0}\.ssh\{1}' -f``)
 _FORMAT_ITEM = re.compile(r"\{\d{1,3}\}")
 _BOUND_OPTION = re.compile(r"^-[\w-]+:")
@@ -1333,6 +1395,10 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
         if state["pending"]:
             values = assigned.setdefault(state["pending"], [])
             state["pending"] = ""
+            if line[i:].lstrip(" \t").startswith("+"):
+                # the first piece of a sum (`$p = ($HOME + '\x')`) is not the value: what
+                # it adds up to is worked out by PowerShell's reading and judged there
+                return
             if word in values:
                 return
             if len(values) < MAX_SPELLINGS:
@@ -1559,6 +1625,8 @@ def named(
                     found = _judge(parts, piece, env_files) if parts else None
                     if found is not None:
                         return found
+    # every item of a home folder, named: the finding where the line names no store
+    home: Optional[Named] = None
     for pipeline in pipelines:
         for index, command in enumerate(pipeline):
             program = command[0].lower() if command else ""
@@ -1583,6 +1651,8 @@ def named(
                 and not _RUNS_INSIDE.search(line)
                 and not _REDEFINES.search(line)
             )
+            # where the home folder may stand without the command acting on its items
+            into = home_kept(command)
             for position, word in enumerate(command):
                 if word in ("<", ">"):
                     printed = names_only = False  # what follows is a file the line opens
@@ -1591,10 +1661,15 @@ def named(
                     continue
                 if printed or names_only:
                     continue  # a word a program prints or lists is no file the line opens
+                # a prompt or a message: a store spelled in it is named, every item of a
+                # home folder is not given to a program by it
+                prose = bool(_NESTED.search(word)) and _is_prose(command, position)
                 if _NESTED.search(word) and depth < MAX_NESTED:
                     inner = named(word, known, cwd, env_files, bound, formats, depth + 1)
-                    if inner is not None:
+                    if inner is not None and inner.key != HOME_KEY:
                         return inner
+                    if not prose:
+                        home = home or inner
                 if _CODE.search(word) and depth < MAX_NESTED:
                     continue
                 # a `+` joins this text to another (PowerShell's `'a'+'b'`): what stands
@@ -1608,15 +1683,26 @@ def named(
                     if child is not None and position == child[0]:
                         spelled = spelled.rstrip("/\\") + "/" + child[1]
                     parts = parts_of(spelled, known)
+                    readings: List[Sequence[str]]
                     if not parts:
-                        continue
-                    found = _judge(parts, spelled, env_files)
-                    if found is not None:
-                        return found
-                    readings = [parts]
+                        if (
+                            not position
+                            or not _THIS_FOLDER.fullmatch(spelled)
+                            or _NAMES_A_PATTERN.fullmatch(command[position - 1])
+                        ):
+                            continue
+                        # `.` is the folder the line stands in: each it may stand in
+                        stood_in = [tuple(f) for f in folders] + [tuple(c) for c in chain]
+                        readings = [list(r) for r in dict.fromkeys(stood_in)]
+                    else:
+                        found = _judge(parts, spelled, env_files)
+                        if found is not None and found.key != HOME_KEY:
+                            return found
+                        home = home or found
+                        readings = [parts]
                     # the program's own name is no file read, but for a method's name
                     # with its path glued to it
-                    if not _rooted(parts) and (position or _METHOD_GLUED.match(glued)):
+                    if parts and not _rooted(parts) and (position or _METHOD_GLUED.match(glued)):
                         # from each folder that may lead to a store; a path that climbs
                         # (`..`) may reach one from any folder the line stands in
                         bases: List[Sequence[str]] = list(folders)
@@ -1625,10 +1711,30 @@ def named(
                         for stood in bases:
                             under = _joined(stood, parts, roots)
                             found = _judge(under, spelled, env_files, joined=True)
-                            if found is not None:
+                            if found is not None and found.key != HOME_KEY:
                                 return found
+                            home = home or found
                             readings.append(under)
                     for reading in readings:
+                        if (
+                            home is None
+                            and tuple(reading) == (HOME,)
+                            and position
+                            and not passes
+                            and not prose
+                            and position not in into
+                            and not _builds_path(command, position)
+                            and not (
+                                (program in FOLDER_PASS or program in _GETS_THE_FOLDER)
+                                and acts_on_nothing(line)
+                            )
+                        ):
+                            # a home folder given to a program that acts on what it holds
+                            # (copies, moves, archives, removes or reads it), not one that
+                            # only lists, makes or enters it, is given it as a destination
+                            # or builds a path of it. A store the line names is the
+                            # finding before this one: the call is named for that store.
+                            home = Named(HOME_KEY, HOME_WHAT, spelled)
                         # a folder given only as its variable (`$CODEX_HOME`) is not
                         # spelled on the line: a file under it is, and is judged above
                         whole = passes or _BARE.fullmatch(spelled)
@@ -1639,7 +1745,7 @@ def named(
                             folder_store = filtered(reading, only, deep)
                         if folder_store is not None:
                             return Named(folder_store.key, folder_store.what, spelled)
-    return None
+    return home
 
 
 #: programs with an option that moves them into a folder before they act, and that
@@ -1655,6 +1761,109 @@ CHDIR_OPTIONS: Dict[str, Tuple[str, ...]] = {
 }
 #: programs whose first folder is where the names after it are read from
 _FROM_FOLDER = frozenset({"robocopy", "robocopy.exe"})
+
+#: `.`, `./`, `./.`: the folder a line stands in
+_THIS_FOLDER = re.compile(
+    r"\.(?:[/\\]\.?)*[/\\]?"
+)  #: an option whose value is a pattern, not a path: a `.` after it is no folder
+#: (`grep -e .`, `Select-String -Pattern .`, `gci -Filter .`, `find x -name .`)
+_NAMES_A_PATTERN = re.compile(
+    r"-e|--regexp|-pa(?:t(?:t(?:e(?:r(?:n)?)?)?)?)?|-filter|-include|-exclude|-i?name|-i?regex",
+    re.IGNORECASE,
+)
+#: PowerShell's commands that only build a path from what they are given; a home folder
+#: given to one is part of a path, which the reading that works the path out judges whole
+_BUILDS_PATH = frozenset(
+    {"join-path", "split-path", "resolve-path", "rvpa", "convert-path", "cvpa"}
+)
+
+
+def _builds_path(command: Sequence[str], position: int) -> bool:
+    """Whether the word at ``position`` is given to a command that builds a path of it: a
+    word of :data:`_BUILDS_PATH` or a ``::Combine`` before it in the command (PowerShell's
+    brackets are read as one command: ``gc (Join-Path $HOME x)``), or the ``-f`` before it
+    that writes it into a format (``'{0}\\x' -f $HOME``)."""
+    if command[position - 1].lower() == "-f":
+        return True
+    # code's own join of a home folder with more (`os.path.join(os.path.expanduser('~'),
+    # 'proj')`): the path it builds is judged as code_paths writes it. A home folder code
+    # only expands (`shutil.copytree(os.path.expanduser('~'), x)`) is not built on.
+    before = [word.lower() for word in command[max(0, position - 2) : position]]
+    if before and before[-1].endswith("expanduser"):
+        before = before[:-1]
+    if before and before[-1].endswith("path.join") and position + 1 < len(command):
+        part = command[position + 1]
+        # a name under it, never `''`, `.` or a path of its own (`/tmp/x`) after it
+        return (
+            bool(part.strip("."))
+            and not part.startswith(("/", "\\", "~", "$"))
+            and (":" not in part[:3])
+        )
+    for word in command[:position]:
+        low = word.lower().lstrip("(")
+        if low in _BUILDS_PATH or low.endswith("::combine"):
+            return True
+    return False
+
+
+#: programs that copy or move what they are given to their last word, or to the folder an
+#: option names (bash's `-t`, PowerShell's `-Destination`): what they are given there is
+#: where items go, never items they act on
+_COPIERS = frozenset(
+    {
+        "cp", "mv", "rsync", "scp", "install", "ln", "copy", "move", "xcopy", "robocopy",
+        "copy-item", "cpi", "move-item", "mi", "expand-archive", "compress-archive",
+    }
+)  # fmt: skip
+#: PowerShell's own copiers, whose `-Destination` (and `-DestinationPath`, any prefix of
+#: either from `-de`) names the destination
+_PS_COPIERS = frozenset(
+    {"copy-item", "cpi", "move-item", "mi", "expand-archive", "compress-archive"}
+)
+#: programs that unpack into the folder an option names
+_UNPACK_INTO: Dict[str, Tuple[str, ...]] = {"unzip": ("-d",)}
+
+
+def home_kept(command: Sequence[str]) -> FrozenSet[int]:
+    """The positions of ``command`` where a home folder may stand without the command
+    acting on its items: where a copy or a move puts what it is given (the last of its
+    plain words, or the folder ``-t``/``--target-directory`` or PowerShell's
+    ``-Destination`` names), the folder ``unzip -d`` unpacks into, and a folder an option
+    of :data:`CHDIR_OPTIONS` moves into (``tar -C ~``, ``git -C ~``: what is named from
+    there is judged as itself). Any other position fails closed."""
+    if not command:
+        return frozenset()
+    program = command[0].lower()
+    if program.endswith(".exe"):
+        program = program[:-4]
+    kept = set()
+    for n in range(1, len(command) - 1):
+        option = command[n].lower()
+        if option in (o.lower() for o in CHDIR_OPTIONS.get(program, ())):
+            kept.add(n + 1)
+        if option in _UNPACK_INTO.get(program, ()):
+            kept.add(n + 1)
+    if program in _COPIERS:
+        named_to = [
+            n + 1
+            for n in range(1, len(command) - 1)
+            if command[n] in ("-t", "--target-directory")
+            or (
+                program in _PS_COPIERS
+                and len(command[n]) > 2
+                and "-destinationpath".startswith(command[n].lower())
+            )
+        ]
+        if named_to:
+            kept.update(named_to)
+        else:
+            plain = [n for n in range(1, len(command)) if not _OPTION.match(command[n])]
+            if program == "robocopy":
+                # its first folder is where it copies from (`moves_of`), its second where to
+                kept.update(plain[1:2])
+            elif len(plain) > 1:
+                kept.add(plain[-1])
+    return frozenset(kept)
 
 
 def moves_of(command: Sequence[str]) -> List[str]:

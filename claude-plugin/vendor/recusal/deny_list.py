@@ -2120,7 +2120,7 @@ def _forget_paths() -> None:
     """Empty the answers kept for one judgment (:func:`_norm_path`,
     :func:`recusal._credentials.store_of`, :func:`recusal._credentials.leads`): each call
     starts as a hook's own process does, and no command's text is kept past its call."""
-    _norm_path.cache_clear()
+    _NORM_PATH_CACHE.cache_clear()
     _credentials.forget()
 
 
@@ -2142,6 +2142,10 @@ def _norm_path(s: str) -> str:
     written = "/".join(part.rstrip(" .") for part in s.split("/"))
     folded = _folded_path(s)
     return written if folded == written else written + "\n" + folded
+
+
+#: the cache itself, emptied by :func:`_forget_paths` even where a caller wraps the name
+_NORM_PATH_CACHE = _norm_path
 
 
 def _one_folder(s: str) -> str:
@@ -4793,14 +4797,19 @@ def deny_list_policy(
         # a commit's or a pull request's quoted message is text, not a path a line reads
         spoken = _without_messages(command)
         unread = False
+        home = None
         for line in [spoken] + _credentials.line_readings(spoken):
             judged = _credentials.without_key_use(line)
             if not judged.strip():
                 continue
             found, missed = credential_reading(judged)
-            if found is not None:
+            if found is not None and found.key != _credentials.HOME_KEY:
                 return [credential_finding(found)]
+            # a store another reading names is the finding before every item of a home folder
+            home = home or found
             unread = unread or missed
+        if home is not None:
+            return [credential_finding(home)]
         return [credential_finding(_credentials.TOO_MANY)] if unread else []
 
     def credential_reading(judged: str) -> Tuple[Any, bool]:
@@ -4858,14 +4867,14 @@ def deny_list_policy(
             texts.append((judged, looped + given, formats))
         texts += [(copy, given, formats) for copy in copies]
         known = _credentials.places()
-        # A line whose listings go only to commands that show nothing of an item (remove,
-        # empty, overwrite) reads no store: the names a reading added for its listings
-        # (`~\*`) are no file it reads. A name the line writes itself is still judged.
+        # A line whose listings go only to commands that act on no item (list, select,
+        # make a name into text) names no store: the names a reading added for its
+        # listings (`~\*`) are names. A name the line writes itself is still judged.
         own = {word for copy in copies for word in copy.split(" ")}
-        silent = all(_credentials.reads_nothing(copy) for copy in copies)
+        names_only = all(_credentials.acts_on_nothing(copy) for copy in copies)
 
         def quiet(reading: str) -> str:
-            if not silent:
+            if not names_only:
                 return reading
             return " ".join(w for w in reading.split(" ") if "*" not in w or w in own)
 
@@ -4890,6 +4899,7 @@ def deny_list_policy(
         except OSError:
             here = ""
         seen: Dict[str, None] = {}
+        home = None
         for text, held, formats in texts:
             readings = [text]
             if "$'" in text:
@@ -4903,9 +4913,11 @@ def deny_list_policy(
                     continue
                 seen[reading] = None
                 found = _credentials.named(reading, known, here, env_file_reads, held, formats)
-                if found is not None:
+                if found is not None and found.key != _credentials.HOME_KEY:
                     return found, unread
-        return None, unread
+                # every item of a home folder: the finding where no reading names a store
+                home = home or found
+        return home, unread
 
     def tool_credential_findings(tool_name: str, tool_input: dict) -> List[Any]:
         """A tool given a path that names a credential store: any string it carries that

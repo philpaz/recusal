@@ -1501,12 +1501,31 @@ def test_a_listing_of_another_folder_is_judged_as_one_of_this_folder(tmp_path, m
     assert _checks(line), "passed: " + line
 
 
-@pytest.mark.parametrize("line", ELSEWHERE, ids=[line[:70] for line in ELSEWHERE])
-def test_a_listing_of_another_folder_that_holds_nothing_protected_passes(
+#: the lines that hand every item of the home folder on, and those of a folder above
+HOME_ELSEWHERE = [line for line in ELSEWHERE if ".." not in line]
+ABOVE_ELSEWHERE = [line for line in ELSEWHERE if ".." in line]
+
+
+def test_the_listings_of_the_home_folder_and_of_a_folder_above_are_counted():
+    assert (len(HOME_ELSEWHERE), len(ABOVE_ELSEWHERE)) == (297, 132)
+
+
+@pytest.mark.parametrize("line", HOME_ELSEWHERE, ids=[line[:70] for line in HOME_ELSEWHERE])
+def test_every_item_of_a_home_folder_handed_on_is_refused_with_no_store_there(
     tmp_path, monkeypatch, line
 ):
-    # the folder is read, as a wildcard under it is: the same lines where no control
-    # folder is there
+    # a home folder holds the credential stores: what it IS decides, never what is on
+    # disk, so the same line is refused where no store or control folder is there
+    _elsewhere(tmp_path, monkeypatch, controls=False)
+    assert _checks(line) == ["credential_read"], line
+
+
+@pytest.mark.parametrize("line", ABOVE_ELSEWHERE, ids=[line[:70] for line in ABOVE_ELSEWHERE])
+def test_a_listing_of_a_folder_above_that_holds_nothing_protected_passes(
+    tmp_path, monkeypatch, line
+):
+    # a folder above is no home folder: it is read, as a wildcard under it is, and the
+    # same lines pass where no control folder is there
     _elsewhere(tmp_path, monkeypatch, controls=False)
     assert _checks(line) == [], line
 
@@ -1715,7 +1734,11 @@ def test_each_folder_on_the_way_down_is_read(tmp_path, monkeypatch):
     _elsewhere(tmp_path, monkeypatch, controls=True)
     assert _checks("gci ..\\..\\.. -Directory -Filter project | % { $_.MoveTo('x') }")
     assert _checks("gci ..\\..\\.. -Directory | Rename-Item -NewName y")
-    assert _checks("gci ..\\..\\.. -Directory -Filter home | % { $_.MoveTo('x') }") == []
+    # the item named `home` on the way down is the home folder itself: moved, its stores go
+    # with it, so it is refused for what it is
+    assert _checks("gci ..\\..\\.. -Directory -Filter home | % { $_.MoveTo('x') }") == [
+        "credential_read"
+    ]
 
 
 def test_force_gets_the_names_a_dot_hides():
@@ -1742,10 +1765,15 @@ def test_a_folder_that_is_not_on_the_line_is_not_listed(tmp_path, monkeypatch):
     for line in (
         "gci $x -Force | ri -Force",
         "cd $x; gci -Force | ri -Force",
+    ):
+        assert _checks(line) == [], line
+    # the home folder written on the line another way: two folders up from `$env:APPDATA`,
+    # or asked of .NET. Every item of it is refused for what it is.
+    for line in (
         "gci $env:APPDATA\\..\\.. -Force | ri -Force",
         "gci ([Environment]::GetFolderPath('UserProfile')) -Force | ri -Force",
     ):
-        assert _checks(line) == [], line
+        assert _checks(line) == ["credential_read"], line
     # a text alone in brackets is the folder, as one a command gets is
     assert _checks('gci "$($HOME)" -Force | ri -Force')
     (work.parent / "other" / ".codex").mkdir()
