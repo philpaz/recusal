@@ -11,6 +11,13 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Added
 
+- **Cookbook recipe 26: a refund or payment above a limit needs a person**
+  (`examples/amount_limit_policy.py`). `make_amount_limit(tool, field, limit)` defers an amount
+  at or under a positive whole-cent limit and refuses one above it, or one it cannot read:
+  missing, text, `True`, a fraction, zero or a negative number. It judges one call at a time;
+  recipe 7 counts calls. The work of [@diversfn](https://github.com/diversfn), in
+  [#415](https://github.com/philpaz/recusal/pull/415), who also wrote the customer-support
+  agent worked example in [#397](https://github.com/philpaz/recusal/pull/397). Thank you!
 - **`recusal-llamaindex` 0.1.0: a gate for LlamaIndex function tools** (`adapters/llamaindex`).
   `gated_tool(tool, policy)` asks the policy before the function runs, with defaults filled in and
   values converted to their declared types, and the model reads the reason of a refusal.

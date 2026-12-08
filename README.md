@@ -1570,6 +1570,11 @@ Thank you to the people who have made Recusal better:
   two private framework helpers `recusal-langgraph` relies on, each with a negative
   control, so a LangGraph or LangChain release that changes one fails on a test that
   says which, in [#285](https://github.com/philpaz/recusal/pull/285).
+- [@diversfn](https://github.com/diversfn): the customer-support agent worked example,
+  and cookbook recipe 26, which sends a refund or payment above a whole-cent limit, or
+  with an amount it cannot read, to a person, in
+  [#397](https://github.com/philpaz/recusal/pull/397) and
+  [#415](https://github.com/philpaz/recusal/pull/415).
 
 Want to join them? Issues labeled `good first issue` are a friendly place to start;
 see the [open issues](https://github.com/philpaz/recusal/issues).
