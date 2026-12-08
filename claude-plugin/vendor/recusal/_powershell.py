@@ -2026,6 +2026,9 @@ class _Names:
         self.decoded: Dict[int, List[_Script]] = {}  #: a command's encoded scripts
         #: each string read as a script, as written with its names: a line of its own
         self.scripts: Dict[str, None] = {}
+        #: some command of the line lists or gets items: set by :func:`named` once the
+        #: line is read, and until then taken to be so
+        self.items_named = True
 
     def step(self, count: int = 1) -> None:
         self.budget[0] -= count
@@ -2762,6 +2765,11 @@ class _Names:
     def names_of(self, cmd: _Command, apart: bool) -> List[str]:
         """What is written after ``cmd``: the protected names its texts spell, and the
         items listed into it."""
+        if not self.index.needles and not self.items_named:
+            # no name is protected and no command lists or gets an item: nothing can be
+            # written, so the texts that reach the command are not gathered (on a long
+            # pipe that walk is the cost of the line)
+            return []
         texts, sources = self.gathered(cmd)
         given: List[str] = []
         member = self.member(cmd)
@@ -2858,6 +2866,12 @@ class _Names:
         return out
 
 
+def _names_items(reader: _Names) -> bool:
+    """Whether a command of the line ``reader`` has read lists or gets items. Every
+    command is read by then (each is kept in ``reader.all``)."""
+    return any(cmd.sources for cmd in reader.all.bags)
+
+
 def named(
     text: str,
     needles: Tuple[str, ...],
@@ -2882,6 +2896,7 @@ def named(
     reader.runs = _RUNS.search(text) is not None
     try:
         top = reader.script(text, None, 0, None)
+        reader.items_named = _names_items(reader)
         out = reader.render(top)
     except RecursionError:
         raise TooMuch from None

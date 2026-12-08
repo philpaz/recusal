@@ -2116,6 +2116,17 @@ _PATH_NAME = re.compile(r"[\w.~+@%! -]+")
 _NTFS_STREAM = re.compile(r":(?:\$i30)?:\$(?:index_allocation|data)\b", re.IGNORECASE)
 
 
+def _forget_paths() -> None:
+    """Empty the answers kept for one judgment (:func:`_norm_path`,
+    :func:`recusal._credentials.store_of`, :func:`recusal._credentials.leads`): each call
+    starts as a hook's own process does, and no command's text is kept past its call."""
+    _norm_path.cache_clear()
+    _credentials.forget()
+
+
+#: a string function of the text alone, kept for one judgment (:func:`_forget_paths`): a
+#: line's loop copies ask it the same paths many times
+@lru_cache(maxsize=4096)
 def _norm_path(s: str) -> str:
     """Path-normalize a command string: backslash -> slash, collapse repeated slashes, and
     drop trailing dots/spaces from each path component. Windows strips trailing dots and
@@ -5003,7 +5014,7 @@ def deny_list_policy(
             out.extend(f for f in command_findings(other) if f.check not in failed)
         return once(out)
 
-    def policy(tool_name: str, tool_input: dict) -> List[Any]:
+    def judged(tool_name: str, tool_input: dict) -> List[Any]:
         findings: List[Any] = []
         tl = tool_name.lower()
         # one clock for the call: every command value it carries shares its time
@@ -5073,5 +5084,11 @@ def deny_list_policy(
                     break
 
         return findings
+
+    def policy(tool_name: str, tool_input: dict) -> List[Any]:
+        try:
+            return judged(tool_name, tool_input)
+        finally:
+            _forget_paths()
 
     return policy

@@ -21,6 +21,7 @@ Deterministic, standard library only.
 """
 
 import fnmatch
+import functools
 import itertools
 import os
 import re
@@ -580,7 +581,28 @@ def _begins(parts: Sequence[str], lead: Sequence[str]) -> bool:
 
 def store_of(parts: Sequence[str]) -> Optional[Store]:
     """The store the parts of a path land on: a store's file, or anything under a store
-    that is a folder. None for any other path, a store's own folder included."""
+    that is a folder. None for any other path, a store's own folder included.
+
+    The answer depends on ``parts`` and the fixed :data:`STORES` alone, so it is kept
+    (:data:`_CACHE_SIZE` answers at most, until :func:`forget`): a line's loop copies ask
+    it the same parts many times."""
+    return _store_of(tuple(parts))
+
+
+#: how many answers :func:`store_of` and :func:`leads` keep each, within one judgment
+#: (:func:`forget`)
+_CACHE_SIZE = 4096
+
+
+def forget() -> None:
+    """Empty the answers :func:`store_of` and :func:`leads` keep: the deny-list calls it
+    as each judgment ends."""
+    _store_of.cache_clear()
+    _leads.cache_clear()
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _store_of(parts: Tuple[str, ...]) -> Optional[Store]:
     # where each name stands, and where a wildcard does: a store that may begin
     # anywhere is tried only there (its first part is always one written name)
     where: Dict[str, List[int]] = {}
@@ -632,7 +654,12 @@ def leads(parts: Sequence[str]) -> Optional[Store]:
     """The first store a folder may lead to: a folder on the way from the home folder to
     a store, one whose last parts begin a store that may lie anywhere, or one inside a
     store that is a folder. None for a folder no name under it can make a store of
-    (a ``..`` apart)."""
+    (a ``..`` apart). Kept as :func:`store_of` is: it depends on ``parts`` alone."""
+    return _leads(tuple(parts))
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _leads(parts: Tuple[str, ...]) -> Optional[Store]:
     if not parts:
         return None
     for store in STORES:
