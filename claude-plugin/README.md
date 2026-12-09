@@ -59,7 +59,9 @@ registers one `PreToolUse` hook that matches every tool, Bash and file writes in
 The hook only answers "deny" or lets the call go on to Claude Code's own checks. It runs
 on your machine, makes no network call, writes no log and changes no file. If it cannot
 run (no Python 3.9 or newer, a missing or altered copy of its runtime), it refuses the
-call instead of letting it through.
+call instead of letting it through. The hook is a small shell launcher
+(`scripts/gate.sh`) that starts the gate in Python and refuses the call if it can't; it
+writes no file: the `>&2` you may see sends its error message to the screen.
 
 ## Limits
 
