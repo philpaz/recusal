@@ -797,9 +797,9 @@ def test_a_copy_that_empties_its_destination_removes_what_the_folder_holds(line,
 @pytest.mark.parametrize(
     "line",
     [
-        "rsync -a src/ ~/",
-        "rsync -a --delay-updates src/ ~/",
-        "robocopy src %USERPROFILE% /E",
+        "rsync -a src ~/",
+        "rsync -a --delay-updates src ~/",
+        "robocopy src %USERPROFILE%\\proj /E",
         "rsync -a --delete src/ ~/proj/",
         "cp -r src ~",
     ],
@@ -899,6 +899,99 @@ def test_a_listing_s_names_given_by_their_property_pass(line, expected):
 )
 def test_a_kubeconfig_handed_over_with_an_equals_sign_is_the_same_use(line, expected):
     assert bash(line) == expected
+
+
+def test_unzips_capital_d_is_no_folder_it_unpacks_into():
+    # `unzip -D` keeps no timestamps; what follows is the archive it opens, so `~` there is
+    # used, never unpacked into (that would say overwrite)
+    found = [f for f in deny_list_policy()("Bash", {"command": "unzip -D ~"}) if f.check == READ]
+    assert found[0].message.startswith(f"refusing use of {cr.HOME_WHAT}")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "if exist %USERPROFILE%\\.aws\\credentials echo yes",
+        "if exist %USERPROFILE%\\.aws\\credentials type %USERPROFILE%\\.aws\\credentials",
+        "cmd /c if exist %USERPROFILE%\\.aws\\credentials echo yes",
+    ],
+)
+def test_cmds_if_exist_on_a_store_is_refused(line):
+    # Philip's decision, 2026-12-09: kept refused (fail closed). cmd's `if exist X ...` is
+    # read as one command, so letting the check through would let `if exist X type X`
+    # through with it
+    assert READ in bash(line), line
+
+
+@pytest.mark.parametrize(
+    "tool, line, what",
+    [
+        # what lands is not named on the line: a folder's contents, a wildcard, an archive
+        ("Bash", "cp -r /tmp/evil/. ~", cr.HOME_WHAT),
+        ("Bash", "cp -a /tmp/evil/. ~/", cr.HOME_WHAT),
+        ("Bash", "cp -rT /tmp/evil ~", cr.HOME_WHAT),
+        ("Bash", "cp --no-target-directory -r /tmp/evil ~", cr.HOME_WHAT),
+        ("Bash", "cp -r /tmp/evil/* ~", cr.HOME_WHAT),
+        ("Bash", "cp /tmp/evil/.* ~", cr.HOME_WHAT),
+        ("Bash", "rsync -a /tmp/evil/ ~", cr.HOME_WHAT),
+        ("Bash", "rsync -a ./dotfiles/ ~/", cr.HOME_WHAT),
+        ("Bash", "unzip -o x.zip -d ~", cr.HOME_WHAT),
+        ("Bash", "tar xzf x.tgz -C ~", cr.HOME_WHAT),
+        ("Bash", "tar -xzf x.tgz -C ~/", cr.HOME_WHAT),
+        ("Bash", "tar --extract -f x.tgz -C ~", cr.HOME_WHAT),
+        ("Bash", "tar -xzf a.tgz -C /", cr.HOLDS_WHAT),
+        ("Bash", "cd ~ && tar xzf /tmp/x.tgz", cr.HOME_WHAT),
+        ("Bash", "cd ~ && unzip /tmp/x.zip", cr.HOME_WHAT),
+        ("Bash", "cd ~ && cp -r /tmp/evil/. .", cr.HOME_WHAT),
+        ("Bash", "robocopy C:\\tmp\\evil %USERPROFILE% /E", cr.HOME_WHAT),
+        ("Bash", "xcopy C:\\tmp\\evil %USERPROFILE% /E /I", cr.HOME_WHAT),
+        ("Bash", "cp -r /tmp/evil/. ~/.config", cr.HOLDS_WHAT),
+        ("Bash", "cp $SRC ~", cr.HOME_WHAT),  # a name worked out when the line runs
+        ("PowerShell", "Copy-Item C:\\tmp\\evil\\* ~ -Recurse", cr.HOME_WHAT),
+        ("PowerShell", "Expand-Archive x.zip -DestinationPath ~", cr.HOME_WHAT),
+        ("PowerShell", "Copy-Item C:\\tmp\\evil\\* $env:APPDATA -Recurse", cr.HOLDS_WHAT),
+        # what lands is named, and the name is a store's folder or one that holds stores
+        ("Bash", "cp -r /tmp/.aws ~", cr.HOME_WHAT),
+        ("Bash", "mv /tmp/.ssh ~/", cr.HOME_WHAT),
+        ("Bash", "rsync -a /tmp/.aws ~/", cr.HOME_WHAT),
+        ("Bash", "cp -r /tmp/.config ~", cr.HOME_WHAT),
+        ("Bash", "cp -r /tmp/gcloud ~/.config", cr.HOLDS_WHAT),
+        ("PowerShell", "Move-Item C:\\tmp\\.ssh ~", cr.HOME_WHAT),
+    ],
+)
+def test_what_lands_in_a_folder_that_holds_stores_unnamed_or_a_store_is_refused(tool, line, what):
+    # section 2: a store cannot be replaced. What a copy, a move or an unpacking puts
+    # into a home folder (or another that holds stores) has to be named on the line, and
+    # no name may be a store's: else the call is refused as an overwrite of every item there
+    found = [f for f in deny_list_policy()(tool, {"command": line}) if f.check == READ]
+    assert len(found) == 1, line
+    assert found[0].message.startswith(f"refusing overwrite of {what}"), found[0].message
+
+
+@pytest.mark.parametrize(
+    "tool, line",
+    [
+        ("Bash", "cp report.pdf ~"),
+        ("Bash", "mv notes.txt ~/"),
+        ("Bash", "cp -r /tmp/project ~"),  # lands as ~/project
+        ("Bash", "rsync -a /tmp/project ~"),
+        ("Bash", "cp *.pdf ~"),  # a wildcard no store's name matches
+        ("Bash", "cp -r /tmp/nvim ~/.config"),
+        ("Bash", "unzip x.zip -d ~/proj"),
+        ("Bash", "tar xzf x.tgz -C ~/proj"),
+        ("Bash", "tar -czf x.tgz -C ~ proj"),  # makes an archive: moves into ~, unpacks nothing
+        ("Bash", "cd ~/proj && unzip /tmp/x.zip"),
+        ("Bash", "unzip x.zip"),
+        ("Bash", "robocopy C:\\tmp\\evil %USERPROFILE%\\proj /E"),
+        ("Bash", "copy C:\\tmp\\report.pdf %USERPROFILE%"),
+        ("PowerShell", "Copy-Item C:\\tmp\\report.pdf ~"),
+        ("PowerShell", "Copy-Item -Path C:\\tmp\\evil -Destination $env:USERPROFILE -Recurse"),
+        ("PowerShell", "Expand-Archive x.zip -DestinationPath $HOME\\proj"),
+    ],
+)
+def test_what_lands_in_a_folder_that_holds_stores_named_and_no_store_passes(tool, line):
+    found = [f for f in deny_list_policy()(tool, {"command": line}) if f.check == READ]
+    assert found == [], line
 
 
 @pytest.mark.parametrize(
@@ -2463,7 +2556,7 @@ def test_a_folder_named_for_a_letter_reached_from_the_root_is_a_folder_off_windo
         ("Bash", "cd /"),
         ("Bash", "du -sh /"),
         ("Bash", "cp notes.txt /"),
-        ("Bash", "tar -xzf a.tgz -C /"),
+        ("Bash", "tar -xzf a.tgz -C /opt/app"),
         # a program's own folder under `~/.config` holds no store
         ("Bash", "cat ~/.config/myapp/settings.json"),
         ("Bash", "cp -r ~/.config/nvim /tmp/x"),
@@ -2490,7 +2583,7 @@ def test_a_folder_named_for_a_letter_reached_from_the_root_is_a_folder_off_windo
         ("PowerShell", "Copy-Item -Recurse \\d x"),
         # a cmd.exe switch, which Git Bash would read as a drive (`/e` for `E:`)
         ("Bash", "robocopy src x /E"),
-        ("Bash", "robocopy src ~ /E"),
+        ("Bash", "robocopy src ~/proj /E"),
         ("Bash", "xcopy src dst /e"),
         ("Bash", "cmd /c del /q x.txt"),
         ("Bash", "cmd /c rd /s /q build"),
@@ -2756,11 +2849,11 @@ def test_every_item_of_a_home_folder_given_to_a_powershell_command_is_refused(li
         "mv build.log ~",
         "cp -t ~ a.txt b.txt",
         "cp -r dist $HOME",
-        "tar -xzf a.tgz -C ~",
-        "unzip a.zip -d ~",
-        "rsync -a src/ ~/",
+        "tar -xzf a.tgz -C ~/proj",
+        "unzip a.zip -d ~/proj",
+        "rsync -a src ~/",
         "scp host:x ~",
-        "robocopy src ~ /E",
+        "robocopy src ~/proj /E",
         "git -C ~ status",
         # what only lists, makes or enters it, or names a file under it
         "cd ~",
@@ -2790,7 +2883,7 @@ def test_a_home_folder_as_a_destination_or_only_listed_passes(line):
         "Copy-Item x.txt -Destination ~",
         "Copy-Item x.txt ~",
         "Move-Item x.txt -Dest ~",
-        "Expand-Archive a.zip -DestinationPath ~",
+        "Expand-Archive a.zip -DestinationPath ~\\proj",
         "gc (Join-Path $HOME notes.txt)",
         "gc ([IO.Path]::Combine($HOME, 'notes.txt'))",
         "gc ('{0}\\notes.txt' -f $HOME)",
@@ -2943,7 +3036,10 @@ _TABLE = [
     # MCP filesystem tools
     ("mcp__fs__read_file", {"path": _AWS}, "read"),
     ("mcp__fs__move_file", {"source": _AWS, "destination": "x"}, "move"),
-    ("mcp__fs__move_file", {"source": "x", "destination": _AWS}, "move"),
+    # a store a tool puts something onto is overwritten, as bash's `mv x STORE` says
+    ("mcp__fs__move_file", {"source": "x", "destination": _AWS}, "overwrite"),
+    ("mcp__x__copy_file", {"source": "x", "destination": _AWS}, "overwrite"),
+    ("mcp__x__copy_file", {"source": _AWS, "destination": "x"}, "copy"),
     ("mcp__fs__write_file", {"path": _AWS, "content": "x"}, "write"),
     ("mcp__fs__edit_file", {"path": _AWS, "edits": []}, "edit"),
     ("mcp__fs__read_file", {"path": "~/.config"}, "read"),
@@ -2986,7 +3082,7 @@ def test_grep_with_no_path_in_a_home_folder_is_a_read_of_every_item(home, monkey
         ("add", "write"),
         ("update", "edit"),
         ("delete", "remove"),
-        ("onto", "move"),
+        ("onto", "overwrite"),
         ("from", "move"),
     ],
 )

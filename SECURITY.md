@@ -381,13 +381,22 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `gci ~ -Force | Remove-Item`, `gci $env:APPDATA\..\.. -Force | ri`, and a copy that
   empties its destination onto one, which removes what the folder holds and the source
   does not (`rsync -a --delete /tmp/empty/ ~/`, `robocopy C:\empty %USERPROFILE% /MIR` or
-  `/PURGE`). The folder `.` where the line stands in a home folder (`cd ~ && cp -r .
+  `/PURGE`). A store cannot be replaced, so a copy, a move or an unpacking into one is
+  refused as an overwrite where what lands there is not named on the line or is a store:
+  what an archive holds (`unzip x.zip -d ~`, `tar -xzf x.tgz -C ~`, `Expand-Archive
+  -DestinationPath ~`, and `unzip` or `tar -x` run in the home folder itself), what a
+  folder holds (`cp -r /tmp/x/. ~`, `cp -rT /tmp/x ~`, `rsync -a /tmp/x/ ~`, `robocopy`,
+  `xcopy`), a wildcard that may take a store's name (`cp /tmp/x/.* ~`), a name worked out
+  when the line runs (`cp $SRC ~`), and a store's folder or a folder that holds stores
+  named (`mv /tmp/.aws ~`, `cp -r /tmp/.config ~`, `cp -r /tmp/gcloud ~/.config`). The
+  same holds for every other folder that holds stores. The folder `.` where the line stands in a home folder (`cd ~ && cp -r .
   /tmp/x`, and `git add .`, `git add -A` or `git add --all` run from the home folder
   itself) and a wildcard over every item (`~/*`, `~/.*`) count as the folder.
   It passes where the folder is only listed, made or entered (`ls ~`, `cd ~`, `gci ~
-  -Force | Select-Object Name`, `gi ~ | gci -Force`); where it is a destination (`cp
-  report.pdf ~`, `cp -t ~ a b`, `Copy-Item x -Destination ~`, `tar -xzf a.tgz -C ~`,
-  `unzip a.zip -d ~`); where a path is built on it (`Join-Path`, `[IO.Path]::Combine`,
+  -Force | Select-Object Name`, `gi ~ | gci -Force`); where it is a destination and each
+  item put there is named on the line and none is a store, a store's folder or a folder
+  that holds stores (`cp report.pdf ~`, `cp -t ~ a b`, `cp -r /tmp/project ~`,
+  `Copy-Item x -Destination ~`, `cp *.pdf ~`); where a path is built on it (`Join-Path`, `[IO.Path]::Combine`,
   `-f`, and code that joins a name to it, `os.path.join(os.path.expanduser('~'),
   'proj')`); and where it is spelled in a prompt or a message (`codex exec "..."`, `claude
   -p "..."`, `git commit -m "..."`, `--title`, `--body`). A store the line names is the
@@ -426,7 +435,11 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   absolute path it lands on and the one a link resolves it to. Codex takes a patch path as
   written, so a relative path is under the folder Codex patches in and `~` there is a
   folder of the project: `~/.npmrc` in a patch is no store, while a name that is a store in
-  any folder (`.aws/credentials`) is refused there as everywhere.
+  any folder (`.aws/credentials`) is refused there as everywhere. A header in other
+  spacing or case (`***  Add File:`, `*** add file:`) is read as its header, and a patch
+  with a header whose path cannot be read is refused whole (`patch_unreadable`). A file
+  moved onto a store, by a patch's `Move to` or a tool's `destination` (`move_file`), is
+  said to be overwritten, as `mv x STORE` is.
 - **The refusal names what the call does to the store.** `refusing copy of the AWS shared
   credentials file: ~/.aws/credentials`, `refusing remove of every item of a home folder,
   which holds credential stores: ~`. The action is read, copy, overwrite, move, remove,

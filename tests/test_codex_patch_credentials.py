@@ -97,7 +97,7 @@ ACTIONS = {
     "add": "write",
     "update": "edit",
     "delete": "remove",
-    "moved onto": "move",
+    "moved onto": "overwrite",  # the store is overwritten, as bash's `mv x STORE` says
     "moved away": "move",
 }
 
@@ -177,6 +177,60 @@ def test_a_patch_path_is_taken_as_written_never_as_the_home_folder(policy):
     assert judged(_patch("*** Add File: ~/.npmrc", "+x")) == []
     assert judged(_patch("*** Add File: $HOME/.npmrc", "+x")) == []
     assert "credential_read" in judged(_patch("*** Add File: ~/.aws/credentials", "+x"))
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "***  Add File: {}",
+        "*** add file: {}",
+        "*** ADD FILE: {}",
+        "***Add File: {}",
+        "*** Add  File: {}",
+        "*** Add File :{}",
+        "*** Add File {}",
+        "*** Delete\tFile: {}",
+        "*** update file: {}",
+    ],
+)
+def test_a_header_in_other_spacing_or_case_is_read_as_its_header(policy, header):
+    # not a header Codex reads, so Codex should reject the patch; the gate names the file
+    # anyway, which can only add a refusal
+    judged, home = policy
+    store = str(home / ".aws" / "credentials")
+    assert "credential_read" in judged(_patch(header.format(store), "+x")), header
+    assert "credential_read" not in judged(_patch(header.format("src/ok.txt"), "+x")), header
+
+
+def test_a_move_to_in_other_case_is_read(policy):
+    judged, home = policy
+    text = _patch("*** Update File: src/a.txt", "*** move to: " + str(home / ".npmrc"), "@@")
+    assert "credential_read" in judged(text)
+
+
+@pytest.mark.parametrize("header", ["*** Add File", "*** add file:", "***  Move to :  "])
+def test_a_header_whose_path_cannot_be_read_refuses_the_patch(header):
+    # the gate never passes a file it could not name: the whole patch is refused
+    from recusal.deny_list import (
+        CODEX_READ_ONLY_TOOLS,
+        DEFAULT_PROTECTED_PATHS,
+        deny_list_policy,
+    )
+
+    codex_policy = deny_list_policy(
+        protected_paths=DEFAULT_PROTECTED_PATHS,
+        read_only_tools=CODEX_READ_ONLY_TOOLS,
+        patch_tool=True,
+    )
+    checks = {f.check for f in codex_policy("apply_patch", {"command": _patch(header, "+x")})}
+    assert "patch_unreadable" in checks, header
+
+
+@pytest.mark.parametrize("line", ["*** Move fast and break things", "*** End of File"])
+def test_a_line_that_only_begins_like_a_header_names_no_file(line):
+    assert codex.patch_files(_patch("*** Update File: src/a.txt", "@@", " " + line)) == [
+        ("update", "src/a.txt")
+    ]
 
 
 def test_the_rule_off_leaves_a_patch_to_the_other_checks(policy):

@@ -1003,7 +1003,7 @@ def action_of(command: Sequence[str], position: int, into: FrozenSet[int] = froz
             if found:
                 action = found
                 break
-    if position in into and action in ("copy", "move"):
+    if position in into and (action in ("copy", "move") or extracts(command)):
         return "overwrite"
     if position and action == "copy" and empties(command) and position in copied_to(command):
         return "remove"  # what it holds and is not given is removed
@@ -2150,7 +2150,9 @@ def named(
                             and position
                             and not passes
                             and not prose
-                            and position not in into
+                            and not (
+                                position in into and not lands_store(command, position, reading)
+                            )
                             and not _builds_path(command, position)
                             and not (
                                 (program in FOLDER_PASS or program in _GETS_THE_FOLDER)
@@ -2280,6 +2282,9 @@ _COPIERS = frozenset(
 _PS_COPIERS = frozenset(
     {"copy-item", "cpi", "move-item", "mi", "expand-archive", "compress-archive"}
 )
+#: cmd.exe's copiers and their switches (`/E`, `/MIR`, `/R:3`)
+_CMD_COPIERS = frozenset({"copy", "move", "xcopy", "robocopy"})
+_CMD_SWITCH = re.compile(r"/[A-Za-z]+[+-]?(?::\S*)?")
 #: programs that unpack into the folder an option names
 _UNPACK_INTO: Dict[str, Tuple[str, ...]] = {"unzip": ("-d",)}
 
@@ -2310,10 +2315,83 @@ def home_kept(command: Sequence[str]) -> FrozenSet[int]:
     return frozenset(kept)
 
 
+def extracts(command: Sequence[str]) -> bool:
+    """Whether a command unpacks an archive: ``unzip``, ``tar`` given ``x`` (``tar xzf``,
+    ``-xzf``, ``--extract``, ``--get``) and PowerShell's ``Expand-Archive``. What it puts
+    where it unpacks is named by the archive, never on the line."""
+    program = _program(command)
+    if program in ("unzip", "expand-archive"):
+        return True
+    if program not in ("tar", "bsdtar", "gtar") or len(command) < 2:
+        return False
+    first = command[1]
+    if not first.startswith("-") and "x" in first:
+        return True  # the old form: `tar xzf x.tgz`
+    return any(
+        word in ("--extract", "--get") or re.fullmatch(r"-[A-Za-z]*x[A-Za-z]*", word)
+        for word in command[1:]
+    )
+
+
+#: programs that copy what is in a folder, never the folder itself, to their destination
+_COPIES_CONTENTS = frozenset({"robocopy", "xcopy"})
+#: options that copy a folder's contents onto a destination, not the folder into it
+_NO_TARGET_DIRECTORY = frozenset({"-T", "--no-target-directory"})
+
+
+def lands_store(command: Sequence[str], position: int, folder: Sequence[str]) -> bool:
+    """Whether what a copy, a move or an unpacking puts into ``folder`` (a home folder or
+    another that holds stores, given at ``position`` as where it goes) may be, or replace, a
+    credential store. A store cannot be replaced: so what lands there has to be named on the
+    line, and no name may be a store, a store's folder or a folder that holds stores. Not
+    named: an archive's contents, a folder's contents (``dir/.``, rsync's ``dir/``,
+    ``cp -T``, robocopy, xcopy), a wildcard, and a name worked out when the line runs."""
+    program = _program(command)
+    if extracts(command) or program in _COPIES_CONTENTS:
+        return True
+    if any(
+        word in _NO_TARGET_DIRECTORY
+        or (
+            program in ("cp", "mv", "install", "ln") and re.fullmatch(r"-[A-Za-z]*T[A-Za-z]*", word)
+        )
+        for word in command[1:]
+    ):
+        return True  # also in a cluster (`cp -rT`)
+    to = copied_to(command)
+    if position not in to:
+        return False  # a folder moved into (`tar -cf x -C ~ proj`): judged where named
+    given = [
+        word for n, word in enumerate(command[1:], 1) if n not in to and not _OPTION.match(word)
+    ]
+    for word in given:
+        if re.search(r"[$`%(]", word):
+            return True  # its name is worked out when the line runs
+        if program == "rsync" and word.endswith(("/", "\\")):
+            return True  # rsync's `dir/` is what dir holds
+        # `dir/.` and `.` land as what the folder holds; a wildcard (`*`, `.*`) as every
+        # item of the folder it lands in, which holds stores
+        name = re.split(r"[\\/]", word.rstrip("/\\"))[-1].lower()
+        if not name or name in (".", ".."):
+            return True
+        landed = [*folder, name]
+        if store_of(landed) or folder_of(landed) or holds_stores(landed):
+            return True
+    return False
+
+
 def _with_implied(command: List[str]) -> List[str]:
     """A command with the folder it acts on written out where it names none: ``git add
     -A`` (``--all``) with no path stages every file of the folder it runs in, as ``git
-    add .`` does."""
+    add .`` does, and ``unzip`` without ``-d`` or ``tar`` that unpacks without ``-C``
+    unpack into the folder they run in."""
+    if extracts(command):
+        if _program(command) == "unzip" and "-d" not in command:
+            return [*command, "-d", "."]
+        if _program(command) != "expand-archive" and not any(
+            word in ("-C", "--directory") or word.startswith("--directory=") for word in command
+        ):
+            return [*command, "-C", "."]
+        return command
     if _program(command) != "git" or "add" not in command:
         return command
     rest = command[command.index("add") + 1 :]
@@ -2346,7 +2424,13 @@ def copied_to(command: Sequence[str]) -> FrozenSet[int]:
     ]
     if named_to:
         return frozenset(named_to)
-    plain = [n for n in range(1, len(command)) if not _OPTION.match(command[n])]
+    plain = [
+        n
+        for n in range(1, len(command))
+        if not _OPTION.match(command[n])
+        # cmd.exe's programs take `/E`, `/I`, `/R:3` as switches, never as folders
+        and not (program in _CMD_COPIERS and _CMD_SWITCH.fullmatch(command[n]))
+    ]
     if program == "robocopy":
         # its first folder is where it copies from (`moves_of`), its second where to
         return frozenset(plain[1:2])

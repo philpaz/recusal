@@ -1054,8 +1054,8 @@ a home folder given to a program that copies, moves, archives, removes or reads 
 holds (`cp -r ~ /tmp/x`, `tar czf x.tgz ~`, `rm -rf ~/*`, `Compress-Archive ~ x.zip`, `gci
 ~ -Force | Remove-Item`, and `cp -r . x` or `git add .` run from the home folder itself).
 It passes where the folder is only listed or entered (`ls ~`, `cd ~`, `gci ~ -Force |
-Select-Object Name`), a destination (`cp report.pdf ~`, `Copy-Item x -Destination ~`,
-`tar -xzf a.tgz -C ~`), a path built on it (`Join-Path $HOME notes.txt`), or a word in a
+Select-Object Name`), a destination where each item put there is named and none is a store
+(`cp report.pdf ~`, `Copy-Item x -Destination ~`, `cp -r /tmp/project ~`), a path built on it (`Join-Path $HOME notes.txt`), or a word in a
 prompt or a message (`codex exec "..."`, `git commit -m "..."`). Every other folder that
 holds stores is judged the same way: one between a home folder and a store (`~/.config`,
 and `~\AppData\Roaming` on Windows) and one above a home folder (`/home`, `C:\Users`, `/`),
@@ -1064,7 +1064,10 @@ so `cp -r ~/.config /tmp/x` and `grep -r token /` are refused, while `cp -r
 them (`Grep`, `Read`, an MCP server's `read_file` or `move_file`) is refused such a folder
 too, and `Grep` with no `path` in a home folder; a tool that lists names passes. The
 items of a store's folder handed to removal or overwriting are refused (`gci .codex |
-Remove-Item`). In the
+Remove-Item`). A store cannot be replaced, so a copy, a move or an unpacking into one of
+these folders is refused where what lands is not named on the line or is a store: `unzip
+x.zip -d ~`, `tar -xzf x.tgz -C ~`, `cp -r /tmp/x/. ~`, `rsync -a /tmp/x/ ~`, `mv
+/tmp/.aws ~`. In the
 Codex gate, a patch that adds, updates, deletes or moves a store's file is refused the
 same way. A refusal says what the call does and to which store: `refusing copy of the AWS
 shared credentials file: ~/.aws/credentials`.

@@ -42,9 +42,12 @@ adapter is a separate distribution on PyPI under its own version and tag.
   refused too, whatever is on disk: `cp -r ~ /tmp/x`, `tar -c ~`, `rm -rf ~/*`, `gci ~
   -Force | Remove-Item`, a copy that empties its destination onto one (`rsync -a --delete
   /tmp/empty/ ~/`, robocopy's `/MIR` or `/PURGE`), and `cp -r . x`, `git add .` or `git
-  add -A` run from the home folder itself. A home
-  folder only listed or entered, given as a destination, built on (`Join-Path`), or
-  spelled in a prompt or a commit message passes. Every other folder that holds stores is
+  add -A` run from the home folder itself. A store cannot be replaced, so a copy, a move
+  or an unpacking into one of these folders is refused where what lands is not named on
+  the line or is a store (`unzip x.zip -d ~`, `tar -xzf x.tgz -C ~`, `cp -r /tmp/x/. ~`,
+  `rsync -a /tmp/x/ ~`, `mv /tmp/.aws ~`). A home folder only listed or entered, given as
+  a destination of named items that are no store (`cp report.pdf ~`), built on
+  (`Join-Path`), or spelled in a prompt or a commit message passes. Every other folder that holds stores is
   judged the same way: one between a home folder and a store (`~/.config`, `~\AppData` and
   `~\AppData\Roaming`) and one above a home folder (`/home`, `/Users`, `C:\Users`, a
   drive's root, `/`): `cp -r ~/.config /tmp/x`, `grep -r token /` and `find / -exec cat
@@ -54,7 +57,9 @@ adapter is a separate distribution on PyPI under its own version and tag.
   a home folder; a tool that lists names passes. The
   items of a store's folder handed to removal or overwriting are refused (`gci .codex |
   Remove-Item`). In the Codex gate's configuration, an `apply_patch` that adds, updates,
-  deletes or moves a store's file is refused, judged as a `Write` of that file. A refusal
+  deletes or moves a store's file is refused, judged as a `Write` of that file; a header
+  in other spacing or case is read as its header, and one whose path cannot be read
+  refuses the patch. A refusal
   names what the call does: `refusing copy of the AWS shared credentials file:
   ~/.aws/credentials` (read, copy, overwrite, move, remove, archive, write, send, edit,
   list, or `use` where the line does not say). The full list of limits is in

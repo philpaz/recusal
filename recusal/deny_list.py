@@ -1104,8 +1104,21 @@ def _tool_action(low: str, folders: bool) -> str:
     return "use" if folders else "list"
 
 
+#: the keys a copy or a move tool names where it puts what it is given (`move_file`'s
+#: `destination`): a store there is overwritten, never moved
+_DESTINATION_KEYS = frozenset(
+    {"destination", "dest", "destination_path", "target", "target_path", "to", "new_path"}
+)
+
+
 #: what each operation of a Codex patch does to a file
-_PATCH_ACTIONS = {"add": "write", "update": "edit", "delete": "remove", "move": "move"}
+_PATCH_ACTIONS = {
+    "add": "write",
+    "update": "edit",
+    "delete": "remove",
+    "move": "move",
+    "onto": "overwrite",  # the name a file is moved to
+}
 
 
 def _norm(cmd: str) -> str:
@@ -4387,7 +4400,11 @@ def deny_list_policy(
         if not _SHELL_PATCH.search(command):
             return []
         dirs = [""] + _cd_targets(command)
-        return touched_findings(patch_files(command), dirs)
+        try:
+            touched = patch_files(command)
+        except ValueError as exc:
+            return [Finding.fail("patch_unreadable", severity="CRITICAL", message=str(exc))]
+        return touched_findings(touched, dirs)
 
     names = frozenset(part for seg in protected for part in seg.split("/") if part)
 
@@ -4690,7 +4707,9 @@ def deny_list_policy(
         for n, (operation, written) in enumerate(touched):
             # a file updated, then given a new name, is moved away
             moved = n + 1 < len(touched) and touched[n + 1][0] == "move"
+            # and the name it is given is overwritten, as bash's `mv x STORE` says
             acted = "move" if operation == "update" and moved else operation
+            acted = "onto" if operation == "move" else acted
             found = None
             for base in dirs:
                 joined = written if not base or os.path.isabs(written) else f"{base}/{written}"
@@ -5103,6 +5122,10 @@ def deny_list_policy(
         if low == "grep" and not tool_input.get("path"):
             values.append(".")  # Grep searches the folder it runs in
         searched = (tool_input.get("path") or ".") if within else None
+        # the values a copy or a move tool is given as where it puts what it is given
+        destinations = {
+            str(v) for k, v in tool_input.items() if k.lower() in _DESTINATION_KEYS and v
+        }
         for value in values:
             if not value or len(value) > _credentials.MAX_WORD or "\n" in value:
                 continue
@@ -5125,6 +5148,8 @@ def deny_list_policy(
                 )
                 if found is not None:
                     acted = _TOOL_ACTIONS.get(low) or _tool_action(low, folders)
+                    if acted in ("copy", "move") and value in destinations:
+                        acted = "overwrite"  # where it goes, as bash's `mv x STORE` says
                     return [credential_finding(found._replace(path=value, action=acted))]
         return []
 
