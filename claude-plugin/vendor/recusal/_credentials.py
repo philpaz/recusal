@@ -905,8 +905,8 @@ def listing_action(pipeline: Sequence[Sequence[str]], index: int, line: str) -> 
     after it that acts does to them, or a method it calls on them (``.Delete()``,
     ``% CopyTo``); "use" where nothing says."""
     for later in pipeline[index + 1 :]:
-        if later and later[0].lower() in _ACTS_ON_NO_ITEM:
-            continue  # selects, sorts or shows them
+        if not later or later[0].lower() in _ACTS_ON_NO_ITEM:
+            continue  # nothing after a `|`, or it selects, sorts or shows them
         action = action_of(later, 1)
         if action != "use":
             return action

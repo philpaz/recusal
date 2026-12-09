@@ -666,6 +666,26 @@ def test_a_listing_piped_on_is_told_from_a_read_by_every_program_after_it():
 
 
 @pytest.mark.parametrize(
+    "line, expected",
+    [
+        # no shell runs a line with an empty stage (bash: a syntax error; PowerShell: "An
+        # empty pipe element is not allowed"); it is judged, never an error of the gate
+        ("gci src |", []),
+        ("(?:gci|Get-ChildItem)(?: -File)? \\|", []),  # a pattern a review kept
+        ("gci ~ |", []),
+        ("gci ~\\.aws |", [READ]),  # a listing piped on to nothing it names is no listing
+        ("ls ~/.ssh |;", [READ]),
+        # an empty stage hides nothing after it
+        ("gci ~\\.aws | | Remove-Item", [READ]),
+        ("gci ~\\.aws | | sort | Copy-Item -Destination x", [READ]),
+    ],
+)
+def test_a_pipeline_with_an_empty_stage_is_judged_not_raised(line, expected):
+    assert bash(line) == expected
+    assert cr.listing_action([["gci", "x"], [], ["remove-item"]], 0, "") == "remove"
+
+
+@pytest.mark.parametrize(
     "line",
     [
         # what a search looks for is no file
