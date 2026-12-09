@@ -44,9 +44,24 @@ adapter is a separate distribution on PyPI under its own version and tag.
   /tmp/empty/ ~/`, robocopy's `/MIR` or `/PURGE`), and `cp -r . x`, `git add .` or `git
   add -A` run from the home folder itself. A store cannot be replaced, so a copy, a move
   or an unpacking into one of these folders is refused where what lands is not named on
-  the line or is a store (`unzip x.zip -d ~`, `tar -xzf x.tgz -C ~`, `cp -r /tmp/x/. ~`,
-  `rsync -a /tmp/x/ ~`, `mv /tmp/.aws ~`). A home folder only listed or entered, given as
-  a destination of named items that are no store (`cp report.pdf ~`), built on
+  the line or is a store (`unzip x.zip -d ~`, `tar -xzf x.tgz -C ~`, `7z x x.7z -o$HOME`,
+  `unrar`, `cpio -i`, `jar x`, `ar x`, `pax -r`, `python -m tarfile -e` and `git pull` run
+  in one, `cp -r /tmp/x/. ~`, `rsync -a /tmp/x/ ~`, `mv /tmp/.aws ~`, a wildcard or a
+  trailing dot that may land as a store's folder, `cp -r /tmp/x/.aw? ~`, `cp -r
+  /tmp/x/.ssh. ~`, a remote one, `scp -r host:.aws ~`, and anything put into `/home` or
+  `C:\Users`); an unpacker or a copier outside these lists is judged by the names on its
+  line only. Files copied by name into a store's own folder pass where none may be a store
+  (`cp id.pub ~/.ssh/`); a tree or a move into one is refused. A store's names and
+  metadata pass (`gci ~\.ssh | % Name`, `(Get-Item ~\.aws\credentials).Length`). A
+  download written onto a store (`curl -o`, `wget -O`), a link put there (`ln -sf`), an
+  archive's member unpacked there and a file tool's destination there (`rename`'s
+  `new_path`, `copy_file`'s `dst`) are named as an overwrite. A search that names no
+  folder (`cd ~ && grep -r x`) is of the folder it stands in, `cd /` included; a `Grep`
+  glob that leaves names out (`!*.pub`) or lists several (`*.pub,id_rsa`) is read as the
+  host reads it; a file tool's path longer than 4,096 characters is refused where taking
+  out its `.` and `x/..` parts does not bring it under. A home folder only listed or
+  entered, given as a destination of named items that are no store (`cp report.pdf ~`),
+  built on
   (`Join-Path`), or spelled in a prompt or a commit message passes. Every other folder that holds stores is
   judged the same way: one between a home folder and a store (`~/.config`, `~\AppData` and
   `~\AppData\Roaming`) and one above a home folder (`/home`, `/Users`, `C:\Users`, a

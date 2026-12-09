@@ -1104,11 +1104,29 @@ def _tool_action(low: str, folders: bool) -> str:
     return "use" if folders else "list"
 
 
+def _grep_globs(glob: str) -> List[str]:
+    """The globs ``Grep``'s ``glob`` gives the search, as Claude Code passes them to
+    ripgrep: split on blanks, then on commas outside a brace group (`*.pub,id_ed25519` is
+    two), each a ``--glob``. One that begins with ``!`` only leaves files out, so it keeps
+    the search to nothing: where no glob takes names, the folder is searched whole and the
+    list is empty (judged as no glob at all)."""
+    pieces: List[str] = []
+    for word in glob.split():
+        if "{" in word and "}" in word:
+            pieces.append(word)  # a brace group keeps its commas: `*.{yml,json}`
+        else:
+            pieces.extend(piece for piece in word.split(",") if piece)
+    return [piece for piece in pieces if not piece.startswith("!")]
+
+
 #: the keys a copy or a move tool names where it puts what it is given (`move_file`'s
 #: `destination`): a store there is overwritten, never moved
 _DESTINATION_KEYS = frozenset(
-    {"destination", "dest", "destination_path", "target", "target_path", "to", "new_path"}
-)
+    {
+        "destination", "dest", "dst", "destination_path", "destination_file", "target",
+        "target_path", "target_file", "to", "to_path", "new_path",
+    }
+)  # fmt: skip
 
 
 #: what each operation of a Codex patch does to a file
@@ -5117,7 +5135,7 @@ def deny_list_policy(
         # Grep's `glob` is read below its own `path`, down the folders as the search goes:
         # the folder is then judged by the names the glob takes, not whole
         glob = tool_input.get("glob") if low == "grep" else None
-        within = [glob] if isinstance(glob, str) and glob else []
+        within = _grep_globs(glob) if isinstance(glob, str) and glob else []
         values = list(values)
         if low == "grep" and not tool_input.get("path"):
             values.append(".")  # Grep searches the folder it runs in
@@ -5127,9 +5145,21 @@ def deny_list_policy(
             str(v) for k, v in tool_input.items() if k.lower() in _DESTINATION_KEYS and v
         }
         for value in values:
-            if not value or len(value) > _credentials.MAX_WORD or "\n" in value:
+            if not value or "\n" in value:
                 continue
-            filters = within if value == searched else []
+            written = value
+            if len(value) > _credentials.MAX_WORD:
+                # a system may open a longer path (Windows with long paths turned on): it
+                # is read with its `.` and `x/..` parts taken out, and refused where it is
+                # still too long to read, never passed unread
+                try:
+                    value = os.path.normpath(value)  # as written: `~` stays `~`
+                except (OSError, ValueError):
+                    pass
+                if len(value) > _credentials.MAX_WORD:
+                    acted = _TOOL_ACTIONS.get(low) or _tool_action(low, folders)
+                    return [credential_finding(_credentials.TOO_LONG._replace(action=acted))]
+            filters = within if written == searched else []
             paths = [value]
             try:
                 full = os.path.abspath(_native(value))
@@ -5148,8 +5178,10 @@ def deny_list_policy(
                 )
                 if found is not None:
                     acted = _TOOL_ACTIONS.get(low) or _tool_action(low, folders)
-                    if acted in ("copy", "move") and value in destinations:
-                        acted = "overwrite"  # where it goes, as bash's `mv x STORE` says
+                    if written in destinations:
+                        # where it goes, as bash's `mv x STORE` says (a rename's
+                        # `new_path`, a copy's `dst`): a store there is overwritten
+                        acted = "overwrite"
                     return [credential_finding(found._replace(path=value, action=acted))]
         return []
 

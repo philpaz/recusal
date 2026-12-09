@@ -278,7 +278,12 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   or `node -e` builds with `os.path.join`, `path.join`, `expanduser`, `os.homedir()`,
   `Path.home()` and `/`, or `+`, an MCP tool's input wrapped in `arguments` or `args` (a
   dictionary is read for its paths; a list, or `program` with `args`, is read as the
-  command line it makes), and `Grep`'s `glob` read below its `path`. A store's folder named
+  command line it makes), and `Grep`'s `glob` read below its `path` (a glob that leaves
+  names out, `!*.pub`, keeps it to no name, and a comma list, `*.pub,id_rsa`, is each of
+  its names). A file tool's path longer than 4,096 characters is read with its `.` and
+  `x/..` parts taken out and refused where it is still that long. A search or a listing
+  that names no folder (`grep -r x`, `rg x` first in its pipeline, `find` with no start,
+  `du`, `ls`, `gci`) is of the folder the line stands in. A store's folder named
   whole from a home folder, in any spelling above or written in full (`C:\Users\me`,
   `/c/Users/me`, `/home/me`), or reached from one by a move (`tar czf x.tgz ~/.ssh`,
   `cd ~ && tar czf x.tgz .ssh`, `tar -C ~ -czf x.tgz .aws`, `grep -r token ~/.aws`) is
@@ -350,7 +355,10 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   (`Remove-Item`, `Delete()`, `Clear-Item`, `Set-Content -Value x`, `Expand-Archive`), the
   line is refused too, as a store can't be destroyed or replaced either (`gci .codex |
   Remove-Item`); a listing whose items are only named (`Select-Object Name`, `% {
-  $_.Name }`, `% FullName`, `Sort-Object`) passes. A wildcard in `~/.ssh` is tried
+  $_.Name }`, `% FullName`, `Sort-Object`) passes, of a store's own folder too (`gci
+  ~\.ssh | % Name`), and so does one property of a store's file that is its name or its
+  metadata (`(Get-Item ~\.aws\credentials).Length`, `.LastWriteTime`); a method called on
+  one (`.OpenText()`, `% Delete`) is refused. A wildcard in `~/.ssh` is tried
   against the names keys are commonly given, so `cat ~/.ssh/k*` is refused (`key.pem`)
   where `cat ~/.ssh/kn*` is not. A store's folder written as one piece of a path that a
   form joins is the folder named whole: `[IO.Path]::Combine("$HOME/.ssh",'config')`,
@@ -365,7 +373,13 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   only (`600`, `0400`, `go-rwx`, `u=rw,go=`), given a store's file or a wildcard in a
   store's folder (`chmod 600 ~/.ssh/*`), and an `icacls` that only takes rights away
   (`/inheritance:r`, `/remove`, `/deny`); and `kubectl` or `helm --kubeconfig <path>` (or
-  `--kubeconfig=<path>`) as the whole of a simple command, without `--raw` or `--flatten`. Only a key file is used
+  `--kubeconfig=<path>`) as the whole of a simple command, without `--raw` or `--flatten`;
+  and files copied into a store's folder by `cp`, `install`, `copy` or `Copy-Item` with no
+  `-r`, `-a` or `-Recurse`, where each is named and none may be a store (`cp id.pub
+  ~/.ssh/`, `cp -t ~/.ssh known_hosts`, `cp notes.txt ~/.aws/`). Any other name in `~/.ssh`
+  may be a key, so `cp /tmp/x ~/.ssh/` is refused, and so are a tree (`cp -r /tmp/x
+  ~/.aws`, which makes that folder of what it holds where it is not yet) and a move into a
+  store's folder. Only a key file is used
   this way: `ssh -i ~/.aws/credentials host`, `ssh-add ~/.aws/credentials`, `chmod 644
   ~/.aws/credentials` and `chmod 777 ~/.ssh/id_rsa` are refused, and so is every use on a
   line that may give a program's name another meaning (an alias, a function, `eval`
@@ -384,11 +398,17 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `/PURGE`). A store cannot be replaced, so a copy, a move or an unpacking into one is
   refused as an overwrite where what lands there is not named on the line or is a store:
   what an archive holds (`unzip x.zip -d ~`, `tar -xzf x.tgz -C ~`, `Expand-Archive
-  -DestinationPath ~`, and `unzip` or `tar -x` run in the home folder itself), what a
+  -DestinationPath ~`, `7z x x.7z -o$HOME`, `unrar x x.rar ~/`, and `unzip`, `tar -x`,
+  `7z x`, `unrar x`, `cpio -i`, `jar x`, `ar x`, `pax -r`, `python -m tarfile -e` or
+  `zipfile -e`, and `git pull` run in the home folder itself), what a
   folder holds (`cp -r /tmp/x/. ~`, `cp -rT /tmp/x ~`, `rsync -a /tmp/x/ ~`, `robocopy`,
-  `xcopy`), a wildcard that may take a store's name (`cp /tmp/x/.* ~`), a name worked out
-  when the line runs (`cp $SRC ~`), and a store's folder or a folder that holds stores
-  named (`mv /tmp/.aws ~`, `cp -r /tmp/.config ~`, `cp -r /tmp/gcloud ~/.config`). The
+  `xcopy`), a wildcard that may take a store's name (`cp /tmp/x/.* ~`, `cp -r
+  /tmp/x/.aw? ~`), a name worked out when the line runs (`cp $SRC ~`), a store's folder
+  or a folder that holds stores named, a remote one too and with Windows' trailing dot
+  (`mv /tmp/.aws ~`, `cp -r /tmp/.config ~`, `cp -r /tmp/gcloud ~/.config`, `scp -r
+  host:.aws ~`, `cp -r /tmp/x/.ssh. ~`), and anything put into a folder of home folders
+  (`cp -r /tmp/x/me /home`). What it does not know: an unpacker or a copier outside these
+  lists, run in a home folder or given one, is judged by the names on its line only. The
   same holds for every other folder that holds stores. The folder `.` where the line stands in a home folder (`cd ~ && cp -r .
   /tmp/x`, and `git add .`, `git add -A` or `git add --all` run from the home folder
   itself) and a wildcard over every item (`~/*`, `~/.*`) count as the folder.

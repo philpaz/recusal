@@ -38,7 +38,9 @@ from typing import (
     Tuple,
 )
 
-#: the longest word judged as a path; a longer one is no path a system opens
+#: the longest word judged as a path. A system may open a longer one (Windows with long
+#: paths turned on), so a file tool's longer path is refused (:data:`TOO_LONG`), and a
+#: shell line that long is refused as too long to judge
 MAX_WORD = 4096
 #: the most folders a line is followed into at once, when a move is spelled several ways
 MAX_VALUES = 8
@@ -697,6 +699,14 @@ HOLDERS = _holders()
 #: folders that hold home folders, written in full: every item of one holds every user's
 #: stores (`/home`, `/Users`, `C:\Users`; WSL's `/mnt/c/Users` is read as `C:\Users`)
 _HOMES_FOLDERS = re.compile(r"(?:|[a-z]:)/(?:home|users)")
+#: every name a part of a store's path, or of a folder between a home folder and one, may
+#: have: what a wildcard put into a folder that holds stores is tried against
+_OWN_NAMES = tuple(
+    sorted(
+        {name.lower() for store in STORES for part in store.parts for name in part.names}
+        | {name.lower() for holder in HOLDERS for name in holder}
+    )
+)
 
 
 def folder_of(parts: Sequence[str]) -> Optional[Store]:
@@ -995,6 +1005,12 @@ def action_of(command: Sequence[str], position: int, into: FrozenSet[int] = froz
             return "read"
         if before == "-i" and program in ("scp", "sftp"):
             return "use"  # the key it signs in with, never a file it copies or sends
+        # the file a download is written to (`curl -o STORE`, `wget -O STORE`; the
+        # lexer splits `--output-document=STORE` in two)
+        if before in _WRITES_TO.get(program, ()):
+            return "overwrite"
+        if extracts(command) and position != _archive_at(command):
+            return "overwrite"  # a member an unpacking writes (`tar -xf x -C ~ .aws/x`)
     action = _ACTION_OF.get(program, "use")
     if "::" in program:
         # each .NET method the command calls, the one inside another's brackets too
@@ -1003,15 +1019,58 @@ def action_of(command: Sequence[str], position: int, into: FrozenSet[int] = froz
             if found:
                 action = found
                 break
-    if position in into and (action in ("copy", "move") or extracts(command)):
-        return "overwrite"
+    if position in into and (action in ("copy", "move") or program == "ln"):
+        return "overwrite"  # a link put where a store is (`ln -sf x STORE`) replaces it
     if position and action == "copy" and empties(command) and position in copied_to(command):
         return "remove"  # what it holds and is not given is removed
     return action
 
 
+#: the options of a downloader whose value is a file it writes
+_WRITES_TO: Dict[str, Tuple[str, ...]] = {
+    "curl": ("-o", "--output", "-D", "--dump-header", "-c", "--cookie-jar", "--stderr",
+             "--trace", "--trace-ascii"),
+    "wget": ("-O", "--output-document", "-o", "--output-file", "-a", "--append-output"),
+}  # fmt: skip
+
+
+def _archive_at(command: Sequence[str]) -> int:
+    """Where an unpacking names its archive: tar's ``-f`` value (``-xf X``, ``xzf X``,
+    ``--file X``, ``--file=X``), otherwise its first word that is no option; 0 where none."""
+    program = _program(command)
+    # 7-Zip, unrar, ar and jar are given a command first (`7z x X`, `jar xf X`); Python's
+    # `-m tarfile -e X` names it after `-e`
+    skip = 1 if program in _SEVEN_ZIP or program in ("unrar", "ar") else 0
+    if _PYTHONS.fullmatch(program):
+        for flag in ("-e", "--extract"):
+            if flag in command:
+                at = list(command).index(flag) + 1
+                return at if at < len(command) else 0
+        return 0
+    for n, word in enumerate(command[1:], 1):
+        if program in ("tar", "bsdtar", "gtar", "jar"):
+            if word.startswith("--file="):
+                return n
+            if word == "--file" or (
+                re.fullmatch(r"-?[A-Za-z]*f[A-Za-z]*", word) and (n == 1 or word.startswith("-"))
+            ):
+                return n + 1 if n + 1 < len(command) else 0
+            continue
+        if not word.startswith("-"):
+            if skip:
+                skip -= 1
+                continue
+            return n
+    return 0
+
+
 #: a line whose texts spell more store names than the PowerShell reading writes
 TOO_MANY = Named("unread", "more credential stores than the gate reads", "the texts of the line")
+#: a file tool's path longer than the gate reads, even with its `.` and `x/..` parts out:
+#: it may name a store, so it fails closed
+TOO_LONG = Named(
+    "unread", "a path longer than the gate reads", f"a path of more than {MAX_WORD} characters"
+)
 
 
 #: what a call names that acts on every item of a home folder: any home folder is taken to
@@ -1510,6 +1569,16 @@ def acts_on_nothing(line: str) -> bool:
     return True
 
 
+#: a names-only cmdlet in brackets and one property of what it gives, its name or its
+#: metadata (`(Get-Item STORE).Length`), read as the cmdlet alone: nothing in it runs
+#: code or opens the file (a method, `.OpenText()`, is no property and is not taken)
+_METADATA_OF = re.compile(
+    r"\(\s*((?:get-item|gi|get-childitem|gci|get-itemproperty|gp|get-acl)\s+[^()$`;|&@{}]+)\)"
+    r"\.(?:name|fullname|basename|extension|directoryname|length|count|exists|mode"
+    r"|attributes|isreadonly|linktype|lastwritetime|lastwritetimeutc|creationtime"
+    r"|creationtimeutc|lastaccesstime|lastaccesstimeutc)(?![\w(.])",
+    re.IGNORECASE,
+)
 #: the properties of a listed item that are its name, made into text by `% FullName`
 _NAME_PROPERTIES = frozenset(
     {"name", "fullname", "basename", "extension", "directoryname", "length"}
@@ -1612,13 +1681,18 @@ _GLUE = "$()"
 _CODE = re.compile(r"['\"(;|`]")
 
 
+def _rg_files(command: Sequence[str]) -> bool:
+    """``rg --files``: the names of the files ripgrep would search, never what is in them."""
+    return _program(command) == "rg" and "--files" in command
+
+
 def _lists(pipeline: Sequence[Sequence[str]], index: int) -> bool:
     """Whether a command only lists the folder it is given: one of :data:`FOLDER_PASS`
     (``find`` with nothing that acts on what it finds), piped to nothing but
     :data:`FILTERS`."""
     command = pipeline[index]
     program = _program(command)  # `/usr/bin/test` is `test`
-    if program not in FOLDER_PASS:
+    if program not in FOLDER_PASS and not _rg_files(command):
         return False
     if program == "find" and any(word.lower() in _FIND_ACTS for word in command):
         return False
@@ -1974,6 +2048,10 @@ def named(
                 moved: List[List[str]] = []
                 for spelled in spell(_BOUND_OPTION.sub("", target)):
                     parts = parts_of(spelled, known)
+                    if not parts and (
+                        _ROOT_WORD.fullmatch(spelled) or _CLIMBS_TO_ROOT.match(spelled)
+                    ):
+                        parts = [""]  # `cd /`: the root folder, as a word given it is read
                     if not parts:
                         continue
                     if _rooted(parts):
@@ -2013,7 +2091,7 @@ def named(
         for index, command in enumerate(pipeline):
             counted += 1
             after = every_command[counted:]
-            command = _with_implied(command)
+            command = _with_implied(command, first=index == 0)
             program = command[0].lower() if command else ""
             passes = _lists(pipeline, index)
             pattern = _pattern_at(command)
@@ -2032,8 +2110,8 @@ def named(
             # a listing piped to nothing but filters gives names, never what is in a file
             names_only = (
                 passes
-                and _program(command) in NAMES_ONLY
-                and not _RUNS_INSIDE.search(line)
+                and (_program(command) in NAMES_ONLY or _rg_files(command))
+                and not _RUNS_INSIDE.search(_METADATA_OF.sub(r"\1", line))
                 and not _REDEFINES.search(line)
             )
             # where the home folder may stand without the command acting on its items
@@ -2168,7 +2246,15 @@ def named(
                             home = Named(holds[0], holds[1], spelled, acting())
                         # a folder given only as its variable (`$CODEX_HOME`) is not
                         # spelled on the line: a file under it is, and is judged above
-                        whole = passes or _BARE.fullmatch(spelled)
+                        # a store's folder listed and handed only to what acts on none of
+                        # its items (`gci ~\.ssh | % Name`) passes, as a folder that
+                        # holds stores does (design section 2: names pass on every surface)
+                        named_only = (
+                            (program in FOLDER_PASS or program in _GETS_THE_FOLDER)
+                            and all(pipeline)  # `gci ~\.aws |`: a stage left empty
+                            and acts_on_nothing(line)
+                        )
+                        whole = passes or _BARE.fullmatch(spelled) or named_only
                         folder_store = None if whole else folder_of(reading)
                         if only and (folder_store is not None or (deep and not whole)):
                             # a listing filtered to some names gives only those, also
@@ -2181,9 +2267,53 @@ def named(
                                 and not plainly_named(only, folder_store)
                             ):
                                 return Named(holder[0], holder[1], spelled, acting())
+                        if (
+                            folder_store is not None
+                            and position in into
+                            and _copies_files(command)
+                            and not lands_store(command, position, reading)
+                        ):
+                            # files copied into a store's folder, each named and none a
+                            # store (`cp id.pub ~/.ssh/`): what lands is judged by its name
+                            folder_store = None
                         if folder_store is not None:
                             return Named(folder_store.key, folder_store.what, spelled, acting())
     return home
+
+
+#: a copier's options whose value is the next word, never a name that lands
+#: (`install -m 600 x DIR`, `cp -S .bak x DIR`)
+_COPY_VALUED: Dict[str, FrozenSet[str]] = {
+    "install": frozenset({"-m", "--mode", "-o", "--owner", "-g", "--group", "-S", "--suffix"}),
+    "cp": frozenset({"-S", "--suffix"}),
+    "mv": frozenset({"-S", "--suffix"}),
+}
+#: copiers of files that never copy a folder's tree unless told to
+_FILE_COPIERS = frozenset({"cp", "install", "copy", "copy-item", "cpi"})
+
+
+def _copies_files(command: Sequence[str]) -> bool:
+    """Whether a command copies files and no folder's tree: ``cp`` or ``install`` with no
+    ``-r``, ``-R``, ``-a`` (``--recursive``, ``--archive``, in a cluster too), cmd's
+    ``copy``, and ``Copy-Item`` with no ``-Recurse`` (any prefix from ``-r``). A tree, or
+    a move, put where a store's folder is not yet would make that folder of what it
+    holds, so only these pass into one."""
+    program = _program(command)
+    if program not in _FILE_COPIERS:
+        return False
+    for word in command[1:]:
+        low = word.lower()
+        if program in ("copy-item", "cpi"):
+            if low.startswith("-r"):
+                return False
+            continue
+        if program == "copy":
+            continue
+        if low in ("--recursive", "--archive") or "--recursive".startswith(low) and len(low) > 3:
+            return False
+        if re.fullmatch(r"-[A-Za-z]*[rRa][A-Za-z]*", word):
+            return False
+    return True
 
 
 #: programs with an option that moves them into a folder before they act, and that
@@ -2315,12 +2445,74 @@ def home_kept(command: Sequence[str]) -> FrozenSet[int]:
     return frozenset(kept)
 
 
+#: the word put before where an unpacker below unpacks, once it is written out: an option
+#: no program has, so nothing else reads it
+_INTO = "--recusal-unpacks-into"
+_SEVEN_ZIP = frozenset({"7z", "7za", "7zz", "7zr"})
+_PYTHONS = re.compile(r"python[0-9.]*|py")
+
+
+def _unpacked_into(command: Sequence[str]) -> Optional[Tuple[List[str], str]]:
+    """For an unpacker other than unzip, tar and ``Expand-Archive``, the command without
+    the folder it unpacks into, and that folder (``.`` where it names none): 7-Zip's
+    ``x``/``e`` (``-oDIR``), ``unrar x``/``e`` (a last word ending in ``/``), ``cpio -i``
+    (``-D DIR``), ``jar x``, ``ar x``, ``pax -r``, ``python -m tarfile|zipfile -e ARCHIVE
+    [DIR]``, and ``git pull``, which writes what the remote holds into its folder. None
+    for any other command."""
+    program = _program(command)
+    words = list(command)
+    operands = [word for word in words[1:] if not word.startswith("-")]
+    first = operands[0].lower() if operands else ""
+    if program in _SEVEN_ZIP and first in ("x", "e"):
+        named = [word for word in words[1:] if word.startswith("-o") and len(word) > 2]
+        rest = [word for word in words if word not in named]
+        return rest, (named[-1][2:] if named else ".")
+    if program == "unrar" and first in ("x", "e"):
+        last = operands[-1] if len(operands) > 2 else ""
+        if last.endswith(("/", "\\")):
+            return [word for word in words if word is not last], last
+        return words, "."
+    if program == "cpio" and any(
+        word in ("--extract",) or re.fullmatch(r"-[A-Za-z]*i[A-Za-z]*", word) for word in words[1:]
+    ):
+        for n, word in enumerate(words[1:-1], 1):
+            if word in ("-D", "--directory"):
+                return words[:n] + words[n + 2 :], words[n + 1]
+        return words, "."
+    if program in ("jar", "ar") and len(words) > 1 and "x" in words[1].lstrip("-"):
+        return words, "."
+    if program == "pax" and "-r" in words and "-w" not in words:
+        return words, "."
+    if _PYTHONS.fullmatch(program) and "-m" in words:
+        at = words.index("-m")
+        module = words[at + 1] if at + 1 < len(words) else ""
+        rest = words[at + 2 :]
+        if module in ("tarfile", "zipfile") and rest and rest[0] in ("-e", "--extract"):
+            given = rest[1:]
+            if len(given) > 1:
+                return words[: at + 2 + 2], given[1]
+            return words, "."
+        return None
+    if program == "git":
+        sub = [word for word in words[1:] if not word.startswith("-")]
+        # `git -C DIR pull`: the folder `-C` names is the one it moves into
+        if "-C" in words:
+            at = words.index("-C")
+            sub = [word for n, word in enumerate(words[1:], 1) if n not in (at, at + 1)]
+            sub = [word for word in sub if not word.startswith("-")]
+        if sub[:1] == ["pull"]:
+            return words, "."
+    return None
+
+
 def extracts(command: Sequence[str]) -> bool:
     """Whether a command unpacks an archive: ``unzip``, ``tar`` given ``x`` (``tar xzf``,
     ``-xzf``, ``--extract``, ``--get``) and PowerShell's ``Expand-Archive``. What it puts
     where it unpacks is named by the archive, never on the line."""
     program = _program(command)
     if program in ("unzip", "expand-archive"):
+        return True
+    if _unpacked_into(command) is not None:
         return True
     if program not in ("tar", "bsdtar", "gtar") or len(command) < 2:
         return False
@@ -2333,6 +2525,8 @@ def extracts(command: Sequence[str]) -> bool:
     )
 
 
+#: a remote source of scp or rsync: `host:`, `user@host:` (never a drive's `C:`)
+_REMOTE = re.compile(r"(?:[^\s/\\:@]+@)?[^\s/\\:@]{2,}:")
 #: programs that copy what is in a folder, never the folder itself, to their destination
 _COPIES_CONTENTS = frozenset({"robocopy", "xcopy"})
 #: options that copy a folder's contents onto a destination, not the folder into it
@@ -2360,12 +2554,19 @@ def lands_store(command: Sequence[str], position: int, folder: Sequence[str]) ->
     to = copied_to(command)
     if position not in to:
         return False  # a folder moved into (`tar -cf x -C ~ proj`): judged where named
+    valued = _COPY_VALUED.get(program, frozenset())
     given = [
-        word for n, word in enumerate(command[1:], 1) if n not in to and not _OPTION.match(word)
+        word
+        for n, word in enumerate(command[1:], 1)
+        if n not in to and not _OPTION.match(word) and command[n - 1] not in valued
     ]
     for word in given:
         if re.search(r"[$`%(]", word):
             return True  # its name is worked out when the line runs
+        remote = _REMOTE.match(word) if program in ("scp", "rsync") else None
+        if remote:
+            # `host:.aws` lands as `.aws`; `host:` alone is the remote home's items
+            word = word[remote.end() :] or "."
         if program == "rsync" and word.endswith(("/", "\\")):
             return True  # rsync's `dir/` is what dir holds
         # `dir/.` and `.` land as what the folder holds; a wildcard (`*`, `.*`) as every
@@ -2373,17 +2574,115 @@ def lands_store(command: Sequence[str], position: int, folder: Sequence[str]) ->
         name = re.split(r"[\\/]", word.rstrip("/\\"))[-1].lower()
         if not name or name in (".", ".."):
             return True
-        landed = [*folder, name]
+        # Windows drops a name's trailing dots and blanks: `.ssh.` lands as `.ssh`
+        name = name.rstrip(". ") or name
+        if _lands_as_store(folder, name):
+            return True
+    return False
+
+
+def _lands_as_store(folder: Sequence[str], name: str) -> bool:
+    """Whether ``name``, put into ``folder`` (one that holds stores), is or may be a
+    store, a store's folder or a folder that holds stores. A wildcard is tried against
+    every name a store's path has (`.aw?` may be `.aws`). Every item put into a folder of
+    home folders (`/home`, `C:\\Users`) lands as a home folder."""
+    core = _whole_folder(folder)
+    if core and _HOMES_FOLDERS.fullmatch("/".join(core)):
+        return True
+    names = [name]
+    if _WILD.search(name):
+        pattern = name.replace("[^", "[!")
+        names = [own for own in _OWN_NAMES if fnmatch.fnmatchcase(own, pattern)]
+    for own in names:
+        landed = [*folder, own]
         if store_of(landed) or folder_of(landed) or holds_stores(landed):
             return True
     return False
 
 
-def _with_implied(command: List[str]) -> List[str]:
+#: options of grep, rg and ag whose value is the next word (never a file searched)
+_SEARCH_VALUED = frozenset(
+    {
+        "-e", "-f", "-A", "-B", "-C", "-m", "-d", "-D", "-g", "-t", "-T", "-j", "-M", "-E",
+        "--regexp", "--file", "--max-count", "--context", "--after-context",
+        "--before-context", "--include", "--exclude", "--exclude-dir", "--label", "--glob",
+        "--iglob", "--type", "--type-not", "--max-depth", "--threads", "--encoding",
+        "--replace", "--pre", "--sort", "--sortr", "--max-columns", "--directories",
+        "--devices", "--binary-files", "--color", "--colors", "--ignore-file",
+    }
+)  # fmt: skip
+#: options that give the pattern, so no plain word is the pattern
+_PATTERN_GIVEN = frozenset({"-e", "-f", "--regexp", "--file", "--files"})
+#: PowerShell's listing options whose value is the next word, and those that name the path
+_GCI_VALUED = frozenset({"-filter", "-include", "-exclude", "-depth", "-attributes"})
+_GCI_PATH = frozenset({"-path", "-literalpath", "-lp", "-pspath"})
+
+
+def _plain_operands(command: Sequence[str], valued: FrozenSet[str]) -> List[str]:
+    """The words of a command that are neither an option nor an option's value."""
+    out: List[str] = []
+    skip = False
+    for word in command[1:]:
+        if skip:
+            skip = False
+            continue
+        if word == "--":
+            continue
+        if word.startswith("-") and len(word) > 1:
+            skip = word in valued or word.lower() in valued
+            continue
+        out.append(word)
+    return out
+
+
+def _searches_here(command: Sequence[str], first: bool) -> bool:
+    """Whether a command searches or lists the folder it runs in because it names none:
+    ``grep -r`` with no file, ``rg`` and ``ag`` with no path (at the start of a pipeline:
+    later, they read what is piped in), ``find`` with no starting folder, ``du``, and
+    ``ls``, ``dir`` and PowerShell's ``Get-ChildItem`` with no path."""
+    program = _program(command)
+    if program == "grep":
+        recursive = any(
+            word in ("--recursive", "--dereference-recursive", "--directories=recurse")
+            or re.fullmatch(r"-[A-Za-z]*[rR][A-Za-z]*", word)
+            for word in command[1:]
+        ) or any(a == "-d" and b == "recurse" for a, b in zip(command[1:], command[2:]))
+        if not recursive:
+            return False
+    elif program in ("rg", "ag"):
+        if not first:
+            return False
+    elif program == "find":
+        return len(command) == 1 or command[1][:1] in ("-", "(", "!")
+    elif program == "du":
+        return not _plain_operands(command, frozenset())
+    elif program in ("ls", "dir", "gci", "get-childitem"):
+        if any(word.lower() in _GCI_PATH for word in command[1:]):
+            return False
+        operands = _plain_operands(command, _GCI_VALUED)
+        if program == "dir":
+            operands = [word for word in operands if not word.startswith("/")]
+        return not operands
+    else:
+        return False
+    operands = _plain_operands(command, _SEARCH_VALUED)
+    given = any(word in _PATTERN_GIVEN for word in command[1:])
+    return len(operands) <= (0 if given else 1)  # the pattern, then no folder
+
+
+def _with_implied(command: List[str], first: bool = True) -> List[str]:
     """A command with the folder it acts on written out where it names none: ``git add
     -A`` (``--all``) with no path stages every file of the folder it runs in, as ``git
-    add .`` does, and ``unzip`` without ``-d`` or ``tar`` that unpacks without ``-C``
-    unpack into the folder they run in."""
+    add .`` does, ``unzip`` without ``-d`` or ``tar`` that unpacks without ``-C``
+    unpack into the folder they run in, and a search or a listing with no folder
+    (:func:`_searches_here`) reads the folder it runs in."""
+    if _searches_here(command, first):
+        if _program(command) == "find":
+            return [command[0], ".", *command[1:]]
+        return [*command, "."]
+    unpacked = _unpacked_into(command)
+    if unpacked is not None:
+        return [*unpacked[0], _INTO, unpacked[1]]
     if extracts(command):
         if _program(command) == "unzip" and "-d" not in command:
             return [*command, "-d", "."]
