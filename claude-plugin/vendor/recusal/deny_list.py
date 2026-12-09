@@ -3853,9 +3853,11 @@ _TEXT_KEYS = frozenset(
 _NAMES_ONLY_TOOLS = frozenset({"glob", "ls"})
 _NAMES_ONLY_SUFFIXES = (
     "list_directory",
+    "list_directory_with_sizes",
     "directory_tree",
     "list_allowed_directories",
     "search_files",
+    "get_file_info",
 )
 
 
@@ -5067,8 +5069,10 @@ def deny_list_policy(
         """A tool given a path that names a credential store: any string it carries that
         is not a shell command (those are read as lines), read whole as a path, from the
         folder the gate runs in when relative, and as the path it resolves to. A write
-        tool is judged by the file it writes; a tool that gives names and no contents is
-        refused a store's file written out, never a pattern or the folder a store is in."""
+        tool is judged by the file it writes. A tool that gives names, existence or
+        metadata and no contents (`LS`, `Glob`, `list_directory`, `get_file_info`) passes,
+        a store's file written out too, as `ls` and `stat` do in a shell (design section
+        2: listing names passes on every surface)."""
         low = tool_name.lower()
         if not credential_reads or low in _NO_PATH_TOOLS or tool_name == "apply_patch":
             return []
@@ -5089,6 +5093,8 @@ def deny_list_policy(
         except OSError:
             here = ""
         folders = low not in _NAMES_ONLY_TOOLS and not low.endswith(_NAMES_ONLY_SUFFIXES)
+        if not folders:
+            return []  # names and metadata only, never what is in a file
         # Grep's `glob` is read below its own `path`, down the folders as the search goes:
         # the folder is then judged by the names the glob takes, not whole
         glob = tool_input.get("glob") if low == "grep" else None

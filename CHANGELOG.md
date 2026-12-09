@@ -24,8 +24,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
   spellings `SECURITY.md` lists, the folders a line moves into (also `tar -C`, `git -C`,
   `env -C`, `$PWD`), `printf -v`, bash's `$_`, a PowerShell provider item, a container's
   bind mount, a path `python -c` or `node -e` joins, a `KUBECONFIG` list, an MCP tool's
-  `arguments` or `args`, and `Grep`'s `glob` below its `path`. A listing of names passes;
-  so does a private key given to `ssh` or `ssh-add`, a `chmod` or `icacls` that narrows a
+  `arguments` or `args`, and `Grep`'s `glob` below its `path`. A listing of names, or a
+  check that a file is there or of its metadata, passes, in a shell (`test -f`,
+  `Test-Path`) and through a tool that gives names or metadata only (`Glob`, `LS`,
+  `list_directory`, `get_file_info`); so does a private key given to `ssh` or `ssh-add`, a `chmod` or `icacls` that narrows a
   store's rights, and `--kubeconfig <path>` as a whole command. A non-key file given to
   `ssh -i` and a `chmod` that widens a store's mode are refused. `*.pub`, `~/.ssh/config`,
   `known_hosts`, `authorized_keys`, `~/.gitconfig`, `.env.example`, `.env.sample` and
@@ -34,16 +36,19 @@ adapter is a separate distribution on PyPI under its own version and tag.
   rule off. It refuses more than reads (`ssh-keygen -f ~/.ssh/id_ed25519`, `cat ~/.npmrc`,
   `rm ~/.aws/credentials`), and it does not see a secret a program prints, a secret in an
   environment variable, a file that is not on the list, or a path the line works out only
-  when it runs; the Windows folders of Terraform and GnuPG under `%APPDATA%` are not
-  listed. A home folder holds the stores, so every item of one is refused too, whatever is
-  on disk: `cp -r ~ /tmp/x`, `tar czf x.tgz ~`, `rm -rf ~/*`, `gci ~ -Force |
-  Remove-Item`, and `cp -r . x` or `git add .` run from the home folder itself. A home
+  when it runs, or a store a vendor's own login tool writes (`aws configure`); the Windows
+  folders of Terraform and GnuPG under `%APPDATA%` are not listed. A store's file or folder
+  written as its Windows short name (`CREDEN~1`, `AWS~1`) is read as the store. A home folder holds the stores, so every item of one is
+  refused too, whatever is on disk: `cp -r ~ /tmp/x`, `tar -c ~`, `rm -rf ~/*`, `gci ~
+  -Force | Remove-Item`, a copy that empties its destination onto one (`rsync -a --delete
+  /tmp/empty/ ~/`, robocopy's `/MIR` or `/PURGE`), and `cp -r . x`, `git add .` or `git
+  add -A` run from the home folder itself. A home
   folder only listed or entered, given as a destination, built on (`Join-Path`), or
   spelled in a prompt or a commit message passes. Every other folder that holds stores is
   judged the same way: one between a home folder and a store (`~/.config`, `~\AppData` and
   `~\AppData\Roaming`) and one above a home folder (`/home`, `/Users`, `C:\Users`, a
-  drive's root, `/`): `cp -r ~/.config /tmp/x` and `grep -r token /` are refused, `cp -r
-  ~/.config/nvim /tmp/x` and `find / -name '*.log'` pass. A file or MCP tool that reads
+  drive's root, `/`): `cp -r ~/.config /tmp/x`, `grep -r token /` and `find / -exec cat
+  {} \;` are refused, `cp -r ~/.config/nvim /tmp/x` and `find / -name '*.log'` pass. A file or MCP tool that reads
   or moves one of these folders, or a home folder (`Grep`, `Read`, `read_file`,
   `move_file`), is refused as for a store's folder, and so is `Grep` with no `path` run in
   a home folder; a tool that lists names passes. The

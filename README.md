@@ -1020,22 +1020,26 @@ after it, a program's own move into a folder such as `tar -C` or `git -C`, a con
 bind mount, loops, brace groups, `Join-Path`, `-f`, `+`, `[IO.Path]::Combine`, a
 PowerShell provider item `${C:\...}`, and a path `python -c` or `node -e` joins) and the
 path given to a file tool (`Read`, `NotebookRead`, `Grep` with its `glob` read below its
-`path`, `Glob`, `LS`, an MCP server's `read_file`, `read_text_file`, `read_multiple_files`
-and `list_directory`, and an MCP tool's `arguments` or `args`). The home folder is read in
+`path`, an MCP server's `read_file`, `read_text_file` and `read_multiple_files`, and an
+MCP tool's `arguments` or `args`). The home folder is read in
 each spelling [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md)
 lists (`\\?\`, `\\localhost\c$`, `FileSystem::`, `file:///`, `$env:HOMEDRIVE$env:HOMEPATH`,
-`[Environment]::GetFolderPath`, a drive or a link the line makes of it, among others). The
-record names the store and the path as it was written, never anything in the file.
+`[Environment]::GetFolderPath`, a drive or a link the line makes of it, among others), and
+a store's file or folder in its Windows short name (`CREDEN~1`, `AWS~1`). The record names
+the store and the path as it was written, never anything in the file.
 
 It is a rule on names, so it refuses more than reads: `ssh-keygen -f ~/.ssh/id_ed25519`,
 `scp -i ~/.ssh/id_rsa`, `export KUBECONFIG=~/.kube/config`, `rm ~/.aws/credentials` and
-`cat ~/.npmrc` are refused too. What passes: a listing of names (`ls -l <path>`, `ls
-~/.ssh`, `test -f`, `stat`, `Get-ChildItem`) piped to nothing that reads, or filtered to
-names that are no store (`gci ~\.ssh -Filter *.pub`); a private key given to `ssh` (`-i
-<key>`, `-o IdentityFile=<key>`, also in `GIT_SSH_COMMAND` or `core.sshCommand`) or to
-`ssh-add`, whatever else the line does with ssh; a `chmod` that narrows a store's mode
-(`600`, `go-rwx`) and an `icacls` that only takes rights away; and `kubectl`/`helm
---kubeconfig <path> ...` as the whole command (without `--raw` or `--flatten`). Only a key
+`cat ~/.npmrc` are refused too. What passes: a listing of names or a check that a file is
+there or of its metadata (`ls -l <path>`, `ls ~/.ssh`, `test -f`, `stat`,
+`Get-ChildItem`, `Test-Path`, `Get-Item`) piped to nothing that reads, or filtered to
+names that are no store (`gci ~\.ssh -Filter *.pub`); a file tool that gives names or
+metadata only (`Glob`, `LS`, an MCP server's `list_directory` or `get_file_info`); a
+private key given to `ssh` (`-i <key>`, `-o IdentityFile=<key>`, also in
+`GIT_SSH_COMMAND` or `core.sshCommand`) or to `ssh-add`, whatever else the line does with
+ssh; a `chmod` that narrows a store's mode (`600`, `go-rwx`, also `chmod 600 ~/.ssh/*`)
+and an `icacls` that only takes rights away; and `kubectl`/`helm --kubeconfig <path> ...`
+(or `--kubeconfig=<path>`) as the whole command (without `--raw` or `--flatten`). Only a key
 file is used that way: `ssh -i ~/.aws/credentials`, `ssh-add ~/.aws/credentials`, `chmod
 644 ~/.aws/credentials` and `chmod 777 ~/.ssh/id_rsa` are refused, and so is every use on
 a line that may give a program's name another meaning (an alias, a function, `eval`, a
@@ -1076,11 +1080,15 @@ is given (a provider item, a bind mount, a home folder spelled another way, an M
 wrapper): all 217 refused. It refuses none of the 329 key-use and other ordinary lines it
 judges, and 1 of the 1,115 reads of ordinary files it runs, by an older rule
 (`destructive_command` on `cp ${HOME}/.git[c]onfig ./copy.txt`), not by this one.
-What it does not see is listed in
-[`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md): above all a
-secret a program prints for you (`gh auth token`, `aws configure export-credentials`), a
-secret in an environment variable, a file that is not on the list, and a path the line
-works out only when it runs.
+What it does not see, each in detail in
+[`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md): a secret a
+program prints for you (`gh auth token`, `aws configure export-credentials`); a secret in
+an environment variable; a file that is not on the list; a path the line works out only
+when it runs; a store a vendor's own login tool writes (`aws configure`, `gh auth
+login`); Terraform's and GnuPG's Windows folders under `%APPDATA%`; a folder of home
+folders other than `/home`, `/Users` and a drive's `Users`; a drive's root written as a
+bare `/c` (read as a cmd.exe switch); and `\Users` written with one backslash and no
+drive.
 
 Neither is "better" in the abstract: a deny-list refusing the unknown would grind a broad
 channel to a halt, and an allowlist deferring the unknown would defeat the point of a

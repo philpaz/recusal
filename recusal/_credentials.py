@@ -545,9 +545,10 @@ _CLASS = re.compile(r"\[!?(?:\[:\w+:\]|[^\[\]])*\[:\w+:\](?:\[:\w+:\]|[^\[\]])*\
 def _matches(word: str, part: Part, dots: bool) -> bool:
     """Whether a part of a path, as written, can be the store's part. A wildcard is tried
     against each name the part may have; one that begins a part matches a name with a
-    leading dot only where ``dots`` (directly under the home folder)."""
+    leading dot only where ``dots`` (directly under the home folder). A Windows short name
+    (``CREDEN~1``, ``AWS~1``) is tried against each name it may stand for."""
     if not _WILD.search(word):
-        return part.accepts(word)
+        return part.accepts(word) or _short_for(word, part.names)
     pattern = word.replace("[^", "[!").replace(COMPUTED, "*")
     if "[:" in pattern:
         pattern = _CLASS.sub("?", pattern)  # a set with a named class: any one character
@@ -557,6 +558,29 @@ def _matches(word: str, part: Part, dots: bool) -> bool:
         if name.startswith(".") and not pattern.startswith(".") and not dots:
             continue
         if fnmatch.fnmatchcase(name, pattern):
+            return True
+    return False
+
+
+#: a Windows short name: up to six characters, `~` and a number, and up to three of an
+#: extension (`CREDEN~1`, `AWS~1`, `CREDEN~1.JSO`)
+_SHORT_NAME = re.compile(r"([^~.\\/]{1,6})~\d+(?:\.([^.\\/]{1,3}))?", re.IGNORECASE)
+
+
+def _short_for(word: str, names: Sequence[str]) -> bool:
+    """Whether ``word`` is a Windows short name one of ``names`` may be given: its leading
+    dots dropped, the dots and spaces of what comes before its last dot dropped, the first
+    six characters of that, and the first three of what follows the last dot. Any long
+    name that begins the same way may have it, so each one that does is taken."""
+    m = _SHORT_NAME.fullmatch(word)
+    if not m:
+        return False
+    head, ext = m.group(1).lower(), (m.group(2) or "").lower()
+    for name in names:
+        bare = name.lower().lstrip(".")
+        base, _, tail = bare.rpartition(".") if "." in bare else (bare, "", "")
+        base = re.sub(r"[.\s]", "", base)
+        if base.startswith(head) and (not ext or tail.startswith(ext)):
             return True
     return False
 
@@ -618,7 +642,9 @@ def _store_of(parts: Tuple[str, ...]) -> Optional[Store]:
     # anywhere is tried only there (its first part is always one written name)
     where: Dict[str, List[int]] = {}
     for at, word in enumerate(parts):
-        where.setdefault(COMPUTED if _WILD.search(word) else word, []).append(at)
+        # a Windows short name (`AWS~1`) may stand for a store's first name, as a wildcard may
+        unread = _WILD.search(word) or _SHORT_NAME.fullmatch(word)
+        where.setdefault(COMPUTED if unread else word, []).append(at)
     wild = where.get(COMPUTED, [])
     for store in STORES:
         n = len(store.parts)
@@ -900,14 +926,55 @@ _METHOD_ACTIONS = {
 _METHOD_NAMED = re.compile(r"(?<![\w-])(" + "|".join(_METHOD_ACTIONS) + r")\b", re.IGNORECASE)
 
 
+#: what makes `find` hand each item it finds to a program, the program named after it
+_FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+#: `xargs`'s options that take the word after them
+_XARGS_VALUED = frozenset({"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"})
+
+
+def _after_xargs(command: Sequence[str]) -> Sequence[str]:
+    """The command ``xargs`` runs with the names piped to it: what follows its options."""
+    n = 1
+    while n < len(command) and command[n].startswith("-"):
+        n += 2 if command[n] in _XARGS_VALUED else 1
+    return command[n:]
+
+
+def hands_items(pipeline: Sequence[Sequence[str]], index: int) -> bool:
+    """Whether the items a listing at ``index`` finds are handed to a program, whatever
+    that program does: ``find``'s ``-exec`` and its kin or ``-delete``, or a later
+    ``xargs``. The root folder listed is then no listing (:func:`named`)."""
+    command = pipeline[index]
+    if command and command[0].lower() == "find":
+        if any(word.lower() in _FIND_RUNS or word.lower() == "-delete" for word in command):
+            return True
+    return any(later and later[0].lower() == "xargs" for later in pipeline[index + 1 :])
+
+
 def listing_action(pipeline: Sequence[Sequence[str]], index: int, line: str) -> str:
-    """What a line does to the items a listing at ``index`` gives: what the first command
-    after it that acts does to them, or a method it calls on them (``.Delete()``,
-    ``% CopyTo``); "use" where nothing says."""
+    """What a line does to the items a listing at ``index`` gives: what ``find`` does to
+    them itself (``-delete``, the program its ``-exec`` names), what the first command
+    after it that acts does to them (the one ``xargs`` runs, for ``xargs``), or a method
+    it calls on them (``.Delete()``, ``% CopyTo``); "use" where nothing says."""
+    command = pipeline[index]
+    if command and command[0].lower() == "find":
+        for n, word in enumerate(command):
+            if word.lower() == "-delete":
+                return "remove"
+            if word.lower() in _FIND_RUNS and n + 1 < len(command):
+                action = action_of(command[n + 1 :], 0)
+                if action != "use":
+                    return action
     for later in pipeline[index + 1 :]:
         if not later or later[0].lower() in _ACTS_ON_NO_ITEM:
             continue  # nothing after a `|`, or it selects, sorts or shows them
-        action = action_of(later, 1)
+        if later[0].lower() == "xargs":
+            later = _after_xargs(later)
+            if not later:
+                continue
+            action = action_of(later, 0)
+        else:
+            action = action_of(later, 1)
         if action != "use":
             return action
     method = _METHOD_NAMED.search(line)
@@ -918,14 +985,16 @@ def action_of(command: Sequence[str], position: int, into: FrozenSet[int] = froz
     """What the command does to the file at ``position``, as a refusal names it: the file a
     ``>`` writes or a ``<`` reads, the destination a copier writes over (``into``), or what
     its program does to what it is given (:data:`_ACTIONS`); "use" where nothing says."""
+    program = os.path.basename((command[0] if command else "").lower().replace("\\", "/"))
+    program = re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", program)
     if position:
         before = command[position - 1]
         if before in (">", ">>"):
             return "write"
         if before == "<":
             return "read"
-    program = os.path.basename((command[0] if command else "").lower().replace("\\", "/"))
-    program = re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", program)
+        if before == "-i" and program in ("scp", "sftp"):
+            return "use"  # the key it signs in with, never a file it copies or sends
     action = _ACTION_OF.get(program, "use")
     if "::" in program:
         # each .NET method the command calls, the one inside another's brackets too
@@ -936,6 +1005,8 @@ def action_of(command: Sequence[str], position: int, into: FrozenSet[int] = froz
                 break
     if position in into and action in ("copy", "move"):
         return "overwrite"
+    if position and action == "copy" and empties(command) and position in copied_to(command):
+        return "remove"  # what it holds and is not given is removed
     return action
 
 
@@ -1055,7 +1126,8 @@ def filtered(folder: Sequence[str], patterns: Sequence[str], deep: bool) -> Opti
     read below the folder, with its brace groups written out, and ``MAX_DEPTH`` folders
     further down where the search goes down. A pattern that matches a store's file, or a
     store's folder, reaches it; one that takes only ordinary names (``*.pub``,
-    ``known_hosts``) reaches none."""
+    ``known_hosts``) reaches none. A search that goes down from a folder that holds stores
+    is also read below each folder on its way to a store (:func:`_below_holder`)."""
     for written in patterns:
         for pattern in braced(written).split(" "):
             below = [p for p in _slashes(pattern.lower()).split("/") if p not in ("", ".")]
@@ -1066,7 +1138,46 @@ def filtered(folder: Sequence[str], patterns: Sequence[str], deep: bool) -> Opti
                 store = store_of(path) or folder_of(path)
                 if store is not None:
                     return store
+            store = _below_holder(folder, below) if deep else None
+            if store is not None:
+                return store
     return None
+
+
+def _below_holder(folder: Sequence[str], below: Sequence[str]) -> Optional[Store]:
+    """The store a search down from ``folder``, a folder that holds stores, reaches by
+    the names ``below``: read under each folder on the way from it to a store, written
+    out. A wildcard standing for those folders names no store (:func:`_run`), so from a
+    folder above a home folder (`/home`, `/`, `C:\\Users`) or between one and a store
+    (`~/AppData`) the names are tried where the search arrives: in a home folder, then in
+    each folder that leads from it to a store (:data:`FOLDERS`)."""
+    if holds_stores(folder) is None:
+        return None
+    core = [part.lower() for part in _whole_folder(folder)]
+    base = core if core[:1] == [HOME] and ".." not in core else [HOME]
+    for leading in [(HOME,), *(lead for lead, _ in FOLDERS)]:
+        if list(leading[: len(base)]) != base:
+            continue
+        path = list(leading) + list(below)
+        store = store_of(path) or folder_of(path)
+        if store is not None:
+            return store
+    return None
+
+
+def plainly_named(patterns: Sequence[str], store: Store) -> bool:
+    """Whether the names a listing or a search is filtered to name ``store``: written out,
+    with no wildcard, and one of them is a name of the store's own (``credentials``, not
+    ``known_hosts``, which a folder that takes any name may hold). Otherwise the call is
+    named for the folder it searches: a refusal never names a store the call did not."""
+    if any(_WILD.search(braced(pattern)) for pattern in patterns):
+        return False
+    own = {name for part in store.parts for name in part.names}
+    return any(
+        _slashes(pattern.lower()).rstrip("/").split("/")[-1] in own
+        for written in patterns
+        for pattern in braced(written).split(" ")
+    )
 
 
 def named_path(
@@ -1101,6 +1212,9 @@ def named_path(
             if within:
                 reached = filtered(parts, within, deep)
                 if reached is not None:
+                    whole = holds_stores(parts)
+                    if whole is not None and not plainly_named(within, reached):
+                        return Named(whole[0], whole[1], path)
                     return Named(reached.key, reached.what, path)
                 continue
             folder = folder_of(parts) if contents else None
@@ -1385,9 +1499,21 @@ def acts_on_nothing(line: str) -> bool:
                 continue
             if n and words[0].lower() in _TAKES_PROPERTIES:
                 continue  # `Select-Object Name`: a property, never an item acted on
+            if (
+                n == 1
+                and words[0].lower() in ("%", "foreach-object")
+                and (word.lower() in _NAME_PROPERTIES)
+            ):
+                continue  # `% FullName` gives the name; `% Delete` would call a method
             if word.lower() not in _ACTS_ON_NO_ITEM:
                 return False
     return True
+
+
+#: the properties of a listed item that are its name, made into text by `% FullName`
+_NAME_PROPERTIES = frozenset(
+    {"name", "fullname", "basename", "extension", "directoryname", "length"}
+)
 
 
 # ==== A shell line's words ============================================================
@@ -1402,6 +1528,8 @@ FOLDER_PASS = CD_WORDS | frozenset(
         "mkdir",
         "md",
         "test",
+        "[",
+        "[[",
         "stat",
         "chmod",
         "chown",
@@ -1410,11 +1538,23 @@ FOLDER_PASS = CD_WORDS | frozenset(
         "find",
         "tree",
         "du",
+        "test-path",
+        "get-item",
+        "gi",
+        "get-itemproperty",
+        "gp",
+        "get-acl",
     }
 )
-#: of those, the programs that list names: a store's file named to one, with nothing
-#: piped from it but :data:`FILTERS`, is not refused either
-NAMES_ONLY = frozenset({"ls", "dir", "get-childitem", "gci", "find", "tree", "du", "stat", "test"})
+#: of those, the programs that list names or check that a file is there or what its
+#: metadata is (section 2: existence and metadata checks pass): a store's file named to
+#: one, with nothing piped from it but :data:`FILTERS`, is not refused either
+NAMES_ONLY = frozenset(
+    {
+        "ls", "dir", "get-childitem", "gci", "find", "tree", "du", "stat", "test", "[", "[[",
+        "test-path", "get-item", "gi", "get-itemproperty", "gp", "get-acl",
+    }
+)  # fmt: skip
 #: what makes `find` do more than list
 _FIND_ACTS = frozenset(
     {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
@@ -1477,7 +1617,7 @@ def _lists(pipeline: Sequence[Sequence[str]], index: int) -> bool:
     (``find`` with nothing that acts on what it finds), piped to nothing but
     :data:`FILTERS`."""
     command = pipeline[index]
-    program = command[0].lower() if command else ""
+    program = _program(command)  # `/usr/bin/test` is `test`
     if program not in FOLDER_PASS:
         return False
     if program == "find" and any(word.lower() in _FIND_ACTS for word in command):
@@ -1873,6 +2013,7 @@ def named(
         for index, command in enumerate(pipeline):
             counted += 1
             after = every_command[counted:]
+            command = _with_implied(command)
             program = command[0].lower() if command else ""
             passes = _lists(pipeline, index)
             pattern = _pattern_at(command)
@@ -1891,7 +2032,7 @@ def named(
             # a listing piped to nothing but filters gives names, never what is in a file
             names_only = (
                 passes
-                and program in NAMES_ONLY
+                and _program(command) in NAMES_ONLY
                 and not _RUNS_INSIDE.search(line)
                 and not _REDEFINES.search(line)
             )
@@ -1996,7 +2137,9 @@ def named(
                             and not (
                                 is_root(reading)
                                 and (
-                                    acting() in ("", "use")
+                                    # the root listed, entered or given to a program that
+                                    # says nothing of it; its items handed on are not
+                                    (acting() in ("", "use") and not hands_items(pipeline, index))
                                     or _SWITCH.fullmatch(spelled)
                                     or _BACKSLASH_LETTER.match(spelled)
                                 )
@@ -2029,6 +2172,13 @@ def named(
                             # a listing filtered to some names gives only those, also
                             # from a folder above a store when it goes down the folders
                             folder_store = filtered(reading, only, deep)
+                            holder = holds_stores(reading)
+                            if (
+                                folder_store is not None
+                                and holder is not None
+                                and not plainly_named(only, folder_store)
+                            ):
+                                return Named(holder[0], holder[1], spelled, acting())
                         if folder_store is not None:
                             return Named(folder_store.key, folder_store.what, spelled, acting())
     return home
@@ -2148,32 +2298,71 @@ def home_kept(command: Sequence[str]) -> FrozenSet[int]:
         program = program[:-4]
     kept = set()
     for n in range(1, len(command) - 1):
-        option = command[n].lower()
-        if option in (o.lower() for o in CHDIR_OPTIONS.get(program, ())):
+        # these programs' options are told apart by case: tar's `-c` creates an
+        # archive of what follows it, `-C` moves into it; unzip's `-D` is no `-d`
+        option = command[n]
+        if option in CHDIR_OPTIONS.get(program, ()):
             kept.add(n + 1)
         if option in _UNPACK_INTO.get(program, ()):
             kept.add(n + 1)
-    if program in _COPIERS:
-        named_to = [
-            n + 1
-            for n in range(1, len(command) - 1)
-            if command[n] in ("-t", "--target-directory")
-            or (
-                program in _PS_COPIERS
-                and len(command[n]) > 2
-                and "-destinationpath".startswith(command[n].lower())
-            )
-        ]
-        if named_to:
-            kept.update(named_to)
-        else:
-            plain = [n for n in range(1, len(command)) if not _OPTION.match(command[n])]
-            if program == "robocopy":
-                # its first folder is where it copies from (`moves_of`), its second where to
-                kept.update(plain[1:2])
-            elif len(plain) > 1:
-                kept.add(plain[-1])
+    if not empties(command):
+        kept.update(copied_to(command))
     return frozenset(kept)
+
+
+def _with_implied(command: Sequence[str]) -> Sequence[str]:
+    """A command with the folder it acts on written out where it names none: ``git add
+    -A`` (``--all``) with no path stages every file of the folder it runs in, as ``git
+    add .`` does."""
+    if _program(command) != "git" or "add" not in command:
+        return command
+    rest = list(command[list(command).index("add") + 1 :])
+    if any(word in ("-A", "--all") for word in rest) and all(word.startswith("-") for word in rest):
+        return [*command, "."]
+    return command
+
+
+def _program(command: Sequence[str]) -> str:
+    program = os.path.basename((command[0] if command else "").lower().replace("\\", "/"))
+    return program[:-4] if program.endswith(".exe") else program
+
+
+def copied_to(command: Sequence[str]) -> FrozenSet[int]:
+    """The positions of ``command`` where a copy or a move puts what it is given: the
+    folder ``-t``/``--target-directory`` or PowerShell's ``-Destination`` names, else the
+    last of its plain words (robocopy's second folder)."""
+    program = _program(command)
+    if program not in _COPIERS:
+        return frozenset()
+    named_to = [
+        n + 1
+        for n in range(1, len(command) - 1)
+        if command[n] in ("-t", "--target-directory")
+        or (
+            program in _PS_COPIERS
+            and len(command[n]) > 2
+            and "-destinationpath".startswith(command[n].lower())
+        )
+    ]
+    if named_to:
+        return frozenset(named_to)
+    plain = [n for n in range(1, len(command)) if not _OPTION.match(command[n])]
+    if program == "robocopy":
+        # its first folder is where it copies from (`moves_of`), its second where to
+        return frozenset(plain[1:2])
+    return frozenset(plain[-1:]) if len(plain) > 1 else frozenset()
+
+
+def empties(command: Sequence[str]) -> bool:
+    """Whether a copy also removes what its destination holds that it is not given:
+    rsync's ``--delete`` and its kin (``--del``, ``--delete-after``), robocopy's ``/MIR``
+    and ``/PURGE``. Its destination is then a folder it acts on, not one it puts into."""
+    program = _program(command)
+    if program == "rsync":
+        return any(word == "--del" or word.startswith("--delete") for word in command[1:])
+    if program == "robocopy":
+        return any(word.lower() in ("/mir", "/purge") for word in command[1:])
+    return False
 
 
 def moves_of(command: Sequence[str]) -> List[str]:
@@ -2248,10 +2437,11 @@ def list_pieces(value: str) -> List[str]:
 _USE_PATH = r"(?:~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|\$env:HOME)(?:[\\/][\w.-]+)+"
 _USE_WORD = r"(?:" + _USE_PATH + r"|\"" + _USE_PATH + r"\")"
 #: whole simple commands that hand a store to a program that shows none of it, each in
-#: exactly this form: a kubeconfig handed to ``kubectl`` or ``helm``
+#: exactly this form: a kubeconfig handed to ``kubectl`` or ``helm`` (``--kubeconfig PATH``
+#: or ``--kubeconfig=PATH``)
 KEY_USE: Tuple["re.Pattern[str]", ...] = tuple(
     re.compile(form.replace("PATH", _USE_WORD))
-    for form in (r"(?:kubectl|helm) --kubeconfig PATH(?: (?!--raw\b|--flatten\b)[\w.:=,-]+)*",)
+    for form in (r"(?:kubectl|helm) --kubeconfig[ =]PATH(?: (?!--raw\b|--flatten\b)[\w.:=,-]+)*",)
 )
 _SIMPLE = re.compile(r"&&|\|\||[;\n]")
 #: a line that may give one of those program names another meaning
@@ -2391,6 +2581,16 @@ def _is_store(text: str, keys_only: bool) -> bool:
     return store is not None and (store.key == "ssh" or not keys_only)
 
 
+def _store_wildcard(text: str) -> bool:
+    """Whether a word written out but for its wildcards (nothing worked out when the line
+    runs) lands in a store or a store's own folder: ``~/.ssh/*``, ``~/.aws/cred*``."""
+    word = _unquoted(text)
+    if not word or not re.search(r"[*?\[]", word) or re.search(r"`|\$", word):
+        return False
+    parts = parts_of(word)
+    return bool(parts) and (store_of(parts) is not None or folder_of(parts[:-1]) is not None)
+
+
 def _words(line: str, at: int, quote: str) -> List[Tuple[int, int, str]]:
     """The words of the simple command that begins at ``at``, with where each stands: to
     the end of the quotes the command is written in (``quote``), or else to the first
@@ -2468,8 +2668,14 @@ def _used(program: str, words: List[Tuple[int, int, str]]) -> List[Tuple[int, in
         if rest and all(_is_store(text, True) for _s, _e, text in rest):
             spans += [(start, end) for start, end, _text in rest]
     elif program == "chmod":
+        # a narrowing mode shows and destroys nothing of what it is given: a wildcard in a
+        # store's folder (`~/.ssh/*`, `~/.ssh/id_*`) is narrowed as the file is
         if len(words) > 1 and narrows(texts[0]):
-            spans += [(s, e) for s, e, text in words[1:] if _is_store(text, False)]
+            spans += [
+                (s, e)
+                for s, e, text in words[1:]
+                if _is_store(text, False) or _store_wildcard(text)
+            ]
     elif program == "icacls":
         if not words or not _is_store(texts[0], False):
             return []

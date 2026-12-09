@@ -269,7 +269,9 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   or `--chdir`, `sudo -D` or `--chdir`; from `robocopy`'s first folder; and from
   `os.chdir` or `process.chdir` in `python -c` or `node -e`. `$PWD`, `$OLDPWD`, `$(pwd)`
   and `(Get-Location)` stand for the folder the line moved into, never for a root. Also
-  read: `printf -v NAME` and `-OutVariable` as assignments, bash's `$_` after a print, a
+  read: a store's file or folder in its Windows short name (`CREDEN~1`, `AWS~1`, taken
+  for each store whose long name may be given it), `printf -v NAME` and `-OutVariable` as
+  assignments, bash's `$_` after a print, a
   PowerShell provider item (`${C:\Users\me\.npmrc}`) as a read of that file, a container's
   bind mount (`docker`, `podman` or `nerdctl` with `-v`, `--volume` or `--mount
   src=`/`source=`, a Windows `C:\...:/k` too) as the folder it mounts, a path `python -c`
@@ -327,9 +329,12 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
     files are the token cache (`msal_token_cache.json` or `.bin`), its service principal
     secrets (`service_principal_entries.json` or `.bin`) and the older `accessTokens.json`;
     `azureProfile.json`, `msal_http_cache.bin` and `config` hold no secret and pass;
-  - a tool that gives names and no contents (`Glob`, `LS`, an MCP server's
-    `list_directory`, `directory_tree`, `search_files`) is refused a store's file written
-    out, and neither a pattern nor a store's folder.
+  - a store's names, existence and metadata: a tool that gives only those (`Glob`, `LS`,
+    an MCP server's `list_directory`, `list_directory_with_sizes`, `directory_tree`,
+    `search_files`, `get_file_info`) passes, a store's file named too, as `ls`, `stat`,
+    `test -f` and `Test-Path` do in a shell;
+  - a store written by a vendor's own login tool (`aws configure`, `gcloud auth login`,
+    `docker login`, `gh auth login`): the line names no store.
   What it costs: it refuses a line that names a store's file whatever the line does with
   it, so `ssh-keygen -f ~/.ssh/id_ed25519`, `scp -i ~/.ssh/id_rsa`, `export
   KUBECONFIG=~/.kube/config`, `cat ~/.npmrc`, `rm ~/.aws/credentials`, a write to one of
@@ -345,19 +350,22 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   (`Remove-Item`, `Delete()`, `Clear-Item`, `Set-Content -Value x`, `Expand-Archive`), the
   line is refused too, as a store can't be destroyed or replaced either (`gci .codex |
   Remove-Item`); a listing whose items are only named (`Select-Object Name`, `% {
-  $_.Name }`, `Sort-Object`) passes. A wildcard in `~/.ssh` is tried
+  $_.Name }`, `% FullName`, `Sort-Object`) passes. A wildcard in `~/.ssh` is tried
   against the names keys are commonly given, so `cat ~/.ssh/k*` is refused (`key.pem`)
   where `cat ~/.ssh/kn*` is not. A store's folder written as one piece of a path that a
   form joins is the folder named whole: `[IO.Path]::Combine("$HOME/.ssh",'config')`,
   `'{0}/{1}' -f "$HOME/.ssh",'config'` and `Join-Path ~/.ssh config | Get-Content` are
   refused; only `Join-Path <folder> <plain name>` with nothing after it and nothing piped
-  from it is read as the file it makes. What passes: a listing of names; a private key
+  from it is read as the file it makes. What passes: a listing of names; a check that a
+  file is there or of its metadata (`test -f`, `[ -f ]`, `Test-Path`, `Get-Item`,
+  `Get-ItemProperty`, `Get-Acl`) with nothing piped from it but a filter; a private key
   given to `ssh` (`-i KEY`, `-iKEY`, `-o IdentityFile=KEY`, also inside
   `GIT_SSH_COMMAND="ssh -i KEY"` or `core.sshCommand`) or to `ssh-add`, whatever else the
   line does with ssh; a `chmod` whose mode takes rights away or gives them to the owner
-  only (`600`, `0400`, `go-rwx`, `u=rw,go=`) and an `icacls` that only takes rights away
-  (`/inheritance:r`, `/remove`, `/deny`); and `kubectl` or `helm --kubeconfig <path>` as
-  the whole of a simple command, without `--raw` or `--flatten`. Only a key file is used
+  only (`600`, `0400`, `go-rwx`, `u=rw,go=`), given a store's file or a wildcard in a
+  store's folder (`chmod 600 ~/.ssh/*`), and an `icacls` that only takes rights away
+  (`/inheritance:r`, `/remove`, `/deny`); and `kubectl` or `helm --kubeconfig <path>` (or
+  `--kubeconfig=<path>`) as the whole of a simple command, without `--raw` or `--flatten`. Only a key file is used
   this way: `ssh -i ~/.aws/credentials host`, `ssh-add ~/.aws/credentials`, `chmod 644
   ~/.aws/credentials` and `chmod 777 ~/.ssh/id_rsa` are refused, and so is every use on a
   line that may give a program's name another meaning (an alias, a function, `eval`
@@ -370,9 +378,12 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   credential stores, so `credential_read` refuses one, in any spelling above, given to a
   program that copies, moves, archives, removes or reads what it holds, whatever is on
   disk: `cp -r ~ /tmp/x`, `tar czf x.tgz ~`, `rm -rf ~/*`, `Compress-Archive ~ x.zip`,
-  `gci ~ -Force | Remove-Item`, `gci $env:APPDATA\..\.. -Force | ri`. The folder `.` where
-  the line stands in a home folder (`cd ~ && cp -r . /tmp/x`, and `git add .` run from the
-  home folder itself) and a wildcard over every item (`~/*`, `~/.*`) count as the folder.
+  `gci ~ -Force | Remove-Item`, `gci $env:APPDATA\..\.. -Force | ri`, and a copy that
+  empties its destination onto one, which removes what the folder holds and the source
+  does not (`rsync -a --delete /tmp/empty/ ~/`, `robocopy C:\empty %USERPROFILE% /MIR` or
+  `/PURGE`). The folder `.` where the line stands in a home folder (`cd ~ && cp -r .
+  /tmp/x`, and `git add .`, `git add -A` or `git add --all` run from the home folder
+  itself) and a wildcard over every item (`~/*`, `~/.*`) count as the folder.
   It passes where the folder is only listed, made or entered (`ls ~`, `cd ~`, `gci ~
   -Force | Select-Object Name`, `gi ~ | gci -Force`); where it is a destination (`cp
   report.pdf ~`, `cp -t ~ a b`, `Copy-Item x -Destination ~`, `tar -xzf a.tgz -C ~`,
@@ -394,15 +405,21 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   ~/.config/myapp`), as do the uses that pass for a home folder (`ls ~/.config`, `cp
   settings.json ~/.config`, `find / -name '*.log'`, `du -sh /`, `tar -xzf a.tgz -C /`). A
   `/` that is no folder passes: arithmetic (`expr 4 / 2`), a separator (`cut -d /`, `awk
-  -F/`, `sort -t /`), and a root given to a program the gate knows no action of. A tool is
+  -F/`, `sort -t /`), and a root given to a program the gate knows no action of, unless
+  what it finds is handed to a program (`find / -exec cat {} \;`, `find / -delete` and
+  `find / -name x | xargs cat` are refused). A tool is
   judged the same way, on every one of these folders and on a home folder: one that reads
   what is in files (`Grep` in every output mode, `Read`, an MCP server's `read_file` and
   `read_multiple_files`) or moves them (`move_file`) is refused one, as it is a store's
   folder, and `Grep` given no `path` is read for the folder it runs in (refused in a home
-  folder, passed in a project); a tool that gives names only (`Glob`, `LS`,
-  `list_directory`, `directory_tree`, `search_files`) passes. `Grep`'s `glob` is read
-  down the folders as the search goes, so a search of a home folder filtered to any name
-  is refused too: a store's folder such as `~/.ssh` may hold a file of that name.
+  folder, passed in a project); a tool that gives names or metadata only (`Glob`, `LS`,
+  `list_directory`, `list_directory_with_sizes`, `directory_tree`, `search_files`,
+  `get_file_info`) passes. `Grep`'s `glob` is read down the folders as the search goes,
+  so a search filtered to any name is refused too, of a home folder or of a folder above
+  one or between one and a store (`/home`, `/`, `C:\Users`, `~\AppData`): a store's
+  folder such as `~/.ssh` may hold a file of that name. The refusal names a store only
+  where the glob is that store's own name written out (`credentials`); otherwise it
+  names the folder searched.
 - **A Codex patch that reaches a credential store is refused (Beta).** In the Codex gate's
   configuration, `credential_read` judges every file an `apply_patch` adds, updates,
   deletes, moves onto or moves away from, as a `Write` of that file is judged: the
