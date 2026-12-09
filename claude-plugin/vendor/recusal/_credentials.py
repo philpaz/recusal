@@ -959,6 +959,8 @@ _EVERY_NAME = re.compile(r"[*?.]*\*[*?.]*")
 #: the first part of a drive's root (`c:`; WSL's `/mnt/c` is read as `c:`) and of the
 #: root folder (``)
 _A_ROOT = re.compile(r"[a-z]:|")
+#: a drive's letter, as a part of a path
+_LETTER = re.compile(r"[a-z]")
 
 
 def _whole_folder(parts: Sequence[str]) -> List[str]:
@@ -967,6 +969,12 @@ def _whole_folder(parts: Sequence[str]) -> List[str]:
     core = list(parts)
     while len(core) > 1 and _EVERY_NAME.fullmatch(core[-1]):
         core.pop()
+    # a drive as WSL writes it (`/mnt/c`) on every system: on Windows `parts_of` has
+    # already read it, and under WSL, a system that is not Windows, it is the drive.
+    # Git Bash's `/c/` is a drive only on Windows, where `parts_of` reads it: elsewhere
+    # `/c` is a folder like any other (`cd /; cd c`)
+    if core[:2] == ["", "mnt"] and len(core) > 2 and _LETTER.fullmatch(core[2]):
+        core = [core[2] + ":", *core[3:]]
     return core
 
 

@@ -308,7 +308,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   - a folder that holds home folders other than `/home`, `/Users` and a drive's `Users`
     (`/var/home`, a share of home folders), and a drive's root written as one letter
     after a slash with nothing after it (`/c`): that is how a cmd.exe switch is written
-    (`robocopy src x /E`), so it is read as one; `C:\`, `/c/` and `/mnt/c` are roots; and
+    (`robocopy src x /E`), so it is read as one; `C:\`, `/mnt/c` and, on Windows, `/c/` are roots (on
+    another system `/c` is a folder like any other); and
     a folder above a home folder written from the current drive's root with one
     backslash and no drive (`\Users`): in bash that backslash is an escape;
   - `$env:LOCALAPPDATA`, `$env:TEMP` or `$env:TMP` moved from the Windows default: the

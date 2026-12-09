@@ -2071,6 +2071,10 @@ def test_the_folders_between_a_home_folder_and_a_store_come_from_the_stores():
         ["", "users"],
         ["c:", "users"],
         cr.parts_of("/mnt/c/Users"),
+        # as a system that is not Windows gives them (WSL): the drive is still read
+        ["", "mnt", "c", "users"],
+        ["", "mnt", "d"],
+        ["", "mnt", "c", "*"],
         ["c:"],
         [""],
         ["", ".."],
@@ -2087,6 +2091,16 @@ def test_the_folders_between_a_home_folder_and_a_store_come_from_the_stores():
         ["", "home", ".."],
         ["proj"],
         [],
+        # a drive is one letter: other folders under `/mnt` or the root are folders
+        ["", "mnt"],
+        ["", "mnt", "data"],
+        ["", "mnt", "c", "proj"],
+        ["", "cd"],
+        ["", "c", "proj"],
+        # Git Bash's `/c/` is a drive only on Windows, where `parts_of` reads it:
+        # given as a system that is not Windows gives it, `/c` is a folder
+        ["", "c"],
+        ["", "c", "users"],
     ):
         assert cr.holds_stores(parts) is None, parts
     assert cr.is_root([""]) and cr.is_root(["c:"]) and not cr.is_root(["", "home"])
@@ -2115,7 +2129,6 @@ def test_the_folders_between_a_home_folder_and_a_store_come_from_the_stores():
         ("Bash", "grep -r token /"),
         ("Bash", "tar czf all.tgz /"),
         ("PowerShell", "Compress-Archive C:\\ x.zip"),
-        ("Bash", "cp -r /c/ /tmp/x"),
         ("Bash", "tar czf all.tgz /mnt/d"),
         ("PowerShell", "Copy-Item -Recurse \\\\localhost\\c$\\Users x"),
         # a climb is read to where it ends
@@ -2129,6 +2142,23 @@ def test_every_item_of_a_folder_that_holds_stores_is_refused(tool, line):
     assert checks(tool, {"command": line}).count(READ) == 1
     assert named(tool, {"command": line}) == cr.HOLDS_KEY
     assert HOLDS_WHAT in _message(tool, {"command": line})
+
+
+@pytest.mark.parametrize("line", ["cp -r /c/ /tmp/x", "cp -r /c/Users /tmp/x"])
+def test_git_bash_s_drive_is_a_drive_only_on_windows(line):
+    # Git Bash writes drive C: as `/c/`; on another system `/c` is a folder like any other
+    if os.name == "nt":
+        assert named("Bash", {"command": line}) == cr.HOLDS_KEY
+    else:
+        assert checks("Bash", {"command": line}) == []
+
+
+def test_a_folder_named_for_a_letter_reached_from_the_root_is_a_folder_off_windows(tmp_path):
+    # `cd /; cd c` ends in `/c`: off Windows an ordinary folder, so writing in it passes
+    if os.name == "nt":
+        pytest.skip("on Windows `/c` is drive C:, as Git Bash writes it")
+    assert checks("Bash", {"command": "cd /; cd c; echo x > notes.txt"}) == []
+    assert checks("Bash", {"command": "cd /mnt; cd c; tar czf x.tgz ."}).count(READ) == 1
 
 
 @pytest.mark.parametrize(
