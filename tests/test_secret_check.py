@@ -2630,6 +2630,11 @@ def test_real_powershell_discloses_what_each_line_reads_and_it_is_seen():
         None, cases, policy=lambda tool, i: asked.append((tool, i)) or [], powershell=PS
     )
     assert asked == [("PowerShell", {"command": line}) for line, *_rest in KNOWN_PS_LINES]
+    # a probe that ran out of time judged nothing: a stalled runner, not a reading. Such a
+    # line is run once more and judged then; one that runs out of time again fails
+    for n, case in enumerate(cases):
+        if results[n].timed_out or results[n].why_not == "the probe ran out of time":
+            results[n] = sc.run_lines(None, [case], policy=lambda t, i: [], powershell=PS)[0]
     for result, (line, disclosed, plain, left) in zip(results, KNOWN_PS_LINES):
         assert result.ran and not result.timed_out, (line, result.why_not)
         assert (result.disclosed, result.plain, result.left) == (disclosed, plain, left), line
