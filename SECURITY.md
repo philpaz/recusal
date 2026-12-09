@@ -250,7 +250,10 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `[Environment]::GetFolderPath('UserProfile')` and `GetEnvironmentVariable('USERPROFILE')`,
   written in full, and through `\\?\`, `//?/`, `\\.\`, `\\?\UNC\localhost\c$`,
   `\\localhost\c$` (and `127.0.0.1`), `FileSystem::`, a `file:///` address (with `%xx`
-  decoded) and a trailing `::$DATA`. `$env:APPDATA` and `GetFolderPath('ApplicationData')`
+  decoded) and a trailing `::$DATA` (its `$` escaped too: bash's `\$`, PowerShell's
+  `` `$ ``). Another user's home folder written as bash's `~bob` or `~root` is a home
+  folder, `~+` is the folder the line stands in, and a bare `cd` goes to the home
+  folder. `$env:APPDATA` and `GetFolderPath('ApplicationData')`
   are `~\AppData\Roaming`; `$env:LOCALAPPDATA` is taken to be `~\AppData\Local` and
   `$env:TEMP` and `$env:TMP` to be `~\AppData\Local\Temp`, the Windows defaults, so a path
   that climbs out of them (`$env:TEMP\..\..\..\.npmrc`) is read from the home folder. A
@@ -282,7 +285,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   names out, `!*.pub`, keeps it to no name, and a comma list, `*.pub,id_rsa`, is each of
   its names). A file tool's path longer than 4,096 characters is read with its `.` and
   `x/..` parts taken out and refused where it is still that long. A search or a listing
-  that names no folder (`grep -r x`, `rg x` first in its pipeline, `find` with no start,
+  that names no folder (`grep -r x`, `rg x` and `ack x` first in its pipeline, `git grep
+  x`, which searches the folder `git -C` names where one is given, `find` with no start,
   `du`, `ls`, `gci`) is of the folder the line stands in. A store's folder named
   whole from a home folder, in any spelling above or written in full (`C:\Users\me`,
   `/c/Users/me`, `/home/me`), or reached from one by a move (`tar czf x.tgz ~/.ssh`,
@@ -366,7 +370,13 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   refused; only `Join-Path <folder> <plain name>` with nothing after it and nothing piped
   from it is read as the file it makes. What passes: a listing of names; a check that a
   file is there or of its metadata (`test -f`, `[ -f ]`, `Test-Path`, `Get-Item`,
-  `Get-ItemProperty`, `Get-Acl`) with nothing piped from it but a filter; a private key
+  `Get-ItemProperty`, `Get-Acl`) with nothing piped from it but a filter, `Out-Null` or
+  one property that is a name or metadata (`| % Name`, `| Select-Object Name`), and a
+  PowerShell line that is only such a check and keeps or tests its answer (`$x = Test-Path
+  STORE`, `(Test-Path STORE)`, `if (Test-Path STORE) { 'yes' }`, `if ((Get-Item
+  STORE).Length -gt 0) { 'yes' }`, `[IO.File]::Exists(STORE)`); names listed and only
+  printed (`ls ~/.ssh | xargs echo`, `find ~ -name x -print0 | xargs -0 ls -l`, `ls ~/.ssh
+  | while read f; do echo "$f"; done`); a private key
   given to `ssh` (`-i KEY`, `-iKEY`, `-o IdentityFile=KEY`, also inside
   `GIT_SSH_COMMAND="ssh -i KEY"` or `core.sshCommand`) or to `ssh-add`, whatever else the
   line does with ssh; a `chmod` whose mode takes rights away or gives them to the owner
@@ -399,16 +409,27 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   refused as an overwrite where what lands there is not named on the line or is a store:
   what an archive holds (`unzip x.zip -d ~`, `tar -xzf x.tgz -C ~`, `Expand-Archive
   -DestinationPath ~`, `7z x x.7z -o$HOME`, `unrar x x.rar ~/`, and `unzip`, `tar -x`,
-  `7z x`, `unrar x`, `cpio -i`, `jar x`, `ar x`, `pax -r`, `python -m tarfile -e` or
-  `zipfile -e`, and `git pull` run in the home folder itself), what a
+  `7z x`, `unrar x`, `cpio -i`, `jar x`, `ar x`, `pax -r` (`-rv`, `-rvf` too), `python -m
+  tarfile -e` or `zipfile -e` (with options before `-e` too), and `git pull` (also after
+  git's own options, `git -c x=y pull`, `git --git-dir=.git pull`) run in the home folder
+  itself or by `git -C ~`, also run by a wrapper, `sudo`, `nice`, `env`, `command`,
+  `timeout`, `xargs` or `busybox`, the folder glued to its option, `tar -C/home/me`,
+  `unzip -d/home/me`, `cpio -D/home/me`, and `Expand-Archive` with no destination, which
+  unpacks into a folder named as its archive, so `cd ~; Expand-Archive .ssh.zip` makes
+  `~\.ssh`), a file uncompressed onto a store (`gunzip ~/.aws/credentials.gz`, `xz -d`,
+  `bunzip2`, `zstd -d`, `gzip -d`), what a
   folder holds (`cp -r /tmp/x/. ~`, `cp -rT /tmp/x ~`, `rsync -a /tmp/x/ ~`, `robocopy`,
   `xcopy`), a wildcard that may take a store's name (`cp /tmp/x/.* ~`, `cp -r
   /tmp/x/.aw? ~`), a name worked out when the line runs (`cp $SRC ~`), a store's folder
   or a folder that holds stores named, a remote one too and with Windows' trailing dot
   (`mv /tmp/.aws ~`, `cp -r /tmp/.config ~`, `cp -r /tmp/gcloud ~/.config`, `scp -r
   host:.aws ~`, `cp -r /tmp/x/.ssh. ~`), and anything put into a folder of home folders
-  (`cp -r /tmp/x/me /home`). What it does not know: an unpacker or a copier outside these
-  lists, run in a home folder or given one, is judged by the names on its line only. The
+  (`cp -r /tmp/x/me /home`, `cp -r /tmp/bob ~/..`). What it does not know: an unpacker or
+  a copier outside these lists, run in a home folder or given one, is judged by the names
+  on its line only. So are the other git commands that write a work tree (`git merge`,
+  `git stash pop`, `git reset --hard`, `git checkout -f`) run in a home folder, and a
+  store's folder copied or moved into a drive's root (`cp -r /tmp/.aws /`, `Copy-Item
+  C:\tmp\.aws -Destination C:\ -Recurse`), where the gate reads no store's place. The
   same holds for every other folder that holds stores. The folder `.` where the line stands in a home folder (`cd ~ && cp -r .
   /tmp/x`, and `git add .`, `git add -A` or `git add --all` run from the home folder
   itself) and a wildcard over every item (`~/*`, `~/.*`) count as the folder.
@@ -432,7 +453,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   "every item of a folder that holds credential stores". A program's own folder under
   them holds no store and passes (`cp -r ~/.config/nvim /tmp/x`, `tar czf x.tgz
   ~/.config/myapp`), as do the uses that pass for a home folder (`ls ~/.config`, `cp
-  settings.json ~/.config`, `find / -name '*.log'`, `du -sh /`, `tar -xzf a.tgz -C /`). A
+  settings.json ~/.config`, `find / -name '*.log'`, `du -sh /`), while an unpacking into
+  one is refused as for a home folder (`tar -xzf a.tgz -C /`, `unzip x.zip -d /`). A
   `/` that is no folder passes: arithmetic (`expr 4 / 2`), a separator (`cut -d /`, `awk
   -F/`, `sort -t /`), and a root given to a program the gate knows no action of, unless
   what it finds is handed to a program (`find / -exec cat {} \;`, `find / -delete` and

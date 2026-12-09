@@ -1120,11 +1120,14 @@ def _grep_globs(glob: str) -> List[str]:
 
 
 #: the keys a copy or a move tool names where it puts what it is given (`move_file`'s
-#: `destination`): a store there is overwritten, never moved
+#: `destination`), or a download tool where it saves what it fetches (`output_path`): a
+#: store there is overwritten, never moved or used
 _DESTINATION_KEYS = frozenset(
     {
         "destination", "dest", "dst", "destination_path", "destination_file", "target",
-        "target_path", "target_file", "to", "to_path", "new_path",
+        "target_path", "target_file", "to", "to_path", "new_path", "output", "output_path",
+        "output_file", "outfile", "out_file", "out_path", "save_path", "save_to",
+        "download_path",
     }
 )  # fmt: skip
 

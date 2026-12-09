@@ -26,7 +26,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   bind mount, a path `python -c` or `node -e` joins, a `KUBECONFIG` list, an MCP tool's
   `arguments` or `args`, and `Grep`'s `glob` below its `path`. A listing of names, or a
   check that a file is there or of its metadata, passes, in a shell (`test -f`,
-  `Test-Path`) and through a tool that gives names or metadata only (`Glob`, `LS`,
+  `Test-Path`, also kept or tested by a PowerShell line, `$x = Test-Path X`, `if (Test-Path
+  X) { 'yes' }`, and names only printed, `ls ~/.ssh | xargs echo`) and through a tool that gives names or metadata only (`Glob`, `LS`,
   `list_directory`, `get_file_info`); so does a private key given to `ssh` or `ssh-add`, a `chmod` or `icacls` that narrows a
   store's rights, and `--kubeconfig <path>` as a whole command. A non-key file given to
   `ssh -i` and a `chmod` that widens a store's mode are refused. `*.pub`, `~/.ssh/config`,
@@ -46,17 +47,26 @@ adapter is a separate distribution on PyPI under its own version and tag.
   or an unpacking into one of these folders is refused where what lands is not named on
   the line or is a store (`unzip x.zip -d ~`, `tar -xzf x.tgz -C ~`, `7z x x.7z -o$HOME`,
   `unrar`, `cpio -i`, `jar x`, `ar x`, `pax -r`, `python -m tarfile -e` and `git pull` run
-  in one, `cp -r /tmp/x/. ~`, `rsync -a /tmp/x/ ~`, `mv /tmp/.aws ~`, a wildcard or a
+  in one, in each spelling of their options and under a wrapper such as `sudo` or `nice`,
+  a folder glued to its option, `tar -C/home/me`, `Expand-Archive` with no destination,
+  which unpacks into a folder named as its archive, a file uncompressed onto a store,
+  `gunzip ~/.aws/credentials.gz`, `cp -r /tmp/x/. ~`, `rsync -a /tmp/x/ ~`, `mv /tmp/.aws ~`, a wildcard or a
   trailing dot that may land as a store's folder, `cp -r /tmp/x/.aw? ~`, `cp -r
-  /tmp/x/.ssh. ~`, a remote one, `scp -r host:.aws ~`, and anything put into `/home` or
-  `C:\Users`); an unpacker or a copier outside these lists is judged by the names on its
-  line only. Files copied by name into a store's own folder pass where none may be a store
+  /tmp/x/.ssh. ~`, a remote one, `scp -r host:.aws ~`, and anything put into `/home`,
+  `C:\Users` or `~/..`); an unpacker or a copier outside these lists is judged by the
+  names on its line only, as are the other git commands that write a work tree (`git
+  merge`, `git stash pop`, `git reset --hard`, `git checkout -f`) run in a home folder and
+  a store's folder copied into a drive's root (`cp -r /tmp/.aws /`). Files copied by name into a store's own folder pass where none may be a store
   (`cp id.pub ~/.ssh/`); a tree or a move into one is refused. A store's names and
   metadata pass (`gci ~\.ssh | % Name`, `(Get-Item ~\.aws\credentials).Length`). A
-  download written onto a store (`curl -o`, `wget -O`), a link put there (`ln -sf`), an
-  archive's member unpacked there and a file tool's destination there (`rename`'s
-  `new_path`, `copy_file`'s `dst`) are named as an overwrite. A search that names no
-  folder (`cd ~ && grep -r x`) is of the folder it stands in, `cd /` included; a `Grep`
+  download written onto a store (`curl -o`, `curl -sSo`, `wget -O`, `Invoke-WebRequest
+  -OutFile`, `Start-BitsTransfer`, a download tool's `output_path`, and a file saved under
+  its address's name, `cd ~ && curl -O URL`, `wget -P ~ URL`), a link put there (`ln
+  -sf`), an archive's member unpacked there, a file uncompressed there, the folder an
+  unpacking writes into (`git -C ~ pull`, `unzip -qd ~`, `cpio -p ~`, `pax -rw x ~`) and a
+  file tool's destination there (`rename`'s `new_path`, `copy_file`'s `dst`) are named as
+  an overwrite. A search that names no folder (`cd ~ && grep -r x`, `ack x`, `git grep
+  x`) is of the folder it stands in, `cd /` included; a `Grep`
   glob that leaves names out (`!*.pub`) or lists several (`*.pub,id_rsa`) is read as the
   host reads it; a file tool's path longer than 4,096 characters is refused where taking
   out its `.` and `x/..` parts does not bring it under. A home folder only listed or

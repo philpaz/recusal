@@ -767,6 +767,13 @@ LONG_LINES = {
     "env clusters": "env " + "-u -u " * 680,
     "nameref flags": "declare " + "-n " * 1360,
     "redirections": "> " * 2040 + "acme-guard",
+    # each word of an unpacking or a download asks what the command writes: worked out
+    # once per command, never once per word
+    "pax words": "pax -rw " + "x " * 2040,
+    "cpio words": "cpio -p " + "x " * 2040,
+    "bits words": "Start-BitsTransfer " + "x " * 2040,
+    "unzip words": "unzip " + "x " * 2044,
+    "wrapped words": "sudo nice unzip " + "x " * 2038,
 }
 #: Judged in a child process the test can stop: a line that never ends fails, never hangs.
 TIMER = r"""

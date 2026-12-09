@@ -1065,18 +1065,22 @@ them (`Grep`, `Read`, an MCP server's `read_file` or `move_file`) is refused suc
 too, and `Grep` with no `path` in a home folder, or with a `glob` that leaves names out
 (`!*.pub`) or lists several (`*.pub,id_rsa`) in a store's folder; a path longer than 4,096
 characters is read without its `.` and `x/..` parts and refused if still that long; a
-search that names no folder (`cd ~ && grep -r x`) searches the one it stands in; a tool
+search that names no folder (`cd ~ && grep -r x`, `ack x`, `git grep x`) searches the one
+it stands in; a tool
 that lists names passes. The
 items of a store's folder handed to removal or overwriting are refused (`gci .codex |
 Remove-Item`). A store cannot be replaced, so a copy, a move or an unpacking into one of
 these folders is refused where what lands is not named on the line or is a store: `unzip
-x.zip -d ~`, `tar -xzf x.tgz -C ~`, `7z x x.7z -o$HOME`, `cd ~ && git pull ...`, `cp -r
-/tmp/x/. ~`, `rsync -a /tmp/x/ ~`, `mv /tmp/.aws ~`, `cp -r /tmp/x/.aw? ~`, `scp -r
-host:.aws ~`, `cp -r /tmp/x/me /home`. An unpacker or a copier the gate does not list is
-judged by the names on its line only. Into a store's own folder, files copied by name that
+x.zip -d ~`, `tar -xzf x.tgz -C ~`, `7z x x.7z -o$HOME`, `cd ~ && git pull ...` (also
+run by `sudo`, `nice` or another wrapper), `cd ~; Expand-Archive .ssh.zip`, `gunzip
+~/.aws/credentials.gz`, `cp -r /tmp/x/. ~`, `rsync -a /tmp/x/ ~`, `mv /tmp/.aws ~`, `cp -r
+/tmp/x/.aw? ~`, `scp -r host:.aws ~`, `cp -r /tmp/x/me /home`. An unpacker or a copier the
+gate does not list is judged by the names on its line only, as are the other git commands
+that write a work tree (`git merge`, `git stash pop`) run in a home folder and a store's
+folder copied into a drive's root (`cp -r /tmp/.aws /`). Into a store's own folder, files copied by name that
 are no store pass (`cp id.pub ~/.ssh/`); a tree, a move, or a name that may be a key is
 refused. A store's names and metadata pass (`gci ~\.ssh | % Name`, `(Get-Item
-~\.aws\credentials).Length`). In the
+~\.aws\credentials).Length`, `if (Test-Path ~\.aws\credentials) { 'yes' }`). In the
 Codex gate, a patch that adds, updates, deletes or moves a store's file is refused the
 same way. A refusal says what the call does and to which store: `refusing copy of the AWS
 shared credentials file: ~/.aws/credentials`.
