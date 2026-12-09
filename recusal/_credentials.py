@@ -2310,13 +2310,13 @@ def home_kept(command: Sequence[str]) -> FrozenSet[int]:
     return frozenset(kept)
 
 
-def _with_implied(command: Sequence[str]) -> Sequence[str]:
+def _with_implied(command: List[str]) -> List[str]:
     """A command with the folder it acts on written out where it names none: ``git add
     -A`` (``--all``) with no path stages every file of the folder it runs in, as ``git
     add .`` does."""
     if _program(command) != "git" or "add" not in command:
         return command
-    rest = list(command[list(command).index("add") + 1 :])
+    rest = command[command.index("add") + 1 :]
     if any(word in ("-A", "--all") for word in rest) and all(word.startswith("-") for word in rest):
         return [*command, "."]
     return command
