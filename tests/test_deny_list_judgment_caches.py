@@ -2,7 +2,6 @@
 shortcut for a line that names no item: neither may change what a line is read as."""
 
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -37,15 +36,15 @@ def kept() -> dict:
         ("Write", {"file_path": "notes/x.txt", "content": "x"}),
     ],
 )
-def test_nothing_is_kept_past_a_judgment(tmp_path, tool, tool_input):
+def test_nothing_is_kept_past_a_judgment(tmp_path, monkeypatch, tool, tool_input):
     # each call starts as a hook's own process does, and no command's text outlives it
-    os.chdir(tmp_path)
+    monkeypatch.chdir(tmp_path)
     dl.deny_list_policy()(tool, tool_input)
     assert kept() == {"_norm_path": 0, "store_of": 0, "leads": 0}
 
 
 def test_nothing_is_kept_when_a_judgment_raises(tmp_path, monkeypatch):
-    os.chdir(tmp_path)
+    monkeypatch.chdir(tmp_path)
     policy = dl.deny_list_policy()
 
     def broken(*_args, **_kwargs):
