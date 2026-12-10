@@ -51,6 +51,7 @@ same in both rows: refunds over 100 need a person.
 runs both, with no model or key.
 
 It drops into Claude Code as a hook, [MCP tool calls included](#mcp-tools-the-same-gate),
+installs as a [Codex CLI hook](#codex-cli-pretooluse-hook) with `recusal init --host codex`,
 and gates a Claude Messages API loop or any Python agent loop. For agent frameworks there
 are [nine adapter packages](#the-kernel-and-its-adapters), each tested against its
 framework: LangGraph, LangChain, the OpenAI API and Agents SDK, Google ADK, CrewAI,
@@ -149,13 +150,16 @@ the **no**.
 
 The core is plain Python with no dependencies, so it gates any agent loop that lets you
 check a tool call before it runs. Each row says how far that is proved today: **Tested**
-means a runnable example with its own tests in this repository's CI.
+means a runnable example with its own tests in this repository's CI. **Released (Beta),
+review continuing** means it is in the released package with its own tests in CI, and the
+independent review rounds its issue asks for have not yet ended with one that finds
+nothing.
 
 <!-- works-with:start -->
 | Runtime | Status | Where |
 |---|---|---|
 | Claude Code, including MCP tools | Tested | [`PreToolUse` hook](#claude-code-drop-in-pretooluse-hook), [MCP](#mcp-tools-the-same-gate) |
-| Codex CLI, `PreToolUse` hook | Coming | [#290](https://github.com/philpaz/recusal/issues/290) |
+| Codex CLI, `PreToolUse` hook | Released (Beta), review continuing | [`PreToolUse` hook](#codex-cli-pretooluse-hook), [#290](https://github.com/philpaz/recusal/issues/290) |
 | MCP servers: pin approved tools, detect drift | Tested | [`examples/mcp_governance.py`](https://github.com/philpaz/recusal/blob/main/examples/mcp_governance.py) |
 | Claude Messages API, manual loop | Tested | [`examples/claude_refusal.py`](https://github.com/philpaz/recusal/blob/main/examples/claude_refusal.py) |
 | LangGraph `ToolNode`, sync and async | Tested | [`examples/langgraph_gate.py`](https://github.com/philpaz/recusal/blob/main/examples/langgraph_gate.py) |
@@ -1169,8 +1173,8 @@ the gate refuses, the audit log records, the classifier routes.
   </picture>
 </p>
 
-The same verdict is read in four places: `recusal.claude` and `recusal.claude_code` allow
-or refuse the tool call, `recusal.audit` writes the hash-chained record,
+The same verdict is read in four places: `recusal.claude`, `recusal.claude_code` and
+`recusal.codex` allow or refuse the tool call, `recusal.audit` writes the hash-chained record,
 `recusal.classify` routes the failure (retry, refuse, ask a human), and `recusal.gates`
 applies it at each stage of a `G0`-`G8` release decision.
 
@@ -1180,6 +1184,7 @@ applies it at each stage of a `G0`-`G8` release decision.
 | `recusal.checks` | built-in deterministic checks that turn data into Findings |
 | `recusal.authorization` | authorization for one exact action: `ActionRequest`, `AuthorizationContext` (supplied evidence, each item with provenance), `Constraints`, nine named dimension checks, `certify_authorization` (a required dimension with no finding refuses), and the digest-bound `DecisionReceipt`. Reads no clock, keeps no state, signs nothing |
 | `recusal.claude` · `recusal.claude_code` | gate a Claude agent's tool calls (Messages API manual loop, Managed Agents, Claude Code hook) |
+| `recusal.codex` | gate Codex CLI's tool calls as its `PreToolUse` hook (`run_codex_hook`; `recusal init --host codex` scaffolds the gate) |
 | `recusal.deny_list` · `recusal.claude_code.allowlist_policy` | ready-made policies: a reference deny-list (refuse known-bad) and default-deny allowlist |
 | `recusal.mcp` · `recusal.mcp_fetch` | MCP tool and server-instruction integrity: pin supported source templates, observed server instructions, and complete tool declarations; refuse represented drift (`diff_observation`); enforce approved runtime tool names at call time (pure kernel); collect a live catalog over stdio (fetcher, the one module that spawns a process). Full boundary statement: [`docs/MCP.md`](https://github.com/philpaz/recusal/blob/main/docs/MCP.md) |
 | `recusal.audit` | tamper-evident, hash-chained log of every verdict |
@@ -1446,7 +1451,7 @@ Everything is indexed in [`docs/`](https://github.com/philpaz/recusal/blob/main/
 |---|---|---|
 | **Decide whether you need it** | [`docs/FAQ.md`](https://github.com/philpaz/recusal/blob/main/docs/FAQ.md) | The questions people ask before adopting: do I need this, does it replace Claude Code's permission modes, is it ready. |
 |  | [`docs/WHY.md`](https://github.com/philpaz/recusal/blob/main/docs/WHY.md) | The long-form case, for the people who own the decision to run agents that take real actions. |
-| **Use it** | [`docs/HOWTO.md`](https://github.com/philpaz/recusal/blob/main/docs/HOWTO.md) | The integration paths: Claude Code hook, Messages API loop, Managed Agents, direct adjudication, audit. |
+| **Use it** | [`docs/HOWTO.md`](https://github.com/philpaz/recusal/blob/main/docs/HOWTO.md) | The integration paths: Claude Code hook, Codex CLI hook, Messages API loop, Managed Agents, direct adjudication, audit. |
 |  | [`docs/FRAMEWORKS.md`](https://github.com/philpaz/recusal/blob/main/docs/FRAMEWORKS.md) | Each framework gate in detail: where it attaches, what it refuses, what it cannot see. |
 |  | [`adapters/README.md`](https://github.com/philpaz/recusal/blob/main/adapters/README.md) | The nine adapter packages, which build on another, and how each is released. |
 |  | [`docs/COOKBOOK.md`](https://github.com/philpaz/recusal/blob/main/docs/COOKBOOK.md) | Copy-paste policies for the actions people actually gate. |
