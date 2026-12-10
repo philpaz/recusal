@@ -1563,7 +1563,7 @@ Thank you to the people who have made Recusal better:
   and `recusal audit verify --print-head`, in
   [#365](https://github.com/philpaz/recusal/pull/365) and
   [#372](https://github.com/philpaz/recusal/pull/372); and the verified refusal report
-  and cookbook recipe 25 for [#351](https://github.com/philpaz/recusal/issues/351).
+  and cookbook recipe 25, in [#422](https://github.com/philpaz/recusal/pull/422).
 - [@noqt](https://github.com/noqt): the weekly lane that smoke-tests each installed adapter
   wheel against the newest framework release, in
   [#268](https://github.com/philpaz/recusal/pull/268).
