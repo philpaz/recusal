@@ -19,12 +19,27 @@ LINES = [
 ]
 
 
+#: every answer the credential reader keeps, found by what it is (a cache), so a cache
+#: added later is held to the same promise without being named here
+CREDENTIAL_CACHES = sorted(
+    name for name, value in vars(_credentials).items() if hasattr(value, "cache_clear")
+)
+
+
 def kept() -> dict:
     return {
         "_norm_path": dl._norm_path.cache_info().currsize,
-        "store_of": _credentials._store_of.cache_info().currsize,
-        "leads": _credentials._leads.cache_info().currsize,
+        **{name: getattr(_credentials, name).cache_info().currsize for name in CREDENTIAL_CACHES},
     }
+
+
+NOTHING = {"_norm_path": 0, **{name: 0 for name in CREDENTIAL_CACHES}}
+
+
+def test_the_credential_reader_s_caches_are_all_found():
+    assert {"_store_of", "_leads", "_option_letters", "_plain_at", "_unpacked_into_words"} <= set(
+        CREDENTIAL_CACHES
+    )
 
 
 @pytest.mark.parametrize(
@@ -34,13 +49,18 @@ def kept() -> dict:
         ("Bash", {"command": "foreach ($b in 'a','b') { cd ..; cd $b; sc x x }"}),
         ("Read", {"file_path": "~/.aws/credentials"}),
         ("Write", {"file_path": "notes/x.txt", "content": "x"}),
+        # what an unpacking or a copy writes is worked out once per command, then forgotten:
+        # a password option is a command's word too
+        ("Bash", {"command": "7z x /tmp/secret-name.7z -phunter2"}),
+        ("Bash", {"command": "pax -rvf /tmp/private-name.pax"}),
+        ("Bash", {"command": "cpio -p ~/x < list"}),
     ],
 )
 def test_nothing_is_kept_past_a_judgment(tmp_path, monkeypatch, tool, tool_input):
     # each call starts as a hook's own process does, and no command's text outlives it
     monkeypatch.chdir(tmp_path)
     dl.deny_list_policy()(tool, tool_input)
-    assert kept() == {"_norm_path": 0, "store_of": 0, "leads": 0}
+    assert kept() == NOTHING
 
 
 def test_nothing_is_kept_when_a_judgment_raises(tmp_path, monkeypatch):
@@ -55,7 +75,7 @@ def test_nothing_is_kept_when_a_judgment_raises(tmp_path, monkeypatch):
     monkeypatch.setattr(dl, "_iter_command_values", broken)
     with pytest.raises(RuntimeError):
         policy("mcp__shell__run", {"command": "ls"})
-    assert kept() == {"_norm_path": 0, "store_of": 0, "leads": 0}
+    assert kept() == NOTHING
 
 
 def test_a_listing_is_written_with_no_name_protected():
@@ -98,3 +118,32 @@ def test_the_shortcut_reads_every_kept_line_as_the_full_reading_does(monkeypatch
     monkeypatch.setattr(_powershell, "_names_items", lambda reader: True)
     assert shortcut == read_all(needles)
     assert len(LINES) > 800
+
+
+@pytest.mark.parametrize(
+    "line, searches",
+    [
+        # what a line's methods do to what it lists, and whether its listing is handed
+        # only to commands that act on none of it, are answers about the whole line:
+        # each is worked out once however many words ask it (a long line of moves asked
+        # it once per word, and took most of the time a line is given)
+        ("cd a; " * 200, "_METHOD_NAMED"),
+        ("gci ~ | % Name | " * 60, "_METHOD_CALL"),
+    ],
+)
+def test_an_answer_about_the_whole_line_is_worked_out_once(monkeypatch, line, searches):
+    pattern = getattr(_credentials, searches)
+    calls = []
+
+    class Counted:
+        def search(self, text, *rest):
+            calls.append(text)
+            return pattern.search(text, *rest)
+
+        def __getattr__(self, name):
+            return getattr(pattern, name)
+
+    monkeypatch.setattr(_credentials, searches, Counted())
+    dl.deny_list_policy()("Bash", {"command": line})
+    assert calls, "the line was not asked"
+    assert len(set(calls)) == len(calls), f"asked {len(calls)} times of {len(set(calls))} lines"

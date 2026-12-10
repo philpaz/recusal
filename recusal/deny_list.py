@@ -4984,23 +4984,31 @@ def deny_list_policy(
         spoken = _without_messages(command)
         unread = False
         home = None
+        # a store reached only by a name worked out when the line runs: named where no
+        # reading names one as written (the record names the path as written)
+        worked_out = None
         for line in [spoken] + _credentials.line_readings(spoken):
             judged = _credentials.without_key_use(line)
             if not judged.strip():
                 continue
-            found, missed = credential_reading(judged)
-            if found is not None and found.key not in _credentials.WHOLE_KEYS:
-                return [credential_finding(found)]
-            # a store another reading names is the finding before every item of a home folder
-            home = home or found
+            found, missed, only_worked_out = credential_reading(judged)
             unread = unread or missed
-        if home is not None:
-            return [credential_finding(home)]
+            if found is not None and found.key not in _credentials.WHOLE_KEYS:
+                if not only_worked_out:
+                    return [credential_finding(found)]
+                worked_out = worked_out or found
+            else:
+                # a store another reading names is the finding before every item of a
+                # home folder
+                home = home or found
+        if worked_out is not None or home is not None:
+            return [credential_finding(worked_out or home)]
         return [credential_finding(_credentials.TOO_MANY)] if unread else []
 
-    def credential_reading(judged: str) -> Tuple[Any, bool]:
-        """The store one reading of a line names, or None; and whether it spells more
-        store names than the PowerShell reading writes."""
+    def credential_reading(judged: str) -> Tuple[Any, bool, bool]:
+        """The store one reading of a line names, or None; whether it spells more store
+        names than the PowerShell reading writes; and whether the store was reached only
+        through a name worked out when the line runs."""
         deadline = (call["started"] or time.monotonic()) + _READ_SECONDS
         try:
             copies = _loop_words(judged, deadline)
@@ -5086,6 +5094,10 @@ def deny_list_policy(
             here = ""
         seen: Dict[str, None] = {}
         home = None
+        # a store reached only by a name worked out when the line runs: the finding where
+        # no reading names one as written (`(Get-Location).Path + '\hosts.yml'` is read
+        # with the folder written in, and names `.\hosts.yml`)
+        worked_out = None
         for text, held, formats in texts:
             readings = [text]
             if "$'" in text:
@@ -5098,12 +5110,19 @@ def deny_list_policy(
                 if reading in seen:
                     continue
                 seen[reading] = None
-                found = _credentials.named(reading, known, here, env_file_reads, held, formats)
+                found, only_worked_out = _credentials.named_as_written(
+                    reading, known, here, env_file_reads, held, formats
+                )
                 if found is not None and found.key not in _credentials.WHOLE_KEYS:
-                    return found, unread
-                # every item of a home folder: the finding where no reading names a store
-                home = home or found
-        return home, unread
+                    if not only_worked_out:
+                        return found, unread, False
+                    worked_out = worked_out or found
+                else:
+                    # every item of a home folder: the finding where no reading names a store
+                    home = home or found
+        if worked_out is not None:
+            return worked_out, unread, True
+        return home, unread, False
 
     def tool_credential_findings(tool_name: str, tool_input: dict) -> List[Any]:
         """A tool given a path that names a credential store: any string it carries that

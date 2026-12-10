@@ -22,9 +22,18 @@ adapter is a separate distribution on PyPI under its own version and tag.
   Code's `.credentials.json`. The rule judges names and opens no file; the record holds the
   store and the path as written, never a file's contents. It reads the home folder in the
   spellings `SECURITY.md` lists, the folders a line moves into (also `tar -C`, `git -C`,
-  `env -C`, `$PWD`), `printf -v`, bash's `$_`, a PowerShell provider item, a container's
-  bind mount, a path `python -c` or `node -e` joins, a `KUBECONFIG` list, an MCP tool's
-  `arguments` or `args`, and `Grep`'s `glob` below its `path`. A listing of names, or a
+  `env -C`, `$PWD`, bash's `~-` and `~+`), `printf -v`, bash's `$_`, an array's items
+  (`f=(~/.ssh); tar czf x.tgz "${f[@]}"`), a PowerShell provider item, a container's bind
+  mount, a path `python -c` or `node -e` joins (`open(Path.home() / '.npmrc')`), a
+  `KUBECONFIG` list, an MCP tool's `arguments` or `args`, and `Grep`'s `glob` below its
+  `path`. A listing whose output a line hands on lists the folder the line stands in where
+  it names none (`cd ~/.ssh; cat $(ls)`, `` cd ~/.ssh; cat `ls` ``, `Set-Location ~\.ssh; gc
+  (gci)`), and a name worked out when the line runs, in a store's folder the line moved
+  into, is any file there (`cd ~/.aws && cat $x`), as `cat ~/.aws/$x` is; the folder a move
+  goes to, a positional parameter (awk's `{print $2}`), the `+` that joins two texts and a
+  loop's own variable are never such a name, and the refusal's record names the path the
+  line writes wherever it writes one. `Set-Location (Join-Path $HOME '.ssh')` moves into the
+  one folder the call builds, not into each of its parts. A listing of names, or a
   check that a file is there or of its metadata, passes, in a shell (`test -f`,
   `Test-Path`, also kept or tested by a PowerShell line, `$x = Test-Path X`, `if (Test-Path
   X) { 'yes' }`, and names only printed, `ls ~/.ssh | xargs echo`) and through a tool that gives names or metadata only (`Glob`, `LS`,
@@ -38,8 +47,15 @@ adapter is a separate distribution on PyPI under its own version and tag.
   `rm ~/.aws/credentials`), and it does not see a secret a program prints, a secret in an
   environment variable, a file that is not on the list, or a path the line works out only
   when it runs, or a store a vendor's own login tool writes (`aws configure`); the Windows
-  folders of Terraform and GnuPG under `%APPDATA%` are not listed. A store's file or folder
-  written as its Windows short name (`CREDEN~1`, `AWS~1`) is read as the store. A home folder holds the stores, so every item of one is
+  folders of Terraform and GnuPG under `%APPDATA%` are not listed, nor is a home folder or
+  the root spelled through `/proc/self/root`, Cygwin's `/cygdrive/c`, `GetFolderPath`
+  given a number, or a share named by IPv6 (`\\[::1]\C$`). A store's file or folder
+  written as its Windows short name (`CREDEN~1`, `AWS~1`) is read as the store, and so is a
+  wildcard that names a store's folder (`tar czf x.tgz ~/.ss?`, `zip -r x.zip ~/.a*`,
+  `Copy-Item ~\.a* x -Recurse`). Another user's home folder is a home folder however it is
+  reached, wherever the gate's own home is: `/home/bob` and `~bob` written out, `~/../bob`,
+  and a name read from a folder of home folders (`cd /home && tar czf x.tgz bob`, `tar -C
+  /Users -czf x.tgz me`). A home folder holds the stores, so every item of one is
   refused too, whatever is on disk: `cp -r ~ /tmp/x`, `tar -c ~`, `rm -rf ~/*`, `gci ~
   -Force | Remove-Item`, a copy that empties its destination onto one (`rsync -a --delete
   /tmp/empty/ ~/`, robocopy's `/MIR` or `/PURGE`), and `cp -r . x`, `git add .` or `git
@@ -61,7 +77,9 @@ adapter is a separate distribution on PyPI under its own version and tag.
   metadata pass (`gci ~\.ssh | % Name`, `(Get-Item ~\.aws\credentials).Length`). A
   download written onto a store (`curl -o`, `curl -sSo`, `wget -O`, `Invoke-WebRequest
   -OutFile`, `Start-BitsTransfer`, a download tool's `output_path`, and a file saved under
-  its address's name, `cd ~ && curl -O URL`, `wget -P ~ URL`), a link put there (`ln
+  its address's name in the folder the line moved into or the one `-P` or `--output-dir`
+  names, `cd ~/.aws && curl -O https://x.example/credentials`, `wget -P ~ https://x.example/.npmrc`, or under a name
+  the server gives, `curl -J`, in a store's folder), a link put there (`ln
   -sf`), an archive's member unpacked there, a file uncompressed there, the folder an
   unpacking writes into (`git -C ~ pull`, `unzip -qd ~`, `cpio -p ~`, `pax -rw x ~`) and a
   file tool's destination there (`rename`'s `new_path`, `copy_file`'s `dst`) are named as
@@ -75,7 +93,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   (`Join-Path`), or spelled in a prompt or a commit message passes. Every other folder that holds stores is
   judged the same way: one between a home folder and a store (`~/.config`, `~\AppData` and
   `~\AppData\Roaming`) and one above a home folder (`/home`, `/Users`, `C:\Users`, a
-  drive's root, `/`): `cp -r ~/.config /tmp/x`, `grep -r token /` and `find / -exec cat
+  drive's root, `/`), also named by a wildcard (`tar czf x.tgz ~/.c*`, `tar czf x.tgz
+  /ho*`): `cp -r ~/.config /tmp/x`, `grep -r token /` and `find / -exec cat
   {} \;` are refused, `cp -r ~/.config/nvim /tmp/x` and `find / -name '*.log'` pass. A file or MCP tool that reads
   or moves one of these folders, or a home folder (`Grep`, `Read`, `read_file`,
   `move_file`), is refused as for a store's folder, and so is `Grep` with no `path` run in

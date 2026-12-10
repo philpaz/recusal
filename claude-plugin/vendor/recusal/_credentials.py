@@ -25,6 +25,7 @@ import functools
 import itertools
 import os
 import re
+import urllib.parse
 from typing import (
     Any,
     Callable,
@@ -88,6 +89,8 @@ ENV_NAMES: Tuple[str, ...] = (
 ENV_KEY = "env"
 ENV_WHAT = "a project .env file"
 _WILD = re.compile(r"[*?\[" + COMPUTED + "]")
+#: a wildcard written on the line, never a name worked out when it runs
+_GLOB = re.compile(r"[*?\[]")
 
 
 class Part(NamedTuple):
@@ -227,8 +230,6 @@ _HEAD = re.compile(
 _ANY_HOME = re.compile(r"^(?:(?:/[a-z]|[a-z]:|/mnt/[a-z])?/users/[^/]+|/home/[^/]+|/root)(?=/|$)")
 #: any user's home folder as bash's `~user` (`~bob`, `~root`)
 _TILDE_USER = re.compile(r"^~[a-z_][a-z0-9_-]*(?=/|$)")
-#: bash's `~+`, the folder the line stands in
-_CWD_TILDE = re.compile(r"^~\+(?=[\\/]|$)")
 #: what a shell works out inside a word when the line runs
 _COMPUTED = re.compile(r"\$\{[^{}]*\}|\$\([^()]*\)|\$[\w:]+|%\w+%|\$[@*#?$!-]")
 _DRIVE = re.compile(r"^/(?:mnt/)?([a-z])(?=/|$)")
@@ -396,7 +397,44 @@ def parts_of(word: str, known: Sequence[Tuple[str, str]] = ()) -> List[str]:
         parts.append(part)
     if all(not part.strip(COMPUTED) for part in parts):
         return []
+    return _homed(parts)
+
+
+def _homed(parts: List[str]) -> List[str]:
+    """A path's parts with any user's home folder read as ``~``, however the path came to
+    it: ``~/../bob`` (beside the home folder), and a relative name joined to a folder of
+    home folders (``cd /home && tar czf x bob``, ``tar -C /Users -czf x me``), as
+    ``/home/bob`` written in full already is (:data:`_ANY_HOME`)."""
+    if len(parts) >= 3 and parts[0] == HOME and parts[1] == ".." and parts[2] not in ("", ".."):
+        return [HOME, *parts[3:]]
+    if parts and _DRIVE_PART.match(parts[0]):
+        # `C:\Users\bob`
+        if len(parts) >= 3 and parts[1] == "users" and parts[2] not in ("", ".."):
+            return [HOME, *parts[3:]]
+        return parts
+    if parts[:1] != [""]:
+        return parts
+    for at in _HOME_FOLDERS_AT:
+        if len(parts) > len(at) and all(
+            want == got or (want == "?" and len(got) == 1 and got.isalpha())
+            for want, got in zip(at, parts)
+        ):
+            name = parts[len(at)]
+            if name not in ("", ".."):
+                return [HOME, *parts[len(at) + 1 :]]
+    if parts[:2] == ["", "root"]:
+        return [HOME, *parts[2:]]
     return parts
+
+
+#: the folders of home folders, as a path's first parts (`?`: a drive's one letter):
+#: `/home`, `/users`, `/c/users`, `/mnt/c/users`, `c:/users`
+_HOME_FOLDERS_AT: Tuple[Tuple[str, ...], ...] = (
+    ("", "home"),
+    ("", "users"),
+    ("", "?", "users"),
+    ("", "mnt", "?", "users"),
+)
 
 
 #: one group of bash's brace expansion with no group inside it: ``{a,b}`` or ``{1..3}``
@@ -639,10 +677,17 @@ _CACHE_SIZE = 4096
 
 
 def forget() -> None:
-    """Empty the answers :func:`store_of` and :func:`leads` keep: the deny-list calls it
-    as each judgment ends."""
+    """Empty every answer this module keeps (:func:`store_of`, :func:`leads`, and what a
+    command writes): the deny-list calls it as each judgment ends, so no command's words
+    are kept past its call."""
     _store_of.cache_clear()
     _leads.cache_clear()
+    _option_letters.cache_clear()
+    _plain_at.cache_clear()
+    _unpacked_into_words.cache_clear()
+    _unread.cache_clear()
+    _method_action.cache_clear()
+    acts_on_nothing.cache_clear()
 
 
 @functools.lru_cache(maxsize=_CACHE_SIZE)
@@ -650,10 +695,13 @@ def _store_of(parts: Tuple[str, ...]) -> Optional[Store]:
     # where each name stands, and where a wildcard does: a store that may begin
     # anywhere is tried only there (its first part is always one written name)
     where: Dict[str, List[int]] = {}
+    # the parts with a name written in them: a run of parts all worked out when the line
+    # runs is no store (:func:`_run`), so a store is tried only where it takes one in
+    solid: List[int] = []
     for at, word in enumerate(parts):
-        # a Windows short name (`AWS~1`) may stand for a store's first name, as a wildcard may
-        unread = _WILD.search(word) or _SHORT_NAME.fullmatch(word)
-        where.setdefault(COMPUTED if unread else word, []).append(at)
+        where.setdefault(COMPUTED if _unread(word) else word, []).append(at)
+        if COMPUTED not in word:
+            solid.append(at)
     wild = where.get(COMPUTED, [])
     for store in STORES:
         n = len(store.parts)
@@ -662,12 +710,26 @@ def _store_of(parts: Tuple[str, ...]) -> Optional[Store]:
             lead = store.base.split("/")
             starts = (len(lead),) if _begins(parts, lead) else ()
         else:
-            starts = sorted(where.get(store.parts[0].names[0], []) + wild)
+            # a wildcard's place, where the store's parts take in a written part (a word
+            # of many `$HOME/` parts is tried at its few written ones, not at each `$HOME`)
+            reach = wild
+            if len(wild) > n * len(solid):
+                near = {at for p in solid for at in range(p - n + 1, p + 1)}
+                reach = [at for at in wild if at in near]
+            starts = sorted(where.get(store.parts[0].names[0], []) + reach)
         for at in starts:
             rest = len(parts) - at - n
             if (rest > 0 if store.deep else rest == 0) and _run(parts, store, at):
                 return store
     return None
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _unread(word: str) -> bool:
+    """Whether a part of a path may stand for a store's first name without being it: a
+    wildcard, a name worked out when the line runs, or a Windows short name (``AWS~1``).
+    Kept within one judgment: a deep folder asks it of the same parts again."""
+    return bool(_WILD.search(word) or _SHORT_NAME.fullmatch(word))
 
 
 def _folders() -> Tuple[Tuple[Tuple[str, ...], Store], ...]:
@@ -706,14 +768,6 @@ HOLDERS = _holders()
 #: folders that hold home folders, written in full: every item of one holds every user's
 #: stores (`/home`, `/Users`, `C:\Users`; WSL's `/mnt/c/Users` is read as `C:\Users`)
 _HOMES_FOLDERS = re.compile(r"(?:|[a-z]:)/(?:home|users)")
-#: every name a part of a store's path, or of a folder between a home folder and one, may
-#: have: what a wildcard put into a folder that holds stores is tried against
-_OWN_NAMES = tuple(
-    sorted(
-        {name.lower() for store in STORES for part in store.parts for name in part.names}
-        | {name.lower() for holder in HOLDERS for name in holder}
-    )
-)
 
 
 def folder_of(parts: Sequence[str]) -> Optional[Store]:
@@ -721,10 +775,31 @@ def folder_of(parts: Sequence[str]) -> Optional[Store]:
     the folders a store lies in (``~/.ssh``, ``~/.aws``, ``~/.aws/sso``). None otherwise."""
     if not parts or parts[0] != HOME:
         return None
+    # a wildcard written on the line (never a name worked out when it runs: `~/$x` is no
+    # store's folder), and not one that gives every item of a folder (`~/*`, `~/.*`: the
+    # finding is every item of the folder that holds stores)
+    wild = any(_GLOB.search(part) for part in parts) and holds_stores(parts) is None
     for names, store in FOLDERS:
-        if tuple(parts) == names:
+        if tuple(parts) == names or (wild and _wild_equal(parts, names)):
             return store
     return None
+
+
+def _wild_equal(parts: Sequence[str], names: Sequence[str]) -> bool:
+    """Whether a path whose parts may hold wildcards can be the folder ``names``: each
+    part the name itself, or a wildcard that matches it (``~/.ss?``, ``~/.s*``,
+    ``~/.config/g*``), tried as :func:`_matches` tries a store's own names (a leading dot
+    matched by a bare wildcard only directly under the home folder)."""
+    if len(parts) != len(names):
+        return False
+    for n, (got, want) in enumerate(zip(parts, names)):
+        if got == want:
+            continue
+        if not _GLOB.search(got) or COMPUTED in got:
+            return False
+        if not _matches(got, Part((want,), lambda w, want=want: w == want), n == 1):  # type: ignore[misc]
+            return False
+    return True
 
 
 def leads(parts: Sequence[str]) -> Optional[Store]:
@@ -775,7 +850,30 @@ def _above(parts: Sequence[str], roots: Roots) -> bool:
     """Whether a folder lies above one of ``roots``: a relative path read from it may go
     down into the home folder."""
     here = tuple(parts)
-    return any(len(here) < len(full) and full[: len(here)] == here for full, _ in roots)
+    return _holds_homes(here) or any(
+        len(here) < len(full) and full[: len(here)] == here for full, _ in roots
+    )
+
+
+def _holds_homes(parts: Sequence[str]) -> bool:
+    """Whether a folder is, or lies above, a folder of any user's home folders, wherever
+    the gate's own home is: ``/``, ``/home``, ``/Users``, ``/c/Users``, ``/mnt/c/Users``,
+    ``C:\\Users`` and ``~/..``. A name read from it may be another user's home."""
+    here = list(parts)
+    if not here:
+        return False
+    if here in ([""], [HOME, ".."]):
+        return True
+    if here and _DRIVE_PART.match(here[0]):
+        return len(here) == 1 or here[1:] == ["users"]
+    return any(
+        len(here) <= len(at)
+        and all(
+            want == got or (want == "?" and len(got) == 1 and got.isalpha())
+            for want, got in zip(at, here)
+        )
+        for at in _HOME_FOLDERS_AT
+    )
 
 
 def _joined(folder: Sequence[str], parts: Sequence[str], roots: Roots = ()) -> List[str]:
@@ -795,7 +893,13 @@ def _joined(folder: Sequence[str], parts: Sequence[str], roots: Roots = ()) -> L
     for full, read_as in roots:
         if tuple(out[: len(full)]) == full:
             return read_as + out[len(full) :]
-    return out
+    return _homed(out)
+
+
+def _folder_text(parts: Sequence[str]) -> str:
+    """A folder's parts written as a path again, for a reading that starts there (the
+    root, ``[""]``, as ``/``)."""
+    return "/".join(parts) if any(parts) else "/"
 
 
 #: a drive, as the first part of a path
@@ -994,6 +1098,13 @@ def listing_action(pipeline: Sequence[Sequence[str]], index: int, line: str) -> 
             action = action_of(later, 1)
         if action != "use":
             return action
+    return _method_action(line)
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _method_action(line: str) -> str:
+    """What a method a line calls on the items it lists does to them (``.Delete()``, ``%
+    CopyTo``), "use" where none: worked out once per line, as each word asks it."""
     method = _METHOD_NAMED.search(line)
     return _METHOD_ACTIONS[method.group(1).lower()] if method else "use"
 
@@ -1014,7 +1125,7 @@ def action_of(command: Sequence[str], position: int, into: FrozenSet[int] = froz
             return "use"  # the key it signs in with, never a file it copies or sends
         # the file a download is written to (`curl -o STORE`, `wget -O STORE`; the
         # lexer splits `--output-document=STORE` in two)
-        if before in _WRITES_TO.get(program, ()) or before == _UNCOMPRESSED:
+        if before in _WRITES_TO.get(program, ()) or before in (_UNCOMPRESSED, _SAVED_AS):
             return "overwrite"
         # the same option last in a cluster (`curl -sSo STORE`, `wget -qO STORE`)
         letters = _WRITES_TO_LETTERS.get(program, "")
@@ -1091,6 +1202,77 @@ def _downloads_by_name(command: Sequence[str], position: int) -> bool:
             for w in command[1:]
         )
     return False
+
+
+#: what marks a file a download is saved as, joined to the folder it is saved in
+_SAVED_AS = "--recusal-saves-as"
+#: a downloader's option naming the folder it saves in (`wget -P DIR`, `curl
+#: --output-dir DIR`), and its options that save elsewhere than one file in that folder
+_SAVES_IN = {"wget": ("-P", "--directory-prefix"), "curl": ("--output-dir",)}
+_SAVES_ELSEWHERE = {
+    "wget": frozenset(
+        {"-r", "--recursive", "-m", "--mirror", "-x", "--force-directories", "-O",
+         "--output-document", "--spider", "-i", "--input-file"}
+    ),
+    "curl": frozenset({"--create-dirs"}),
+}  # fmt: skip
+#: a name the server gives (`curl -J`, `wget --content-disposition`): worked out when the
+#: line runs, so any file of the folder it is saved in
+_SERVER_NAMED = {
+    "wget": frozenset({"--content-disposition", "--trust-server-names"}),
+    "curl": frozenset({"-J", "--remote-header-name"}),
+}
+_UNKNOWN_NAME = "$recusal_saved_name"
+
+
+def _saved_as(command: Sequence[str]) -> Optional[Tuple[List[str], List[str]]]:
+    """For ``wget`` and ``curl -O`` saving under the address's own name: the command
+    without the folder it saves in, and each file it saves, joined to that folder (``.``
+    where none is given): ``cd ~/.aws && curl -O URL/credentials`` writes
+    ``./credentials`` there, and ``wget -P ~/.kube URL/config`` writes ``~/.kube/config``.
+    ``None`` where the command saves no file by its address's name."""
+    program = _program(command)
+    if program not in _SAVES_IN:
+        return None
+    words = list(command)
+    if any(w in _SAVES_ELSEWHERE[program] for w in words[1:]):
+        return None
+    folder = "."
+    kept: List[str] = []
+    n = 0
+    while n < len(words):
+        word = words[n]
+        if n and word in _SAVES_IN[program] and n + 1 < len(words):
+            folder = words[n + 1]
+            n += 2
+            continue
+        if n and program == "wget" and word.startswith("-P") and len(word) > 2:
+            folder = word[2:]  # `-P~/.aws`
+            n += 1
+            continue
+        kept.append(word)
+        n += 1
+    unknown = any(
+        w in _SERVER_NAMED[program]
+        or (program == "curl" and re.fullmatch(r"-[A-Za-z]+", w) is not None and "J" in w)
+        for w in words[1:]
+    )
+    saved: List[str] = []
+    for position, word in enumerate(kept):
+        if not _downloads_by_name(kept, position):
+            continue
+        if unknown:
+            name = _UNKNOWN_NAME
+        else:
+            path = re.sub(r"[?#].*$", "", word.split("://", 1)[1])
+            name = path.rsplit("/", 1)[1] if "/" in path else ""
+            if not name:
+                if program == "curl":
+                    continue  # curl saves no file it cannot name
+                name = "index.html"  # wget's name for an address that ends in `/`
+        for spelled in dict.fromkeys((name, urllib.parse.unquote(name))):
+            saved.append(folder.rstrip("/\\") + "/" + spelled if folder else spelled)
+    return (kept, saved) if saved else None
 
 
 _REDIRECTS = frozenset({"<", ">", ">>"})
@@ -1215,14 +1397,22 @@ def holds_stores(parts: Sequence[str]) -> Optional[Tuple[str, str]]:
         return None
     if core == [HOME]:
         return HOME_KEY, HOME_WHAT
+    wild = any(_GLOB.search(part) for part in core)
     if core[0] == HOME:
         above = len(core) > 1 and all(part == ".." for part in core[1:])
-        return (HOLDS_KEY, HOLDS_WHAT) if above or tuple(core) in HOLDERS else None
+        held = tuple(core) in HOLDERS or (
+            wild and any(_wild_equal(core, holder) for holder in HOLDERS)
+        )
+        return (HOLDS_KEY, HOLDS_WHAT) if above or held else None
     if is_root(core):
         return HOLDS_KEY, HOLDS_WHAT  # also a climb above a root (`/..`): the root
     written = "/".join(core)
     if _HOMES_FOLDERS.fullmatch(written):
         return HOLDS_KEY, HOLDS_WHAT
+    if wild and len(core) == 2 and (core[0] == "" or _DRIVE_PART.match(core[0])):
+        # a wildcard that names a folder of home folders (`/ho*`, `C:\U*`)
+        if any(_wild_equal(core[1:], (name,)) for name in ("home", "users")):
+            return HOLDS_KEY, HOLDS_WHAT
     return None
 
 
@@ -1394,7 +1584,9 @@ _HERE = re.compile(
     r"\$\{?(?:env:)?(?:old)?pwd\}?(?:\.path)?(?!\w)"
     r"|\$\(\s*(?:pwd|get-location|gl)\s*\)(?:\.path)?"
     r"|`\s*pwd\s*`"
-    r"|\(\s*(?:get-location|gl|pwd)\s*\)(?:\.path)?",
+    r"|\(\s*(?:get-location|gl|pwd)\s*\)(?:\.path)?"
+    # bash's `~-` and `~+`, `$OLDPWD` and `$PWD` as a word's start (`cat ~-/credentials`)
+    r"|(?<![^\s'\"=(])~[-+](?=[\\/\s'\";|&)]|$)",
     re.IGNORECASE,
 )
 #: PowerShell's `. + 'text'`, the folder the line stands in (`(Get-Location).Path`, read as
@@ -1436,7 +1628,9 @@ _CODE_JOIN = re.compile(
     r"\(\s*(" + _ARG + r"(?:\s*,\s*" + _ARG + r")*)\s*\)"
 )
 _CODE_PLUS = re.compile(r"(" + _ARG + r")\s*\+\s*(" + _ARG + r")")
-_CODE_SLASH = re.compile(r"\(?(~)\)?((?:\s*/\s*(?:'[^']*'|\"[^\"]*\"))+)")
+#: `Path.home() / 'x'`, read as `~ / 'x'`: brackets are taken only where they close
+#: round the `~` itself (`(~) / 'x'`), never a call's own (`open(~ / 'x')`)
+_CODE_SLASH = re.compile(r"(?:\(\s*~\s*\)|~)((?:\s*/\s*(?:'[^']*'|\"[^\"]*\"))+)")
 _CODE_CHDIR = re.compile(r"\b(?:os|process)\.chdir\(\s*(" + _ARG + r")\s*\)")
 
 
@@ -1457,7 +1651,7 @@ def code_paths(line: str) -> str:
         )
         out = _CODE_PLUS.sub(lambda m: _code_text(m.group(1)) + _code_text(m.group(2)), out)
         out = _CODE_SLASH.sub(
-            lambda m: "~/" + "/".join(_code_text(p) for p in re.findall(_ARG, m.group(2))), out
+            lambda m: "~/" + "/".join(_code_text(p) for p in re.findall(_ARG, m.group(1))), out
         )
         if out == before:
             break
@@ -1577,6 +1771,32 @@ def _aliased(line: str) -> str:
     return out
 
 
+#: a command's output given as words: bash's `$(...)` and backticks, PowerShell's `(...)`
+_OUTPUT_GIVEN = re.compile(r"\$\(([^()`]*)\)|`([^`\n]*)`|(?<![\w$@])\(([^()`]*)\)")
+
+
+def _here_written(line: str) -> str:
+    """A listing or a search whose output a line hands on, with the folder it lists
+    written in where it names none (``cat $(ls)`` as ``cat $(ls .)``, PowerShell's ``gc
+    (gci)`` as ``gc (gci .)``): ``.`` is the folder the line stands in, and the program
+    given the names acts on that folder's items."""
+
+    def written(m: "re.Match[str]") -> str:
+        inner = next(g for g in m.groups() if g is not None)
+        pipelines, _ = _lex(inner)
+        command = pipelines[0][0] if len(pipelines) == 1 and pipelines[0] else []
+        if not command or not _searches_here(command, True):
+            return m.group(0)
+        open_, close = (
+            ("`", "`") if m.group(2) is not None else (m.group(0)[: -len(inner) - 1], ")")
+        )
+        if _program(command) == "find":
+            return open_ + command[0] + " ." + inner.strip()[len(command[0]) :] + close
+        return open_ + inner + " ." + close
+
+    return _OUTPUT_GIVEN.sub(written, line)
+
+
 def line_readings(line: str) -> List[str]:
     """The other reading of a shell line, when it differs: the home folder's other
     spellings read (:func:`spelled_homes`), the folder the line stands in (``$PWD``,
@@ -1586,6 +1806,7 @@ def line_readings(line: str) -> List[str]:
     (:func:`aliases`). It only adds: the line as written is read too."""
     out = _PROVIDER_ITEM.sub(lambda m: "(Get-Content " + m.group(1) + ")", spelled_homes(line))
     out = _HERE.sub(".", out)
+    out = _here_written(out)
     out = _PLUS.sub(lambda m: m.group(1) + m.group(3), out)
     out = _PRINTF_V.sub(_printf_value, out)
     out = code_paths(out)
@@ -1626,12 +1847,13 @@ _METHOD_CALL = re.compile(r"\.(\w+)\s*\(")
 _SEGMENTS = re.compile(r"[;|(){}\n]+")
 
 
+@functools.lru_cache(maxsize=_CACHE_SIZE)
 def acts_on_nothing(line: str) -> bool:
     """Whether a PowerShell line hands what it lists only to commands that act on none
     of it: each command and each bare word given to one is in a closed list
     (:data:`_ACTS_ON_NO_ITEM`), it calls no method but on a name made into text
     (``$_.Name.Replace(...)``), and nothing runs code another way (``$(``, a backtick,
-    ``&``, ``::``)."""
+    ``&``, ``::``). Worked out once per line within a judgment: each word of it asks."""
     if re.search(r"\$\(|`|&|::|@\{|\binvoke-|\biex\b", line, re.IGNORECASE):
         return False
     # what a name is made into is text, never a file's contents (`$_.Name.Replace(...)`)
@@ -1772,6 +1994,14 @@ _NAME_PROPERTIES = frozenset(
 # ==== A shell line's words ============================================================
 #: programs that move into a folder: what they name is where the line's other words lie
 CD_WORDS = frozenset({"cd", "pushd", "chdir", "set-location", "sl", "push-location"})
+#: a shell's positional or special parameter alone (`$2`, `${1}`, `$@`, `$#`): never taken
+#: for a file's name worked out when the line runs. Its value, where the line gives one,
+#: is written on the line (`f id_rsa`, `set -- id_rsa`, `sh -c '...' x id_rsa`) and is
+#: read there; in a program's own text (awk's `{print $2}`) it is that program's
+_POSITIONAL = re.compile(r"\$(?:\{[0-9@*#?$!-]\}|[0-9@*#?$!-])")
+#: the loops whose header names its own variable before `in` (`foreach ($f in $list)`,
+#: `for f in $list`): the variable is given each item, it names no file of its own
+_LOOP_WORDS = frozenset({"for", "foreach"})
 #: programs that list, make or enter a folder and show nothing of its files: a store's
 #: folder named to one of these, with nothing piped from it, is not refused
 FOLDER_PASS = CD_WORDS | frozenset(
@@ -1947,7 +2177,9 @@ def _pattern_at(command: Sequence[str]) -> int:
 
 
 _KEYWORDS = frozenset({"do", "then", "else", "elif", "time", "!", "if", "while", "until"})
-_VARIABLE = re.compile(r"\$\{(?:env:)?(\w+)\}|\$(?:env:)?(\w+)|%(\w+)%")
+#: a variable a line reads: `$x`, `${x}`, an array's items (`${x[@]}`, `${x[*]}`,
+#: `${x[0]}`: each is one of the values the line gave it), `$env:x` and `%x%`
+_VARIABLE = re.compile(r"\$\{(?:env:)?(\w+)(?:\[[^\]\s}]*\])?\}|\$(?:env:)?(\w+)|%(\w+)%")
 
 
 def _from_heads(words: Sequence[str]) -> List[str]:
@@ -2048,7 +2280,9 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
     for :func:`_spellings` to read both ways."""
     pipelines: List[List[Command]] = [[[]]]
     assigned: Dict[str, List[str]] = {}
-    state: Dict[str, Any] = {"pending": "", "opened": False}
+    # "array": the variable whose items `name=( ... )` is giving, till its `)`
+    # `bash_name`: the pending assignment is bash's `name=`, the only one an array follows
+    state: Dict[str, Any] = {"pending": "", "opened": False, "array": "", "bash_name": False}
     buf: List[str] = []
     quoted = [False]
 
@@ -2060,6 +2294,15 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
         if not had:
             return
         command = pipelines[-1][-1]
+        if state["array"]:
+            # each item of an array is one of its values (`f=(/tmp ~)`; `${f[@]}`)
+            items = assigned.setdefault(state["array"], [])
+            if word not in items and len(items) < MAX_SPELLINGS:
+                items.append(word)
+                return
+            if word in items:
+                return
+            # one item too many to follow: judged as a word of the line instead
         if state["pending"]:
             values = assigned.setdefault(state["pending"], [])
             state["pending"] = ""
@@ -2077,6 +2320,7 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
             name = _ASSIGNED_NAME.match(word)
             if name:
                 state["pending"] = name.group(1).lower()
+                state["bash_name"] = not word.startswith("$")
                 return
         low = word.lower()
         if state["opened"] and low in CD_WORDS and command:
@@ -2147,9 +2391,28 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
                 name = _ASSIGNED_NAME.match(command[-1]) if command else None
                 if name and command[-1].startswith("$"):
                     state["pending"] = name.group(1).lower()
+                    state["bash_name"] = False
                     command.pop()
             finish(glued)
+        elif (
+            ch == "("
+            and state["pending"]
+            and state["bash_name"]
+            and line[i - 1 : i] == "="
+            and not buf
+            and not state["array"]
+        ):
+            # bash's array, `name=(a b c)`, the bracket right after the `=`: every item is
+            # a value of `name`. PowerShell's `$p = (...)` is one value in brackets
+            state["array"], state["pending"] = state["pending"], ""
+        elif ch == ")" and state["array"]:
+            finish()
+            state["array"] = ""
         elif ch in "(){}<>,":
+            if ch == "(" and buf == ["$"] and not quoted[0]:
+                # `$(ls)`: the `$` opens a command's output, no word of its own (else it
+                # is read as the program, and `ls` as a word it is given)
+                del buf[:]
             finish()
             if ch in "({":
                 state["opened"] = True
@@ -2239,6 +2502,37 @@ def named(
     ``{0}`` is given its value in a reading made elsewhere. A word that still holds one
     of those is left to that other reading. The folder ``Join-Path`` is given is read
     with the plain name it is joined to (:func:`_join_child`)."""
+    return _named(line, known, cwd, env_files, bound, formats, depth)[0]
+
+
+def named_as_written(
+    line: str,
+    known: Sequence[Tuple[str, str]],
+    cwd: str,
+    env_files: bool = False,
+    bound: Sequence[str] = (),
+    formats: bool = False,
+) -> Tuple[Optional[Named], bool]:
+    """:func:`named`, and whether the finding was reached only through a name worked out
+    when the line runs: a caller that reads a line several ways keeps such a finding
+    until every reading is read, so a written path names the store where one does."""
+    return _named(line, known, cwd, env_files, bound, formats, 0)
+
+
+def _named(
+    line: str,
+    known: Sequence[Tuple[str, str]],
+    cwd: str,
+    env_files: bool,
+    bound: Sequence[str],
+    formats: bool,
+    depth: int,
+) -> Tuple[Optional[Named], bool]:
+    """:func:`named`, and whether its finding was reached only through a name worked out
+    when the line runs (``$x`` in a store's folder, a listing's output): such a finding
+    is kept until the whole line is read, so a word written out that names a store is
+    the one a record names (``sl ($HOME + '\\.ssh'); gc .\\id_ecdsa`` names ``.\\id_ecdsa``,
+    never the worked-out ``$()``)."""
     line = checks_only(line)
     pipelines, assigned = _lex(line)
     every_command = [command for pipeline in pipelines for command in pipeline]
@@ -2291,7 +2585,7 @@ def named(
                             continue
                         folders[tuple(folder)] = None
                         if len(folders) > MAX_FOLDERS:
-                            return Named(store.key, store.what, spelled)
+                            return Named(store.key, store.what, spelled), False
                 if moved:
                     chain = moved[:MAX_VALUES]
     # a file a variable is given names it, read or not (`export KUBECONFIG=~/.kube/config`)
@@ -2303,9 +2597,13 @@ def named(
                     parts = parts_of(piece, known)
                     found = _judge(parts, piece, env_files) if parts else None
                     if found is not None:
-                        return _acted(found, later_action(every_command))
+                        return _acted(found, later_action(every_command)), False
     # every item of a home folder, named: the finding where the line names no store
     home: Optional[Named] = None
+    # a store reached only by a name worked out when the line runs: the finding where no
+    # written word of the line names one, so a record names the path as written
+    # (`sl ($HOME + '\.ssh'); gc .\id_ecdsa` names `.\id_ecdsa`)
+    worked_out: Optional[Named] = None
     counted = 0
     for pipeline in pipelines:
         for index, command in enumerate(pipeline):
@@ -2367,18 +2665,39 @@ def named(
                     return later[0]
 
                 if _NESTED.search(word) and depth < MAX_NESTED:
-                    inner = named(word, known, cwd, env_files, bound, formats, depth + 1)
+                    inner, inner_worked = _named(
+                        word, known, cwd, env_files, bound, formats, depth + 1
+                    )
+                    # read from each folder the line moved into that may lead to a store
+                    # too: `cd ~/.ssh; cat $(ls)` lists `~/.ssh`, a folder the line works
+                    # out when it runs
+                    for moved_to in list(folders)[:MAX_VALUES]:
+                        if inner is not None and inner.key not in WHOLE_KEYS:
+                            break
+                        there, _there_worked = _named(
+                            word,
+                            known,
+                            _folder_text(moved_to),
+                            env_files,
+                            bound,
+                            formats,
+                            depth + 1,
+                        )
+                        if there is not None:
+                            inner, inner_worked = there, True
                     inner = None if inner is None else _acted(inner, acting())
                     if inner is not None and inner.key not in WHOLE_KEYS:
-                        return inner
-                    if not prose:
+                        if not inner_worked:
+                            return inner, False
+                        worked_out = worked_out or inner
+                    elif not prose:
                         home = home or inner
                 if _CODE.search(word) and depth < MAX_NESTED:
                     continue
                 # a `+` joins this text to another (PowerShell's `'a'+'b'`): what stands
                 # on its other side is part of the name, and is read as computed
                 # bash's `~+` is the folder the line stands in (`$PWD`), no `+` join
-                glued = _CWD_TILDE.sub(".", _BOUND_OPTION.sub("", word)).replace("+", _GLUE)
+                glued = _BOUND_OPTION.sub("", word).replace("+", _GLUE)
                 if position + 1 < len(command) and command[position + 1] == "+":
                     glued += _GLUE
                 if position and command[position - 1] == "+":
@@ -2400,6 +2719,35 @@ def named(
                         ):
                             readings = [[""]]  # the root folder, given whole or every item
                         elif (
+                            position
+                            and folders
+                            and _COMPUTED.search(spelled)
+                            and program not in CD_WORDS
+                            and not _POSITIONAL.fullmatch(spelled)
+                            and word != "+"
+                            and not (
+                                program in _LOOP_WORDS
+                                and command[position + 1 : position + 2] == ["in"]
+                            )
+                        ):
+                            # a name worked out when the line runs, in a folder the line
+                            # moved into: judged as that folder's `$x` written out is
+                            # (`cd ~/.aws && cat $x` as `cat ~/.aws/$x`). Never the folder a
+                            # move goes to (`sl ($HOME + '\.ssh')` names no file in it), a
+                            # positional parameter (:data:`_POSITIONAL`), the `+` that joins
+                            # two texts (PowerShell's `$a + 'x'`), nor a loop's own variable
+                            # (:data:`_LOOP_WORDS`)
+                            readings = []
+                            for moved_to in folders:
+                                under = _joined(moved_to, [COMPUTED], roots)
+                                found = _judge(under, spelled, env_files)
+                                found = None if found is None else _acted(found, acting())
+                                if found is not None and found.key not in WHOLE_KEYS:
+                                    worked_out = worked_out or found
+                                else:
+                                    home = home or found
+                                readings.append(under)
+                        elif (
                             not position
                             or not _THIS_FOLDER.fullmatch(spelled)
                             or _NAMES_A_PATTERN.fullmatch(command[position - 1])
@@ -2413,7 +2761,7 @@ def named(
                         found = _judge(parts, spelled, env_files)
                         found = None if found is None else _acted(found, acting())
                         if found is not None and found.key not in WHOLE_KEYS:
-                            return found
+                            return found, False
                         home = home or found
                         readings = [parts]
                     # the program's own name is no file read, but for a method's name
@@ -2429,7 +2777,7 @@ def named(
                             found = _judge(under, spelled, env_files, joined=True)
                             found = None if found is None else _acted(found, acting())
                             if found is not None and found.key not in WHOLE_KEYS:
-                                return found
+                                return found, False
                             home = home or found
                             readings.append(under)
                     for reading in readings:
@@ -2491,7 +2839,7 @@ def named(
                                 and holder is not None
                                 and not plainly_named(only, folder_store)
                             ):
-                                return Named(holder[0], holder[1], spelled, acting())
+                                return Named(holder[0], holder[1], spelled, acting()), False
                         if (
                             folder_store is not None
                             and position in into
@@ -2502,8 +2850,10 @@ def named(
                             # store (`cp id.pub ~/.ssh/`): what lands is judged by its name
                             folder_store = None
                         if folder_store is not None:
-                            return Named(folder_store.key, folder_store.what, spelled, acting())
-    return home
+                            return Named(
+                                folder_store.key, folder_store.what, spelled, acting()
+                            ), False
+    return (worked_out, True) if worked_out is not None else (home, False)
 
 
 #: a copier's options whose value is the next word, never a name that lands
@@ -2849,22 +3199,15 @@ def lands_store(command: Sequence[str], position: int, folder: Sequence[str]) ->
 
 def _lands_as_store(folder: Sequence[str], name: str) -> bool:
     """Whether ``name``, put into ``folder`` (one that holds stores), is or may be a
-    store, a store's folder or a folder that holds stores. A wildcard is tried against
-    every name a store's path has (`.aw?` may be `.aws`). Every item put into a folder of
-    home folders (`/home`, `C:\\Users`, and `~/..`, the one that holds the home folder)
-    lands as a home folder."""
+    store, a store's folder or a folder that holds stores. A wildcard is read as each of
+    those does (`.aw?` may be `.aws`). Every item put into a folder of home folders
+    (`/home`, `C:\\Users`, and `~/..`, the one that holds the home folder) lands as a home
+    folder."""
     core = _whole_folder(folder)
     if core and (_HOMES_FOLDERS.fullmatch("/".join(core)) or core == [HOME, ".."]):
         return True
-    names = [name]
-    if _WILD.search(name):
-        pattern = name.replace("[^", "[!")
-        names = [own for own in _OWN_NAMES if fnmatch.fnmatchcase(own, pattern)]
-    for own in names:
-        landed = [*folder, own]
-        if store_of(landed) or folder_of(landed) or holds_stores(landed):
-            return True
-    return False
+    landed = [*folder, name]
+    return bool(store_of(landed) or folder_of(landed) or holds_stores(landed))
 
 
 #: options of grep, rg and ag whose value is the next word (never a file searched)
@@ -3120,6 +3463,12 @@ def _with_implied(command: List[str], first: bool = True) -> List[str]:
     written = _uncompressed_as(command)
     if written:
         return [*command, *(word for name in written for word in (_UNCOMPRESSED, name))]
+    downloaded = _saved_as(command)
+    if downloaded is not None:
+        # the folder it saves in is no item it reads or sends: each file it saves there is
+        # what it writes (`wget -P ~ URL/x` puts `~/x` there, as `cp x ~` does)
+        kept, saved = downloaded
+        return [*kept, *(word for name in saved for word in (_SAVED_AS, name))]
     if extracts(command):
         if _program(command) == "unzip" and "-d" not in command:
             return [*command, "-d", "."]
@@ -3198,6 +3547,11 @@ def moves_of(command: Sequence[str]) -> List[str]:
         given = [word for word in command[1:] if not _OPTION.match(word)]
         if not given and program == "cd":
             return ["~"]  # bash's (and PowerShell 7's) bare `cd` goes to the home folder
+        if len(given) > 2 and given[0].lower() == "join-path":
+            # `Set-Location (Join-Path $HOME '.ssh')`: the one folder the call builds,
+            # its parts joined (PowerShell 7's further child paths too), never each part
+            # a folder of its own (`$HOME` alone is not where the line goes)
+            return ["/".join(word.rstrip("/\\") for word in given[1:])]
         return given
     if program + ".exe" in _FROM_FOLDER or program in _FROM_FOLDER:
         plain = [word for word in command[1:] if not word.startswith(("/", "-"))]
@@ -3404,6 +3758,13 @@ def _is_store(text: str, keys_only: bool) -> bool:
     return store is not None and (store.key == "ssh" or not keys_only)
 
 
+def _all_computed(text: str) -> bool:
+    """Whether a word's every name is worked out when the line runs (``$k``, ``./$k``):
+    nothing written in it is a folder or a file."""
+    word = _unquoted(text)
+    return bool(_COMPUTED.search(word)) and not parts_of(word)
+
+
 def _store_wildcard(text: str) -> bool:
     """Whether a word written out but for its wildcards (nothing worked out when the line
     runs) lands in a store or a store's own folder: ``~/.ssh/*``, ``~/.aws/cred*``."""
@@ -3472,7 +3833,9 @@ def _used(program: str, words: List[Tuple[int, int, str]]) -> List[Tuple[int, in
                         break
                     at, stop = at + inner, at + inner + len(m.group(1))
                     spans.append((at, stop))
-                elif flag == "i" and _is_store(value, True):
+                elif flag == "i" and (_is_store(value, True) or _all_computed(value)):
+                    # a key named when the line runs (`ssh -i $k`, `-i ./$k`) is used as
+                    # `~/.ssh/$k` written out is: a key ssh signs in with, none of it shown
                     spans.append((at, stop))
                 break
             n += 1

@@ -1015,8 +1015,9 @@ OpenSSH private keys, `.netrc`, `.pgpass`, Git's stored credentials, the GitHub 
 `hosts.yml`, the user's `.npmrc`, `.pypirc`, Docker's `config.json`, the kubeconfig,
 Terraform's `credentials.tfrc.json`, GnuPG's private keys, the Codex CLI's `auth.json` and
 Claude Code's `.credentials.json`. It reads a shell line as bash and as PowerShell
-(quotes, wildcards, a variable the line sets, `printf -v`, bash's `$_`, `cd` and `$PWD`
-after it, a program's own move into a folder such as `tar -C` or `git -C`, a container's
+(quotes, wildcards, a variable or an array the line sets, `printf -v`, bash's `$_`, `cd`
+and `$PWD` after it, a listing whose output the line hands on, `cd ~/.ssh; cat $(ls)`, a
+program's own move into a folder such as `tar -C` or `git -C`, a container's
 bind mount, loops, brace groups, `Join-Path`, `-f`, `+`, `[IO.Path]::Combine`, a
 PowerShell provider item `${C:\...}`, and a path `python -c` or `node -e` joins) and the
 path given to a file tool (`Read`, `NotebookRead`, `Grep` with its `glob` read below its
@@ -1025,7 +1026,8 @@ MCP tool's `arguments` or `args`). The home folder is read in
 each spelling [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md)
 lists (`\\?\`, `\\localhost\c$`, `FileSystem::`, `file:///`, `$env:HOMEDRIVE$env:HOMEPATH`,
 `[Environment]::GetFolderPath`, a drive or a link the line makes of it, among others), and
-a store's file or folder in its Windows short name (`CREDEN~1`, `AWS~1`). The record names
+a store's file or folder in its Windows short name (`CREDEN~1`, `AWS~1`); another user's
+home folder is a home folder too (`/home/bob`, `~/../bob`). The record names
 the store and the path as it was written, never anything in the file.
 
 It is a rule on names, so it refuses more than reads: `ssh-keygen -f ~/.ssh/id_ed25519`,

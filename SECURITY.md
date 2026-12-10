@@ -251,9 +251,12 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   written in full, and through `\\?\`, `//?/`, `\\.\`, `\\?\UNC\localhost\c$`,
   `\\localhost\c$` (and `127.0.0.1`), `FileSystem::`, a `file:///` address (with `%xx`
   decoded) and a trailing `::$DATA` (its `$` escaped too: bash's `\$`, PowerShell's
-  `` `$ ``). Another user's home folder written as bash's `~bob` or `~root` is a home
-  folder, `~+` is the folder the line stands in, and a bare `cd` goes to the home
-  folder. `$env:APPDATA` and `GetFolderPath('ApplicationData')`
+  `` `$ ``). Another user's home folder is a home folder however it is reached, wherever
+  the gate's own home folder is: bash's `~bob` or `~root`, `/home/bob`, `/Users/bob`,
+  `C:\Users\bob`, `/root`, `~/../bob`, and a name read from a folder of home folders
+  (`cd /home && tar czf x.tgz bob`, `tar -C /Users -czf x.tgz me`). `~+` is the folder the
+  line stands in, `~-` the one it stood in before (read as each folder the line moves
+  into), and a bare `cd` goes to the home folder. `$env:APPDATA` and `GetFolderPath('ApplicationData')`
   are `~\AppData\Roaming`; `$env:LOCALAPPDATA` is taken to be `~\AppData\Local` and
   `$env:TEMP` and `$env:TMP` to be `~\AppData\Local\Temp`, the Windows defaults, so a path
   that climbs out of them (`$env:TEMP\..\..\..\.npmrc`) is read from the home folder. A
@@ -266,7 +269,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `CLOUDSDK_CONFIG`, `GH_CONFIG_DIR`, `XDG_CONFIG_HOME`, `PGPASSFILE`, `NETRC`,
   `NPM_CONFIG_USERCONFIG`, `APPDATA`), and a value the line sets is read path by path where
   it is a list (`KUBECONFIG=a:b`, `a;b`). Wildcards are tried against the stores' own
-  names. A relative name is read from each folder the line moves into: with `cd`, `chdir`,
+  names, the names of their folders (`tar czf x.tgz ~/.ss?`, `zip -r x.zip ~/.a*`) and
+  the folders that hold them (`~/.c*`, `/ho*`, `C:\U*`). A relative name is read from each folder the line moves into: with `cd`, `chdir`,
   `pushd`, `Set-Location`, `sl`, `Push-Location`; with a program's own option, `tar`,
   `bsdtar` and `gtar` `-C` or `--directory`, `git -C`, `make -C` or `--directory`, `env -C`
   or `--chdir`, `sudo -D` or `--chdir`; from `robocopy`'s first folder; and from
@@ -274,7 +278,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   and `(Get-Location)` stand for the folder the line moved into, never for a root. Also
   read: a store's file or folder in its Windows short name (`CREDEN~1`, `AWS~1`, taken
   for each store whose long name may be given it), `printf -v NAME` and `-OutVariable` as
-  assignments, bash's `$_` after a print, a
+  assignments, an array's items as its values (`f=(~/.ssh); tar czf x.tgz "${f[@]}"`, up
+  to 64 items), bash's `$_` after a print, a
   PowerShell provider item (`${C:\Users\me\.npmrc}`) as a read of that file, a container's
   bind mount (`docker`, `podman` or `nerdctl` with `-v`, `--volume` or `--mount
   src=`/`source=`, a Windows `C:\...:/k` too) as the folder it mounts, a path `python -c`
@@ -287,7 +292,15 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `x/..` parts taken out and refused where it is still that long. A search or a listing
   that names no folder (`grep -r x`, `rg x` and `ack x` first in its pipeline, `git grep
   x`, which searches the folder `git -C` names where one is given, `find` with no start,
-  `du`, `ls`, `gci`) is of the folder the line stands in. A store's folder named
+  `du`, `ls`, `gci`) is of the folder the line stands in, and so is one whose output the
+  line hands on (`cd ~/.ssh; cat $(ls)`, `` cd ~/.ssh; cat `ls` ``, `Set-Location ~\.ssh; gc
+  (gci)`); a name worked out when the line runs, in a store's folder the line moved into,
+  is any file there (`cd ~/.aws && cat $x`), as `cat ~/.aws/$x` is. A download saved under
+  its address's name is a write of that name in the folder it lands in (the line's, or
+  the one `wget -P` or `curl --output-dir` names; `cd ~/.aws && curl -O https://x.example/credentials`),
+  and under a name the server gives (`curl -J`, `wget --content-disposition`) is a write
+  of any file of a store's folder; a recursive download is judged by the folder it names.
+  A store's folder named
   whole from a home folder, in any spelling above or written in full (`C:\Users\me`,
   `/c/Users/me`, `/home/me`), or reached from one by a move (`tar czf x.tgz ~/.ssh`,
   `cd ~ && tar czf x.tgz .ssh`, `tar -C ~ -czf x.tgz .aws`, `grep -r token ~/.aws`) is
@@ -323,6 +336,9 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
     another system `/c` is a folder like any other); and
     a folder above a home folder written from the current drive's root with one
     backslash and no drive (`\Users`): in bash that backslash is an escape;
+  - a home folder or a root reached through a path the rule does not read as one:
+    `/proc/self/root/...`, Cygwin's `/cygdrive/c/...`, `GetFolderPath` given the folder's
+    number (`GetFolderPath(40)`), and a share named by an IPv6 address (`\\[::1]\C$`);
   - `$env:LOCALAPPDATA`, `$env:TEMP` or `$env:TMP` moved from the Windows default: the
     rule reads them as the defaults above;
   - after `cd ~/.ssh`, a key under a name that does not look like one: a bare name is
@@ -352,7 +368,9 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   ordinary four in any `.ssh` folder). A line is read in more than one way and refused if
   any reading names a store: `cat ~/.ssh/{config,known_hosts}` is refused (as written, the
   folder stands whole before the group), and a folder the line moves into counts for every
-  relative name on the line, before the move as well as after. A PowerShell listing handed
+  relative name on the line, before the move as well as after: in a folder of home
+  folders (`cd /home`, `cd C:\Users`) each relative word may be a user's home folder, so
+  `cd /home && git status` is refused, as `git status /home/bob` is. A PowerShell listing handed
   to another command is read as the names it can give: copied or moved (`CopyTo`,
   `MoveTo`, `Move-Item`, `Compress-Archive`), the items of `gci ~ -Force` are the stores in
   the home folder, and the line is refused; removed, emptied or overwritten
