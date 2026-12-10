@@ -183,6 +183,8 @@ STORES: Tuple[Store, ...] = (
 )
 #: every store's key, in the order above
 KEYS: Tuple[str, ...] = tuple(dict.fromkeys(store.key for store in STORES))
+#: the name each store's first part is looked up by (:func:`store_of`)
+_FIRST_NAMES = frozenset(store.parts[0].names[0] for store in STORES)
 
 
 def _needles() -> Tuple[str, ...]:
@@ -695,13 +697,11 @@ def _store_of(parts: Tuple[str, ...]) -> Optional[Store]:
     # where each name stands, and where a wildcard does: a store that may begin
     # anywhere is tried only there (its first part is always one written name)
     where: Dict[str, List[int]] = {}
-    # the parts with a name written in them: a run of parts all worked out when the line
-    # runs is no store (:func:`_run`), so a store is tried only where it takes one in
-    solid: List[int] = []
-    for at, word in enumerate(parts):
-        where.setdefault(COMPUTED if _unread(word) else word, []).append(at)
-        if COMPUTED not in word:
-            solid.append(at)
+    # `where` is asked only for a store's first name and for a wildcard's places: a path
+    # none of whose names is either (`a/a/a/...`, a long line's moves) needs no index
+    if any(word in _FIRST_NAMES or _unread(word) for word in set(parts)):
+        for at, word in enumerate(parts):
+            where.setdefault(COMPUTED if _unread(word) else word, []).append(at)
     wild = where.get(COMPUTED, [])
     for store in STORES:
         n = len(store.parts)
@@ -710,13 +710,7 @@ def _store_of(parts: Tuple[str, ...]) -> Optional[Store]:
             lead = store.base.split("/")
             starts = (len(lead),) if _begins(parts, lead) else ()
         else:
-            # a wildcard's place, where the store's parts take in a written part (a word
-            # of many `$HOME/` parts is tried at its few written ones, not at each `$HOME`)
-            reach = wild
-            if len(wild) > n * len(solid):
-                near = {at for p in solid for at in range(p - n + 1, p + 1)}
-                reach = [at for at in wild if at in near]
-            starts = sorted(where.get(store.parts[0].names[0], []) + reach)
+            starts = sorted(where.get(store.parts[0].names[0], []) + wild)
         for at in starts:
             rest = len(parts) - at - n
             if (rest > 0 if store.deep else rest == 0) and _run(parts, store, at):
@@ -2180,6 +2174,8 @@ _KEYWORDS = frozenset({"do", "then", "else", "elif", "time", "!", "if", "while",
 #: a variable a line reads: `$x`, `${x}`, an array's items (`${x[@]}`, `${x[*]}`,
 #: `${x[0]}`: each is one of the values the line gave it), `$env:x` and `%x%`
 _VARIABLE = re.compile(r"\$\{(?:env:)?(\w+)(?:\[[^\]\s}]*\])?\}|\$(?:env:)?(\w+)|%(\w+)%")
+#: the separators alone between two parts of a path
+_SEPARATORS = re.compile(r"[\\/]+")
 
 
 def _from_heads(words: Sequence[str]) -> List[str]:
@@ -2190,10 +2186,23 @@ def _from_heads(words: Sequence[str]) -> List[str]:
     out: List[str] = []
     for word in words:
         out.append(word)
-        for found in _VARIABLE.finditer(word):
+        found_all = list(_VARIABLE.finditer(word))
+        for n, found in enumerate(found_all):
             name = (found.group(1) or found.group(2) or found.group(3)).lower()
-            if found.start() and (name in _HOME_NAMES or name in _MOVED):
-                out.append(word[found.start() :])
+            if not found.start() or not (name in _HOME_NAMES or name in _MOVED):
+                continue
+            # a home folder followed at once by another (`$HOME/$HOME/...`) begins no store:
+            # none is under a home folder's home folder, and the word from the next one is
+            # read too (a word of 681 `$HOME/` parts is read from its last, not from each)
+            after = found_all[n + 1] if n + 1 < len(found_all) else None
+            if (
+                name in _HOME_NAMES
+                and after is not None
+                and _SEPARATORS.fullmatch(word[found.end() : after.start()])
+                and (after.group(1) or after.group(2) or after.group(3)).lower() in _HOME_NAMES
+            ):
+                continue
+            out.append(word[found.start() :])
         # and where no variable marks the path's start (`[IO.File]::ReadAllTexthome\.npmrc`),
         # from each letter of the name it is glued to
         method = _METHOD_GLUED.match(word)

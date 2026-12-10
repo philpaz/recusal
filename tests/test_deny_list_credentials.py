@@ -4248,6 +4248,44 @@ def test_a_command_s_output_opened_with_a_dollar_is_no_program_of_its_own():
 
 
 @pytest.mark.parametrize(
+    ("word", "heads"),
+    [
+        # a home folder followed at once by another begins no store: read from the last
+        ("/$HOME/$HOME/x", ["/$HOME/$HOME/x", "$HOME/x"]),
+        ("${HOME}/${HOME}/${HOME}/.ssh", ["${HOME}/${HOME}/${HOME}/.ssh", "${HOME}/.ssh"]),
+        ("/" + "$HOME/" * 681, ["/" + "$HOME/" * 681, "$HOME/"]),
+        # every other head is kept: a name glued in front, a variable that moves a store
+        ("x$HOME/.npmrc", ["x$HOME/.npmrc", "$HOME/.npmrc"]),
+        ("/$HOME/.npmrc", ["/$HOME/.npmrc", "$HOME/.npmrc"]),
+        (
+            "/a/$HOME/$env:APPDATA/gcloud",
+            ["/a/$HOME/$env:APPDATA/gcloud", "$HOME/$env:APPDATA/gcloud", "$env:APPDATA/gcloud"],
+        ),
+        (
+            "/$HOME/x/$HOME/.npmrc",
+            ["/$HOME/x/$HOME/.npmrc", "$HOME/x/$HOME/.npmrc", "$HOME/.npmrc"],
+        ),
+        # only a home folder's head is skipped before another: a variable that moves a
+        # store keeps its own
+        (
+            "/x/$env:APPDATA/$HOME/.npmrc",
+            ["/x/$env:APPDATA/$HOME/.npmrc", "$env:APPDATA/$HOME/.npmrc", "$HOME/.npmrc"],
+        ),
+    ],
+)
+def test_a_word_is_read_from_each_home_folder_a_store_may_begin_at(word, heads):
+    assert cr._from_heads([word]) == heads
+
+
+def test_a_long_path_of_ordinary_names_is_read_as_one_of_a_few():
+    # no name of the path begins a store: the answer is the same with or without the
+    # index of where each name stands (`a/a/a/...`, a long line's moves)
+    assert cr.store_of(["a"] * 700) is None
+    assert cr.store_of(["a"] * 700 + [".aws", "credentials"]) is not None
+    assert cr.store_of([cr.HOME] + ["a"] * 700) is None
+
+
+@pytest.mark.parametrize(
     ("line", "path"),
     [
         # a store reached both by a name worked out when the line runs and by a path
