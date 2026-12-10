@@ -295,7 +295,10 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `du`, `ls`, `gci`) is of the folder the line stands in, and so is one whose output the
   line hands on (`cd ~/.ssh; cat $(ls)`, `` cd ~/.ssh; cat `ls` ``, `Set-Location ~\.ssh; gc
   (gci)`); a name worked out when the line runs, in a store's folder the line moved into,
-  is any file there (`cd ~/.aws && cat $x`), as `cat ~/.aws/$x` is. A download saved under
+  is any file there (`cd ~/.aws && cat $x`), as `cat ~/.aws/$x` is. That holds for every
+  program, so a line in a store's folder that gives such a name to one reading no file is
+  refused too (`cd ~/.ssh; ssh $host`, `cd ~/.kube; kubectl get pods -n $ns`): a known
+  over-refusal, to be narrowed. A download saved under
   its address's name is a write of that name in the folder it lands in (the line's, or
   the one `wget -P` or `curl --output-dir` names; `cd ~/.aws && curl -O https://x.example/credentials`),
   and under a name the server gives (`curl -J`, `wget --content-disposition`) is a write

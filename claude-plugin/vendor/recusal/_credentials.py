@@ -2176,6 +2176,8 @@ _KEYWORDS = frozenset({"do", "then", "else", "elif", "time", "!", "if", "while",
 _VARIABLE = re.compile(r"\$\{(?:env:)?(\w+)(?:\[[^\]\s}]*\])?\}|\$(?:env:)?(\w+)|%(\w+)%")
 #: the separators alone between two parts of a path
 _SEPARATORS = re.compile(r"[\\/]+")
+#: an array's item written by its number (`${f[1]}`)
+_INDEX = re.compile(r"\[(\d+)\]\}\Z")
 
 
 def _from_heads(words: Sequence[str]) -> List[str]:
@@ -2185,6 +2187,11 @@ def _from_heads(words: Sequence[str]) -> List[str]:
     its bracket) is no part of the path."""
     out: List[str] = []
     for word in words:
+        method = _METHOD_GLUED.match(word)
+        # a method's name glued to a variable's path is read from the variable first, so a
+        # record names the path (`$HOME\.ssh\id_rsa`), not the method glued to it
+        glued_to_variable = _METHOD_BEFORE_VARIABLE.match(word)
+        whole_at = len(out)
         out.append(word)
         found_all = list(_VARIABLE.finditer(word))
         for n, found in enumerate(found_all):
@@ -2203,9 +2210,10 @@ def _from_heads(words: Sequence[str]) -> List[str]:
             ):
                 continue
             out.append(word[found.start() :])
+        if glued_to_variable and len(out) > whole_at + 1:
+            out.append(out.pop(whole_at))
         # and where no variable marks the path's start (`[IO.File]::ReadAllTexthome\.npmrc`),
         # from each letter of the name it is glued to
-        method = _METHOD_GLUED.match(word)
         if method and len(method.group(1)) <= MAX_METHOD:
             out += [word[at:] for at in range(method.start(1) + 1, method.end(1) + 1)]
     return out
@@ -2214,6 +2222,8 @@ def _from_heads(words: Sequence[str]) -> List[str]:
 #: a static method's name with a path glued to it, and the longest such name read
 _METHOD_GLUED = re.compile(r"^\[[\w.]+\]::(\w+)(?=[\\/.~:])")
 MAX_METHOD = 64
+#: a static method's name with a variable glued to it (`[IO.File]::OpenText$HOME\...`)
+_METHOD_BEFORE_VARIABLE = re.compile(r"^\[[\w.]+\]::\w+(?=[$%])")
 
 
 def _join_child(
@@ -2402,6 +2412,10 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
                     state["pending"] = name.group(1).lower()
                     state["bash_name"] = False
                     command.pop()
+            if glued and rest == "(" and len(buf) > 1 and buf[-1] == "+":
+                # bash's `name+=(a b)`: the items go on the end of the array `name`
+                # holds (`f=(.ssh); f+=(.aws)`: `${f[1]}` is `.aws`)
+                buf.pop()
             finish(glued)
         elif (
             ch == "("
@@ -2490,8 +2504,23 @@ def _spellings(word: str, assigned: Dict[str, List[str]]) -> List[str]:
                 depth + 1,
             )
 
+    def positional(text: str) -> str:
+        # each `${f[N]}` given the array's item N, as bash gives it: read first, so a
+        # record names the store the item lands on (every value is still read after)
+        def item(m: "re.Match[str]") -> str:
+            at = _INDEX.search(m.group(0))
+            values = assigned.get(name_of(m), [])
+            if at is None or int(at.group(1)) >= len(values):
+                return m.group(0)
+            return values[int(at.group(1))]
+
+        return _VARIABLE.sub(item, text)
+
     for form in forms:
         if assigned:
+            at_items = positional(form)
+            if at_items != form:
+                read(at_items, 0)
             read(form, 0)
         else:
             out.setdefault(form)
@@ -2606,16 +2635,23 @@ def _named(
                             return Named(store.key, store.what, spelled), False
                 if moved:
                     chain = moved[:MAX_VALUES]
+
     # a file a variable is given names it, read or not (`export KUBECONFIG=~/.kube/config`)
-    # and each path of a list of them (`KUBECONFIG=~/.kube/config:/x`)
-    for values in assigned.values():
-        for value in values:
-            for spelled in spell(value):
-                for piece in dict.fromkeys([spelled] + list_pieces(spelled)):
-                    parts = parts_of(piece, known)
-                    found = _judge(parts, piece, env_files) if parts else None
-                    if found is not None:
-                        return _acted(found, later_action(every_command)), False
+    # and each path of a list of them (`KUBECONFIG=~/.kube/config:/x`). A store a
+    # command's word names is the record's before it: `f=(~/.ssh/id_rsa
+    # ~/.aws/credentials); cat ${f[1]}` names the file `cat` reads
+    def variable_store() -> Optional[Named]:
+        for values in assigned.values():
+            for value in values:
+                for spelled in spell(value):
+                    for piece in dict.fromkeys([spelled] + list_pieces(spelled)):
+                        parts = parts_of(piece, known)
+                        found = _judge(parts, piece, env_files) if parts else None
+                        if found is not None:
+                            return _acted(found, later_action(every_command))
+        return None
+
+    given = variable_store()
     # every item of a home folder, named: the finding where the line names no store
     home: Optional[Named] = None
     # a store reached only by a name worked out when the line runs: the finding where no
@@ -2857,6 +2893,8 @@ def _named(
                                 and holder is not None
                                 and not plainly_named(only, folder_store)
                             ):
+                                if given is not None:
+                                    return given, False  # a store a variable is given
                                 return Named(holder[0], holder[1], spelled, acting()), False
                         if (
                             folder_store is not None
@@ -2871,6 +2909,8 @@ def _named(
                             return Named(
                                 folder_store.key, folder_store.what, spelled, acting()
                             ), False
+    if given is not None:
+        return given, False  # no command's word named a store: the variable's does
     return (worked_out, True) if worked_out is not None else (home, False)
 
 

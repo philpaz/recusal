@@ -4352,6 +4352,25 @@ def test_a_long_path_of_ordinary_names_is_read_as_one_of_a_few():
         # reached only by a worked-out name: that name is the record's path
         ("cd ~/.aws && cat $x", "$x"),
         ("cd ~/.ssh; cat $(ls)", "."),
+        # the fifth check: the file a command reads, before a store a variable is given
+        ("f=(~/.ssh/id_rsa ~/.aws/credentials); cat ${f[1]}", "~/.aws/credentials"),
+        ("f=(~/.ssh/id_rsa ~/.aws/credentials); cat ${f[0]}", "~/.ssh/id_rsa"),
+        ("f=(.ssh); f+=(.aws); cat ~/${f[1]}/credentials", "~/.aws/credentials"),
+        ("f=(~ .aws); cat ${f[0]}/${f[1]}/credentials", "~/.aws/credentials"),
+        # no command's word names one: the store the variable is given
+        ("export KUBECONFIG=~/.kube/config; kubectl get pods", "~/.kube/config"),
+        ("export KUBECONFIG=~/.kube/config; find ~ -name 'id_*'", "~/.kube/config"),
+        ("export KUBECONFIG=~/.kube/config; ls -a ~ | grep npmrc", "~/.kube/config"),
+        ("export KUBECONFIG=~/.kube/config; find ~ -name 'cred*' -exec cat {} +", "~/.kube/config"),
+        ("export KUBECONFIG=~/.kube/config; gci ~ -Filter *.md -Recurse | gc", "~/.kube/config"),
+        ("export KUBECONFIG=~/.kube/config; tar czf x.tgz --include='id_*' ~", "~/.kube/config"),
+        # a method's name glued to a variable's path: the record names the path
+        (
+            "$p = ([IO.Path]::Combine($HOME,'.ssh','id_rsa')); [IO.File]::OpenText($p).ReadToEnd()",
+            "$HOME\\.ssh\\id_rsa",
+        ),
+        # an item past the array's end: each value is read
+        ("f=(x ~/.aws/credentials); cat ${f[5]}", "~/.aws/credentials"),
     ],
 )
 def test_a_record_names_a_store_by_the_path_written_where_one_is(line, path):

@@ -32,7 +32,13 @@ adapter is a separate distribution on PyPI under its own version and tag.
   into, is any file there (`cd ~/.aws && cat $x`), as `cat ~/.aws/$x` is; the folder a move
   goes to, a positional parameter (awk's `{print $2}`), the `+` that joins two texts and a
   loop's own variable are never such a name, and the refusal's record names the path the
-  line writes wherever it writes one. `Set-Location (Join-Path $HOME '.ssh')` moves into the
+  line writes wherever it writes one. Where a command acts on one store and a variable is
+  given another, the record names the one the command acts on (`f=(~/.ssh/id_rsa
+  ~/.aws/credentials); cat ${f[1]}` names `~/.aws/credentials`): an array's item written by
+  its number is read as that item, and bash's `name+=(...)` adds to the array. A known
+  cost, to be narrowed in 0.22.1: such a worked-out name counts as a file in the folder
+  for every program, so `cd ~/.ssh; ssh $host` and `cd ~/.kube; kubectl get pods -n $ns`
+  are refused too. `Set-Location (Join-Path $HOME '.ssh')` moves into the
   one folder the call builds, not into each of its parts. A listing of names, or a
   check that a file is there or of its metadata, passes, in a shell (`test -f`,
   `Test-Path`, also kept or tested by a PowerShell line, `$x = Test-Path X`, `if (Test-Path
