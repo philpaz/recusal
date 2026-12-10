@@ -65,6 +65,24 @@ LINES = {
         "gci .ssh | gci ~ | f ~\\* ~\\.* ~ .ssh\\* .ssh\\.* .ssh ",
         432,
     ),
+    # the seventh check: a move into a folder is read for any part of a name on the way,
+    # a command whose name has a variable glued to it (`cd$x`) for whole names, though
+    # their texts are the same; the names each set of texts spells are kept apart for each
+    "a move, then the same texts after a glued name": (
+        "cd id_ rsa; cd$x id_ rsa",
+        "cd id_ rsa id_rsa ; cd$x id_ rsa",
+        549,
+    ),
+    "a glued name, then a move with the same texts": (
+        "cd$x id_ rsa; cd id_ rsa",
+        "cd$x id_ rsa; cd id_ rsa id_rsa ",
+        549,
+    ),
+    "a glued name, then a move, a name the move spells": (
+        "cd$x id_rsa key.pem .; cd id_rsa key.pem .",
+        "cd$x id_rsa key.pem .; cd id_rsa key.pem . id_rsa.key id_rsa.key.pem ",
+        823,
+    ),
 }
 
 
@@ -92,6 +110,20 @@ def test_the_step_cap_refuses_a_pipe_one_stage_past_where_it_always_did(unit, lo
     # where the count stopped: one step past the cap, or past it by a look-up of a text's
     # parts, counted at once
     assert budget[0] == left
+
+
+@pytest.mark.parametrize(
+    "line", ["cd .ssh id_rsa; cd$x .ssh id_rsa", "cd$x .ssh id_rsa; cd .ssh id_rsa"]
+)
+def test_a_move_and_a_glued_name_with_the_same_texts_meet_the_cap_where_they_always_did(line):
+    # read in 586 steps, either way round: refused one step short of it, read at it
+    budget = [585]
+    with pytest.raises(_powershell.TooMuch):
+        _powershell.named(line, _credentials.NEEDLES, budget=budget)
+    assert budget[0] == -1
+    budget = [586]
+    assert _powershell.named(line, _credentials.NEEDLES, budget=budget) is not None
+    assert budget[0] == 0
 
 
 def test_a_walk_kept_is_handed_out_as_a_copy():

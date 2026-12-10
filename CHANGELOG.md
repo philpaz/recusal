@@ -24,7 +24,9 @@ adapter is a separate distribution on PyPI under its own version and tag.
   spellings `SECURITY.md` lists, the folders a line moves into (also `tar -C`, `git -C`,
   `env -C`, `$PWD`, bash's `~-` and `~+`), `printf -v`, bash's `$_`, an array's items
   (`f=(~/.ssh); tar czf x.tgz "${f[@]}"`), an array run as a command, as its items with the
-  first the program (`cd ~/.ssh; a=(cat id_rsa); "${a[@]}"`), a PowerShell provider item, a container's bind
+  first the program (`cd ~/.ssh; a=(cat id_rsa); "${a[@]}"`; an array given new items is
+  read with its earlier ones too, so `a=(cat id_rsa); a=(echo hi); "${a[@]}"` there is
+  refused, a known over-refusal), a PowerShell provider item, a container's bind
   mount, a path `python -c` or `node -e` joins (`open(Path.home() / '.npmrc')`), a
   `KUBECONFIG` list, an MCP tool's `arguments` or `args`, and `Grep`'s `glob` below its
   `path`. A listing whose output a line hands on lists the folder the line stands in where
