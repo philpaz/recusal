@@ -2418,9 +2418,18 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
             finish()
             state["array"] = ""
         elif ch in "(){}<>,":
-            if ch == "(" and buf == ["$"] and not quoted[0]:
+            if ch == "(" and buf == ["$"] and not quoted[0] and state["array"]:
+                # an array's item that is a command's output (`f=($(echo ~)/.ssh)`): the
+                # array holds a value worked out when the line runs, the command in the
+                # brackets is a command of the line, and the array is followed no further
+                # (its brackets would close at the command's)
+                finish()
+                state["array"] = ""
+            elif ch == "(" and buf == ["$"] and not quoted[0] and not state["pending"]:
                 # `$(ls)`: the `$` opens a command's output, no word of its own (else it
-                # is read as the program, and `ls` as a word it is given)
+                # is read as the program, and `ls` as a word it is given). After `name=`
+                # the `$` stays: it is the name's value, the output, and the command in
+                # the brackets keeps its program (`key=$(cat id_rsa)` runs `cat`)
                 del buf[:]
             finish()
             if ch in "({":
