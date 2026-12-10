@@ -1559,10 +1559,11 @@ Thank you to the people who have made Recusal better:
   [#303](https://github.com/philpaz/recusal/pull/303); and the check that the
   wheel of every adapter installs, runs and type-checks on its minimum Python as well as
   on 3.12, in [#310](https://github.com/philpaz/recusal/pull/310) and
-  [#320](https://github.com/philpaz/recusal/pull/320); and the `recusal audit repair` command
+  [#320](https://github.com/philpaz/recusal/pull/320); the `recusal audit repair` command
   and `recusal audit verify --print-head`, in
   [#365](https://github.com/philpaz/recusal/pull/365) and
-  [#372](https://github.com/philpaz/recusal/pull/372).
+  [#372](https://github.com/philpaz/recusal/pull/372); and the verified refusal report
+  and cookbook recipe 25 for [#351](https://github.com/philpaz/recusal/issues/351).
 - [@noqt](https://github.com/noqt): the weekly lane that smoke-tests each installed adapter
   wheel against the newest framework release, in
   [#268](https://github.com/philpaz/recusal/pull/268).

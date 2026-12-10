@@ -11,6 +11,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Added
 
+- **A verified audit refusal report example and cookbook recipe 25**: inspect decisions,
+  refusal counts by tool and failing check, and control identities in an existing log;
+  verification must pass before entries are loaded and summarized.
+
 - **Cookbook recipe 26: a refund or payment above a limit needs a person**
   (`examples/amount_limit_policy.py`). `make_amount_limit(tool, field, limit)` defers an amount
   at or under a positive whole-cent limit and refuses one above it, or one it cannot read:

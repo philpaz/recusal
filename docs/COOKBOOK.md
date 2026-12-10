@@ -1059,6 +1059,52 @@ keep the gate stopped. Changing the external anchor to match damaged local data
 would erase the evidence of loss. This is an operator procedure, not an automatic
 repair service or a concurrent file-recovery tool.
 
+## 25. Read the audit log and report refusals
+
+Use the report example to inspect decisions already recorded by an audited gate. It
+verifies the JSONL file first, then summarizes the total, deny/defer/allow counts,
+refusals by tool and failing check, and distinct control identities. Deferrals and
+allows never contribute to refusal groupings.
+
+This runnable example writes a small audit log and then reads that existing file. In an
+operator workflow, the writer may have run in an earlier process or session:
+
+```python
+from recusal import AuditLog, Finding
+from recusal.claude_code import decide
+from examples.audit_report import report
+
+
+def policy(tool, arguments):
+    if tool == "Write" and arguments.get("path") == "/protected":
+        return [Finding.fail("protected_path", severity="CRITICAL", message="protected path")]
+    return []
+
+
+log = AuditLog("audit.jsonl")
+decide("Write", {"path": "/protected"}, policy, audit=log, surface="example.writer")
+decide("Read", {}, policy, audit=log, surface="example.reader", allow_on_pass=True)
+
+result = report("audit.jsonl")
+if not result["verified"]:
+    print("Audit log needs investigation:", result["problems"])
+else:
+    print(result["summary"])
+```
+
+`report(path, expected_head=(count, last_hash))` also accepts a count and hash recorded
+independently when the log was last trusted. Keep that head somewhere the log writer
+cannot rewrite, as described in recipe 16. Without an external anchor, a valid hash
+chain establishes consistency of the records that remain, but does not prove nobody
+removed entries from the end. Only the independently protected head can establish that
+the file still matches its previously recorded end. The chain is tamper-evident, not
+tamper-proof.
+
+Verification happens before the tolerant reader is called. If strict verification
+fails, the result contains the verifier's problems and has no summary. Run
+`python examples/audit_report.py audit.jsonl` to print the same report from a checkout.
+This example is repository teaching code, not an installed package API.
+
 ---
 
 **These are starting points, not turnkey security.** Read each one, tune the lists and
