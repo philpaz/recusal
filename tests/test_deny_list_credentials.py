@@ -4125,6 +4125,27 @@ _OUTPUT_GIVEN_TO_A_NAME = [
 
 
 @pytest.mark.parametrize("judge", [bash, powershell], ids=["Bash", "PowerShell"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        # the sixth check: an array run as a command is its items, the first the program
+        'cd ~/.ssh; a=(cat id_rsa); "${a[@]}"',
+        "cd ~/.ssh; a=(cat id_rsa); ${a[*]}",
+        'cd ~/.ssh; a=(cat); a+=(id_rsa); "${a[@]}"',
+        'cd ~/.ssh; cmd=(cat); cmd+=(id_rsa); "${cmd[@]}"',
+        'cd ~/.aws; a=(cp credentials /tmp/x); "${a[@]}"',
+    ],
+)
+def test_an_array_run_as_a_command_is_judged_as_its_items(judge, line):
+    assert READ in judge(line)
+
+
+@pytest.mark.parametrize("judge", [bash, powershell], ids=["Bash", "PowerShell"])
+def test_an_array_of_ordinary_words_run_as_a_command_passes(judge):
+    assert READ not in judge('cd /tmp; a=(cat notes.txt); "${a[@]}"')
+
+
+@pytest.mark.parametrize("judge", [bash, powershell], ids=["Bash", "PowerShell"])
 @pytest.mark.parametrize("line", _OUTPUT_GIVEN_TO_A_NAME)
 def test_a_command_s_output_given_to_a_name_still_runs_its_program(judge, line):
     assert READ in judge(line)
@@ -4368,6 +4389,11 @@ def test_a_long_path_of_ordinary_names_is_read_as_one_of_a_few():
         (
             "$p = ([IO.Path]::Combine($HOME,'.ssh','id_rsa')); [IO.File]::OpenText($p).ReadToEnd()",
             "$HOME\\.ssh\\id_rsa",
+        ),
+        ("$f='~\\.ssh\\id_rsa'; [IO.File]::ReadAllText$f", "~\\.ssh\\id_rsa"),
+        (
+            "$f='~\\.aws\\credentials'; $g='~\\.ssh\\id_rsa'; [IO.File]::ReadAllText$g",
+            "~\\.ssh\\id_rsa",
         ),
         # an item past the array's end: each value is read
         ("f=(x ~/.aws/credentials); cat ${f[5]}", "~/.aws/credentials"),

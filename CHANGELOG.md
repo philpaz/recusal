@@ -23,7 +23,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
   store and the path as written, never a file's contents. It reads the home folder in the
   spellings `SECURITY.md` lists, the folders a line moves into (also `tar -C`, `git -C`,
   `env -C`, `$PWD`, bash's `~-` and `~+`), `printf -v`, bash's `$_`, an array's items
-  (`f=(~/.ssh); tar czf x.tgz "${f[@]}"`), a PowerShell provider item, a container's bind
+  (`f=(~/.ssh); tar czf x.tgz "${f[@]}"`), an array run as a command, as its items with the
+  first the program (`cd ~/.ssh; a=(cat id_rsa); "${a[@]}"`), a PowerShell provider item, a container's bind
   mount, a path `python -c` or `node -e` joins (`open(Path.home() / '.npmrc')`), a
   `KUBECONFIG` list, an MCP tool's `arguments` or `args`, and `Grep`'s `glob` below its
   `path`. A listing whose output a line hands on lists the folder the line stands in where
@@ -174,7 +175,15 @@ adapter is a separate distribution on PyPI under its own version and tag.
   the word holds a part of one. Each is now worked out once in a call, or only where it can
   matter. The 0.5-second limit is unchanged. Over the 11,292 recorded calls no ruling
   changed; tests now check the shortcuts directly, including that nothing worked out from
-  the current folder or the home folder is kept past its call.
+  the current folder or the home folder is kept past its call. Later, two of the lines
+  failed again on CI's slower runners, at 0.50 and 0.51 seconds. The PowerShell reader
+  walked back through every earlier stage of a pipe for each stage, and worked out the
+  same names again for each repeat of the same command; each is now worked out once, and
+  counted in the same steps, so every cap it has refuses at the same point. Measured beside
+  the reader before the change, on every reading the gate makes of 77,959 lines in both
+  shells (665,206 readings), the output, the exception and the steps left were the same in
+  every one; `tests/test_powershell_reader_steps.py` holds the steps and where the cap
+  refuses a pipe. On this machine the slowest of those lines went from 0.20 to 0.14 seconds.
 
 - **`recusal-langgraph` 0.3.1 and `recusal-google-adk` 0.2.5: a refusal no longer repeats a long
   tool name the model made up.** A call to a tool the application does not have was refused, and

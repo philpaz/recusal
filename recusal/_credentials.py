@@ -2178,6 +2178,19 @@ _VARIABLE = re.compile(r"\$\{(?:env:)?(\w+)(?:\[[^\]\s}]*\])?\}|\$(?:env:)?(\w+)
 _SEPARATORS = re.compile(r"[\\/]+")
 #: an array's item written by its number (`${f[1]}`)
 _INDEX = re.compile(r"\[(\d+)\]\}\Z")
+#: an array's every item (`${a[@]}`, `${a[*]}`)
+_ALL_ITEMS = re.compile(r"\$\{(\w+)\[[@*]\]\}")
+
+
+def _with_items(command: List[str], assigned: Dict[str, List[str]]) -> List[str]:
+    """``command`` with each word that is an array's every item (``${a[@]}``) written as
+    those items, where the line gave the array its items."""
+    out: List[str] = []
+    for word in command:
+        whole = _ALL_ITEMS.fullmatch(word)
+        items = assigned.get(whole.group(1).lower()) if whole else None
+        out += list(items) if items else [word]
+    return out
 
 
 def _from_heads(words: Sequence[str]) -> List[str]:
@@ -2188,10 +2201,6 @@ def _from_heads(words: Sequence[str]) -> List[str]:
     out: List[str] = []
     for word in words:
         method = _METHOD_GLUED.match(word)
-        # a method's name glued to a variable's path is read from the variable first, so a
-        # record names the path (`$HOME\.ssh\id_rsa`), not the method glued to it
-        glued_to_variable = _METHOD_BEFORE_VARIABLE.match(word)
-        whole_at = len(out)
         out.append(word)
         found_all = list(_VARIABLE.finditer(word))
         for n, found in enumerate(found_all):
@@ -2210,8 +2219,6 @@ def _from_heads(words: Sequence[str]) -> List[str]:
             ):
                 continue
             out.append(word[found.start() :])
-        if glued_to_variable and len(out) > whole_at + 1:
-            out.append(out.pop(whole_at))
         # and where no variable marks the path's start (`[IO.File]::ReadAllTexthome\.npmrc`),
         # from each letter of the name it is glued to
         if method and len(method.group(1)) <= MAX_METHOD:
@@ -2582,6 +2589,9 @@ def _named(
     never the worked-out ``$()``)."""
     line = checks_only(line)
     pipelines, assigned = _lex(line)
+    # an array's every item, written as words of a command (`a=(cat id_rsa); "${a[@]}"`),
+    # is those words: the first is the program, the rest what it is given
+    pipelines = [[_with_items(command, assigned) for command in pipeline] for pipeline in pipelines]
     every_command = [command for pipeline in pipelines for command in pipeline]
     held = re.compile(
         r"\$\{?(?:" + "|".join(re.escape(b) for b in bound) + r")(?!\w)", re.IGNORECASE
@@ -2756,6 +2766,16 @@ def _named(
                     glued += _GLUE
                 if position and command[position - 1] == "+":
                     glued = _GLUE + glued
+                # a static method's name glued to a variable (`[IO.File]::ReadAllText$f`):
+                # the record names the path the variable gives, without the method's name
+                method_written = _METHOD_BEFORE_VARIABLE.match(word)
+
+                def shown(found: Named, spelled: str) -> Named:
+                    lead = method_written.group(0) if method_written else ""
+                    if lead and spelled.startswith(lead) and len(spelled) > len(lead):
+                        return found._replace(path=spelled[len(lead) :])
+                    return found
+
                 for spelled in _from_heads(spell(glued)):
                     if child is not None and position == child[0]:
                         spelled = spelled.rstrip("/\\") + "/" + child[1]
@@ -2815,7 +2835,7 @@ def _named(
                         found = _judge(parts, spelled, env_files)
                         found = None if found is None else _acted(found, acting())
                         if found is not None and found.key not in WHOLE_KEYS:
-                            return found, False
+                            return shown(found, spelled), False
                         home = home or found
                         readings = [parts]
                     # the program's own name is no file read, but for a method's name
@@ -2831,7 +2851,7 @@ def _named(
                             found = _judge(under, spelled, env_files, joined=True)
                             found = None if found is None else _acted(found, acting())
                             if found is not None and found.key not in WHOLE_KEYS:
-                                return found, False
+                                return shown(found, spelled), False
                             home = home or found
                             readings.append(under)
                     for reading in readings:
