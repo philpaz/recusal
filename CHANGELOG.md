@@ -33,7 +33,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
   it names none (`cd ~/.ssh; cat $(ls)`, `` cd ~/.ssh; cat `ls` ``, `Set-Location ~\.ssh; gc
   (gci)`), and a name worked out when the line runs, in a store's folder the line moved
   into, is any file there (`cd ~/.aws && cat $x`), as `cat ~/.aws/$x` is; the folder a move
-  goes to, a positional parameter (awk's `{print $2}`), the `+` that joins two texts and a
+  goes to, a positional parameter (`cat $2`), the `+` that joins two texts and a
   loop's own variable are never such a name, and the refusal's record names the path the
   line writes wherever it writes one. Where a command acts on one store and a variable is
   given another, the record names the one the command acts on (`f=(~/.ssh/id_rsa
@@ -41,7 +41,10 @@ adapter is a separate distribution on PyPI under its own version and tag.
   its number is read as that item, and bash's `name+=(...)` adds to the array. A known
   cost, to be narrowed in 0.22.1: such a worked-out name counts as a file in the folder
   for every program, so `cd ~/.ssh; ssh $host` and `cd ~/.kube; kubectl get pods -n $ns`
-  are refused too. `Set-Location (Join-Path $HOME '.ssh')` moves into the
+  are refused too, as is a quoted program text holding a `$` there (`cd ~/.aws && awk
+  '{print $2}' config`, `cd ~/.ssh && sed -n '$p' x`), and the names a listing of the
+  folder, or of the home folder, hands to `echo` (`cd ~/.ssh; ls | xargs echo`).
+  `Set-Location (Join-Path $HOME '.ssh')` moves into the
   one folder the call builds, not into each of its parts. A listing of names, or a
   check that a file is there or of its metadata, passes, in a shell (`test -f`,
   `Test-Path`, also kept or tested by a PowerShell line, `$x = Test-Path X`, `if (Test-Path

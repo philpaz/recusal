@@ -2025,7 +2025,7 @@ class _Names:
         self.function_keys: Dict[str, str] = {}
         #: the names each set of texts spells (:meth:`spelled_by`), and the steps it took
         self.spelled: Dict[
-            Tuple[int, Tuple[str, ...], Tuple[str, ...], bool, bool], Tuple[List[str], int]
+            Tuple[int, int, Tuple[str, ...], Tuple[str, ...], bool, bool], Tuple[List[str], int]
         ] = {}
         #: each command's walk (:meth:`gathered`), taken once the line is read
         self.walks: Dict[
@@ -2739,8 +2739,10 @@ class _Names:
         the line), and the search over them is counted again as it was the first time."""
         # and the names they are read for: a command that moves to a folder is read for any
         # part of a name on the way (`self.folders`), so `cd .ssh` and `cd$x .ssh`, the same
-        # texts, are read against two indexes
-        key = (id(self.index), tuple(texts), tuple(own), apart, under)
+        # texts, are read against two indexes; and with the parts looked up kept apart for
+        # each (`self.folder_uses`), counted again in each even where the two indexes are
+        # one (a protected name of one part, `hooks.json`)
+        key = (id(self.index), id(self.uses), tuple(texts), tuple(own), apart, under)
         kept = self.spelled.get(key)
         if kept is None:
             for text in texts:

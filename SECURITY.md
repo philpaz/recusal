@@ -297,8 +297,12 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   (gci)`); a name worked out when the line runs, in a store's folder the line moved into,
   is any file there (`cd ~/.aws && cat $x`), as `cat ~/.aws/$x` is. That holds for every
   program, so a line in a store's folder that gives such a name to one reading no file is
-  refused too (`cd ~/.ssh; ssh $host`, `cd ~/.kube; kubectl get pods -n $ns`): a known
-  over-refusal, to be narrowed. A download saved under
+  refused too (`cd ~/.ssh; ssh $host`, `cd ~/.kube; kubectl get pods -n $ns`), and so is
+  a quoted program text holding a `$` there (`cd ~/.aws && awk '{print $2}' config`, `cd
+  ~/.ssh && sed -n '$p' x`), and the names a listing of the folder the line stands in
+  hands to `echo` there or in the home folder (`cd ~/.ssh; ls | xargs echo`; named on the
+  line, `ls ~/.ssh | xargs echo`, passes): known over-refusals, to be narrowed in
+  0.22.1. A download saved under
   its address's name is a write of that name in the folder it lands in (the line's, or
   the one `wget -P` or `curl --output-dir` names; `cd ~/.aws && curl -O https://x.example/credentials`),
   and under a name the server gives (`curl -J`, `wget --content-disposition`) is a write

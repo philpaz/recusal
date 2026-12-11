@@ -126,6 +126,39 @@ def test_a_move_and_a_glued_name_with_the_same_texts_meet_the_cap_where_they_alw
     assert budget[0] == 0
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        '$x = "cd"; & $x cd hooks.json; cd hooks.json',
+        '$x = "cd"; cd hooks.json; & $x cd hooks.json',
+    ],
+)
+def test_a_move_and_a_command_named_by_a_variable_meet_the_cap_where_they_always_did(line):
+    # the eighth check: for protected names of one part, the parts a move goes through are
+    # the names themselves, one index, yet each is looked up, and counted, apart; read in
+    # 121 steps either way round
+    needles = ("hooks.json",)
+    budget = [120]
+    with pytest.raises(_powershell.TooMuch):
+        _powershell.named(line, needles, budget=budget)
+    budget = [121]
+    _powershell.named(line, needles, budget=budget)
+    assert budget[0] == 0
+
+
+def test_a_folder_and_a_whole_name_look_up_count_apart_where_the_index_is_one():
+    # the smallest form of the eighth check's line: for a name of one part the folder index
+    # and the whole-name index are one, yet each look-up of `cd` is counted, once each
+    line, needles = "$x cd; cd", ("abc",)
+    budget = [22]
+    with pytest.raises(_powershell.TooMuch):
+        _powershell.named(line, needles, budget=budget)
+    assert budget == [-5]
+    budget = [27]
+    assert _powershell.named(line, needles, budget=budget) is None
+    assert budget == [0]
+
+
 def test_a_walk_kept_is_handed_out_as_a_copy():
     reader = _powershell._Names(_credentials.NEEDLES, None, None, [_powershell.MAX_STEPS])
     bag = _powershell._Bag()

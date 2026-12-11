@@ -406,7 +406,7 @@ For production, pin the runtime the gate runs on: a dedicated venv with
 `pip install recusal` is the quick start, not the governance deployment. (Inside a
 governed session, the deny-list refuses pip and uv commands that install, reinstall, or
 shadow the `recusal` package; its removal through any Python package manager (pip, uv,
-`uv tool`, pipx, poetry, pdm, pipenv, conda); and `claude plugin` commands that uninstall
+`uv tool`, pipx, poetry, pdm, pipenv, conda, mamba, micromamba); and `claude plugin` commands that uninstall
 or disable the `recusal-gate` plugin or remove the `recusal` marketplace: managing the
 gate's own runtime is the operator's job, outside the session. An agent's attempt to
 install or reinstall the gate (`pip install recusal`, `claude plugin install
