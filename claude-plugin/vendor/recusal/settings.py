@@ -14,7 +14,8 @@ contents)::
       "allow": [
         {"rule": "destructive_command", "remove": ["build", "dist", "node_modules"]}
       ],
-      "protect": ["infra/", ".github/workflows/"]
+      "protect": ["infra/", ".github/workflows/"],
+      "refuse": [{"program": "npm", "words": ["publish"]}]
     }
 
 ``remove`` names folders, from ``build``, ``dist`` and ``node_modules`` only, that a recursive
@@ -27,6 +28,16 @@ refused as before, and a project's ``protect`` entry that covers the folder wins
 and everything below it is matched by whole path components (``build/`` is not
 ``rebuild/``), and a recursive ``rm`` that names it, something in it, or a folder holding it
 is refused, naming the project entry.
+
+``refuse`` names commands the default deny-list lets through that a person wants refused,
+in either file (it only tightens): a ``program`` and the ``words`` that, with it, make the
+refused command, each a word or a few words split by one blank (``"push origin main"``).
+The command is refused wherever the program is a command word (by any path, and through
+``sudo``, ``env``, ``npx``, a shell's ``-c`` and the other words that run a command) and the
+entry's words are all among the program's words that are no options, in any order (a
+refuse entry only tightens, so ``git push origin feature main`` is refused by
+``"push origin main"``); an option does not hide them (``npm --registry r publish``).
+Words are compared without case. The refusal names the entry and the file it came from.
 
 What the exception promises is about the path NAMED in the call, resolved from the folder
 the call runs in: the gate reads no disk to decide it, so a folder that is a link
@@ -41,8 +52,9 @@ import contextvars
 import hashlib
 import json
 import os
+import re
 import shlex
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from .evidence import Finding
 
@@ -52,7 +64,11 @@ SETTINGS_NAME = ".recusal.json"
 #: The folders the cleanup exception can name, and no others.
 CLEANUP_FOLDERS = ("build", "dist", "node_modules")
 
-_TOP_KEYS = {"version", "allow", "protect"}
+_TOP_KEYS = {"version", "allow", "protect", "refuse"}
+#: a program's name in a refuse entry: one word, no path, no blank
+_PROGRAM_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
+#: a word of a refuse entry: no blank, no quote, not an option
+_REFUSE_WORD = re.compile(r"[^\s'\"-][^\s'\"]{0,63}")
 _HOME_ONLY = {"allow"}
 _RM_MESSAGE = "refusing destructive command (rm -r)"
 #: characters that make a shell line more than one plain command whose words are as written
@@ -70,7 +86,8 @@ class Settings:
     ``cleanup`` is the set of folders the home file's ``remove`` allows; ``protect`` maps each
     project ``protect`` entry, as written, to its path components; ``sources`` names the
     files read, and ``sha256`` is a digest over their bytes, so a record can name exactly the
-    settings a decision used."""
+    settings a decision used. ``refuse`` holds each refuse entry as its program, its phrases
+    (each as its lowercased words), the file it came from and the entry as written."""
 
     def __init__(
         self,
@@ -78,7 +95,9 @@ class Settings:
         protect: Sequence[Tuple[str, Tuple[str, ...]]],
         sources: Sequence[str],
         sha256: str,
+        refuse: Sequence["_Refuse"] = (),
     ) -> None:
+        self.refuse = tuple(refuse)
         self.cleanup = frozenset(cleanup)
         self.protect = tuple(protect)
         self.sources = tuple(sources)
@@ -175,6 +194,49 @@ def _protect_of(path: str, entries: Any) -> List[Tuple[str, Tuple[str, ...]]]:
     return out
 
 
+class _Refuse(NamedTuple):
+    """One refuse entry: the program, each phrase as its lowercased words, the file it came
+    from, and the entry as the refusal names it."""
+
+    program: str
+    phrases: Tuple[Tuple[str, ...], ...]
+    source: str
+    label: str
+
+
+def _refuse_of(path: str, entries: Any) -> List[_Refuse]:
+    if not isinstance(entries, list):
+        raise SettingsError(f'{path}: "refuse" must be a list')
+    out: List[_Refuse] = []
+    for n, entry in enumerate(entries):
+        where = f"{path}: refuse[{n}]"
+        if not isinstance(entry, dict):
+            raise SettingsError(f"{where}: each entry must be an object")
+        if set(entry) != {"program", "words"}:
+            extra = sorted(set(entry) - {"program", "words"})
+            raise SettingsError(
+                f"{where}: unknown key {extra[0]!r}"
+                if extra
+                else f'{where}: needs "program" and "words"'
+            )
+        program, words = entry["program"], entry["words"]
+        if not isinstance(program, str) or not _PROGRAM_NAME.fullmatch(program):
+            raise SettingsError(f"{where}.program: one program's name, with no path or blank")
+        if not isinstance(words, list) or not words:
+            raise SettingsError(f"{where}.words: a list of words or phrases")
+        phrases = []
+        for m, phrase in enumerate(words):
+            parts = phrase.split(" ") if isinstance(phrase, str) else []
+            if not parts or len(parts) > 8 or not all(_REFUSE_WORD.fullmatch(p) for p in parts):
+                raise SettingsError(
+                    f"{where}.words[{m}]: words split by one blank, none an option or quoted"
+                )
+            phrases.append(tuple(p.lower() for p in parts))
+        label = program + " " + " | ".join(" ".join(p) for p in phrases)
+        out.append(_Refuse(program.lower(), tuple(phrases), path, label))
+    return out
+
+
 def _read(path: str) -> Optional[bytes]:
     try:
         with open(path, "rb") as f:
@@ -190,6 +252,7 @@ def load_settings(home: Optional[str], project_root: Optional[str]) -> Settings:
     known, ``<project_root>/.recusal.json``. A file that is absent adds nothing; a file that
     cannot be read as written raises :class:`SettingsError`."""
     cleanup: List[str] = []
+    refuse: List[_Refuse] = []
     protect: List[Tuple[str, Tuple[str, ...]]] = []
     sources: List[str] = []
     digest = hashlib.sha256()
@@ -210,10 +273,11 @@ def load_settings(home: Optional[str], project_root: Optional[str]) -> Settings:
                 )
         else:
             protect.extend(_protect_of(path, doc.get("protect", [])))
+        refuse.extend(_refuse_of(path, doc.get("refuse", [])))
         sources.append(path)
         label = b"home" if is_home else b"project"
         digest.update(label + b"\0" + data + b"\0")
-    return Settings(cleanup, protect, sources, digest.hexdigest() if sources else "")
+    return Settings(cleanup, protect, sources, digest.hexdigest() if sources else "", refuse)
 
 
 def _same(a: str, b: str) -> bool:
@@ -267,6 +331,27 @@ def _rm_targets(command: str) -> Optional[List[str]]:
     return targets if recursive and targets else None
 
 
+def _refused_by(entry: _Refuse, raw: str) -> bool:
+    """Whether the line ``raw`` runs ``entry``'s program with one of its phrases: read in
+    every reading the deny-list reads a protected tool's program in (lowercased, without
+    quotes and escapes, decoded, each line a command, assigned names read in), at each
+    command word past the words that run another command."""
+    from .deny_list import _bare_word, _command_readings, _command_words, _tool_readings
+
+    program = re.compile(re.escape(entry.program) + r"(?:\.exe|\.cmd|\.bat|\.ps1)?")
+    for text in _tool_readings(raw, _command_readings(raw)).texts:
+        for _offset, words, k in _command_words(text):
+            if not program.fullmatch(_bare_word(words[k][1])):
+                continue
+            # every word of a phrase among the program's words, in any order (an entry's word
+            # is never an option, so options need no skipping): a refuse entry only tightens,
+            # so `git push origin feature main` is refused by "push origin main"
+            plain = {w.strip("'\"") for _at, w in words[k + 1 :]}
+            if any(set(phrase) <= plain for phrase in entry.phrases):
+                return True
+    return False
+
+
 class _Call:
     """What settings did for one call: the entries that matched, for the record."""
 
@@ -316,6 +401,21 @@ def settings_policy(
                 )
             ]
         findings = list(base(tool_name, tool_input))
+        if settings.refuse and isinstance(tool_input, dict):
+            from .deny_list import DEFAULT_COMMAND_KEYS, _iter_command_values
+
+            lines = _iter_command_values(tool_input, DEFAULT_COMMAND_KEYS)
+            for entry in settings.refuse:
+                if any(_refused_by(entry, line) for line in lines):
+                    call.entries.append(f"refuse {entry.label} ({entry.source})")
+                    findings.append(
+                        Finding.fail(
+                            "settings_refuse",
+                            severity="CRITICAL",
+                            message=f'refusing `{entry.label}`: the "refuse" entry for '
+                            f"`{entry.program}` in {entry.source}",
+                        )
+                    )
         if tool_name != "Bash" or not isinstance(tool_input, dict):
             return findings
         command = tool_input.get("command")
@@ -335,22 +435,22 @@ def settings_policy(
             named.append((target, rel))
         # the project's protection first: it wins over the home folder's cleanup
         held = [
-            (target, entry)
+            (target, written)
             for target, rel in named
-            for entry, parts in settings.protect
+            for written, parts in settings.protect
             if _under(rel, parts) or _under(parts, rel)
         ]
         if held:
             source = os.path.join(root, SETTINGS_NAME)
-            for target, entry in held:
-                call.entries.append(f"protect {entry!r} ({source})")
-            target, entry = held[0]
+            for target, written in held:
+                call.entries.append(f"protect {written!r} ({source})")
+            target, written = held[0]
             findings.append(
                 Finding.fail(
                     "settings_protect",
                     severity="CRITICAL",
                     message=f"refusing a recursive delete of `{target}`: the project protects "
-                    f"{entry!r} ({source})",
+                    f"{written!r} ({source})",
                     path=target,
                 )
             )

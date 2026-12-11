@@ -289,3 +289,89 @@ def test_two_calls_at_once_under_different_settings_each_record_their_own(place,
     assert first["settings_entries"] == [f"allow remove build ({home / SETTINGS_NAME})"]
     assert "settings_entries" not in second
     assert first["settings_sha256"] != second["settings_sha256"]
+
+
+REFUSE = {
+    "version": 1,
+    "refuse": [
+        {"program": "npm", "words": ["publish"]},
+        {"program": "kubectl", "words": ["delete"]},
+        {"program": "git", "words": ["push origin main"]},
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm publish",
+        "npm --registry r publish",
+        "NPM.cmd Publish",
+        "/usr/bin/npm publish",
+        "sudo env A=1 npx npm publish",
+        'bash -c "npm publish"',
+        "x=publish; npm $x",
+        "npm test && npm publish",
+        "kubectl --namespace prod --context c delete pod x",
+        "git push origin main",
+        "git -C . push origin main",
+        "git push --force origin main",  # an option between the words
+        "git push origin feature main",  # still pushes main
+    ],
+)
+def test_a_refuse_entry_refuses_its_command_however_it_is_run(place, command):
+    home, project, _other = place
+    _write(home, REFUSE)
+    found = settings_policy(str(project))("Bash", {"command": command})
+    assert "settings_refuse" in [f.check for f in found], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm ci",
+        "npm run publish-docs",
+        "echo npm publish",
+        "git push origin feature",
+        "kubectl get pods",
+    ],
+)
+def test_a_refuse_entry_leaves_other_work_alone(place, command):
+    home, project, _other = place
+    _write(home, REFUSE)
+    assert settings_policy(str(project))("Bash", {"command": command}) == [], command
+
+
+def test_a_project_file_may_refuse_and_the_refusal_names_the_entry_on_the_record(place, tmp_path):
+    _home, project, _other = place
+    path = _write(
+        project, {"version": 1, "refuse": [{"program": "terraform", "words": ["destroy"]}]}
+    )
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    policy = settings_policy(str(project))
+    decision, ran, entry = _run(policy, "terraform -chdir=infra destroy", log)
+    assert decision == "deny" and ran == []
+    message = next(f["message"] for f in entry["failures"] if f["check"] == "settings_refuse")
+    assert "terraform destroy" in message and str(path) in message
+    assert entry["action"]["control"]["settings_entries"] == [f"refuse terraform destroy ({path})"]
+    # the same entry refuses an MCP shell's argument list too
+    found = policy("mcp__shell__run", {"cmd": "terraform", "args": ["destroy", "-auto-approve"]})
+    assert [f.check for f in found] == ["settings_refuse"]
+
+
+@pytest.mark.parametrize(
+    "entry, says",
+    [
+        ({"program": "/usr/bin/npm", "words": ["publish"]}, "with no path or blank"),
+        ({"program": "npm", "words": ["--force"]}, "none an option or quoted"),
+        ({"program": "npm", "words": ["push  origin"]}, "none an option or quoted"),
+        ({"program": "npm", "words": []}, "a list of words or phrases"),
+        ({"program": "npm", "words": ["publish"], "why": "x"}, "unknown key 'why'"),
+    ],
+)
+def test_a_refuse_entry_that_cannot_be_read_refuses_every_call(place, entry, says):
+    _home, project, _other = place
+    path = _write(project, {"version": 1, "refuse": [entry]})
+    found = settings_policy(str(project))("Bash", {"command": "ls"})
+    assert [f.check for f in found] == ["settings_error"]
+    assert str(path) in found[0].message and says in found[0].message
