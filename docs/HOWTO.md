@@ -112,19 +112,23 @@ run_pretooluse_hook(
 )  # or protected_paths=DEFAULT_PROTECTED_PATHS + (".mygate/",)
 ```
 
-`deny_list_policy` refuses destructive shell, writes to secret files, and edits *or
-deletions* of the gate's own control paths, with uniform de-obfuscation, pipe-into-any-
+`deny_list_policy` refuses destructive shell, writes to secret files, reads of credential
+stores (`credential_reads=False` turns that off; `env_file_reads=True` also refuses reading
+a project `.env`; see SECURITY.md, "credential_read"), and edits *or deletions* of the
+gate's own control paths, with uniform de-obfuscation, pipe-into-any-
 interpreter, reverse-shell, `cd`/variable-indirection, and best-effort symlink coverage. It
 is the engine behind `.claude/hooks/recusal_gate.py`, versioned and unit-tested in the
 package (`tests/test_deny_list.py`), so a fix reaches you via `pip install -U`.
 
 It also guards its own off switch where no path is named. Removing the `recusal` package
 (or an adapter, `recusal-*`) is refused through pip, uv, `uv tool`, pipx, poetry, pdm,
-pipenv and conda; installing or shadowing it is refused through pip and uv, as before.
+pipenv, conda, mamba and micromamba; installing or shadowing it is refused through pip and
+uv, as before.
 Uninstalling or disabling the `recusal-gate` plugin, or removing the `recusal`
 marketplace, with `claude plugin` or `codex plugin` is refused, and so are writes to
-Claude Code's `installed_plugins.json` and `known_marketplaces.json`. The plugin rule
-does not refuse installing, listing, enabling or updating the plugin.
+Claude Code's `installed_plugins.json` and `known_marketplaces.json`. Listing, enabling or
+updating the plugin is not refused. Installing `recusal-gate` is refused, on purpose, by
+the `destructive_command` check.
 `protected_plugins=()` turns the plugin rule off; `protected_packages=()` turns the
 package rule off. Not read: a removal that names no package (`pipx uninstall-all`, `uv
 tool uninstall --all`), and npm, brew and the system managers, none of which holds the
