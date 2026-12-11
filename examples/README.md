@@ -53,6 +53,7 @@ Some are imported by other examples rather than run directly.
 | 9 | [`approved_tool_policy.py`](approved_tool_policy.py) | Unnamed, malformed or unapproved tool names; approved names still need argument checks. |
 | 23 | [`tenant_http_policy.py`](tenant_http_policy.py) | Named HTTP tools whose literal URL host is outside the trusted active tenant's exact host set. |
 | 24 | [`audit_operations.py`](audit_operations.py) | Demonstrates incomplete-tail, integrity and external-head refusals, preserving damaged logs before operator recovery. |
+| 25 | [`audit_report.py`](audit_report.py) | Verifies and summarizes an existing audit log, including refusal counts by tool and failing check. |
 | 26 | [`amount_limit_policy.py`](amount_limit_policy.py) | Refunds or payments above a whole-cent limit, or with an unreadable amount, require human approval. |
 | 27 | [`bulk_change_policy.py`](bulk_change_policy.py) | One call that names more records than the limit (RETRY), or a list the policy cannot read (refused). |
 
