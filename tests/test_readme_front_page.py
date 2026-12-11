@@ -61,57 +61,47 @@ def test_the_opening_counts_the_adapters_that_exist():
     assert f"[{WORDS[len(adapters)].lower()} adapter packages]" in opening
 
 
-def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, capsys):
+def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, capsys, monkeypatch):
     flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
     for claim in (
-        "`recusal init --host codex --audit PATH` installs the gate as Codex's `PreToolUse` hook",
-        "`recusal doctor --host codex` checks it",
-        "`tools/bash_check.py` and `tools/pwsh_check.py` run",
-        "`python tools/pwsh_check.py --count 2000 --seed 4`",
-        "`deny_list_policy(protected_tools=...)`** refuses switching off another",
+        "**The deny-list refuses a call that names a credential store** (Beta)",
+        "17 stores by default, in a shell line or a file tool's path",
+        "`deny_list_policy(credential_reads=False)` turns it off",
+        "its known over-refusals, are in `SECURITY.md`",
+        "`tools/secret_check.py` writes decoy stores into a throwaway folder",
+        "`python tools/secret_check.py --seed 1`",
     ):
         assert claim in flat, claim
 
-    import os
-    import subprocess
     import sys
 
-    from recusal import codex
-    from recusal.__main__ import main
-    from recusal.deny_list import ProtectedTool, deny_list_policy
+    from recusal.deny_list import deny_list_policy
 
-    # the first: init writes a Codex gate that records to the log it was given, for an
-    # interpreter with this checkout's recusal (the gate starts it with -I)
-    venv = tmp_path / "v"
-    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
-    (next(venv.rglob("site-packages")) / "recusal.pth").write_text(str(ROOT))
-    python = str(venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
-    project = tmp_path / "project"
-    project.mkdir()
-    log = project / "a.jsonl"
-    argv = ["init", "--host", "codex", "--dir", str(project), "--python", python]
-    assert main(argv + ["--audit", str(log)]) == 0
-    gates = list(project.rglob(codex.GATE_FILENAME))
-    assert len(gates) == 1
-    assert codex.gate_audit_log(gates[0].read_text(encoding="utf-8")) == str(log)
-    # the second: the two checkers the note names take the options it gives, as their own
-    # parsers read them
+    # the first: a shell line and a file tool's path that name a store are refused by the
+    # rule the note names, and turned off by the option it gives. The rule opens no file;
+    # the home folder is a temporary one all the same
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    policy = deny_list_policy()
+    for tool, args in (
+        ("Bash", {"command": "cat ~/.ssh/id_rsa"}),
+        ("Read", {"file_path": "~/.aws/credentials"}),
+    ):
+        assert "credential_read" in [f.check for f in policy(tool, args)], args
+        assert deny_list_policy(credential_reads=False)(tool, args) == [], args
+    assert policy("Bash", {"command": "cat README.md"}) == []
+    # the over-refusals the note points to are written where it says
+    security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    assert "credential_read" in security and "known over-refusal" in security
+    # the second: the checker the note names takes the option it gives, as its own parser
+    # reads it
     sys.path.insert(0, str(ROOT))
-    from tools import bash_check, pwsh_check
+    from tools import secret_check
 
-    for tool in (bash_check, pwsh_check):
-        with pytest.raises(SystemExit) as stop:
-            tool.main(["--help"])
-        assert stop.value.code == 0
-        shown = capsys.readouterr().out
-        assert "--count" in shown and "--seed" in shown, tool.__name__
-    # the third: a control named to the deny-list cannot be removed under it
-    guard = ProtectedTool(name="acme-guard", packages=("acme-guard",))
-    policy = deny_list_policy(protected_tools=(guard,))
-    assert [f.check for f in policy("Bash", {"command": "pip uninstall acme-guard"})] == [
-        "protected_tool"
-    ]
-    assert policy("Bash", {"command": "pip uninstall some-library"}) == []
+    with pytest.raises(SystemExit) as stop:
+        secret_check.main(["--help"])
+    assert stop.value.code == 0
+    assert "--seed" in capsys.readouterr().out
 
 
 def test_every_place_says_the_adapters_are_on_pypi_and_installs_them_by_name():
