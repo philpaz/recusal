@@ -876,6 +876,9 @@ DEFAULT_SELF_PROTECT: Tuple[str, ...] = (
     "codex/managed_config.toml",
     ".claude/plugins/installed_plugins.json",
     ".claude/plugins/known_marketplaces.json",
+    # the settings file (recusal.settings), in the home folder and at a project's root: what
+    # the gate allows and refuses is a person's to write, never the agent's, present or not
+    ".recusal.json",
 )
 # `.mcp.json` and `mcp-manifest.json` are control-plane artifacts of the same rank as the
 # hook itself: the config decides which server processes launch, and the manifest is the

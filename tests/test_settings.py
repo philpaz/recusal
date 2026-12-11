@@ -512,3 +512,19 @@ def test_a_write_after_a_cd_is_read_from_the_folder_it_cds_into(place):
     assert "settings_protect" in [f.check for f in found]
     assert str(path) in next(f.message for f in found if f.check == "settings_protect")
     assert policy("Bash", {"command": "cd infra && echo x > test/a.tf"}) == []
+
+
+@pytest.mark.parametrize(
+    "tool, key",
+    [("Write", "file_path"), ("Edit", "file_path"), ("Bash", "command")],
+)
+def test_the_agent_cannot_write_either_settings_file_present_or_not(place, tool, key):
+    home, project, _other = place
+    policy = settings_policy(str(project))
+    for path in (home / SETTINGS_NAME, project / SETTINGS_NAME, project / "src" / SETTINGS_NAME):
+        assert not path.exists()
+        value = f'echo {{}} > "{path}"' if tool == "Bash" else str(path)
+        found = policy(tool, {key: value, "content": "{}", "old_string": "a", "new_string": "b"})
+        assert "self_protection" in [f.check for f in found], (tool, path)
+    # reading it is not a change
+    assert policy("Read", {"file_path": str(project / SETTINGS_NAME)}) == []
