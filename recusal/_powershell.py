@@ -39,7 +39,7 @@ Deterministic, standard library only.
 import base64
 import binascii
 import re
-from typing import Callable, Dict, List, NamedTuple, Optional, Tuple, Union
+from typing import Callable, Dict, FrozenSet, List, NamedTuple, Optional, Tuple, Union
 
 #: the longest value worked out; a longer one refuses the line
 MAX_VALUE = 4096
@@ -2021,11 +2021,29 @@ class _Names:
         self.all = _Bag()  #: every command of the line
         self.moved = False  #: the line changes folder: a listing is then left to its reader
         self.uses: Dict[str, List[_Use]] = {}
+        #: the name each text would call a function by (`function:` and the text, lowered)
+        self.function_keys: Dict[str, str] = {}
+        #: the names each set of texts spells (:meth:`spelled_by`), and the steps it took
+        self.spelled: Dict[
+            Tuple[int, int, Tuple[str, ...], Tuple[str, ...], bool, bool], Tuple[List[str], int]
+        ] = {}
+        #: each command's walk (:meth:`gathered`), taken once the line is read
+        self.walks: Dict[
+            int,
+            Tuple[
+                Dict[str, None],
+                List[Tuple[int, str, str, str, bool, bool, bool]],
+                FrozenSet[int],
+            ],
+        ] = {}
         self.written = 0
         self.runs = False  #: the line holds what may run a string as a script (`_RUNS`)
         self.decoded: Dict[int, List[_Script]] = {}  #: a command's encoded scripts
         #: each string read as a script, as written with its names: a line of its own
         self.scripts: Dict[str, None] = {}
+        #: some command of the line lists or gets items: set by :func:`named` once the
+        #: line is read, and until then taken to be so
+        self.items_named = True
 
     def step(self, count: int = 1) -> None:
         self.budget[0] -= count
@@ -2578,29 +2596,90 @@ class _Names:
     def gathered(
         self, bag: _Bag
     ) -> Tuple[Dict[str, None], List[Tuple[int, str, str, str, bool, bool, bool]]]:
-        """Every text that reaches ``bag``, and every listing."""
+        """Every text that reaches ``bag``, and every listing.
+
+        The walk is taken once from each command and kept: on a long pipe each stage's
+        walk would otherwise pass every stage before it again. A stage that leads to one
+        other only (no function it calls, no variable that adds more) is its own texts and
+        listings followed by that one's, where that one's walk does not come back to it.
+        The steps counted are the walk's own, one to each command it reaches, as walked."""
+        texts, sources, reached = self.walked(bag)
+        self.budget[0] -= len(reached)
+        if self.budget[0] < 0:
+            self.budget[0] = -1  # as a walk counted step by step leaves it
+            raise TooMuch
+        return dict(texts), list(sources)
+
+    def walked(
+        self, bag: _Bag
+    ) -> Tuple[Dict[str, None], List[Tuple[int, str, str, str, bool, bool, bool]], FrozenSet[int]]:
+        """:meth:`gathered`'s texts and listings, with what the walk reached, kept."""
+        kept = self.walks
+        chain: List[_Bag] = []
+        b = bag
+        while id(b) not in kept and self.leads_on(b):
+            chain.append(b)
+            b = b.bags[0]
+        if id(b) not in kept:
+            kept[id(b)] = self.walk(b)
+        for b in reversed(chain):
+            texts, sources, reached = kept[id(b.bags[0])]
+            if id(b) in reached:
+                kept[id(b)] = self.walk(b)  # the walk comes back to it: walked whole
+                continue
+            joined = dict.fromkeys(b.texts)
+            for t in texts:
+                joined.setdefault(t)
+            kept[id(b)] = (joined, list(b.sources) + sources, reached | {id(b)})
+        return kept[id(bag)]
+
+    def leads_on(self, b: _Bag) -> bool:
+        """Whether a walk from ``b`` goes on to one other command only: its one bag, with
+        no function its texts call and no variable it reads adding more."""
+        if len(b.bags) != 1 or b.bags[0] is b:
+            return False
+        variables, keys = self.vars, self.function_keys
+        for t in b.texts:
+            called = keys.get(t)
+            if called is None:
+                called = keys[t] = "function:" + t.lower()
+            if called in variables:
+                return False
+        for name, context in b.refs:
+            if name in variables and name not in _GIVEN:
+                return False
+            if name not in _AUTOMATIC and name[:4] != "env:" and context is not None:
+                return False
+        return True
+
+    def walk(
+        self, bag: _Bag
+    ) -> Tuple[Dict[str, None], List[Tuple[int, str, str, str, bool, bool, bool]], FrozenSet[int]]:
+        """The texts and listings that reach ``bag``, walked whole, and what it reached."""
         texts: Dict[str, None] = {}
         sources: List[Tuple[int, str, str, str, bool, bool, bool]] = []
         seen = {id(bag)}
         names = set()
         stack = [bag]
+        variables, keys = self.vars, self.function_keys
         while stack:
-            self.step()
             b = stack.pop()
             more = list(b.bags)
             for t in b.texts:
                 texts[t] = None
-                called = "function:" + t.lower()
-                if called in self.vars and called not in names:
+                called = keys.get(t)
+                if called is None:
+                    called = keys[t] = "function:" + t.lower()
+                if called in variables and called not in names:
                     # a function of the line, named: what its block holds
                     names.add(called)
-                    more.extend(self.vars[called])
+                    more.extend(variables[called])
             sources.extend(b.sources)
             for name, context in b.refs:
-                if name in self.vars and name not in _GIVEN:
+                if name in variables and name not in _GIVEN:
                     if name not in names:
                         names.add(name)
-                        more.extend(self.vars[name])
+                        more.extend(variables[name])
                 elif name not in _AUTOMATIC and name[:4] != "env:":
                     # a block's own variable: what the block is given, and the blocks
                     # around it
@@ -2611,7 +2690,7 @@ class _Names:
                 if id(other) not in seen:
                     seen.add(id(other))
                     stack.append(other)
-        return texts, sources
+        return texts, sources, frozenset(seen)
 
     def uses_of(self, text: str) -> List[_Use]:
         """Each part ``text`` can have in a protected name."""
@@ -2652,6 +2731,35 @@ class _Names:
         return self.uses[text]
 
     def spelled_by(
+        self, texts: Dict[str, None], own: List[str], apart: bool, under: bool = False
+    ) -> List[str]:
+        """:meth:`spelled_out`, worked out once for the same texts: many commands of a long
+        line are given the same ones (`cd a; cd a; ...`). The steps counted are the same:
+        each text's parts are looked up as they would be (counted where a text is new to
+        the line), and the search over them is counted again as it was the first time."""
+        # and the names they are read for: a command that moves to a folder is read for any
+        # part of a name on the way (`self.folders`), so `cd .ssh` and `cd$x .ssh`, the same
+        # texts, are read against two indexes; and with the parts looked up kept apart for
+        # each (`self.folder_uses`), counted again in each even where the two indexes are
+        # one (a protected name of one part, `hooks.json`)
+        key = (id(self.index), id(self.uses), tuple(texts), tuple(own), apart, under)
+        kept = self.spelled.get(key)
+        if kept is None:
+            for text in texts:
+                self.uses_of(text)
+            for text in own:
+                self.uses_of(text)
+            before = self.budget[0]
+            made = self.spelled_out(texts, own, apart, under)
+            kept = self.spelled[key] = (made, before - self.budget[0])
+        else:
+            self.budget[0] -= kept[1]
+            if self.budget[0] < 0:
+                self.budget[0] = -1  # as a search counted step by step leaves it
+                raise TooMuch
+        return list(kept[0])
+
+    def spelled_out(
         self, texts: Dict[str, None], own: List[str], apart: bool, under: bool = False
     ) -> List[str]:
         """The protected names ``texts`` spell, each once, as it would be written. A name
@@ -2762,6 +2870,11 @@ class _Names:
     def names_of(self, cmd: _Command, apart: bool) -> List[str]:
         """What is written after ``cmd``: the protected names its texts spell, and the
         items listed into it."""
+        if not self.index.needles and not self.items_named:
+            # no name is protected and no command lists or gets an item: nothing can be
+            # written, so the texts that reach the command are not gathered (on a long
+            # pipe that walk is the cost of the line)
+            return []
         texts, sources = self.gathered(cmd)
         given: List[str] = []
         member = self.member(cmd)
@@ -2858,6 +2971,12 @@ class _Names:
         return out
 
 
+def _names_items(reader: _Names) -> bool:
+    """Whether a command of the line ``reader`` has read lists or gets items. Every
+    command is read by then (each is kept in ``reader.all``)."""
+    return any(cmd.sources for cmd in reader.all.bags)
+
+
 def named(
     text: str,
     needles: Tuple[str, ...],
@@ -2882,6 +3001,7 @@ def named(
     reader.runs = _RUNS.search(text) is not None
     try:
         top = reader.script(text, None, 0, None)
+        reader.items_named = _names_items(reader)
         out = reader.render(top)
     except RecursionError:
         raise TooMuch from None

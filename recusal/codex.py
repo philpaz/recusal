@@ -110,14 +110,35 @@ def patch_files(patch: Any) -> List[Tuple[str, str]]:
     # that holds another line separator, and judge a shorter path than the one written
     for line in patch.split("\n"):
         trimmed = line.strip()
+        read = False
         for header, operation in _PATCH_HEADERS:
             if trimmed.startswith(header):
                 found.append((operation, trimmed[len(header) :]))
+                read = True
             elif trimmed.startswith(header.rstrip()):
                 # not a header Codex reads ("*** Add File:x"), so Codex rejects the patch;
                 # named anyway, which can only add a refusal
                 found.append((operation, trimmed[len(header.rstrip()) :].lstrip()))
+                read = True
+        loose = None if read else _LOOSE_HEADER.fullmatch(trimmed)
+        if loose:
+            # a header in other spacing or case (`***  Add File:`, `*** add file:`): not
+            # one Codex reads, named anyway, as above. One whose path cannot be read
+            # is refused whole: the gate never passes a file it could not name
+            operation = (loose.group("op") or loose.group("op2")).lower()
+            path = loose.group("path").strip()
+            if not path:
+                raise ValueError(f"apply_patch has a header the gate cannot read: {trimmed!r}")
+            found.append((operation, path))
     return found
+
+
+#: a line that is a patch header in its words, whatever its spacing or case: `***`, then
+#: `Add File`, `Delete File`, `Update File` or `Move to`, then the path after an optional `:`
+_LOOSE_HEADER = re.compile(
+    r"\*\*\*\s*(?:(?P<op>add|delete|update)\s+file|(?P<op2>move)\s+to)\b\s*:?\s*(?P<path>.*)",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def _runtime_context(event: dict) -> Dict[str, str]:
