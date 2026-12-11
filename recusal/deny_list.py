@@ -67,7 +67,7 @@ from typing import (
     Tuple,
 )
 
-from . import _powershell
+from . import _credentials, _powershell
 from ._sessions import ANSI_C_WORD, ansi_c
 from .codex import patch_files
 from .evidence import Finding
@@ -364,6 +364,37 @@ _OTHER_WRITERS = (
 # overwritten OR removed). Bare interpreters are excluded: `python .claude/hooks/x.py`
 # only *reads* the hook. But their inline-code forms (`python -c`, `perl -e`, ...) can
 # open(...,'w') a file, so those are included. `>`/`>>` (redirect-truncate) count.
+#: A name that holds no secret though it looks like one that does: a public key (also as
+#: a pattern that ends in ``.pub``: ``id_*.pub``), and the three sample names of a ``.env``
+#: file. A line whose only secret-looking names are these writes no secret file.
+_ORDINARY_NAME = re.compile(
+    r"(?<![\w-])\.env\.(?:example|sample|template)(?![\w.-])"
+    r"|[\w.*?\[\]-]+\.pub(?![\w.*?\[-])"
+)
+
+
+def _names_secret(variants: Iterable[str], written: Sequence[str]) -> bool:
+    """Whether the line holds a secret-looking name (``_SECRET_PATH_IN_CMD``, in any of
+    ``variants``) that is not one of the ordinary names. A line that holds no ordinary
+    name is read as it always was. One that does is read from ``written`` (the line with
+    its quotes and escapes still in it) with its quotes joined, its backslashes once as a
+    folder's separator and once as an escape, and the ordinary names taken out: a
+    secret-looking name has to be left both ways."""
+    if not _search_any(_SECRET_PATH_IN_CMD, variants):
+        return False
+
+    def forms(v: str) -> Tuple[str, str]:
+        joined = v.replace("'", "").replace('"', "").replace("`", "")
+        return joined.replace("\\", "/"), joined.replace("\\", "")
+
+    read = [forms(v) for v in written]
+    if not any(_ORDINARY_NAME.search(f) for both in read for f in both):
+        return True
+    return any(
+        all(_SECRET_PATH_IN_CMD.search(_ORDINARY_NAME.sub(" ", f)) for f in both) for both in read
+    )
+
+
 _SELF_PROTECT_VERB = re.compile(
     r"\b(rm|unlink|shred|truncate|mv|move|cp|copy|xcopy|robocopy|ren|rename|tee|dd"
     r"|install|uninstall|rsync|ln|mklink|set-content|add-content|clear-content|out-file|new-item"
@@ -1041,6 +1072,74 @@ CODEX_READ_ONLY_TOOLS: FrozenSet[str] = DEFAULT_READ_ONLY_TOOLS | frozenset(
     {"spawn_agent", "update_plan", "view_image", "request_user_input"}
 )
 _WRITE_TOOLS: Tuple[str, ...] = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+#: what a tool does to the file it is given, as a refusal of a credential store names it
+_TOOL_ACTIONS = {
+    "read": "read",
+    "write": "write",
+    "edit": "edit",
+    "multiedit": "edit",
+    "notebookedit": "edit",
+    "notebookread": "read",
+    "grep": "read",
+}
+#: a word of another tool's name, and what the tool does (`read_text_file`, `move_file`)
+_TOOL_WORDS = (
+    ("read", "read"),
+    ("write", "write"),
+    ("edit", "edit"),
+    ("copy", "copy"),
+    ("move", "move"),
+    ("delete", "remove"),
+    ("remove", "remove"),
+)
+
+
+def _tool_action(low: str, folders: bool) -> str:
+    """What a tool not named in :data:`_TOOL_ACTIONS` does, by a word of its name; a
+    tool that gives names is said to list, any other to use."""
+    words = re.split(r"[_\W]+", low.rsplit("__", 1)[-1])
+    for word, action in _TOOL_WORDS:
+        if word in words:
+            return action
+    return "use" if folders else "list"
+
+
+def _grep_globs(glob: str) -> List[str]:
+    """The globs ``Grep``'s ``glob`` gives the search, as Claude Code passes them to
+    ripgrep: split on blanks, then on commas outside a brace group (`*.pub,id_ed25519` is
+    two), each a ``--glob``. One that begins with ``!`` only leaves files out, so it keeps
+    the search to nothing: where no glob takes names, the folder is searched whole and the
+    list is empty (judged as no glob at all)."""
+    pieces: List[str] = []
+    for word in glob.split():
+        if "{" in word and "}" in word:
+            pieces.append(word)  # a brace group keeps its commas: `*.{yml,json}`
+        else:
+            pieces.extend(piece for piece in word.split(",") if piece)
+    return [piece for piece in pieces if not piece.startswith("!")]
+
+
+#: the keys a copy or a move tool names where it puts what it is given (`move_file`'s
+#: `destination`), or a download tool where it saves what it fetches (`output_path`): a
+#: store there is overwritten, never moved or used
+_DESTINATION_KEYS = frozenset(
+    {
+        "destination", "dest", "dst", "destination_path", "destination_file", "target",
+        "target_path", "target_file", "to", "to_path", "new_path", "output", "output_path",
+        "output_file", "outfile", "out_file", "out_path", "save_path", "save_to",
+        "download_path",
+    }
+)  # fmt: skip
+
+
+#: what each operation of a Codex patch does to a file
+_PATCH_ACTIONS = {
+    "add": "write",
+    "update": "edit",
+    "delete": "remove",
+    "move": "move",
+    "onto": "overwrite",  # the name a file is moved to
+}
 
 
 def _norm(cmd: str) -> str:
@@ -2085,6 +2184,18 @@ _PATH_NAME = re.compile(r"[\w.~+@%! -]+")
 _NTFS_STREAM = re.compile(r":(?:\$i30)?:\$(?:index_allocation|data)\b", re.IGNORECASE)
 
 
+def _forget_paths() -> None:
+    """Empty the answers kept for one judgment (:func:`_norm_path`,
+    :func:`recusal._credentials.store_of`, :func:`recusal._credentials.leads`): each call
+    starts as a hook's own process does, and no command's text is kept past its call."""
+    _NORM_PATH_CACHE.cache_clear()
+    _full_path.cache_clear()
+    _credentials.forget()
+
+
+#: a string function of the text alone, kept for one judgment (:func:`_forget_paths`): a
+#: line's loop copies ask it the same paths many times
+@lru_cache(maxsize=4096)
 def _norm_path(s: str) -> str:
     """Path-normalize a command string: backslash -> slash, collapse repeated slashes, and
     drop trailing dots/spaces from each path component. Windows strips trailing dots and
@@ -2100,6 +2211,10 @@ def _norm_path(s: str) -> str:
     written = "/".join(part.rstrip(" .") for part in s.split("/"))
     folded = _folded_path(s)
     return written if folded == written else written + "\n" + folded
+
+
+#: the cache itself, emptied by :func:`_forget_paths` even where a caller wraps the name
+_NORM_PATH_CACHE = _norm_path
 
 
 def _one_folder(s: str) -> str:
@@ -3380,6 +3495,49 @@ def _names_protected(low: str, protected: Sequence[str]) -> bool:
     return any(seg in normal or seg in deobfuscated for seg in protected)
 
 
+def _holds_a_part(text: str, protected: Sequence[str]) -> bool:
+    """Whether a part of a protected name (a piece between its `/`) is within a piece of
+    ``text`` in either path reading of it (:func:`_names_protected`). A folder and a word
+    joined with a `/` name a protected path only where one of the two holds a part: the
+    join cannot make a piece across them, and folding only takes pieces away. A name with
+    no part leaves nothing to look for, so then every text is said to hold one."""
+    parts = [part for seg in protected for part in seg.split("/") if part]
+    if any(not any(seg.split("/")) for seg in protected):
+        return True
+    low = text.lower()
+    # each piece once: a folder a line moves through holds the same ones again
+    pieces = {
+        piece
+        for reading in (_norm_path(low), _deobf_path(low))
+        for line in reading.split("\n")
+        for piece in line.split("/")
+    }
+    return any(part in piece for piece in pieces for part in parts)
+
+
+def _joined_may_name(folder: str, word: str, holds: Callable[[str], bool]) -> bool:
+    """Whether ``folder`` and ``word`` joined may name a protected path: one of the two
+    holds a part of one (``holds``, :func:`_holds_a_part`)."""
+    return holds(folder) or holds(word)
+
+
+class _CallMemo:
+    """A function's answers kept until :meth:`clear`, by every argument it was given: one
+    judgment's worth, so nothing a call reads is kept past it."""
+
+    def __init__(self, fn: Callable[..., Any]) -> None:
+        self.fn = fn
+        self.kept: Dict[Tuple[Any, ...], Any] = {}
+
+    def __call__(self, *args: Any) -> Any:
+        if args not in self.kept:
+            self.kept[args] = self.fn(*args)
+        return self.kept[args]
+
+    def clear(self) -> None:
+        self.kept.clear()
+
+
 _CD_WORDS = ("cd", "pushd", "chdir", "set-location", "sl", "push-location")
 #: .NET's own working folder set, as `Set-Location` sets PowerShell's: a relative path a
 #: .NET call is given afterwards is read under it. What follows, to the statement's end
@@ -3579,6 +3737,9 @@ def _native(path: str) -> str:
     return path
 
 
+#: kept for one judgment (:func:`_forget_paths`), as :func:`_norm_path` is: a line's loop
+#: copies join the same folders and words again and again
+@lru_cache(maxsize=4096)
 def _full_path(folder: str, word: str) -> Optional[str]:
     """``word`` read from ``folder`` (from the current folder when "") as an absolute path,
     or None when it cannot be."""
@@ -3701,6 +3862,98 @@ _ARGV_KEYS = frozenset({"args", "argv", "arguments"})
 def _joined_argv(argv: Sequence[Any]) -> str:
     """An argument list as one shell line's words, as a command key's list is read."""
     return " ".join(str(x) for x in argv if isinstance(x, (str, int, float)))
+
+
+#: The variable of a bash loop: `for f in`, `select f in`.
+_SH_LOOP_NAME = re.compile(r"\b(?:for|select)\s+(\w{1,64})\s+in\b")
+#: Tools whose strings are prose or a query, never a path they open.
+_NO_PATH_TOOLS = frozenset(
+    {
+        "task",
+        "agent",
+        "webfetch",
+        "websearch",
+        "todowrite",
+        "spawn_agent",
+        "update_plan",
+        "request_user_input",
+    }
+)
+#: Keys whose string is text a tool searches for or writes, never a path it opens.
+_TEXT_KEYS = frozenset(
+    {"query", "regex", "content", "text", "prompt", "description", "old_string", "new_string"}
+)
+#: Tools that give the names in a folder and none of a file's contents.
+_NAMES_ONLY_TOOLS = frozenset({"glob", "ls"})
+_NAMES_ONLY_SUFFIXES = (
+    "list_directory",
+    "list_directory_with_sizes",
+    "directory_tree",
+    "list_allowed_directories",
+    "search_files",
+    "get_file_info",
+)
+
+
+def _iter_path_values(obj: Any, command_keys: FrozenSet[str]) -> List[str]:
+    """Every string of a tool_input that is not a shell command's text: what a tool may
+    take as a path, an argument list's items and a wrapper's values among them."""
+    out: List[str] = []
+    if isinstance(obj, str):
+        out.append(obj)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            # a command's text and an argument list are read as lines (`_argv_lines`);
+            # the values of a wrapper (`{"args": {"path": ...}}`) as paths
+            if isinstance(k, str) and (
+                k.lower() in command_keys
+                or (k.lower() in _ARGV_KEYS and isinstance(v, (list, tuple)))
+            ):
+                continue
+            out.extend(_iter_path_values(v, command_keys))
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            out.extend(_iter_path_values(v, command_keys))
+    return out
+
+
+#: keys that name the program an argument list beside them is given to
+_PROGRAM_KEYS = frozenset({"program", "executable", "exe", "binary", "bin"})
+
+
+def _argv_lines(obj: Any, command_keys: FrozenSet[str]) -> List[str]:
+    """Each argument list of a tool_input (under ``args``, ``argv`` or ``arguments``)
+    as the shell line it makes: the program named beside it (under a command key, or
+    ``program``, ``executable`` and the like) first, then each item, one in quotes where
+    it holds a blank. A list with no program beside it is a line of its own."""
+    out: List[str] = []
+    if isinstance(obj, dict):
+        program = next(
+            (
+                v
+                for k, v in obj.items()
+                if isinstance(k, str)
+                and (k.lower() in command_keys or k.lower() in _PROGRAM_KEYS)
+                and isinstance(v, str)
+            ),
+            "",
+        )
+        for k, v in obj.items():
+            if isinstance(k, str) and k.lower() in _ARGV_KEYS and isinstance(v, (list, tuple)):
+                items = [
+                    ("'" + str(x) + "'") if re.search(r"\s", str(x)) else str(x)
+                    for x in v
+                    if isinstance(x, (str, int, float))
+                ]
+                line = " ".join(([program] if program else []) + items)
+                if line.strip():
+                    out.append(line)
+            else:
+                out.extend(_argv_lines(v, command_keys))
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            out.extend(_argv_lines(v, command_keys))
+    return out
 
 
 def _iter_command_values(obj: Any, command_keys: FrozenSet[str]) -> List[str]:
@@ -3873,7 +4126,7 @@ def analyze_command(
                 command=raw,
             )
         )
-    if _search_any(_WRITE_LIKE, variants) and _search_any(_SECRET_PATH_IN_CMD, variants):
+    if _search_any(_WRITE_LIKE, variants) and _names_secret(variants, escaped):
         findings.append(
             Finding.fail(
                 "secret_write_via_bash",
@@ -3970,6 +4223,8 @@ def deny_list_policy(
     command_keys: Iterable[str] = DEFAULT_COMMAND_KEYS,
     read_only_tools: Iterable[str] = DEFAULT_READ_ONLY_TOOLS,
     patch_tool: bool = False,
+    credential_reads: bool = True,
+    env_file_reads: bool = False,
 ) -> Policy:
     """Build the reference deny-list :data:`Policy`: refuse destructive shell, writes to
     secret files, and self-disabling edits of the gate's control paths, then defer the rest.
@@ -4020,6 +4275,22 @@ def deny_list_policy(
     - ``patch_tool``: an ``apply_patch`` call is a Codex CLI patch, so its ``command`` is
       judged by the files the patch names and never as a shell command (the Codex gate sets
       it). Off, the call's ``command`` is also read as any tool's is, as before.
+    - ``credential_reads``: refuse a call that names a default credential store
+      (``credential_read``; the stores are :data:`recusal._credentials.STORES`): a shell
+      line one of whose words lands on a store, read as written, with the variables the
+      line sets, from the folders it moves into, and as the paths a PowerShell line
+      builds; and a tool given such a path. Uses of a store that show none of it pass:
+      a key file given to ``ssh`` (``-i KEY``, ``-o IdentityFile=KEY``) or ``ssh-add``,
+      a store a ``chmod`` narrows (``600``, ``go-rwx``) or ``icacls`` takes rights
+      from, ``kubectl`` or ``helm --kubeconfig PATH`` as the whole of a simple command,
+      and a listing of names (``ls``, ``Get-ChildItem``, ``stat``, ``test``) piped to
+      nothing that reads. The finding names the store and the path as written, never a file's
+      contents: the gate opens none. Not seen: a path a program computes when it runs,
+      a secret already in an environment variable, a tool that prints a stored secret
+      without naming a file, and a secret under a name not on the list.
+    - ``env_file_reads``: also refuse a call that names a project ``.env`` or
+      ``.env.NAME`` file (default: off). ``.env.example``, ``.env.sample`` and
+      ``.env.template`` are never refused.
 
     Plug the result into :func:`recusal.claude_code.run_pretooluse_hook`. A clean call
     *defers* to the host's normal permission flow; this policy only ever adds refusals.
@@ -4150,7 +4421,11 @@ def deny_list_policy(
         if not _SHELL_PATCH.search(command):
             return []
         dirs = [""] + _cd_targets(command)
-        return touched_findings(patch_files(command), dirs)
+        try:
+            touched = patch_files(command)
+        except ValueError as exc:
+            return [Finding.fail("patch_unreadable", severity="CRITICAL", message=str(exc))]
+        return touched_findings(touched, dirs)
 
     names = frozenset(part for seg in protected for part in seg.split("/") if part)
 
@@ -4242,6 +4517,13 @@ def deny_list_policy(
     def listed_names(
         folder: str, pattern: str, files: bool, dirs: bool, hidden: bool, deep: bool = False
     ) -> List[str]:
+        """:func:`listed_now`, asked once in a call for each listing: a line's loop copies
+        and readings ask for the same listing again and again."""
+        return list(listings(folder, pattern, files, dirs, hidden, deep))
+
+    def listed_now(
+        folder: str, pattern: str, files: bool, dirs: bool, hidden: bool, deep: bool = False
+    ) -> List[str]:
         """The items of ``folder`` that PowerShell's ``Get-ChildItem`` lists and this
         policy protects (:func:`matters`), each as a path: those whose name matches
         ``pattern``, files or folders as asked, a hidden one only where asked for (on
@@ -4291,6 +4573,11 @@ def deny_list_policy(
     call: Dict[str, float] = {"started": 0.0}
     #: whether a folder and a word, joined, name a protected path: each worked out once
     joined_names: Dict[Tuple[str, bool], bool] = {}
+    #: whether a folder or a word holds a part of a protected name, each worked out once
+    #: in a call (:func:`judged` empties it)
+    holds_a_part = _CallMemo(lambda text: _holds_a_part(text, protected))
+    #: each listing's answer, kept for one call (:func:`judged` empties it)
+    listings = _CallMemo(lambda *asked: tuple(listed_now(*asked)))
 
     def long_names(command: str) -> Optional[List[str]]:
         """The line with its other spellings read, then once more in each way a shell may
@@ -4438,12 +4725,17 @@ def deny_list_policy(
 
     def touched_findings(touched: List[Any], dirs: List[str]) -> List[Any]:
         out: List[Any] = []
-        for operation, written in touched:
+        for n, (operation, written) in enumerate(touched):
+            # a file updated, then given a new name, is moved away
+            moved = n + 1 < len(touched) and touched[n + 1][0] == "move"
+            # and the name it is given is overwritten, as bash's `mv x STORE` says
+            acted = "move" if operation == "update" and moved else operation
+            acted = "onto" if operation == "move" else acted
             found = None
             for base in dirs:
                 joined = written if not base or os.path.isabs(written) else f"{base}/{written}"
                 for path in _codex_path_forms(joined):
-                    found = path_findings(operation, path, written)
+                    found = path_findings(operation, path, written, acted)
                     if found:
                         break
                 if found:
@@ -4451,7 +4743,7 @@ def deny_list_policy(
             out.extend(found or [])
         return out
 
-    def path_findings(operation: str, path: str, written: str) -> List[Any]:
+    def path_findings(operation: str, path: str, written: str, acted: str = "") -> List[Any]:
         """One form of one patch path. ``written`` is the path as the patch names it."""
         low = path.lower()
         if (
@@ -4469,8 +4761,44 @@ def deny_list_policy(
                     path=written,
                 )
             ]
+        # a credential store the patch adds, updates, deletes or moves to or from
+        stored = patch_store_findings(path, written, _PATCH_ACTIONS.get(acted or operation, "use"))
+        if stored:
+            return stored
         # a secret file, or a name that a symlink lands on a protected path
         return write_findings(path, "delete" if operation == "delete" else "write to")
+
+    def patch_store_findings(path: str, written: str, action: str) -> List[Any]:
+        """A patch path that lands on a credential store, judged as a write tool's file:
+        the absolute path it lands on and the one a link resolves it to. A relative path
+        is under the folder Codex patches in, so `~/x` there is a folder named `~` of the
+        project, never the home folder."""
+        if not credential_reads or not patch_tool:
+            return []  # another host's `apply_patch` is judged as any tool's is
+        try:
+            # Codex takes a patch path as written: no home name is read (`~`, `$HOME`),
+            # only a drive Git Bash writes as `/c/`, which can only add a refusal
+            if os.name == "nt":
+                path = _POSIX_DRIVE.sub(lambda m: m.group(1) + ":", path.replace("\\", "/"))
+            full = os.path.abspath(path)
+            here = os.getcwd()
+        except (OSError, ValueError):
+            return []
+        paths = [full]
+        try:
+            real = os.path.realpath(full)
+            if os.path.normcase(real) != os.path.normcase(full):
+                paths.append(real)
+        except (OSError, ValueError):
+            pass
+        known = _credentials.places()
+        for landed in paths:
+            found = _credentials.named_path(
+                landed, known, here, env_file_reads, True, [], deep=True
+            )
+            if found is not None:
+                return [credential_finding(found._replace(path=written, action=action))]
+        return []
 
     def reading_findings(
         command: str, tools: Tuple[ProtectedTool, ...], plugins: Tuple[str, ...]
@@ -4597,11 +4925,17 @@ def deny_list_policy(
         for word in read:
             if reaches(word.lower(), protected):
                 return True
+        # each word's own reading once, not once for every folder
+        absolute = [(word, os.path.isabs(_native(word))) for word in words + read]
         for folder in dirs:
-            for word in words + read:
-                native = _native(word)
-                joined = word if os.path.isabs(native) else f"{folder}/{word}"
-                if reaches(joined.lower(), protected):
+            for word, is_abs in absolute:
+                joined = word if is_abs else f"{folder}/{word}"
+                # a joined path names a protected one only where the folder or the word
+                # holds a part of one: the join puts a `/` between them and folding only
+                # takes parts away, so no part is made across the two
+                if _joined_may_name(folder, word, holds_a_part) and reaches(
+                    joined.lower(), protected
+                ):
                     return True
                 full = _full_path(folder, word) if rooted else None
                 if full is not None and reaches(full.lower(), rooted):
@@ -4620,6 +4954,258 @@ def deny_list_policy(
                         if full is not None and _one_folder(full) in folders:
                             return True
         return False
+
+    def credential_finding(found: Any) -> Any:
+        """The refusal names what the call does to the store and the store, as
+        written: `refusing copy of the AWS shared credentials file: ~/.aws/...`."""
+        if found.key == _credentials.TOO_MANY.key:
+            message = f"refusing a call that names {found.what}: {found.path}"
+        else:
+            message = f"refusing {found.action or 'use'} of {found.what}: {found.path}"
+        return Finding.fail(
+            "credential_read",
+            severity="CRITICAL",
+            message=message,
+            store=found.key,
+            path=found.path,
+        )
+
+    def credential_findings(command: str) -> List[Any]:
+        """A shell line that names a credential store (:mod:`recusal._credentials`). The
+        stores it uses and shows none of are left out (:func:`without_key_use`); then the
+        line is read as written and as its other reading (:func:`line_readings`: the home
+        folder's other spellings, ``$PWD``, ``printf -v``, paths code builds, links, drives
+        and mounts), each as each copy its loops make, with each default form read as its
+        word, and as each reading PowerShell's forms work out to. One finding at most: the
+        first store named."""
+        if not credential_reads or len(command) > _MAX_CMD_LEN:
+            return []
+        # a commit's or a pull request's quoted message is text, not a path a line reads
+        spoken = _without_messages(command)
+        unread = False
+        home = None
+        # a store reached only by a name worked out when the line runs: named where no
+        # reading names one as written (the record names the path as written)
+        worked_out = None
+        for line in [spoken] + _credentials.line_readings(spoken):
+            judged = _credentials.without_key_use(line)
+            if not judged.strip():
+                continue
+            found, missed, only_worked_out = credential_reading(judged)
+            unread = unread or missed
+            if found is not None and found.key not in _credentials.WHOLE_KEYS:
+                if not only_worked_out:
+                    return [credential_finding(found)]
+                worked_out = worked_out or found
+            else:
+                # a store another reading names is the finding before every item of a
+                # home folder
+                home = home or found
+        if worked_out is not None or home is not None:
+            return [credential_finding(worked_out or home)]
+        return [credential_finding(_credentials.TOO_MANY)] if unread else []
+
+    def credential_reading(judged: str) -> Tuple[Any, bool, bool]:
+        """The store one reading of a line names, or None; whether it spells more store
+        names than the PowerShell reading writes; and whether the store was reached only
+        through a name worked out when the line runs."""
+        deadline = (call["started"] or time.monotonic()) + _READ_SECONDS
+        try:
+            copies = _loop_words(judged, deadline)
+        except _TooManyNames:
+            copies = [judged]  # refused as too many names; read here as written
+        # a bash loop's variable has its value in the copies; its items are words of the
+        # line as written, read there as the shell reads them
+        looped = [m.group(1) for m in _SH_LOOP_NAME.finditer(judged)] if copies != [judged] else []
+        worked: List[str] = []
+        # and the readings with each store's name written where a command's texts spell
+        # it, whatever was worked out: a built path that is not worked out still names
+        spelled: List[str] = []
+        unread = False
+        for copy in copies:
+            for reader in (_default_words, lambda t: _powershell_words(t, deadline)):
+                try:
+                    worked += reader(copy)
+                except _TooManyNames:
+                    pass
+            try:
+                # a word of quoted pieces side by side is one text: its pieces spell
+                # nothing apart (`./'docs'/'aws'/credentials."md"` is no `.aws` folder)
+                whole = _credentials.joined(copy)
+                spelled += _powershell_words(whole, deadline, _credentials.NEEDLES)
+            except _TooManyNames:
+                # more store names than the reader writes: refused, as the line it is,
+                # unless what is read below names a store outright
+                unread = True
+        # The reader writes a name where the texts spell it and again as far as the texts
+        # go on (`.ssh\id_rsa`, then `.ssh\id_rsa.pub`): the longer one is the file, so
+        # the shorter is dropped where the longer follows it.
+        spelled = [
+            _credentials.without_shorter(reading)
+            for reading in dict.fromkeys(spelled)
+            if reading not in worked
+        ]
+        # a PowerShell loop's variable is held back only where a copy gives it its value
+        each = [m.group(1) for m in _powershell._FOREACH.finditer(judged)]
+        if _powershell._EACH.search(judged):
+            each += ["_", "PSItem"]
+        given = [
+            name
+            for name in dict.fromkeys(each)
+            if any(re.search(r"\$" + re.escape(name) + r" = ", w, re.IGNORECASE) for w in worked)
+        ]
+        # and a `{0}` only where the readings worked the format out
+        formats = bool(worked) and not any(_credentials._FORMAT_ITEM.search(w) for w in worked)
+        texts: List[Tuple[str, Sequence[str], bool]] = []
+        if looped:
+            texts.append((judged, looped + given, formats))
+        texts += [(copy, given, formats) for copy in copies]
+        known = _credentials.places()
+        # A line whose listings go only to commands that act on no item (list, select,
+        # make a name into text) names no store: the names a reading added for its
+        # listings (`~\*`) are names. A name the line writes itself is still judged.
+        own = {word for copy in copies for word in copy.split(" ")}
+        names_only = all(_credentials.acts_on_nothing(copy) for copy in copies)
+
+        def quiet(reading: str) -> str:
+            if not names_only:
+                return reading
+            return " ".join(w for w in reading.split(" ") if "*" not in w or w in own)
+
+        for other in worked:
+            # the names a listing gives, where the listing is piped only to programs
+            # that pass names on: the reading added them to the line, and nothing reads
+            for copy in copies:
+                if not other.startswith(copy) or "|" not in copy:
+                    continue
+                names = _credentials.listed(copy, known)
+                kept = [
+                    word
+                    for word in other[len(copy) :].split(" ")
+                    if not (word and _credentials.parts_of(word, known) in names)
+                ]
+                other = copy + " ".join(kept)
+                break
+            texts.append((quiet(other), (), False))
+        texts += [(quiet(reading), given, True) for reading in spelled]
+        try:
+            here = os.getcwd()
+        except OSError:
+            here = ""
+        seen: Dict[str, None] = {}
+        home = None
+        # a store reached only by a name worked out when the line runs: the finding where
+        # no reading names one as written (`(Get-Location).Path + '\hosts.yml'` is read
+        # with the folder written in, and names `.\hosts.yml`)
+        worked_out = None
+        for text, held, formats in texts:
+            readings = [text]
+            if "$'" in text:
+                readings.append(_ansi_c_words(text))
+            if "{" in text:
+                readings.append(_credentials.braced(text))
+            if "^" in text:
+                readings.append(text.replace("^", ""))
+            for reading in readings:
+                if reading in seen:
+                    continue
+                seen[reading] = None
+                found, only_worked_out = _credentials.named_as_written(
+                    reading, known, here, env_file_reads, held, formats
+                )
+                if found is not None and found.key not in _credentials.WHOLE_KEYS:
+                    if not only_worked_out:
+                        return found, unread, False
+                    worked_out = worked_out or found
+                else:
+                    # every item of a home folder: the finding where no reading names a store
+                    home = home or found
+        if worked_out is not None:
+            return worked_out, unread, True
+        return home, unread, False
+
+    def tool_credential_findings(tool_name: str, tool_input: dict) -> List[Any]:
+        """A tool given a path that names a credential store: any string it carries that
+        is not a shell command (those are read as lines), read whole as a path, from the
+        folder the gate runs in when relative, and as the path it resolves to. A write
+        tool is judged by the file it writes. A tool that gives names, existence or
+        metadata and no contents (`LS`, `Glob`, `list_directory`, `get_file_info`) passes,
+        a store's file written out too, as `ls` and `stat` do in a shell (design section
+        2: listing names passes on every surface)."""
+        low = tool_name.lower()
+        if not credential_reads or low in _NO_PATH_TOOLS or tool_name == "apply_patch":
+            return []
+        if tool_name in _WRITE_TOOLS:
+            values = [str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")]
+        else:
+            text_keys = _TEXT_KEYS if low == "glob" else _TEXT_KEYS | {"pattern"}
+            values = _iter_path_values(tool_input, cmd_keys | text_keys)
+            # an argument list is the line it makes with its program: read as a line, so
+            # a key it only uses (`ssh-add KEY`) passes as it does in a shell
+            for line in _argv_lines(tool_input, cmd_keys):
+                found_in_line = credential_findings(line)
+                if found_in_line:
+                    return found_in_line
+        known = _credentials.places()
+        try:
+            here = os.getcwd()
+        except OSError:
+            here = ""
+        folders = low not in _NAMES_ONLY_TOOLS and not low.endswith(_NAMES_ONLY_SUFFIXES)
+        if not folders:
+            return []  # names and metadata only, never what is in a file
+        # Grep's `glob` is read below its own `path`, down the folders as the search goes:
+        # the folder is then judged by the names the glob takes, not whole
+        glob = tool_input.get("glob") if low == "grep" else None
+        within = _grep_globs(glob) if isinstance(glob, str) and glob else []
+        values = list(values)
+        if low == "grep" and not tool_input.get("path"):
+            values.append(".")  # Grep searches the folder it runs in
+        searched = (tool_input.get("path") or ".") if within else None
+        # the values a copy or a move tool is given as where it puts what it is given
+        destinations = {
+            str(v) for k, v in tool_input.items() if k.lower() in _DESTINATION_KEYS and v
+        }
+        for value in values:
+            if not value or "\n" in value:
+                continue
+            written = value
+            if len(value) > _credentials.MAX_WORD:
+                # a system may open a longer path (Windows with long paths turned on): it
+                # is read with its `.` and `x/..` parts taken out, and refused where it is
+                # still too long to read, never passed unread
+                try:
+                    value = os.path.normpath(value)  # as written: `~` stays `~`
+                except (OSError, ValueError):
+                    pass
+                if len(value) > _credentials.MAX_WORD:
+                    acted = _TOOL_ACTIONS.get(low) or _tool_action(low, folders)
+                    return [credential_finding(_credentials.TOO_LONG._replace(action=acted))]
+            filters = within if written == searched else []
+            paths = [value]
+            try:
+                full = os.path.abspath(_native(value))
+                # `.`, the folder the tool runs in, has no part of its own to read from
+                # there: it is read as the folder it is
+                if _credentials._THIS_FOLDER.fullmatch(value):
+                    paths.append(full)
+                real = os.path.realpath(full)
+                if os.path.normcase(real) != os.path.normcase(full):
+                    paths.append(real)
+            except (OSError, ValueError):
+                pass
+            for path in paths:
+                found = _credentials.named_path(
+                    path, known, here, env_file_reads, folders, filters, deep=True
+                )
+                if found is not None:
+                    acted = _TOOL_ACTIONS.get(low) or _tool_action(low, folders)
+                    if written in destinations:
+                        # where it goes, as bash's `mv x STORE` says (a rename's
+                        # `new_path`, a copy's `dst`): a store there is overwritten
+                        acted = "overwrite"
+                    return [credential_finding(found._replace(path=value, action=acted))]
+        return []
 
     def command_findings(command: str) -> List[Any]:
         """Every finding of one shell line, judged as it stands. A commit's or a pull
@@ -4649,29 +5235,42 @@ def deny_list_policy(
         default form read as its word (:func:`_default_words`), judged whole in the same
         way. The second reading only adds: a check the line as written already failed is
         not reported again."""
-        out = command_findings(command)
+
+        def once(found: List[Any]) -> List[Any]:
+            # a line past what the gate reads is refused as that, once: the credential
+            # rule's own "more than the gate reads" adds nothing beside it
+            if not any(f.check == "too_many_names" for f in found):
+                return found
+            unread = _credentials.TOO_MANY.key
+            return [
+                f for f in found if f.check != "credential_read" or f.context["store"] != unread
+            ]
+
+        out = command_findings(command) + credential_findings(command)
         if len(command) > _MAX_CMD_LEN:
             return out  # refused as too long to judge; no reading is spent on it
         try:
             others = _default_words(command)
         except _TooManyNames:
-            return out + [too_many_names(command)]
+            return once(out + [too_many_names(command)])
         try:
             started = call["started"] or time.monotonic()
             others += _powershell_words(command, started + _READ_SECONDS, protected, listed_names)
         except _TooManyNames:
-            return out + [too_much_powershell(command)]
+            return once(out + [too_much_powershell(command)])
         for other in others:
             failed = {f.check for f in out}
             out.extend(f for f in command_findings(other) if f.check not in failed)
-        return out
+        return once(out)
 
-    def policy(tool_name: str, tool_input: dict) -> List[Any]:
+    def judged(tool_name: str, tool_input: dict) -> List[Any]:
         findings: List[Any] = []
         tl = tool_name.lower()
         # one clock for the call: every command value it carries shares its time
         call["started"] = time.monotonic()
         joined_names.clear()
+        holds_a_part.clear()
+        listings.clear()
 
         if tool_name == "apply_patch":
             # the patch's files are judged; for Codex's own tool never its text as a shell
@@ -4693,6 +5292,9 @@ def deny_list_policy(
         if tool_name in _WRITE_TOOLS:
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
             findings.extend(write_findings(path))
+
+        if tool_name != "Bash":
+            findings.extend(tool_credential_findings(tool_name, tool_input))
 
         # Generic kill-switch guard: any non-Bash tool that is not a known read-only builtin
         # (Write/Edit, or an arbitrary MCP filesystem tool) is refused if ANY of its string
@@ -4733,5 +5335,11 @@ def deny_list_policy(
                     break
 
         return findings
+
+    def policy(tool_name: str, tool_input: dict) -> List[Any]:
+        try:
+            return judged(tool_name, tool_input)
+        finally:
+            _forget_paths()
 
     return policy

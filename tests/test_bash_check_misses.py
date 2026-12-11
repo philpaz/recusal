@@ -318,7 +318,9 @@ def test_a_reading_that_outgrows_the_limit_is_refused_as_long(box, monkeypatch):
     assert [f.check for f in _findings(long_line)] == ["command_too_long"]
     assert calls == []
     _findings("echo ${u:-a}")
-    assert calls == ["echo ${u:-a}"]
+    # the rules that read it, and the credential rule's other reading of it (the home
+    # folder's spellings read: `${u:-a}` as `${u}`)
+    assert calls and set(calls) == {"echo ${u:-a}", "echo ${u}"}
 
 
 def test_the_second_reading_only_adds(box):
