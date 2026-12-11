@@ -280,6 +280,8 @@ def load_settings(home: Optional[str], project_root: Optional[str]) -> Settings:
     for folder, is_home in ((home, True), (project_root, False)):
         if not folder:
             continue
+        if not is_home and home and _same(os.path.abspath(folder), os.path.abspath(home)):
+            continue  # a gate installed in the home folder: its file is read once, as home's
         path = os.path.join(folder, SETTINGS_NAME)
         data = _read(path)
         if data is None:

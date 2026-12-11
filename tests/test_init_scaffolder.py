@@ -102,7 +102,9 @@ def test_fresh_scaffold_creates_gate_and_settings(tmp_path):
     assert settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == HOST_LAUNCHER
     with open(_gate_path(tmp_path), encoding="utf-8") as f:
         src = f.read()
-    assert "deny_list_policy" in src
+    # the deny-list with the settings files applied, the project root where the gate is
+    assert "policy = settings_policy(PROJECT_ROOT)" in src
+    assert "os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))" in src
     compile(src, _gate_path(tmp_path), "exec")
 
 

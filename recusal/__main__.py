@@ -360,15 +360,22 @@ Threat model and the deny-list ceiling: SECURITY.md in the same repo.
 _GATE_DENY_LIST = (
     _GATE_HEADER
     + """
+import os
+
 from recusal.claude_code import run_pretooluse_hook
-from recusal.deny_list import deny_list_policy
+from recusal.settings import settings_policy
 
 # Reference deny-list: refuse known-destructive commands (recursive deletes,
 # force-pushes, secret-file writes, edits to this gate's own configuration),
 # DEFER everything else to Claude Code's normal permission flow. A deny-list is
 # a baseline for broad channels, a literal matcher can be obfuscated past; for a
 # narrow high-stakes channel, re-run init with `--posture allowlist`.
-policy = deny_list_policy()
+#
+# With the settings in .recusal.json applied: the one in your home folder, and the one
+# at this project's root, which is where this gate is installed
+# (<project>/.claude/hooks/recusal_gate.py), never a folder the call names.
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+policy = settings_policy(PROJECT_ROOT)
 
 if __name__ == "__main__":
     # safe_errors: an unexpected exception reaches Claude and the audit record as a
