@@ -4267,8 +4267,9 @@ def deny_list_policy(
       from (default: ``recusal-gate`` and ``recusal``). ``claude plugin`` or ``codex
       plugin`` with ``uninstall``, ``remove``, ``rm``, ``disable`` or ``delete`` and one
       of the names (or ``--all``), and ``claude plugin marketplace remove recusal``, are
-      refused, read as a protected tool's plugins are. Installing, listing, enabling or
-      updating the plugin is not refused by this rule.
+      refused, read as a protected tool's plugins are. Listing, enabling or updating the
+      plugin is not refused. Installing ``recusal-gate`` is refused, on purpose, by the
+      ``destructive_command`` check and not by this rule.
     - ``secret_basenames`` / ``secret_suffixes``: files a write tool may not create/overwrite.
     - ``command_keys``: keys under which a non-Bash tool's shell command is found and analyzed.
     - ``read_only_tools``: tools exempt from the generic kill-switch guard (they only read).
