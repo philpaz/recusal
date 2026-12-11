@@ -373,7 +373,15 @@ def _correct(
 #: Control-identity fields the IMPLEMENTATION owns. Caller-supplied values for these are
 #: discarded, never merged: an audit record whose "recusal_version" or "manifest_sha256"
 #: could be written by the caller would be provenance theater, not provenance.
-_AUTHORITATIVE_CONTROL_KEYS = frozenset({"recusal_version", "manifest_sha256"})
+_AUTHORITATIVE_CONTROL_KEYS = frozenset(
+    {
+        "recusal_version",
+        "manifest_sha256",
+        "settings_sha256",
+        "settings_sources",
+        "settings_entries",
+    }
+)
 
 
 def _identity_getter(policy: Any) -> Optional[Callable[[], Dict[str, Any]]]:
@@ -422,14 +430,22 @@ def _control_identity(policy: Policy, control: Optional[Dict[str, Any]]) -> Dict
     identity = {k: v for k, v in (control or {}).items() if k not in _AUTHORITATIVE_CONTROL_KEYS}
     identity["recusal_version"] = _recusal_version
     getter = _identity_getter(policy)
-    manifest_digest = None
+    reported: Dict[str, Any] = {}
     if getter is not None:
         try:
-            manifest_digest = dict(getter()).get("manifest_sha256")
+            reported = dict(getter())
         except Exception:  # noqa: BLE001, a broken getter must not take down the audit path
-            manifest_digest = None
+            reported = {}
+    manifest_digest = reported.get("manifest_sha256")
     if isinstance(manifest_digest, str):
         identity["manifest_sha256"] = manifest_digest
+    # the settings a settings-aware policy used for THIS call: each key only in its own shape
+    if isinstance(reported.get("settings_sha256"), str):
+        identity["settings_sha256"] = reported["settings_sha256"]
+    for key in ("settings_sources", "settings_entries"):
+        value = reported.get(key)
+        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+            identity[key] = list(value)
     return identity
 
 

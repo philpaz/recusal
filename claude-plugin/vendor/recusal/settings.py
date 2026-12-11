@@ -1,0 +1,394 @@
+"""The settings file, ``.recusal.json``: what a person may change about the default
+deny-list, read the same way by every gate.
+
+Two files can hold settings: one under the home folder, for every project, and one at the
+root of a project. A project's file only tightens (``protect``); ``allow``, which loosens,
+is read only from the home file, so a repository someone clones can never loosen the gate.
+
+This release reads exactly this shape and nothing else (any other key, rule or value is an
+error, and an error refuses every call, naming the file and the place in it, never its
+contents)::
+
+    {
+      "version": 1,
+      "allow": [
+        {"rule": "destructive_command", "remove": ["build", "dist", "node_modules"]}
+      ],
+      "protect": ["infra/", ".github/workflows/"]
+    }
+
+``remove`` names folders, from ``build``, ``dist`` and ``node_modules`` only, that a recursive
+``rm`` may delete when the folder it names is that folder directly under the project root.
+The exception waives the ``destructive_command`` refusal for that call and nothing else:
+every other check still runs, a line that names anything else, or does anything else, is
+refused as before, and a project's ``protect`` entry that covers the folder wins.
+
+``protect`` names folders of the project, by their path from its root. A protected folder
+and everything below it is matched by whole path components (``build/`` is not
+``rebuild/``), and a recursive ``rm`` that names it, something in it, or a folder holding it
+is refused, naming the project entry.
+
+What the exception promises is about the path NAMED in the call, resolved from the folder
+the call runs in: the gate reads no disk to decide it, so a folder that is a link
+somewhere else is outside the promise.
+
+The project root is never worked out from the call. A gate passes it in from where it was
+installed (or the application that embeds the policy passes it); with no root, there is no
+project file to read and no project-relative exception.
+"""
+
+import contextvars
+import hashlib
+import json
+import os
+import shlex
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from .evidence import Finding
+
+#: The name of the settings file, in the home folder and at a project's root.
+SETTINGS_NAME = ".recusal.json"
+
+#: The folders the cleanup exception can name, and no others.
+CLEANUP_FOLDERS = ("build", "dist", "node_modules")
+
+_TOP_KEYS = {"version", "allow", "protect"}
+_HOME_ONLY = {"allow"}
+_RM_MESSAGE = "refusing destructive command (rm -r)"
+#: characters that make a shell line more than one plain command whose words are as written
+_SHELL_SPECIAL = set(";&|<>$`(){}[]*?!~\"'\\#\n\r\t=%^")
+
+
+class SettingsError(ValueError):
+    """A settings file the gate cannot read as written. The message names the file and the
+    place in it, and never repeats what the file holds."""
+
+
+class Settings:
+    """What the settings files in force say, read once.
+
+    ``cleanup`` is the set of folders the home file's ``remove`` allows; ``protect`` maps each
+    project ``protect`` entry, as written, to its path components; ``sources`` names the
+    files read, and ``sha256`` is a digest over their bytes, so a record can name exactly the
+    settings a decision used."""
+
+    def __init__(
+        self,
+        cleanup: Sequence[str],
+        protect: Sequence[Tuple[str, Tuple[str, ...]]],
+        sources: Sequence[str],
+        sha256: str,
+    ) -> None:
+        self.cleanup = frozenset(cleanup)
+        self.protect = tuple(protect)
+        self.sources = tuple(sources)
+        self.sha256 = sha256
+
+
+def _no_duplicates(path: str):
+    def hook(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        seen: Dict[str, Any] = {}
+        for key, value in pairs:
+            if key in seen:
+                raise SettingsError(f"{path}: the key {key!r} is written twice")
+            seen[key] = value
+        return seen
+
+    return hook
+
+
+def _parse(path: str, data: bytes, home: bool) -> Dict[str, Any]:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SettingsError(f"{path}: not UTF-8 text") from None
+    try:
+        doc = json.loads(text, object_pairs_hook=_no_duplicates(path))
+    except SettingsError:
+        raise
+    except ValueError as e:
+        line = getattr(e, "lineno", None)
+        where = f" at line {line}" if line else ""
+        raise SettingsError(f"{path}: not valid JSON{where}") from None
+    if not isinstance(doc, dict):
+        raise SettingsError(f"{path}: the file must hold one JSON object")
+    for key in doc:
+        if key not in _TOP_KEYS:
+            raise SettingsError(f"{path}: unknown key {key!r}")
+        if key in _HOME_ONLY and not home:
+            raise SettingsError(
+                f"{path}: {key!r} is read only from the settings file in the home folder; "
+                "a project's file can only tighten the gate"
+            )
+    if doc.get("version") != 1 or type(doc.get("version")) is not int:
+        raise SettingsError(f'{path}: "version" must be 1')
+    return doc
+
+
+def _cleanup_of(path: str, entries: Any) -> List[str]:
+    if not isinstance(entries, list):
+        raise SettingsError(f'{path}: "allow" must be a list')
+    folders: List[str] = []
+    for n, entry in enumerate(entries):
+        where = f"{path}: allow[{n}]"
+        if not isinstance(entry, dict):
+            raise SettingsError(f"{where}: each entry must be an object")
+        if set(entry) != {"rule", "remove"}:
+            extra = sorted(set(entry) - {"rule", "remove"})
+            raise SettingsError(
+                f"{where}: unknown key {extra[0]!r}"
+                if extra
+                else f'{where}: needs "rule" and "remove"'
+            )
+        if entry["rule"] != "destructive_command":
+            raise SettingsError(f"{where}: no exception can name that rule")
+        remove = entry["remove"]
+        if not isinstance(remove, list) or not remove:
+            raise SettingsError(f'{where}: "remove" must be a list of folders')
+        for m, name in enumerate(remove):
+            if name not in CLEANUP_FOLDERS:
+                raise SettingsError(
+                    f"{where}.remove[{m}]: only {', '.join(CLEANUP_FOLDERS)} can be named"
+                )
+            folders.append(name)
+    return folders
+
+
+def _parts(text: str) -> Tuple[str, ...]:
+    return tuple(p for p in text.replace("\\", "/").split("/") if p not in ("", "."))
+
+
+def _protect_of(path: str, entries: Any) -> List[Tuple[str, Tuple[str, ...]]]:
+    if not isinstance(entries, list):
+        raise SettingsError(f'{path}: "protect" must be a list')
+    out: List[Tuple[str, Tuple[str, ...]]] = []
+    for n, entry in enumerate(entries):
+        where = f"{path}: protect[{n}]"
+        if not isinstance(entry, str) or not entry.strip():
+            raise SettingsError(f"{where}: each entry must be a folder path")
+        if os.path.isabs(entry) or entry.startswith(("/", "\\", "~")) or ":" in entry:
+            raise SettingsError(f"{where}: a path from the project root, not an absolute one")
+        parts = _parts(entry)
+        if not parts or ".." in parts:
+            raise SettingsError(f"{where}: a folder inside the project")
+        out.append((entry, parts))
+    return out
+
+
+def _read(path: str) -> Optional[bytes]:
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise SettingsError(f"{path}: cannot be read") from None
+
+
+def load_settings(home: Optional[str], project_root: Optional[str]) -> Settings:
+    """Read the settings in force: ``<home>/.recusal.json`` and, where a project root is
+    known, ``<project_root>/.recusal.json``. A file that is absent adds nothing; a file that
+    cannot be read as written raises :class:`SettingsError`."""
+    cleanup: List[str] = []
+    protect: List[Tuple[str, Tuple[str, ...]]] = []
+    sources: List[str] = []
+    digest = hashlib.sha256()
+    for folder, is_home in ((home, True), (project_root, False)):
+        if not folder:
+            continue
+        path = os.path.join(folder, SETTINGS_NAME)
+        data = _read(path)
+        if data is None:
+            continue
+        doc = _parse(path, data, is_home)
+        if is_home:
+            cleanup.extend(_cleanup_of(path, doc.get("allow", [])))
+            if doc.get("protect"):
+                raise SettingsError(
+                    f'{path}: "protect" names folders of one project; write it in that '
+                    "project's settings file"
+                )
+        else:
+            protect.extend(_protect_of(path, doc.get("protect", [])))
+        sources.append(path)
+        label = b"home" if is_home else b"project"
+        digest.update(label + b"\0" + data + b"\0")
+    return Settings(cleanup, protect, sources, digest.hexdigest() if sources else "")
+
+
+def _same(a: str, b: str) -> bool:
+    return os.path.normcase(a) == os.path.normcase(b)
+
+
+def _under(parts: Tuple[str, ...], prefix: Tuple[str, ...]) -> bool:
+    """``parts`` is ``prefix`` or below it, comparing whole components."""
+    return len(parts) >= len(prefix) and all(_same(a, b) for a, b in zip(parts, prefix))
+
+
+def _relative(target: str, root: str) -> Optional[Tuple[str, ...]]:
+    """The components of ``target`` below ``root``, or None if it is not under it."""
+    t = _parts(os.path.normpath(target))
+    r = _parts(os.path.normpath(root))
+    # a drive letter is a component of its own here, compared as the platform compares names
+    return t[len(r) :] if _under(t, r) else None
+
+
+def _rm_targets(command: str) -> Optional[List[str]]:
+    """The folders one plain recursive ``rm`` names, or None when the line is anything else:
+    more than one command, a word the shell would change, a flag other than ``-r``/``-f``
+    and their long forms, or no target."""
+    line = command.strip()
+    if not line or any(c in _SHELL_SPECIAL for c in line):
+        return None
+    try:
+        words = shlex.split(line)
+    except ValueError:
+        return None
+    if not words or words[0] != "rm":
+        return None
+    targets: List[str] = []
+    recursive = False
+    ended = False
+    for word in words[1:]:
+        if not ended and word == "--":
+            ended = True
+        elif not ended and word.startswith("--"):
+            if word == "--recursive":
+                recursive = True
+            elif word != "--force":
+                return None
+        elif not ended and word.startswith("-") and len(word) > 1:
+            flags = word[1:]
+            if set(flags) - {"r", "R", "f"}:
+                return None
+            recursive = recursive or "r" in flags or "R" in flags
+        else:
+            targets.append(word)
+    return targets if recursive and targets else None
+
+
+class _Call:
+    """What settings did for one call: the entries that matched, for the record."""
+
+    def __init__(self) -> None:
+        self.entries: List[str] = []
+
+
+_CALL: "contextvars.ContextVar[Optional[_Call]]" = contextvars.ContextVar(
+    "recusal_settings_call", default=None
+)
+
+
+def settings_policy(
+    project_root: Optional[str],
+    *,
+    home: Optional[str] = None,
+    **deny_list_options: Any,
+):
+    """The default deny-list with the settings in force applied.
+
+    ``project_root`` is the trusted root of the project, given by the gate from where it was
+    installed or by the application that builds the policy, never taken from a call; None
+    means no project root: no project file is read and no project-relative exception is
+    granted. ``home`` is the folder holding the user's settings file (the home folder by
+    default). Other keyword arguments go to :func:`recusal.deny_list.deny_list_policy`.
+
+    The settings are read once, when the policy is built. A file that cannot be read gives a
+    policy that refuses every call, naming the file."""
+    from .deny_list import deny_list_policy
+
+    base = deny_list_policy(**deny_list_options)
+    home_folder = home if home is not None else os.path.expanduser("~")
+    root = os.path.abspath(project_root) if project_root else None
+    try:
+        settings: Optional[Settings] = load_settings(home_folder, root)
+        broken: Optional[str] = None
+    except SettingsError as e:
+        settings, broken = None, str(e)
+
+    def judge(tool_name: str, tool_input: dict, call: _Call) -> List[Any]:
+        if broken is not None or settings is None:
+            return [
+                Finding.fail(
+                    "settings_error",
+                    severity="CRITICAL",
+                    message=f"refusing every call: the settings file cannot be read ({broken})",
+                )
+            ]
+        findings = list(base(tool_name, tool_input))
+        if tool_name != "Bash" or not isinstance(tool_input, dict):
+            return findings
+        command = tool_input.get("command")
+        targets = _rm_targets(command) if isinstance(command, str) else None
+        if targets is None or root is None:
+            return findings
+        here = os.getcwd()
+        named = []
+        for target in targets:
+            # `..` is resolved by the system through whatever the folder before it is (a link
+            # goes elsewhere), so a name that climbs is never read as the folder it spells
+            if ".." in _parts(target):
+                return findings
+            rel = _relative(os.path.join(here, target), root)
+            if rel is None:
+                return findings
+            named.append((target, rel))
+        # the project's protection first: it wins over the home folder's cleanup
+        held = [
+            (target, entry)
+            for target, rel in named
+            for entry, parts in settings.protect
+            if _under(rel, parts) or _under(parts, rel)
+        ]
+        if held:
+            source = os.path.join(root, SETTINGS_NAME)
+            for target, entry in held:
+                call.entries.append(f"protect {entry!r} ({source})")
+            target, entry = held[0]
+            findings.append(
+                Finding.fail(
+                    "settings_protect",
+                    severity="CRITICAL",
+                    message=f"refusing a recursive delete of `{target}`: the project protects "
+                    f"{entry!r} ({source})",
+                    path=target,
+                )
+            )
+            return findings
+        if not settings.cleanup:
+            return findings
+        if not all(
+            len(rel) == 1 and any(_same(rel[0], name) for name in settings.cleanup)
+            for _target, rel in named
+        ):
+            return findings
+        rm = [f for f in findings if f.check == "destructive_command"]
+        if len(rm) != 1 or rm[0].message != _RM_MESSAGE:
+            return findings
+        call.entries.append(
+            "allow remove " + ", ".join(rel[0] for _t, rel in named) + f" ({settings.sources[0]})"
+        )
+        return [f for f in findings if f is not rm[0]]
+
+    def policy(tool_name: str, tool_input: dict) -> List[Any]:
+        call = _Call()
+        _CALL.set(call)
+        return judge(tool_name, tool_input, call)
+
+    def get_control_identity() -> Dict[str, Any]:
+        identity: Dict[str, Any] = {}
+        if settings is not None and settings.sources:
+            identity["settings_sha256"] = settings.sha256
+            identity["settings_sources"] = list(settings.sources)
+        call = _CALL.get()
+        if call is not None and call.entries:
+            identity["settings_entries"] = list(call.entries)
+        return identity
+
+    def reset_control_identity() -> None:
+        _CALL.set(None)
+
+    policy.get_control_identity = get_control_identity  # type: ignore[attr-defined]
+    policy.reset_control_identity = reset_control_identity  # type: ignore[attr-defined]
+    policy.settings = settings  # type: ignore[attr-defined]
+    return policy

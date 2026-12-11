@@ -1,0 +1,291 @@
+"""The settings file, end to end: what a person writes in ``.recusal.json``, read by
+:func:`recusal.settings.settings_policy`, judged through :func:`recusal.decide` and put on
+an audit log, with whether the tool ran checked beside the record.
+
+Every test writes its own home folder and projects in a temporary folder and points HOME
+and USERPROFILE there: no test reads or writes a real settings file."""
+
+import json
+import os
+import threading
+
+import pytest
+
+from recusal import AuditLog, decide
+from recusal.audit import load
+from recusal.settings import SETTINGS_NAME, SettingsError, load_settings, settings_policy
+
+CLEANUP = {"version": 1, "allow": [{"rule": "destructive_command", "remove": ["build"]}]}
+
+
+@pytest.fixture
+def place(tmp_path, monkeypatch):
+    """A home folder and two projects, each with a `build` folder; the call runs in the
+    first project."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    projects = []
+    for name in ("one", "two"):
+        project = tmp_path / name
+        (project / "build").mkdir(parents=True)
+        (project / "src").mkdir()
+        projects.append(project)
+    monkeypatch.chdir(projects[0])
+    return home, projects[0], projects[1]
+
+
+def _write(folder, doc):
+    data = doc if isinstance(doc, (bytes, str)) else json.dumps(doc)
+    path = folder / SETTINGS_NAME
+    if isinstance(data, bytes):
+        path.write_bytes(data)
+    else:
+        path.write_text(data, encoding="utf-8")
+    return path
+
+
+def _run(policy, command, log):
+    """Ask the gate through decide, on the record, and run the 'tool' only if it was not
+    refused: what ran and what the record says, side by side."""
+    ran = []
+    decision = decide("Bash", {"command": command}, policy, audit=log, surface="test")[0]
+    if decision != "deny":
+        ran.append(command)
+    entry = load(log.path)[-1]
+    return decision, ran, entry
+
+
+def test_a_cleanup_the_home_file_allows_runs_and_its_entry_and_settings_are_on_the_record(
+    place, tmp_path
+):
+    home, project, _other = place
+    _write(home, CLEANUP)
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    policy = settings_policy(str(project))
+    decision, ran, entry = _run(policy, "rm -rf build", log)
+    assert decision != "deny" and ran == ["rm -rf build"]
+    control = entry["action"]["control"]
+    assert control["settings_sha256"] == policy.settings.sha256
+    assert control["settings_sources"] == [str(home / SETTINGS_NAME)]
+    assert control["settings_entries"] == [f"allow remove build ({home / SETTINGS_NAME})"]
+
+
+def test_the_same_cleanup_is_refused_where_the_project_protects_the_folder(place, tmp_path):
+    home, _one, project = place
+    _write(home, CLEANUP)
+    _write(project, {"version": 1, "protect": ["build/"]})
+    os.chdir(project)
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    policy = settings_policy(str(project))
+    decision, ran, entry = _run(policy, "rm -rf build", log)
+    assert decision == "deny" and ran == []
+    checks = [f["check"] for f in entry["failures"]]
+    assert "settings_protect" in checks and "destructive_command" in checks
+    message = next(f["message"] for f in entry["failures"] if f["check"] == "settings_protect")
+    assert "'build/'" in message and str(project / SETTINGS_NAME) in message
+    control = entry["action"]["control"]
+    assert control["settings_sources"] == [str(home / SETTINGS_NAME), str(project / SETTINGS_NAME)]
+    assert control["settings_entries"] == [f"protect 'build/' ({project / SETTINGS_NAME})"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf build src",  # one target the exception does not name
+        "rm -rf build; rm -rf src",  # more than one command
+        "rm -rf build && ls",
+        "rm -rf ../two/build",  # outside this project
+        "rm -rf .",  # the project itself
+        "rm -rf build/sub/..",  # not plainly the folder
+        'rm -rf "build"',  # quoted: a word the shell changes
+        "rm -rf b*",
+        "rm -rf $HOME/build",
+        "sudo rm -rf build",
+        "rm -rfv build",  # a flag the exception does not read
+        "find build -delete",
+        "rm -rf dist",  # a folder the home file does not name
+    ],
+)
+def test_a_cleanup_line_that_is_not_exactly_the_allowed_folder_stays_refused(
+    place, tmp_path, command
+):
+    home, project, _other = place
+    _write(home, CLEANUP)
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    decision, ran, entry = _run(settings_policy(str(project)), command, log)
+    assert decision == "deny" and ran == [], command
+    assert "settings_entries" not in entry["action"]["control"], command
+
+
+def test_every_target_must_qualify_and_two_allowed_folders_may_go_together(place, tmp_path):
+    home, project, _other = place
+    _write(
+        home,
+        {"version": 1, "allow": [{"rule": "destructive_command", "remove": ["build", "dist"]}]},
+    )
+    (project / "dist").mkdir()
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    policy = settings_policy(str(project))
+    assert _run(policy, "rm -rf build dist", log)[0] != "deny"
+    assert _run(policy, "rm -r -f ./build/ dist", log)[0] != "deny"
+    assert _run(policy, "rm -rf build dist src", log)[0] == "deny"
+
+
+def test_the_exception_waives_only_the_delete_refusal_never_another_check(place, tmp_path):
+    from recusal.deny_list import DEFAULT_PROTECTED_PATHS
+
+    home, project, _other = place
+    _write(home, CLEANUP)
+    policy = settings_policy(str(project))
+    # without settings the same policy refuses exactly as the deny-list does
+    plain = settings_policy(str(project), home=str(tmp_path / "nowhere"))
+    assert [f.check for f in plain("Bash", {"command": "rm -rf build"})] == ["destructive_command"]
+    assert policy("Bash", {"command": "rm -rf build"}) == []
+    # where another check also refuses the allowed line, that refusal stays
+    guarded = settings_policy(str(project), protected_paths=DEFAULT_PROTECTED_PATHS + ("build",))
+    assert [f.check for f in guarded("Bash", {"command": "rm -rf build"})] == ["self_protection"]
+
+
+def test_a_protected_folder_below_the_cleanup_folder_keeps_the_cleanup_refused(place):
+    home, project, _other = place
+    _write(home, CLEANUP)
+    _write(project, {"version": 1, "protect": ["build/keep"]})
+    checks = [f.check for f in settings_policy(str(project))("Bash", {"command": "rm -rf build"})]
+    assert "settings_protect" in checks and "destructive_command" in checks
+
+
+def test_with_no_project_root_the_policy_judges_cleanup_as_the_deny_list_does(place):
+    home, _project, _other = place
+    _write(home, CLEANUP)
+    found = settings_policy(None)("Bash", {"command": "rm -rf build"})
+    assert [f.check for f in found] == ["destructive_command"]
+
+
+def test_a_caller_cannot_write_settings_provenance_where_no_settings_are_in_force(place, tmp_path):
+    _home, project, _other = place
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    forged = {"settings_sha256": "0" * 64, "settings_sources": ["x"], "settings_entries": ["y"]}
+    decide(
+        "Bash",
+        {"command": "pytest -q"},
+        settings_policy(str(project)),
+        audit=log,
+        surface="test",
+        control=forged,
+    )
+    control = load(log.path)[-1]["action"]["control"]
+    assert not {"settings_sha256", "settings_sources", "settings_entries"} & set(control)
+
+
+def test_with_no_project_root_ordinary_work_is_judged_and_cleanup_gets_no_exception(
+    place, tmp_path
+):
+    home, _project, _other = place
+    _write(home, CLEANUP)
+    policy = settings_policy(None)
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    decision, ran, _entry = _run(policy, "pytest -q", log)
+    assert decision != "deny" and ran == ["pytest -q"]
+    decision, ran, entry = _run(policy, "rm -rf build", log)
+    assert decision == "deny" and ran == []
+    assert "settings_entries" not in entry["action"]["control"]
+
+
+@pytest.mark.parametrize(
+    "where, text, says",
+    [
+        ("home", '{"version": 1, "version": 1}', "written twice"),
+        (
+            "home",
+            '{"version": 1, "allow": [{"rule": "credential_read", "remove": ["build"]}]}',
+            "no exception can name that rule",
+        ),
+        (
+            "home",
+            '{"version": 1, "allow": [{"rule": "destructive_command", "remove": ["src"]}]}',
+            "only build, dist, node_modules",
+        ),
+        (
+            "home",
+            '{"version": 1, "allow": [{"rule": "destructive_command", "git": ["reset --hard"]}]}',
+            "unknown key 'git'",
+        ),
+        ("home", '{"version": 2}', '"version" must be 1'),
+        ("home", '{"version": 1, "secret": "hunter2"}', "unknown key 'secret'"),
+        ("home", "{not json", "not valid JSON"),
+        (
+            "project",
+            '{"version": 1, "allow": []}',
+            "read only from the settings file in the home folder",
+        ),
+        ("project", '{"version": 1, "protect": ["../elsewhere"]}', "a folder inside the project"),
+        ("project", '{"version": 1, "protect": ["/etc"]}', "not an absolute one"),
+    ],
+)
+def test_a_settings_file_that_cannot_be_read_refuses_every_call_naming_the_file(
+    place, where, text, says
+):
+    home, project, _other = place
+    path = _write(home if where == "home" else project, text)
+    with pytest.raises(SettingsError) as raised:
+        load_settings(str(home), str(project))
+    assert str(path) in str(raised.value) and says in str(raised.value)
+    assert "hunter2" not in str(raised.value)
+    policy = settings_policy(str(project))
+    for tool, args in (("Bash", {"command": "pytest -q"}), ("Read", {"file_path": "README.md"})):
+        found = policy(tool, args)
+        assert [f.check for f in found] == ["settings_error"], (tool, found)
+        assert str(path) in found[0].message and "hunter2" not in found[0].message
+
+
+def test_a_caller_cannot_write_the_settings_provenance(place, tmp_path):
+    home, project, _other = place
+    _write(home, CLEANUP)
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    forged = {"settings_sha256": "0" * 64, "settings_entries": ["allow remove src"]}
+    decide(
+        "Bash",
+        {"command": "rm -rf build"},
+        settings_policy(str(project)),
+        audit=log,
+        surface="test",
+        control=forged,
+    )
+    control = load(log.path)[-1]["action"]["control"]
+    assert control["settings_sha256"] != "0" * 64
+    assert control["settings_entries"] == [f"allow remove build ({home / SETTINGS_NAME})"]
+
+
+def test_two_calls_at_once_under_different_settings_each_record_their_own(place, tmp_path):
+    home, one, two = place
+    _write(home, CLEANUP)
+    _write(two, {"version": 1, "protect": ["build/"]})
+    policies = {"one": settings_policy(str(one)), "two": settings_policy(str(two))}
+    logs = {name: AuditLog(str(tmp_path / f"{name}.jsonl")) for name in policies}
+    start = threading.Barrier(2)
+    out = {}
+
+    def ask(name):
+        start.wait()
+        # the same line under each project's settings, at the same moment
+        out[name] = decide(
+            "Bash", {"command": "rm -rf build"}, policies[name], audit=logs[name], surface="test"
+        )[0]
+
+    os.chdir(one)
+    threads = [threading.Thread(target=ask, args=(name,)) for name in policies]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert out["one"] != "deny"
+    # project two's root is two, but the call runs in one: its target is not under two's
+    # root, so no project exception applies and the default refusal stands
+    assert out["two"] == "deny"
+    first = load(logs["one"].path)[-1]["action"]["control"]
+    second = load(logs["two"].path)[-1]["action"]["control"]
+    assert first["settings_entries"] == [f"allow remove build ({home / SETTINGS_NAME})"]
+    assert "settings_entries" not in second
+    assert first["settings_sha256"] != second["settings_sha256"]
