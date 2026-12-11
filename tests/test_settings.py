@@ -210,7 +210,7 @@ def test_with_no_project_root_ordinary_work_is_judged_and_cleanup_gets_no_except
         (
             "home",
             '{"version": 1, "allow": [{"rule": "destructive_command", "git": ["reset --hard"]}]}',
-            "unknown key 'git'",
+            "only 'clean -fdx' can be named",
         ),
         ("home", '{"version": 2}', '"version" must be 1'),
         ("home", '{"version": 1, "secret": "hunter2"}', "unknown key 'secret'"),
@@ -375,3 +375,63 @@ def test_a_refuse_entry_that_cannot_be_read_refuses_every_call(place, entry, say
     found = settings_policy(str(project))("Bash", {"command": "ls"})
     assert [f.check for f in found] == ["settings_error"]
     assert str(path) in found[0].message and says in found[0].message
+
+
+GIT_CLEAN = {"version": 1, "allow": [{"rule": "destructive_command", "git": ["clean -fdx"]}]}
+
+
+def test_git_clean_is_allowed_only_by_its_own_entry_and_on_the_record(place, tmp_path):
+    home, project, _other = place
+    _write(home, GIT_CLEAN)
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    decision, ran, entry = _run(settings_policy(str(project)), "git clean -fdx", log)
+    assert decision != "deny" and ran == ["git clean -fdx"]
+    assert entry["action"]["control"]["settings_entries"] == [
+        f"allow git clean -fdx ({home / SETTINGS_NAME})"
+    ]
+    # its own consent: the cleanup entry alone does not allow it, and it does not allow cleanup
+    assert _run(settings_policy(str(project)), "rm -rf build", log)[0] == "deny"
+    _write(home, CLEANUP)
+    assert _run(settings_policy(str(project)), "git clean -fdx", log)[0] == "deny"
+
+
+@pytest.mark.parametrize("command", ["git clean -fd", "git clean -f -d -x", "git clean -xdf"])
+def test_the_git_entry_allows_git_clean_with_its_own_flags(place, command):
+    home, project, _other = place
+    _write(home, GIT_CLEAN)
+    assert settings_policy(str(project))("Bash", {"command": command}) == [], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git clean -ffdx",  # a second -f also deletes nested repositories
+        "git clean -fdx src",
+        "git -C sub clean -fdx",
+        "git clean -fdx && ls",
+        "git clean --force",
+        "git clean -fdxe keep",
+        "git clean -fdxq",  # a flag the entry does not name
+        "git clean '-fdx'",  # quoted: a word the shell changes
+        "git reset --hard",
+    ],
+)
+def test_a_line_that_is_not_plainly_git_clean_with_those_flags_stays_refused(place, command):
+    home, project, _other = place
+    _write(home, GIT_CLEAN)
+    found = settings_policy(str(project))("Bash", {"command": command})
+    assert "destructive_command" in [f.check for f in found], command
+
+
+def test_git_clean_is_refused_with_no_root_outside_it_or_over_a_protected_folder(place):
+    home, project, other = place
+    _write(home, GIT_CLEAN)
+    assert settings_policy(None)("Bash", {"command": "git clean -fdx"}) != []
+    assert settings_policy(str(other))("Bash", {"command": "git clean -fdx"}) != []
+    _write(project, {"version": 1, "protect": ["src/generated"]})
+    found = settings_policy(str(project))("Bash", {"command": "git clean -fdx"})
+    assert "settings_protect" in [f.check for f in found]
+    assert "'src/generated'" in next(f.message for f in found if f.check == "settings_protect")
+    # run inside a folder the protected one is not in, it is allowed
+    os.chdir(project / "build")
+    assert settings_policy(str(project))("Bash", {"command": "git clean -fdx"}) == []

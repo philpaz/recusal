@@ -64,6 +64,9 @@ SETTINGS_NAME = ".recusal.json"
 #: The folders the cleanup exception can name, and no others.
 CLEANUP_FOLDERS = ("build", "dist", "node_modules")
 
+#: What the home file's ``git`` entry can name, and nothing else.
+GIT_ALLOWED = ("clean -fdx",)
+
 _TOP_KEYS = {"version", "allow", "protect", "refuse"}
 #: a program's name in a refuse entry: one word, no path, no blank
 _PROGRAM_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
@@ -96,8 +99,10 @@ class Settings:
         sources: Sequence[str],
         sha256: str,
         refuse: Sequence["_Refuse"] = (),
+        git_clean: bool = False,
     ) -> None:
         self.refuse = tuple(refuse)
+        self.git_clean = git_clean
         self.cleanup = frozenset(cleanup)
         self.protect = tuple(protect)
         self.sources = tuple(sources)
@@ -144,23 +149,33 @@ def _parse(path: str, data: bytes, home: bool) -> Dict[str, Any]:
     return doc
 
 
-def _cleanup_of(path: str, entries: Any) -> List[str]:
+def _cleanup_of(path: str, entries: Any) -> Tuple[List[str], bool]:
+    """The folders the home file's ``remove`` entries name, and whether its own ``git``
+    entry allows ``git clean -fdx``."""
     if not isinstance(entries, list):
         raise SettingsError(f'{path}: "allow" must be a list')
     folders: List[str] = []
+    git_clean = False
     for n, entry in enumerate(entries):
         where = f"{path}: allow[{n}]"
         if not isinstance(entry, dict):
             raise SettingsError(f"{where}: each entry must be an object")
-        if set(entry) != {"rule", "remove"}:
-            extra = sorted(set(entry) - {"rule", "remove"})
+        kind = "git" if "git" in entry else "remove"
+        if set(entry) != {"rule", kind}:
+            extra = sorted(set(entry) - {"rule", kind})
             raise SettingsError(
                 f"{where}: unknown key {extra[0]!r}"
                 if extra
-                else f'{where}: needs "rule" and "remove"'
+                else f'{where}: needs "rule" and "remove" or "git"'
             )
         if entry["rule"] != "destructive_command":
             raise SettingsError(f"{where}: no exception can name that rule")
+        if kind == "git":
+            # its own entry, its own consent: only `git clean -fdx` can be named
+            if entry["git"] != list(GIT_ALLOWED):
+                raise SettingsError(f"{where}.git: only {GIT_ALLOWED[0]!r} can be named")
+            git_clean = True
+            continue
         remove = entry["remove"]
         if not isinstance(remove, list) or not remove:
             raise SettingsError(f'{where}: "remove" must be a list of folders')
@@ -170,7 +185,7 @@ def _cleanup_of(path: str, entries: Any) -> List[str]:
                     f"{where}.remove[{m}]: only {', '.join(CLEANUP_FOLDERS)} can be named"
                 )
             folders.append(name)
-    return folders
+    return folders, git_clean
 
 
 def _parts(text: str) -> Tuple[str, ...]:
@@ -253,6 +268,7 @@ def load_settings(home: Optional[str], project_root: Optional[str]) -> Settings:
     cannot be read as written raises :class:`SettingsError`."""
     cleanup: List[str] = []
     refuse: List[_Refuse] = []
+    git_clean = False
     protect: List[Tuple[str, Tuple[str, ...]]] = []
     sources: List[str] = []
     digest = hashlib.sha256()
@@ -265,7 +281,9 @@ def load_settings(home: Optional[str], project_root: Optional[str]) -> Settings:
             continue
         doc = _parse(path, data, is_home)
         if is_home:
-            cleanup.extend(_cleanup_of(path, doc.get("allow", [])))
+            folders, allows_git_clean = _cleanup_of(path, doc.get("allow", []))
+            cleanup.extend(folders)
+            git_clean = git_clean or allows_git_clean
             if doc.get("protect"):
                 raise SettingsError(
                     f'{path}: "protect" names folders of one project; write it in that '
@@ -277,7 +295,9 @@ def load_settings(home: Optional[str], project_root: Optional[str]) -> Settings:
         sources.append(path)
         label = b"home" if is_home else b"project"
         digest.update(label + b"\0" + data + b"\0")
-    return Settings(cleanup, protect, sources, digest.hexdigest() if sources else "", refuse)
+    return Settings(
+        cleanup, protect, sources, digest.hexdigest() if sources else "", refuse, git_clean
+    )
 
 
 def _same(a: str, b: str) -> bool:
@@ -295,6 +315,30 @@ def _relative(target: str, root: str) -> Optional[Tuple[str, ...]]:
     r = _parts(os.path.normpath(root))
     # a drive letter is a component of its own here, compared as the platform compares names
     return t[len(r) :] if _under(t, r) else None
+
+
+_GIT_MESSAGE = "refusing destructive command (destructive)"
+
+
+def _is_git_clean(command: str) -> bool:
+    """Whether the line is one plain ``git clean`` with no path and no option but ``-f``,
+    ``-d`` and ``-x``, each at most once (``-ff`` also deletes nested repositories, and is
+    not what the entry allows)."""
+    line = command.strip()
+    if not line or any(c in _SHELL_SPECIAL for c in line):
+        return False
+    try:
+        words = shlex.split(line)
+    except ValueError:
+        return False
+    if words[:2] != ["git", "clean"] or len(words) < 3:
+        return False
+    letters = ""
+    for word in words[2:]:
+        if not word.startswith("-") or word.startswith("--") or len(word) < 2:
+            return False
+        letters += word[1:]
+    return set(letters) <= set("fdx") and len(letters) == len(set(letters))
 
 
 def _rm_targets(command: str) -> Optional[List[str]]:
@@ -419,6 +463,8 @@ def settings_policy(
         if tool_name != "Bash" or not isinstance(tool_input, dict):
             return findings
         command = tool_input.get("command")
+        if isinstance(command, str) and root is not None and _is_git_clean(command):
+            return git_clean(findings, call)
         targets = _rm_targets(command) if isinstance(command, str) else None
         if targets is None or root is None:
             return findings
@@ -469,6 +515,40 @@ def settings_policy(
             "allow remove " + ", ".join(rel[0] for _t, rel in named) + f" ({settings.sources[0]})"
         )
         return [f for f in findings if f is not rm[0]]
+
+    def git_clean(findings: List[Any], call: _Call) -> List[Any]:
+        """``git clean`` deletes untracked files below the folder it runs in: allowed by the
+        home file's own ``git`` entry, inside the project, where no project ``protect`` entry
+        is in that folder or holds it."""
+        assert settings is not None and root is not None
+        here = _relative(os.getcwd(), root)
+        if here is None:
+            return findings
+        held = [
+            written
+            for written, parts in settings.protect
+            if _under(here, parts) or _under(parts, here)
+        ]
+        if held:
+            source = os.path.join(root, SETTINGS_NAME)
+            for written in held:
+                call.entries.append(f"protect {written!r} ({source})")
+            findings.append(
+                Finding.fail(
+                    "settings_protect",
+                    severity="CRITICAL",
+                    message=f"refusing `git clean` here: it deletes files in {held[0]!r}, "
+                    f"which the project protects ({source})",
+                )
+            )
+            return findings
+        if not settings.git_clean:
+            return findings
+        found = [f for f in findings if f.check == "destructive_command"]
+        if len(found) != 1 or found[0].message != _GIT_MESSAGE:
+            return findings
+        call.entries.append(f"allow git clean -fdx ({settings.sources[0]})")
+        return [f for f in findings if f is not found[0]]
 
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
         call = _Call()
