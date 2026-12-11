@@ -186,9 +186,13 @@ def test_a_folder_that_is_not_there_lists_the_protected_names_it_begins(tmp_path
     assert _checks("$files = gci build; $files | Set-Content -Value x") == []
     assert _checks("gci nosuch | Remove-Item") == []
     assert _checks("$a = gci .codex; $b = gci src; $b | Set-Content -Value x") == []
-    # a folder that is there is read from the disk, as before: an empty one lists nothing
+    # overwriting the items of a store's folder destroys the store (decided 2026-12-07):
+    # what the folder IS decides, so the line is refused whether the folder is there,
+    # empty or full, and a folder that holds no store still passes
+    assert _checks("$files = gci .codex; $files | Set-Content -Value x") != []
     Path(".codex").mkdir()
-    assert _checks("$files = gci .codex; $files | Set-Content -Value x") == []
+    assert _checks("$files = gci .codex; $files | Set-Content -Value x") != []
+    assert _checks("$files = gci build; $files | Set-Content -Value x") == []
     Path(".codex/hooks.json").write_text("{}")
     assert _checks("$files = gci .codex; $files | Set-Content -Value x") != []
 

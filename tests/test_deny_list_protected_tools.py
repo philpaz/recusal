@@ -767,6 +767,23 @@ LONG_LINES = {
     "env clusters": "env " + "-u -u " * 680,
     "nameref flags": "declare " + "-n " * 1360,
     "redirections": "> " * 2040 + "acme-guard",
+    # each word of an unpacking or a download asks what the command writes: worked out
+    # once per command, never once per word
+    "pax words": "pax -rw " + "x " * 2040,
+    "cpio words": "cpio -p " + "x " * 2040,
+    "bits words": "Start-BitsTransfer " + "x " * 2040,
+    "unzip words": "unzip " + "x " * 2044,
+    "wrapped words": "sudo nice unzip " + "x " * 2038,
+    # the fourth review's lines: a word of many home folders, a long walk down, a listing
+    # handed on again and again, each read once per word and never once per word again
+    "home parts": "cat /" + "$HOME/" * 681,
+    "braced home parts": "${HOME}/" * 511,
+    "moves": "cd a; " * 681,
+    "home listings": "gci ~ | % Name | " * 240,
+    "moves in a home": "Set-Location ~\\a; " * 227,
+    "listings handed on": "cd ~/.ssh; cat $(ls); " * 186,
+    "home wildcards": "tar czf x.tgz " + "~/.v* " * 678,
+    "arrays": "f=(a b c); " * 371,
 }
 #: Judged in a child process the test can stop: a line that never ends fails, never hangs.
 TIMER = r"""

@@ -406,7 +406,7 @@ For production, pin the runtime the gate runs on: a dedicated venv with
 `pip install recusal` is the quick start, not the governance deployment. (Inside a
 governed session, the deny-list refuses pip and uv commands that install, reinstall, or
 shadow the `recusal` package; its removal through any Python package manager (pip, uv,
-`uv tool`, pipx, poetry, pdm, pipenv, conda); and `claude plugin` commands that uninstall
+`uv tool`, pipx, poetry, pdm, pipenv, conda, mamba, micromamba); and `claude plugin` commands that uninstall
 or disable the `recusal-gate` plugin or remove the `recusal` marketplace: managing the
 gate's own runtime is the operator's job, outside the session. An agent's attempt to
 install or reinstall the gate (`pip install recusal`, `claude plugin install
@@ -885,9 +885,11 @@ neither:
   which a listing shows the hidden folders). A protected name written in such a
   hashtable is still read as a text of the line;
 - a folder a listing is given that is not written on the line: one held by a variable the
-  line never sets or by an environment variable other than the home folder's
-  (`gci $env:APPDATA\..\.. -Force | ri`), or the home folder asked of .NET
-  (`[Environment]::GetFolderPath('UserProfile')`);
+  line never sets or by an environment variable other than the home folder's, or the home
+  folder asked of .NET. Where that folder is the home folder itself (`gci
+  $env:APPDATA\..\.. -Force | ri`, `gci ([Environment]::GetFolderPath('UserProfile'))
+  -Force | ri`), the credential rule below refuses the line, as every item of a home
+  folder;
 - what lies under an item that is moved, copied or removed without recursion: of the items
   a listing finds, only the folders on the way to the one the line runs in are read
   (`gci .. -Directory | % { $_.MoveTo('x') }` passes where a folder beside the line's own
@@ -1004,6 +1006,107 @@ recusal`, `uv tool uninstall recusal`, `poetry remove recusal` and the like), an
 uninstalling or disabling the `recusal-gate` Claude Code plugin. Exactly
 what is and is not covered, form by form: [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md) and
 [`docs/HOWTO.md`](https://github.com/philpaz/recusal/blob/main/docs/HOWTO.md).
+
+**Credential stores (Beta).** The deny-list refuses a call that names one of 17 default
+credential stores, whatever program is given the name (`credential_read`): the AWS shared
+credentials file and the AWS CLI's caches, Google Cloud's application default credentials,
+gcloud's credential store, the Azure CLI's token cache and service principal secrets,
+OpenSSH private keys, `.netrc`, `.pgpass`, Git's stored credentials, the GitHub CLI's
+`hosts.yml`, the user's `.npmrc`, `.pypirc`, Docker's `config.json`, the kubeconfig,
+Terraform's `credentials.tfrc.json`, GnuPG's private keys, the Codex CLI's `auth.json` and
+Claude Code's `.credentials.json`. It reads a shell line as bash and as PowerShell
+(quotes, wildcards, a variable or an array the line sets, `printf -v`, bash's `$_`, `cd`
+and `$PWD` after it, a listing whose output the line hands on, `cd ~/.ssh; cat $(ls)`, a
+program's own move into a folder such as `tar -C` or `git -C`, a container's
+bind mount, loops, brace groups, `Join-Path`, `-f`, `+`, `[IO.Path]::Combine`, a
+PowerShell provider item `${C:\...}`, and a path `python -c` or `node -e` joins) and the
+path given to a file tool (`Read`, `NotebookRead`, `Grep` with its `glob` read below its
+`path`, an MCP server's `read_file`, `read_text_file` and `read_multiple_files`, and an
+MCP tool's `arguments` or `args`). The home folder is read in
+each spelling [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md)
+lists (`\\?\`, `\\localhost\c$`, `FileSystem::`, `file:///`, `$env:HOMEDRIVE$env:HOMEPATH`,
+`[Environment]::GetFolderPath`, a drive or a link the line makes of it, among others), and
+a store's file or folder in its Windows short name (`CREDEN~1`, `AWS~1`); another user's
+home folder is a home folder too (`/home/bob`, `~/../bob`). The record names
+the store and the path as it was written, never anything in the file.
+
+It is a rule on names, so it refuses more than reads: `ssh-keygen -f ~/.ssh/id_ed25519`,
+`scp -i ~/.ssh/id_rsa`, `export KUBECONFIG=~/.kube/config`, `rm ~/.aws/credentials` and
+`cat ~/.npmrc` are refused too. What passes: a listing of names or a check that a file is
+there or of its metadata (`ls -l <path>`, `ls ~/.ssh`, `test -f`, `stat`,
+`Get-ChildItem`, `Test-Path`, `Get-Item`) piped to nothing that reads, or filtered to
+names that are no store (`gci ~\.ssh -Filter *.pub`); a file tool that gives names or
+metadata only (`Glob`, `LS`, an MCP server's `list_directory` or `get_file_info`); a
+private key given to `ssh` (`-i <key>`, `-o IdentityFile=<key>`, also in
+`GIT_SSH_COMMAND` or `core.sshCommand`) or to `ssh-add`, whatever else the line does with
+ssh; a `chmod` that narrows a store's mode (`600`, `go-rwx`, also `chmod 600 ~/.ssh/*`)
+and an `icacls` that only takes rights away; and `kubectl`/`helm --kubeconfig <path> ...`
+(or `--kubeconfig=<path>`) as the whole command (without `--raw` or `--flatten`). Only a key
+file is used that way: `ssh -i ~/.aws/credentials`, `ssh-add ~/.aws/credentials`, `chmod
+644 ~/.aws/credentials` and `chmod 777 ~/.ssh/id_rsa` are refused, and so is every use on
+a line that may give a program's name another meaning (an alias, a function, `eval`, a
+`PATH=`). Never refused by it: `*.pub`, `~/.ssh/config`, `known_hosts`,
+`authorized_keys`, `~/.gitconfig`, `.env.example`, `.env.sample` and `.env.template`.
+Project `.env` files (`.env`, `.env.local` and the like) are not on the default list:
+`deny_list_policy(env_file_reads=True)` adds them, and `credential_reads=False` turns the
+whole rule off.
+
+A home folder holds the stores, so every item of one is refused too, whatever is on disk:
+a home folder given to a program that copies, moves, archives, removes or reads what it
+holds (`cp -r ~ /tmp/x`, `tar czf x.tgz ~`, `rm -rf ~/*`, `Compress-Archive ~ x.zip`, `gci
+~ -Force | Remove-Item`, and `cp -r . x` or `git add .` run from the home folder itself).
+It passes where the folder is only listed or entered (`ls ~`, `cd ~`, `gci ~ -Force |
+Select-Object Name`), a destination where each item put there is named and none is a store
+(`cp report.pdf ~`, `Copy-Item x -Destination ~`, `cp -r /tmp/project ~`), a path built on it (`Join-Path $HOME notes.txt`), or a word in a
+prompt or a message (`codex exec "..."`, `git commit -m "..."`). Every other folder that
+holds stores is judged the same way: one between a home folder and a store (`~/.config`,
+and `~\AppData\Roaming` on Windows) and one above a home folder (`/home`, `C:\Users`, `/`),
+so `cp -r ~/.config /tmp/x` and `grep -r token /` are refused, while `cp -r
+~/.config/nvim /tmp/x` and `find / -name '*.log'` pass. A tool that reads files or moves
+them (`Grep`, `Read`, an MCP server's `read_file` or `move_file`) is refused such a folder
+too, and `Grep` with no `path` in a home folder, or with a `glob` that leaves names out
+(`!*.pub`) or lists several (`*.pub,id_rsa`) in a store's folder; a path longer than 4,096
+characters is read without its `.` and `x/..` parts and refused if still that long; a
+search that names no folder (`cd ~ && grep -r x`, `ack x`, `git grep x`) searches the one
+it stands in; a tool
+that lists names passes. The
+items of a store's folder handed to removal or overwriting are refused (`gci .codex |
+Remove-Item`). A store cannot be replaced, so a copy, a move or an unpacking into one of
+these folders is refused where what lands is not named on the line or is a store: `unzip
+x.zip -d ~`, `tar -xzf x.tgz -C ~`, `7z x x.7z -o$HOME`, `cd ~ && git pull ...` (also
+run by `sudo`, `nice` or another wrapper), `cd ~; Expand-Archive .ssh.zip`, `gunzip
+~/.aws/credentials.gz`, `cp -r /tmp/x/. ~`, `rsync -a /tmp/x/ ~`, `mv /tmp/.aws ~`, `cp -r
+/tmp/x/.aw? ~`, `scp -r host:.aws ~`, `cp -r /tmp/x/me /home`. An unpacker or a copier the
+gate does not list is judged by the names on its line only, as are the other git commands
+that write a work tree (`git merge`, `git stash pop`) run in a home folder and a store's
+folder copied into a drive's root (`cp -r /tmp/.aws /`). Into a store's own folder, files copied by name that
+are no store pass (`cp id.pub ~/.ssh/`); a tree, a move, or a name that may be a key is
+refused. A store's names and metadata pass (`gci ~\.ssh | % Name`, `(Get-Item
+~\.aws\credentials).Length`, `if (Test-Path ~\.aws\credentials) { 'yes' }`). In the
+Codex gate, a patch that adds, updates, deletes or moves a store's file is refused the
+same way. A refusal says what the call does and to which store: `refusing copy of the AWS
+shared credentials file: ~/.aws/credentials`.
+
+`tools/secret_check.py` measures it on your own machine: it writes decoy stores into a
+throwaway folder, generates reads of them in bash, in Windows PowerShell and through the
+file tools, runs each read there and counts the ones that showed a decoy and that the
+deny-list passed. On Windows 11 with GNU bash 5.2.37 and Windows PowerShell 5.1,
+`python tools/secret_check.py --seed N` for seeds 1 to 5 ran 4,305 of 5,000 generated
+cases; 2,661 showed a decoy of a default store, and each of the five commands counts 0
+of them passed. It also judges, without running them, 217 reads in forms no shell here
+is given (a provider item, a bind mount, a home folder spelled another way, an MCP
+wrapper): all 217 refused. It refuses none of the 329 key-use and other ordinary lines it
+judges, and 1 of the 1,115 reads of ordinary files it runs, by an older rule
+(`destructive_command` on `cp ${HOME}/.git[c]onfig ./copy.txt`), not by this one.
+What it does not see, each in detail in
+[`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md): a secret a
+program prints for you (`gh auth token`, `aws configure export-credentials`); a secret in
+an environment variable; a file that is not on the list; a path the line works out only
+when it runs; a store a vendor's own login tool writes (`aws configure`, `gh auth
+login`); Terraform's and GnuPG's Windows folders under `%APPDATA%`; a folder of home
+folders other than `/home`, `/Users` and a drive's `Users`; a drive's root written as a
+bare `/c` (read as a cmd.exe switch); and `\Users` written with one backslash and no
+drive.
 
 Neither is "better" in the abstract: a deny-list refusing the unknown would grind a broad
 channel to a halt, and an allowlist deferring the unknown would defeat the point of a
