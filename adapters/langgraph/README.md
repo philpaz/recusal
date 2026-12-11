@@ -20,8 +20,8 @@ The [Recusal](https://github.com/philpaz/recusal) gate for
 [LangGraph](https://langchain-ai.github.io/langgraph/): every tool call a `ToolNode` is
 about to execute is judged by your policy first, and a refused call never runs.
 
-**New to Recusal?** It checks each tool call an AI agent proposes against your policy and
-refuses the unsafe or unapproved ones before the tool runs. No model makes that decision.
+**New to Recusal?** It checks tool calls routed through the gate against your policy; if
+the policy refuses a call, the tool does not run.
 A policy is a plain Python function: it is given the tool's name and its arguments and
 returns a list of findings. An empty list lets the call run; a failing finding refuses it
 and gives the reason.
