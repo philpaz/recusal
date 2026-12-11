@@ -90,26 +90,25 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.20.0**
+> **New with 0.21.0**
 >
-> - **A Codex CLI hook.** `recusal init --host codex --audit PATH` installs the gate as
->   Codex's `PreToolUse` hook, with a tamper-evident audit log; `recusal doctor --host codex` checks it.
-> - **Check the deny-list yourself.** `tools/bash_check.py` and `tools/pwsh_check.py` run
->   generated command lines in a throwaway folder in your own bash or PowerShell and count
->   every line that wrote a protected file and still passed the gate. From a clone, try
->   `python tools/pwsh_check.py --count 2000 --seed 4`.
-> - **The deny-list reads more of PowerShell**: paths it builds from parts, its aliases,
->   .NET and COM writers, links and listings. The README lists what it still does not read.
-> - **`deny_list_policy(protected_tools=...)`** refuses switching off another
->   control you run beside it: its packages, plugins, programs and environment variables.
+> - **The deny-list refuses a call that names a credential store** (Beta): OpenSSH private
+>   keys, AWS, Google Cloud and Azure credentials, `.netrc`, Git's stored
+>   credentials, the kubeconfig and more, 17 stores by default, in a shell line or a file
+>   tool's path. It judges names and opens no file; `deny_list_policy(credential_reads=False)`
+>   turns it off. What it reads, and its known over-refusals, are in `SECURITY.md`.
+> - **Measure it yourself.** `tools/secret_check.py` writes decoy stores into a throwaway
+>   folder, runs generated reads of them in your own bash, PowerShell and file tools, and
+>   counts every read that showed a decoy and still passed the gate. From a clone, try
+>   `python tools/secret_check.py --seed 1`.
 >
-> **Existing Claude Code projects:** nothing to repair after 0.19.3.
+> **Existing Claude Code projects:** nothing to repair after 0.20.0.
 >
 > Each adapter is on PyPI under its own name and version. The newest is
-> `recusal-llamaindex`. Under `recusal/`, 0.20.0
-> differs from 0.19.3 in the deny-list and its reading of PowerShell, the interactive-session
-> check, the Codex and Claude Code hooks, the command line and the audit log. The full list is
-> in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0200---2026-12-07).
+> `recusal-llamaindex`. Under `recusal/`, 0.21.0
+> differs from 0.20.0 in the deny-list and its reading of PowerShell, and the Codex hook's
+> reading of a patch. The full list is
+> in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0210---2026-12-11).
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -1474,7 +1473,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.20.0   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.21.0   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl

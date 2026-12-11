@@ -24,7 +24,7 @@ and what it does not see.
 
 | Package | Version on `main` | Tested with | Security review |
 |---|---|---|---|
-| `recusal` | 0.20.0 | no framework: it has no dependencies | The rounds are below. |
+| `recusal` | 0.21.0 | no framework: it has no dependencies | The rounds are below. |
 | [`recusal-crewai`](../adapters/crewai/README.md) | 0.2.5 | `crewai==1.15.44` | In-depth review complete. Its fixes are released in 0.2.3. |
 | [`recusal-google-adk`](../adapters/google-adk/README.md) | 0.2.6 | `google-adk==2.14.0`, `google-genai==2.34.0` | In-depth review complete. Its fixes are released in 0.2.2. |
 | [`recusal-langchain`](../adapters/langchain/README.md) | 0.2.2 | `langgraph==1.2.20`, `langchain-core==1.7.7`, `langchain==1.4.10` | In-depth review complete. Its fixes are released in 0.2.0. |

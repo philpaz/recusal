@@ -11,132 +11,6 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Added
 
-- **`credential_read`: the default deny-list refuses a call that names a credential store
-  (Beta).** A CRITICAL finding for a shell line (read as bash and as PowerShell) or a file
-  tool's path that names one of 17 default stores: the AWS shared credentials file and the
-  AWS CLI's caches, Google Cloud's application default credentials, gcloud's credential
-  store, the Azure CLI's token cache and service principal secrets, OpenSSH private keys,
-  `.netrc`, `.pgpass`, Git's stored credentials, the GitHub CLI's `hosts.yml`, the user's
-  `.npmrc`, `.pypirc`, Docker's `config.json`, the kubeconfig, Terraform's
-  `credentials.tfrc.json`, GnuPG's private keys, the Codex CLI's `auth.json` and Claude
-  Code's `.credentials.json`. The rule judges names and opens no file; the record holds the
-  store and the path as written, never a file's contents. It reads the home folder in the
-  spellings `SECURITY.md` lists, the folders a line moves into (also `tar -C`, `git -C`,
-  `env -C`, `$PWD`, bash's `~-` and `~+`), `printf -v`, bash's `$_`, an array's items
-  (`f=(~/.ssh); tar czf x.tgz "${f[@]}"`), an array run as a command, as its items with the
-  first the program (`cd ~/.ssh; a=(cat id_rsa); "${a[@]}"`; an array given new items is
-  read with its earlier ones too, so `a=(cat id_rsa); a=(echo hi); "${a[@]}"` there is
-  refused, a known over-refusal), a PowerShell provider item, a container's bind
-  mount, a path `python -c` or `node -e` joins (`open(Path.home() / '.npmrc')`), a
-  `KUBECONFIG` list, an MCP tool's `arguments` or `args`, and `Grep`'s `glob` below its
-  `path`. A listing whose output a line hands on lists the folder the line stands in where
-  it names none (`cd ~/.ssh; cat $(ls)`, `` cd ~/.ssh; cat `ls` ``, `Set-Location ~\.ssh; gc
-  (gci)`), and a name worked out when the line runs, in a store's folder the line moved
-  into, is any file there (`cd ~/.aws && cat $x`), as `cat ~/.aws/$x` is; the folder a move
-  goes to, a positional parameter (`cat $2`), the `+` that joins two texts and a
-  loop's own variable are never such a name, and the refusal's record names the path the
-  line writes wherever it writes one. Where a command acts on one store and a variable is
-  given another, the record names the one the command acts on (`f=(~/.ssh/id_rsa
-  ~/.aws/credentials); cat ${f[1]}` names `~/.aws/credentials`): an array's item written by
-  its number is read as that item, and bash's `name+=(...)` adds to the array. A known
-  cost, to be narrowed in 0.22.1: such a worked-out name counts as a file in the folder
-  for every program, so `cd ~/.ssh; ssh $host` and `cd ~/.kube; kubectl get pods -n $ns`
-  are refused too, as is a quoted program text holding a `$` there (`cd ~/.aws && awk
-  '{print $2}' config`, `cd ~/.ssh && sed -n '$p' x`), and the names a listing of the
-  folder, or of the home folder, hands to `echo` (`cd ~/.ssh; ls | xargs echo`).
-  `Set-Location (Join-Path $HOME '.ssh')` moves into the
-  one folder the call builds, not into each of its parts. A listing of names, or a
-  check that a file is there or of its metadata, passes, in a shell (`test -f`,
-  `Test-Path`, also kept or tested by a PowerShell line, `$x = Test-Path X`, `if (Test-Path
-  X) { 'yes' }`, and names only printed, `ls ~/.ssh | xargs echo`) and through a tool that gives names or metadata only (`Glob`, `LS`,
-  `list_directory`, `get_file_info`); so does a private key given to `ssh` or `ssh-add`, a `chmod` or `icacls` that narrows a
-  store's rights, and `--kubeconfig <path>` as a whole command. A non-key file given to
-  `ssh -i` and a `chmod` that widens a store's mode are refused. `*.pub`, `~/.ssh/config`,
-  `known_hosts`, `authorized_keys`, `~/.gitconfig`, `.env.example`, `.env.sample` and
-  `.env.template` are never refused by it. Project `.env` files are off by default:
-  `deny_list_policy(env_file_reads=True)` adds them, and `credential_reads=False` turns the
-  rule off. It refuses more than reads (`ssh-keygen -f ~/.ssh/id_ed25519`, `cat ~/.npmrc`,
-  `rm ~/.aws/credentials`), and it does not see a secret a program prints, a secret in an
-  environment variable, a file that is not on the list, or a path the line works out only
-  when it runs, or a store a vendor's own login tool writes (`aws configure`); the Windows
-  folders of Terraform and GnuPG under `%APPDATA%` are not listed, nor is a home folder or
-  the root spelled through `/proc/self/root`, Cygwin's `/cygdrive/c`, `GetFolderPath`
-  given a number, or a share named by IPv6 (`\\[::1]\C$`). A store's file or folder
-  written as its Windows short name (`CREDEN~1`, `AWS~1`) is read as the store, and so is a
-  wildcard that names a store's folder (`tar czf x.tgz ~/.ss?`, `zip -r x.zip ~/.a*`,
-  `Copy-Item ~\.a* x -Recurse`). Another user's home folder is a home folder however it is
-  reached, wherever the gate's own home is: `/home/bob` and `~bob` written out, `~/../bob`,
-  and a name read from a folder of home folders (`cd /home && tar czf x.tgz bob`, `tar -C
-  /Users -czf x.tgz me`). A home folder holds the stores, so every item of one is
-  refused too, whatever is on disk: `cp -r ~ /tmp/x`, `tar -c ~`, `rm -rf ~/*`, `gci ~
-  -Force | Remove-Item`, a copy that empties its destination onto one (`rsync -a --delete
-  /tmp/empty/ ~/`, robocopy's `/MIR` or `/PURGE`), and `cp -r . x`, `git add .` or `git
-  add -A` run from the home folder itself. A store cannot be replaced, so a copy, a move
-  or an unpacking into one of these folders is refused where what lands is not named on
-  the line or is a store (`unzip x.zip -d ~`, `tar -xzf x.tgz -C ~`, `7z x x.7z -o$HOME`,
-  `unrar`, `cpio -i`, `jar x`, `ar x`, `pax -r`, `python -m tarfile -e` and `git pull` run
-  in one, in each spelling of their options and under a wrapper such as `sudo` or `nice`,
-  a folder glued to its option, `tar -C/home/me`, `Expand-Archive` with no destination,
-  which unpacks into a folder named as its archive, a file uncompressed onto a store,
-  `gunzip ~/.aws/credentials.gz`, `cp -r /tmp/x/. ~`, `rsync -a /tmp/x/ ~`, `mv /tmp/.aws ~`, a wildcard or a
-  trailing dot that may land as a store's folder, `cp -r /tmp/x/.aw? ~`, `cp -r
-  /tmp/x/.ssh. ~`, a remote one, `scp -r host:.aws ~`, and anything put into `/home`,
-  `C:\Users` or `~/..`); an unpacker or a copier outside these lists is judged by the
-  names on its line only, as are the other git commands that write a work tree (`git
-  merge`, `git stash pop`, `git reset --hard`, `git checkout -f`) run in a home folder and
-  a store's folder copied into a drive's root (`cp -r /tmp/.aws /`). Files copied by name into a store's own folder pass where none may be a store
-  (`cp id.pub ~/.ssh/`); a tree or a move into one is refused. A store's names and
-  metadata pass (`gci ~\.ssh | % Name`, `(Get-Item ~\.aws\credentials).Length`). A
-  download written onto a store (`curl -o`, `curl -sSo`, `wget -O`, `Invoke-WebRequest
-  -OutFile`, `Start-BitsTransfer`, a download tool's `output_path`, and a file saved under
-  its address's name in the folder the line moved into or the one `-P` or `--output-dir`
-  names, `cd ~/.aws && curl -O https://x.example/credentials`, `wget -P ~ https://x.example/.npmrc`, or under a name
-  the server gives, `curl -J`, in a store's folder), a link put there (`ln
-  -sf`), an archive's member unpacked there, a file uncompressed there, the folder an
-  unpacking writes into (`git -C ~ pull`, `unzip -qd ~`, `cpio -p ~`, `pax -rw x ~`) and a
-  file tool's destination there (`rename`'s `new_path`, `copy_file`'s `dst`) are named as
-  an overwrite. A search that names no folder (`cd ~ && grep -r x`, `ack x`, `git grep
-  x`) is of the folder it stands in, `cd /` included; a `Grep`
-  glob that leaves names out (`!*.pub`) or lists several (`*.pub,id_rsa`) is read as the
-  host reads it; a file tool's path longer than 4,096 characters is refused where taking
-  out its `.` and `x/..` parts does not bring it under. A home folder only listed or
-  entered, given as a destination of named items that are no store (`cp report.pdf ~`),
-  built on
-  (`Join-Path`), or spelled in a prompt or a commit message passes. Every other folder that holds stores is
-  judged the same way: one between a home folder and a store (`~/.config`, `~\AppData` and
-  `~\AppData\Roaming`) and one above a home folder (`/home`, `/Users`, `C:\Users`, a
-  drive's root, `/`), also named by a wildcard (`tar czf x.tgz ~/.c*`, `tar czf x.tgz
-  /ho*`): `cp -r ~/.config /tmp/x`, `grep -r token /` and `find / -exec cat
-  {} \;` are refused, `cp -r ~/.config/nvim /tmp/x` and `find / -name '*.log'` pass. A file or MCP tool that reads
-  or moves one of these folders, or a home folder (`Grep`, `Read`, `read_file`,
-  `move_file`), is refused as for a store's folder, and so is `Grep` with no `path` run in
-  a home folder; a tool that lists names passes. The
-  items of a store's folder handed to removal or overwriting are refused (`gci .codex |
-  Remove-Item`). In the Codex gate's configuration, an `apply_patch` that adds, updates,
-  deletes or moves a store's file is refused, judged as a `Write` of that file; a header
-  in other spacing or case is read as its header, and one whose path cannot be read
-  refuses the patch. A refusal
-  names what the call does: `refusing copy of the AWS shared credentials file:
-  ~/.aws/credentials` (read, copy, overwrite, move, remove, archive, write, send, edit,
-  list, or `use` where the line does not say). The full list of limits is in
-  `SECURITY.md`. Tested in `tests/test_deny_list_credentials.py` and, through a gate
-  `recusal init --host codex --audit` writes, `tests/test_codex_patch_credentials.py`.
-- **`tools/secret_check.py`: measure credential reads on your own machine.** It writes
-  decoy stores into a throwaway folder, generates reads of them in bash, in Windows
-  PowerShell and through the file tools, runs each one there with the home folder and the
-  stores' variables pointed into that folder, and counts the reads that showed a decoy and
-  that the deny-list passed (`MISSES`), together with the ordinary and key-use lines it
-  refused. Forms no shell here may be given (a provider item, a bind mount, a home folder
-  spelled another way, an MCP wrapper) are judged and never run, and one the deny-list
-  passes counts as a miss too (`judged reads`). `--seed N` repeats a run, `--json` writes the cases, `--env-files` asks the
-  deny-list with `env_file_reads=True`. Tested in `tests/test_secret_check.py`.
-- **Cookbook recipe 26: a refund or payment above a limit needs a person**
-  (`examples/amount_limit_policy.py`). `make_amount_limit(tool, field, limit)` defers an amount
-  at or under a positive whole-cent limit and refuses one above it, or one it cannot read:
-  missing, text, `True`, a fraction, zero or a negative number. It judges one call at a time;
-  recipe 7 counts calls. The work of [@diversfn](https://github.com/diversfn), in
-  [#415](https://github.com/philpaz/recusal/pull/415), who also wrote the customer-support
-  agent worked example in [#397](https://github.com/philpaz/recusal/pull/397). Thank you!
 - **`recusal-llamaindex` 0.1.0: a gate for LlamaIndex function tools** (`adapters/llamaindex`).
   `gated_tool(tool, policy)` asks the policy before the function runs, with defaults filled in and
   values converted to their declared types, and the model reads the reason of a refusal.
@@ -146,14 +20,6 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Changed
 
-- **`secret_write_via_bash` no longer takes four ordinary names for secret files.** A line
-  that copies or writes beside `.env.example`, `.env.sample`, `.env.template` or a public
-  key (a name or a pattern that ends in `.pub`) was refused as a write that names a secret
-  file (`cp .env.example ./out.txt`, `cp ~/.ssh/id_ed25519.pub ./copy.txt`). It now passes
-  unless the line also holds a secret-looking name that is none of those four
-  (`cp .env.example .env` is refused as before, and so are `.env.example.bak` and
-  `id_rsa.pub.bak`). A redirection to one of them (`> .env.example`) is judged by
-  `secret_redirect`, which is unchanged. Tested in `tests/test_deny_list_credentials.py`.
 - **Eight adapters require `recusal` 0.19.0**, the first kernel whose audit log says deny where
   a sink failed and the call was denied: `recusal-crewai` 0.2.5, `recusal-google-adk` 0.2.6,
   `recusal-langchain` 0.2.2, `recusal-langgraph` 0.3.2, `recusal-openai` 0.2.6,
@@ -169,26 +35,6 @@ adapter is a separate distribution on PyPI under its own version and tag.
   is refused does not change.
 
 ### Fixed
-
-- **A long adversarial line is judged faster, with the same rulings.** The timing test,
-  which allows each of its adversarial lines 0.5 seconds, failed on macOS: one line took
-  0.64 seconds there. The credential rule read what a later command does for every word of
-  a command rather than only where a word named something, so a long line was read in time
-  that grew with the square of its length; a folder listing was read from disk again for
-  each reading of a line; and the self-protection check joined every folder a line moves
-  into with every word, though a join can name a protected path only where the folder or
-  the word holds a part of one. Each is now worked out once in a call, or only where it can
-  matter. The 0.5-second limit is unchanged. Over the 11,292 recorded calls no ruling
-  changed; tests now check the shortcuts directly, including that nothing worked out from
-  the current folder or the home folder is kept past its call. Later, two of the lines
-  failed again on CI's slower runners, at 0.50 and 0.51 seconds. The PowerShell reader
-  walked back through every earlier stage of a pipe for each stage, and worked out the
-  same names again for each repeat of the same command; each is now worked out once, and
-  counted in the same steps, so every cap it has refuses at the same point. Measured beside
-  the reader before the change, on every reading the gate makes of 77,959 lines in both
-  shells (665,206 readings), the output, the exception and the steps left were the same in
-  every one; `tests/test_powershell_reader_steps.py` holds the steps and where the cap
-  refuses a pipe. On this machine the slowest of those lines went from 0.20 to 0.14 seconds.
 
 - **`recusal-langgraph` 0.3.1 and `recusal-google-adk` 0.2.5: a refusal no longer repeats a long
   tool name the model made up.** A call to a tool the application does not have was refused, and
@@ -2051,6 +1897,177 @@ adapter is a separate distribution on PyPI under its own version and tag.
   - **The review tooling.** Three mutations of `tools/review/openai/mutate.py` named text
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
+
+## [0.21.0] - 2026-12-11
+
+A MINOR release of the kernel under `STABILITY.md`: the default deny-list adds the
+`credential_read` check, which refuses a call that names a credential store
+(`deny_list_policy(credential_reads=False)` turns it off), and `tools/secret_check.py`
+measures it on your own machine. **Existing Claude Code projects:** nothing to repair
+after 0.20.0. The plugin's vendored copy is regenerated. Each adapter stays on its own
+version; the entries for the adapters are under Unreleased above.
+
+### Added
+
+- **`credential_read`: the default deny-list refuses a call that names a credential store
+  (Beta).** A CRITICAL finding for a shell line (read as bash and as PowerShell) or a file
+  tool's path that names one of 17 default stores: the AWS shared credentials file and the
+  AWS CLI's caches, Google Cloud's application default credentials, gcloud's credential
+  store, the Azure CLI's token cache and service principal secrets, OpenSSH private keys,
+  `.netrc`, `.pgpass`, Git's stored credentials, the GitHub CLI's `hosts.yml`, the user's
+  `.npmrc`, `.pypirc`, Docker's `config.json`, the kubeconfig, Terraform's
+  `credentials.tfrc.json`, GnuPG's private keys, the Codex CLI's `auth.json` and Claude
+  Code's `.credentials.json`. The rule judges names and opens no file; the record holds the
+  store and the path as written, never a file's contents. It reads the home folder in the
+  spellings `SECURITY.md` lists, the folders a line moves into (also `tar -C`, `git -C`,
+  `env -C`, `$PWD`, bash's `~-` and `~+`), `printf -v`, bash's `$_`, an array's items
+  (`f=(~/.ssh); tar czf x.tgz "${f[@]}"`), an array run as a command, as its items with the
+  first the program (`cd ~/.ssh; a=(cat id_rsa); "${a[@]}"`; an array given new items is
+  read with its earlier ones too, so `a=(cat id_rsa); a=(echo hi); "${a[@]}"` there is
+  refused, a known over-refusal), a PowerShell provider item, a container's bind
+  mount, a path `python -c` or `node -e` joins (`open(Path.home() / '.npmrc')`), a
+  `KUBECONFIG` list, an MCP tool's `arguments` or `args`, and `Grep`'s `glob` below its
+  `path`. A listing whose output a line hands on lists the folder the line stands in where
+  it names none (`cd ~/.ssh; cat $(ls)`, `` cd ~/.ssh; cat `ls` ``, `Set-Location ~\.ssh; gc
+  (gci)`), and a name worked out when the line runs, in a store's folder the line moved
+  into, is any file there (`cd ~/.aws && cat $x`), as `cat ~/.aws/$x` is; the folder a move
+  goes to, a positional parameter (`cat $2`), the `+` that joins two texts and a
+  loop's own variable are never such a name, and the refusal's record names the path the
+  line writes wherever it writes one. Where a command acts on one store and a variable is
+  given another, the record names the one the command acts on (`f=(~/.ssh/id_rsa
+  ~/.aws/credentials); cat ${f[1]}` names `~/.aws/credentials`): an array's item written by
+  its number is read as that item, and bash's `name+=(...)` adds to the array. A known
+  cost, to be narrowed in 0.22.1: such a worked-out name counts as a file in the folder
+  for every program, so `cd ~/.ssh; ssh $host` and `cd ~/.kube; kubectl get pods -n $ns`
+  are refused too, as is a quoted program text holding a `$` there (`cd ~/.aws && awk
+  '{print $2}' config`, `cd ~/.ssh && sed -n '$p' x`), and the names a listing of the
+  folder, or of the home folder, hands to `echo` (`cd ~/.ssh; ls | xargs echo`).
+  `Set-Location (Join-Path $HOME '.ssh')` moves into the
+  one folder the call builds, not into each of its parts. A listing of names, or a
+  check that a file is there or of its metadata, passes, in a shell (`test -f`,
+  `Test-Path`, also kept or tested by a PowerShell line, `$x = Test-Path X`, `if (Test-Path
+  X) { 'yes' }`, and names only printed, `ls ~/.ssh | xargs echo`) and through a tool that gives names or metadata only (`Glob`, `LS`,
+  `list_directory`, `get_file_info`); so does a private key given to `ssh` or `ssh-add`, a `chmod` or `icacls` that narrows a
+  store's rights, and `--kubeconfig <path>` as a whole command. A non-key file given to
+  `ssh -i` and a `chmod` that widens a store's mode are refused. `*.pub`, `~/.ssh/config`,
+  `known_hosts`, `authorized_keys`, `~/.gitconfig`, `.env.example`, `.env.sample` and
+  `.env.template` are never refused by it. Project `.env` files are off by default:
+  `deny_list_policy(env_file_reads=True)` adds them, and `credential_reads=False` turns the
+  rule off. It refuses more than reads (`ssh-keygen -f ~/.ssh/id_ed25519`, `cat ~/.npmrc`,
+  `rm ~/.aws/credentials`), and it does not see a secret a program prints, a secret in an
+  environment variable, a file that is not on the list, or a path the line works out only
+  when it runs, or a store a vendor's own login tool writes (`aws configure`); the Windows
+  folders of Terraform and GnuPG under `%APPDATA%` are not listed, nor is a home folder or
+  the root spelled through `/proc/self/root`, Cygwin's `/cygdrive/c`, `GetFolderPath`
+  given a number, or a share named by IPv6 (`\\[::1]\C$`). A store's file or folder
+  written as its Windows short name (`CREDEN~1`, `AWS~1`) is read as the store, and so is a
+  wildcard that names a store's folder (`tar czf x.tgz ~/.ss?`, `zip -r x.zip ~/.a*`,
+  `Copy-Item ~\.a* x -Recurse`). Another user's home folder is a home folder however it is
+  reached, wherever the gate's own home is: `/home/bob` and `~bob` written out, `~/../bob`,
+  and a name read from a folder of home folders (`cd /home && tar czf x.tgz bob`, `tar -C
+  /Users -czf x.tgz me`). A home folder holds the stores, so every item of one is
+  refused too, whatever is on disk: `cp -r ~ /tmp/x`, `tar -c ~`, `rm -rf ~/*`, `gci ~
+  -Force | Remove-Item`, a copy that empties its destination onto one (`rsync -a --delete
+  /tmp/empty/ ~/`, robocopy's `/MIR` or `/PURGE`), and `cp -r . x`, `git add .` or `git
+  add -A` run from the home folder itself. A store cannot be replaced, so a copy, a move
+  or an unpacking into one of these folders is refused where what lands is not named on
+  the line or is a store (`unzip x.zip -d ~`, `tar -xzf x.tgz -C ~`, `7z x x.7z -o$HOME`,
+  `unrar`, `cpio -i`, `jar x`, `ar x`, `pax -r`, `python -m tarfile -e` and `git pull` run
+  in one, in each spelling of their options and under a wrapper such as `sudo` or `nice`,
+  a folder glued to its option, `tar -C/home/me`, `Expand-Archive` with no destination,
+  which unpacks into a folder named as its archive, a file uncompressed onto a store,
+  `gunzip ~/.aws/credentials.gz`, `cp -r /tmp/x/. ~`, `rsync -a /tmp/x/ ~`, `mv /tmp/.aws ~`, a wildcard or a
+  trailing dot that may land as a store's folder, `cp -r /tmp/x/.aw? ~`, `cp -r
+  /tmp/x/.ssh. ~`, a remote one, `scp -r host:.aws ~`, and anything put into `/home`,
+  `C:\Users` or `~/..`); an unpacker or a copier outside these lists is judged by the
+  names on its line only, as are the other git commands that write a work tree (`git
+  merge`, `git stash pop`, `git reset --hard`, `git checkout -f`) run in a home folder and
+  a store's folder copied into a drive's root (`cp -r /tmp/.aws /`). Files copied by name into a store's own folder pass where none may be a store
+  (`cp id.pub ~/.ssh/`); a tree or a move into one is refused. A store's names and
+  metadata pass (`gci ~\.ssh | % Name`, `(Get-Item ~\.aws\credentials).Length`). A
+  download written onto a store (`curl -o`, `curl -sSo`, `wget -O`, `Invoke-WebRequest
+  -OutFile`, `Start-BitsTransfer`, a download tool's `output_path`, and a file saved under
+  its address's name in the folder the line moved into or the one `-P` or `--output-dir`
+  names, `cd ~/.aws && curl -O https://x.example/credentials`, `wget -P ~ https://x.example/.npmrc`, or under a name
+  the server gives, `curl -J`, in a store's folder), a link put there (`ln
+  -sf`), an archive's member unpacked there, a file uncompressed there, the folder an
+  unpacking writes into (`git -C ~ pull`, `unzip -qd ~`, `cpio -p ~`, `pax -rw x ~`) and a
+  file tool's destination there (`rename`'s `new_path`, `copy_file`'s `dst`) are named as
+  an overwrite. A search that names no folder (`cd ~ && grep -r x`, `ack x`, `git grep
+  x`) is of the folder it stands in, `cd /` included; a `Grep`
+  glob that leaves names out (`!*.pub`) or lists several (`*.pub,id_rsa`) is read as the
+  host reads it; a file tool's path longer than 4,096 characters is refused where taking
+  out its `.` and `x/..` parts does not bring it under. A home folder only listed or
+  entered, given as a destination of named items that are no store (`cp report.pdf ~`),
+  built on
+  (`Join-Path`), or spelled in a prompt or a commit message passes. Every other folder that holds stores is
+  judged the same way: one between a home folder and a store (`~/.config`, `~\AppData` and
+  `~\AppData\Roaming`) and one above a home folder (`/home`, `/Users`, `C:\Users`, a
+  drive's root, `/`), also named by a wildcard (`tar czf x.tgz ~/.c*`, `tar czf x.tgz
+  /ho*`): `cp -r ~/.config /tmp/x`, `grep -r token /` and `find / -exec cat
+  {} \;` are refused, `cp -r ~/.config/nvim /tmp/x` and `find / -name '*.log'` pass. A file or MCP tool that reads
+  or moves one of these folders, or a home folder (`Grep`, `Read`, `read_file`,
+  `move_file`), is refused as for a store's folder, and so is `Grep` with no `path` run in
+  a home folder; a tool that lists names passes. The
+  items of a store's folder handed to removal or overwriting are refused (`gci .codex |
+  Remove-Item`). In the Codex gate's configuration, an `apply_patch` that adds, updates,
+  deletes or moves a store's file is refused, judged as a `Write` of that file; a header
+  in other spacing or case is read as its header, and one whose path cannot be read
+  refuses the patch. A refusal
+  names what the call does: `refusing copy of the AWS shared credentials file:
+  ~/.aws/credentials` (read, copy, overwrite, move, remove, archive, write, send, edit,
+  list, or `use` where the line does not say). The full list of limits is in
+  `SECURITY.md`. Tested in `tests/test_deny_list_credentials.py` and, through a gate
+  `recusal init --host codex --audit` writes, `tests/test_codex_patch_credentials.py`.
+- **`tools/secret_check.py`: measure credential reads on your own machine.** It writes
+  decoy stores into a throwaway folder, generates reads of them in bash, in Windows
+  PowerShell and through the file tools, runs each one there with the home folder and the
+  stores' variables pointed into that folder, and counts the reads that showed a decoy and
+  that the deny-list passed (`MISSES`), together with the ordinary and key-use lines it
+  refused. Forms no shell here may be given (a provider item, a bind mount, a home folder
+  spelled another way, an MCP wrapper) are judged and never run, and one the deny-list
+  passes counts as a miss too (`judged reads`). `--seed N` repeats a run, `--json` writes the cases, `--env-files` asks the
+  deny-list with `env_file_reads=True`. Tested in `tests/test_secret_check.py`.
+- **Cookbook recipe 26: a refund or payment above a limit needs a person**
+  (`examples/amount_limit_policy.py`). `make_amount_limit(tool, field, limit)` defers an amount
+  at or under a positive whole-cent limit and refuses one above it, or one it cannot read:
+  missing, text, `True`, a fraction, zero or a negative number. It judges one call at a time;
+  recipe 7 counts calls. The work of [@diversfn](https://github.com/diversfn), in
+  [#415](https://github.com/philpaz/recusal/pull/415), who also wrote the customer-support
+  agent worked example in [#397](https://github.com/philpaz/recusal/pull/397). Thank you!
+
+### Changed
+
+- **`secret_write_via_bash` no longer takes four ordinary names for secret files.** A line
+  that copies or writes beside `.env.example`, `.env.sample`, `.env.template` or a public
+  key (a name or a pattern that ends in `.pub`) was refused as a write that names a secret
+  file (`cp .env.example ./out.txt`, `cp ~/.ssh/id_ed25519.pub ./copy.txt`). It now passes
+  unless the line also holds a secret-looking name that is none of those four
+  (`cp .env.example .env` is refused as before, and so are `.env.example.bak` and
+  `id_rsa.pub.bak`). A redirection to one of them (`> .env.example`) is judged by
+  `secret_redirect`, which is unchanged. Tested in `tests/test_deny_list_credentials.py`.
+
+### Fixed
+
+- **A long adversarial line is judged faster, with the same rulings.** The timing test,
+  which allows each of its adversarial lines 0.5 seconds, failed on macOS: one line took
+  0.64 seconds there. The credential rule read what a later command does for every word of
+  a command rather than only where a word named something, so a long line was read in time
+  that grew with the square of its length; a folder listing was read from disk again for
+  each reading of a line; and the self-protection check joined every folder a line moves
+  into with every word, though a join can name a protected path only where the folder or
+  the word holds a part of one. Each is now worked out once in a call, or only where it can
+  matter. The 0.5-second limit is unchanged. Over the 11,292 recorded calls no ruling
+  changed; tests now check the shortcuts directly, including that nothing worked out from
+  the current folder or the home folder is kept past its call. Later, two of the lines
+  failed again on CI's slower runners, at 0.50 and 0.51 seconds. The PowerShell reader
+  walked back through every earlier stage of a pipe for each stage, and worked out the
+  same names again for each repeat of the same command; each is now worked out once, and
+  counted in the same steps, so every cap it has refuses at the same point. Measured beside
+  the reader before the change, on every reading the gate makes of 77,959 lines in both
+  shells (665,206 readings), the output, the exception and the steps left were the same in
+  every one; `tests/test_powershell_reader_steps.py` holds the steps and where the cap
+  refuses a pipe. On this machine the slowest of those lines went from 0.20 to 0.14 seconds.
 
 ## [0.20.0] - 2026-12-07
 
