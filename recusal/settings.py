@@ -26,8 +26,13 @@ refused as before, and a project's ``protect`` entry that covers the folder wins
 
 ``protect`` names folders of the project, by their path from its root. A protected folder
 and everything below it is matched by whole path components (``build/`` is not
-``rebuild/``), and a recursive ``rm`` that names it, something in it, or a folder holding it
-is refused, naming the project entry.
+``rebuild/``), compared without case. A call that changes it is refused, naming the project
+entry: a file tool writing a file in it, an ``apply_patch`` naming one, or a shell line that
+writes, moves or removes anything and names a path in it (read from the folder the call runs
+in and from each folder the line ``cd``s into); a line that moves or removes is also refused
+where it names a folder holding a protected one. As the deny-list judges its own controls, a
+line that writes anywhere and names a protected path is refused even where the protected
+path is only read (``cp infra/a.tf src/``): a known over-refusal, never a missed write.
 
 ``refuse`` names commands the default deny-list lets through that a person wants refused,
 in either file (it only tightens): a ``program`` and the ``words`` that, with it, make the
@@ -396,6 +401,92 @@ def _refused_by(entry: _Refuse, raw: str) -> bool:
     return False
 
 
+#: verbs that take a folder away, with everything in it: a protected folder is changed by
+#: one of these named on it, on something in it, or on a folder that holds it
+_HOLDING_VERB = re.compile(
+    r"(?<![\w.-])(?:rm|unlink|shred|mv|move|ren|rename|rmdir|rd|del|erase|remove-item|ri"
+    r"|move-item|mi|rename-item|rni)(?:\.exe)?(?![\w.-])"
+)
+#: what splits a reading of a line into the words that may name a path
+_PATH_SPLIT = re.compile(r"[\s;&|()<>`'\",=]+")
+
+
+def _relative_ci(target: str, root: str) -> Optional[Tuple[str, ...]]:
+    """The lowercased components of ``target`` below ``root``, or None. Compared without
+    case everywhere, so a reading the deny-list lowercased still finds its folder (on a
+    system that tells case apart, this can only refuse more)."""
+    t = tuple(p.lower() for p in _parts(os.path.normpath(target)))
+    r = tuple(p.lower() for p in _parts(os.path.normpath(root)))
+    return t[len(r) :] if t[: len(r)] == r else None
+
+
+def _covers(
+    rel: Tuple[str, ...], protect: Sequence[Tuple[str, Tuple[str, ...]]], holding: bool
+) -> Optional[str]:
+    """The protect entry ``rel`` is, or is in; with ``holding``, also one it holds."""
+    for written, parts in protect:
+        low = tuple(p.lower() for p in parts)
+        if rel[: len(low)] == low or (holding and low[: len(rel)] == rel):
+            return written
+    return None
+
+
+def _protected_change(
+    tool_name: str,
+    tool_input: Dict[str, Any],
+    root: str,
+    protect: Sequence[Tuple[str, Tuple[str, ...]]],
+) -> Optional[Tuple[str, str]]:
+    """Whether a call changes a folder the project protects: the path it names and the entry,
+    or None. A file tool writes the file it names; an ``apply_patch`` every file its patch
+    names. A shell line that writes, moves or removes anything (the deny-list's own test for
+    a write to a protected control) changes each path among its words, read from the folder
+    the call runs in and from each folder it ``cd``s into; a line that moves or removes also
+    changes a folder that holds a protected one. Words are read in every reading the
+    deny-list reads, with assigned names read in."""
+    from .codex import patch_files
+    from .deny_list import (
+        _SELF_PROTECT_VERB,
+        _WRITE_TOOLS,
+        DEFAULT_COMMAND_KEYS,
+        _cd_targets,
+        _command_readings,
+        _iter_command_values,
+        _tool_readings,
+    )
+
+    here = os.getcwd()
+    named: List[Tuple[str, bool]] = []  # each path and whether a move or removal names it
+    if tool_name in _WRITE_TOOLS:
+        for key in ("file_path", "notebook_path"):
+            value = tool_input.get(key)
+            if isinstance(value, str) and value:
+                named.append((value, False))
+    elif tool_name == "apply_patch":
+        try:
+            named += [(path, False) for _op, path in patch_files(tool_input.get("command"))]
+        except ValueError:
+            return None  # the deny-list refuses a patch it cannot read
+    for line in _iter_command_values(tool_input, DEFAULT_COMMAND_KEYS):
+        readings = _tool_readings(line, _command_readings(line)).texts
+        if not any(_SELF_PROTECT_VERB.search(text) for text in readings):
+            continue
+        holding = any(_HOLDING_VERB.search(text) for text in readings)
+        bases = [here] + [os.path.join(here, os.path.expanduser(d)) for d in _cd_targets(line)]
+        for text in readings:
+            for word in _PATH_SPLIT.split(text):
+                if word and not word.startswith("-"):
+                    named += [(os.path.join(base, word), holding) for base in bases]
+    for path, holding in named:
+        rel = _relative_ci(os.path.join(here, os.path.expanduser(path)), root)
+        if rel is None:
+            continue
+        written = _covers(rel, protect, holding)
+        if written is not None:
+            return os.path.relpath(path, here) if os.path.isabs(path) else path, written
+    return None
+
+
 class _Call:
     """What settings did for one call: the entries that matched, for the record."""
 
@@ -460,6 +551,23 @@ def settings_policy(
                             f"`{entry.program}` in {entry.source}",
                         )
                     )
+        if settings.protect and root is not None and isinstance(tool_input, dict):
+            hit = _protected_change(tool_name, tool_input, root, settings.protect)
+            if hit is not None:
+                word, written = hit
+                source = os.path.join(root, SETTINGS_NAME)
+                call.entries.append(f"protect {written!r} ({source})")
+                findings.append(
+                    Finding.fail(
+                        "settings_protect",
+                        severity="CRITICAL",
+                        message=f"refusing a change to `{word}`: the project protects "
+                        f"{written!r} ({source})",
+                        path=word,
+                    )
+                )
+                # no exception applies to a call that changes a protected folder
+                return findings
         if tool_name != "Bash" or not isinstance(tool_input, dict):
             return findings
         command = tool_input.get("command")
@@ -479,28 +587,7 @@ def settings_policy(
             if rel is None:
                 return findings
             named.append((target, rel))
-        # the project's protection first: it wins over the home folder's cleanup
-        held = [
-            (target, written)
-            for target, rel in named
-            for written, parts in settings.protect
-            if _under(rel, parts) or _under(parts, rel)
-        ]
-        if held:
-            source = os.path.join(root, SETTINGS_NAME)
-            for target, written in held:
-                call.entries.append(f"protect {written!r} ({source})")
-            target, written = held[0]
-            findings.append(
-                Finding.fail(
-                    "settings_protect",
-                    severity="CRITICAL",
-                    message=f"refusing a recursive delete of `{target}`: the project protects "
-                    f"{written!r} ({source})",
-                    path=target,
-                )
-            )
-            return findings
+        # a project protect entry over a target was refused above, before any exception
         if not settings.cleanup:
             return findings
         if not all(

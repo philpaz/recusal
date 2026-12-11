@@ -435,3 +435,80 @@ def test_git_clean_is_refused_with_no_root_outside_it_or_over_a_protected_folder
     # run inside a folder the protected one is not in, it is allowed
     os.chdir(project / "build")
     assert settings_policy(str(project))("Bash", {"command": "git clean -fdx"}) == []
+
+
+PROTECT = {"version": 1, "protect": ["infra/", ".github/workflows/"]}
+PATCH = "\n".join(
+    ["*** Begin Patch", "*** Update File: infra/a.tf", "@@", "-a", "+b", "*** End Patch"]
+)
+
+
+@pytest.mark.parametrize(
+    "tool, tool_input",
+    [
+        ("Write", {"file_path": "infra/main.tf", "content": "x"}),
+        ("Edit", {"file_path": "./INFRA/a.tf", "old_string": "a", "new_string": "b"}),
+        ("NotebookEdit", {"notebook_path": "infra/n.ipynb", "new_source": "x"}),
+        ("apply_patch", {"command": PATCH}),
+        ("Bash", {"command": "echo x > infra/a.tf"}),
+        ("Bash", {"command": "sed -i s/a/b/ infra/a.tf"}),
+        ("Bash", {"command": "echo x > in\\fra/a.tf"}),  # bash reads `in\fra` as `infra`
+        ("Bash", {"command": "cp src/a infra/"}),
+        ("Bash", {"command": "mv infra old"}),
+        ("Bash", {"command": "cd infra && echo x > a.tf"}),
+        ("Bash", {"command": "d=infra; rm $d/a.tf"}),
+        ("Bash", {"command": "echo x > .github/workflows/ci.yml"}),
+        ("Bash", {"command": "mv .github elsewhere"}),  # a folder holding a protected one
+        ("mcp__shell__run", {"cmd": "rm", "args": ["infra/a.tf"]}),
+    ],
+)
+def test_a_change_to_a_protected_folder_is_refused_naming_the_entry(place, tool, tool_input):
+    _home, project, _other = place
+    (project / "infra").mkdir()
+    path = _write(project, PROTECT)
+    found = settings_policy(str(project))(tool, tool_input)
+    protect = [f for f in found if f.check == "settings_protect"]
+    assert protect, (tool, tool_input)
+    assert str(path) in protect[0].message
+    assert "'infra/'" in protect[0].message or "'.github/workflows/'" in protect[0].message
+
+
+@pytest.mark.parametrize(
+    "tool, tool_input",
+    [
+        ("Write", {"file_path": "myinfra/main.tf", "content": "x"}),
+        ("Write", {"file_path": "notinfra/x", "content": "x"}),
+        ("Write", {"file_path": "src/infra.py", "content": "x"}),
+        ("Read", {"file_path": "infra/a.tf"}),
+        ("Bash", {"command": "cat infra/a.tf"}),
+        ("Bash", {"command": "echo x > src/a.py"}),
+        ("Bash", {"command": "cp a.txt ."}),  # a write that holds the root is not a removal
+        ("Bash", {"command": "echo x > .github/ISSUE_TEMPLATE.md"}),
+        ("Bash", {"command": "pytest -q"}),
+    ],
+)
+def test_work_beside_a_protected_folder_is_not_refused(place, tool, tool_input):
+    _home, project, _other = place
+    _write(project, PROTECT)
+    assert settings_policy(str(project))(tool, tool_input) == [], (tool, tool_input)
+
+
+def test_a_protected_change_is_on_the_record_and_no_root_means_no_project_file(place, tmp_path):
+    _home, project, _other = place
+    path = _write(project, PROTECT)
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    decision, ran, entry = _run(settings_policy(str(project)), "echo x > infra/a.tf", log)
+    assert decision == "deny" and ran == []
+    assert entry["action"]["control"]["settings_entries"] == [f"protect 'infra/' ({path})"]
+    # with no trusted root the project's file is never read, so nothing names it
+    assert settings_policy(None)("Bash", {"command": "echo x > infra/a.tf"}) == []
+
+
+def test_a_write_after_a_cd_is_read_from_the_folder_it_cds_into(place):
+    _home, project, _other = place
+    path = _write(project, {"version": 1, "protect": ["infra/live"]})
+    policy = settings_policy(str(project))
+    found = policy("Bash", {"command": "cd infra && echo x > live/a.tf"})
+    assert "settings_protect" in [f.check for f in found]
+    assert str(path) in next(f.message for f in found if f.check == "settings_protect")
+    assert policy("Bash", {"command": "cd infra && echo x > test/a.tf"}) == []
