@@ -11,9 +11,11 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Added
 
-- **A verified audit refusal report example and cookbook recipe 25**: inspect decisions,
-  refusal counts by tool and failing check, and control identities in an existing log;
-  verification must pass before entries are loaded and summarized.
+- **A verified audit refusal report example and cookbook recipe 25**
+  (`examples/audit_report.py`): inspect decisions, refusal counts by tool and failing check,
+  and control identities in an existing log; verification must pass before entries are
+  loaded and summarized. The work of [@hananbahi527](https://github.com/hananbahi527), in
+  [#422](https://github.com/philpaz/recusal/pull/422). Thank you!
 
 - **`recusal-llamaindex` 0.1.0: a gate for LlamaIndex function tools** (`adapters/llamaindex`).
   `gated_tool(tool, policy)` asks the policy before the function runs, with defaults filled in and
