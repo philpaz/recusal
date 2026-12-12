@@ -258,6 +258,13 @@ _EXTRA_DESTRUCTIVE = re.compile(
     r"|\$psdefaultparametervalues\b[^;\n]{0,256}:r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?[\"'\]\s=]"
     r"|" + "|".join(_GIT + verb for verb in _GIT_WORKTREE_LOSS)
 )
+# The same, told apart for the operations a refusal names (``Finding.context["operations"]``):
+# ``git clean -f`` alone, and everything else the pattern above matches. Together they match
+# exactly what it matches.
+_GIT_CLEAN_LOSS = re.compile(_GIT + _GIT_WORKTREE_LOSS[0])
+_EXTRA_DESTRUCTIVE_NOT_CLEAN = re.compile(
+    _EXTRA_DESTRUCTIVE.pattern.replace("|" + _GIT + _GIT_WORKTREE_LOSS[0], "", 1)
+)
 _MAX_CMD_LEN = 4096  # commands longer than this are refused, not adjudicated (DoS guard)
 # \S{0,256} (bounded), not \S*, so a long run of '>' can't make this O(n^2) (ReDoS guard).
 _REDIRECT_TO_SECRET = re.compile(
@@ -4089,12 +4096,21 @@ def analyze_command(
     ):
         markers.append("git history loss")
     if markers:
+        # the operations refused, as fixed names a caller can rely on (the message is for
+        # people): each marker, with "destructive" told apart into "git clean" and the rest
+        operations = {m for m in markers if m != "destructive"}
+        if "destructive" in markers:
+            if _search_any(_GIT_CLEAN_LOSS, variants):
+                operations.add("git clean")
+            if _search_any(_EXTRA_DESTRUCTIVE_NOT_CLEAN, variants):
+                operations.add("destructive")
         findings.append(
             Finding.fail(
                 "destructive_command",
                 severity="CRITICAL",
                 message=f"refusing destructive command ({', '.join(sorted(set(markers)))})",
                 command=raw,
+                operations=sorted(operations),
             )
         )
     if (

@@ -80,7 +80,6 @@ _PROGRAM_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
 #: a word of a refuse entry: no blank, no quote, not an option
 _REFUSE_WORD = re.compile(r"[^\s'\"-][^\s'\"]{0,63}")
 _HOME_ONLY = {"allow"}
-_RM_MESSAGE = "refusing destructive command (rm -r)"
 #: characters that make a shell line more than one plain command whose words are as written
 _SHELL_SPECIAL = set(";&|<>$`(){}[]*?!~\"'\\#\n\r\t=%^")
 
@@ -324,9 +323,6 @@ def _relative(target: str, root: str) -> Optional[Tuple[str, ...]]:
     r = _parts(os.path.normpath(root))
     # a drive letter is a component of its own here, compared as the platform compares names
     return t[len(r) :] if _under(t, r) else None
-
-
-_GIT_MESSAGE = "refusing destructive command (destructive)"
 
 
 def _is_git_clean(command: str) -> bool:
@@ -701,7 +697,7 @@ def settings_policy(
         ):
             return findings
         rm = [f for f in findings if f.check == "destructive_command"]
-        if len(rm) != 1 or rm[0].message != _RM_MESSAGE:
+        if len(rm) != 1 or rm[0].context.get("operations") != ["rm -r"]:
             return findings
         call.entries.append(
             "allow remove " + ", ".join(rel[0] for _t, rel in named) + f" ({settings.sources[0]})"
@@ -737,7 +733,7 @@ def settings_policy(
         if not settings.git_clean:
             return findings
         found = [f for f in findings if f.check == "destructive_command"]
-        if len(found) != 1 or found[0].message != _GIT_MESSAGE:
+        if len(found) != 1 or found[0].context.get("operations") != ["git clean"]:
             return findings
         call.entries.append(f"allow git clean -fdx ({settings.sources[0]})")
         return [f for f in findings if f is not found[0]]
