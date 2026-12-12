@@ -459,6 +459,14 @@ PATCH = "\n".join(
         ("Bash", {"command": "d=infra; rm $d/a.tf"}),
         ("Bash", {"command": "echo x > .github/workflows/ci.yml"}),
         ("Bash", {"command": "mv .github elsewhere"}),  # a folder holding a protected one
+        ("Bash", {"command": "touch infra/new.tf"}),  # a line that only creates
+        ("Bash", {"command": "mkdir infra/modules"}),
+        ("Bash", {"command": "mkdir -p infra/a/b"}),
+        ("Bash", {"command": "cd infra && touch x"}),
+        ("Bash", {"command": r"MKDIR.EXE infra\x"}),
+        ("Bash", {"command": "md infra/x"}),
+        ("Bash", {"command": "mkfifo infra/p"}),
+        ("PowerShell", {"command": "mkdir infra/x"}),
         ("mcp__shell__run", {"cmd": "rm", "args": ["infra/a.tf"]}),
     ],
 )
@@ -485,6 +493,10 @@ def test_a_change_to_a_protected_folder_is_refused_naming_the_entry(place, tool,
         ("Bash", {"command": "cp a.txt ."}),  # a write that holds the root is not a removal
         ("Bash", {"command": "echo x > .github/ISSUE_TEMPLATE.md"}),
         ("Bash", {"command": "pytest -q"}),
+        ("Bash", {"command": "touch src/a.py"}),
+        ("Bash", {"command": "mkdir -p build/infra"}),
+        ("Bash", {"command": "mkdir infrastructure"}),
+        ("Bash", {"command": "cat infra/touch.md"}),
     ],
 )
 def test_work_beside_a_protected_folder_is_not_refused(place, tool, tool_input):
@@ -512,6 +524,8 @@ BLANK = {"version": 1, "protect": ["my infra/", "a/my infra/"]}
         ("Bash", {"command": 'cd "my infra" && echo x > a.tf'}),
         ("Bash", {"command": 'echo x | tee "a/my infra/b.tf"'}),
         ("Bash", {"command": "mv a elsewhere"}),  # the folder holding a protected one
+        ("Bash", {"command": 'touch "my infra/x"'}),
+        ("Bash", {"command": r"mkdir a/my\ infra/x"}),
     ],
 )
 def test_a_protected_folder_with_a_blank_in_its_name_is_protected_in_the_shell_too(

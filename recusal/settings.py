@@ -33,9 +33,8 @@ in and from each folder the line ``cd``s into); a line that moves or removes is 
 where it names a folder holding a protected one. As the deny-list judges its own controls, a
 line that writes anywhere and names a protected path is refused even where the protected
 path is only read (``cp infra/a.tf src/``): a known over-refusal. A quoted or escaped name
-holding a blank (``"my infra/"``) is read whole. KNOWN GAP, to be fixed before release: a
-line whose only change is ``touch`` or ``mkdir`` is not read as a change, as the deny-list
-does not read it as one for its own controls.
+holding a blank (``"my infra/"``) is read whole. A line that only creates (``touch``,
+``mkdir``, ``md``, ``mkfifo``, ``mknod``) changes a protected folder too.
 
 ``refuse`` names commands the default deny-list lets through that a person wants refused,
 in either file (it only tightens): a ``program`` and the ``words`` that, with it, make the
@@ -412,6 +411,11 @@ _HOLDING_VERB = re.compile(
     r"(?<![\w.-])(?:rm|unlink|shred|mv|move|ren|rename|rmdir|rd|del|erase|remove-item|ri"
     r"|move-item|mi|rename-item|rni)(?:\.exe)?(?![\w.-])"
 )
+#: verbs that only create (a file, a folder, a pipe or device node): a change to a protected
+#: folder too, though the deny-list's own test for a write does not count them
+_CREATE_VERB = re.compile(
+    r"(?<![\w.-])(?:touch|mkdir|md|mkfifo|mknod)(?:\.exe)?(?![\w.-])", re.IGNORECASE
+)
 #: what splits a reading of a line into the words that may name a path
 _PATH_SPLIT = re.compile(r"[\s;&|()<>`'\",=]+")
 
@@ -492,7 +496,9 @@ def _protected_change(
             return None  # the deny-list refuses a patch it cannot read
     for line in _iter_command_values(tool_input, DEFAULT_COMMAND_KEYS):
         readings = _tool_readings(line, _command_readings(line)).texts
-        if not any(_SELF_PROTECT_VERB.search(text) for text in readings):
+        if not any(
+            _SELF_PROTECT_VERB.search(text) or _CREATE_VERB.search(text) for text in readings
+        ):
             continue
         holding = any(_HOLDING_VERB.search(text) for text in readings)
         bases = [here] + [os.path.join(here, os.path.expanduser(d)) for d in _cd_targets(line)]
