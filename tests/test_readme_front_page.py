@@ -173,7 +173,10 @@ def test_each_adapter_readme_stands_on_its_own_as_a_pypi_page():
         text = (ROOT / "adapters" / directory / "README.md").read_text(encoding="utf-8")
         flat = " ".join(text.split())
         assert "**New to Recusal?**" in text, directory
-        assert "No model makes that decision." in flat, directory
+        assert (
+            "It checks tool calls routed through the gate against your policy; if the policy "
+            "refuses a call, the tool does not run." in flat
+        ), directory
         assert "A policy is a plain Python function" in flat, directory
         assert "#write-the-policy-two-postures-one-principle)" in text, directory
         assert "ships inline types (`py.typed`)" in flat, directory
