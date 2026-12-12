@@ -530,3 +530,26 @@ def test_a_kept_subclass_holding_a_settings_policy_composes_beside_a_manifest(
     _d, control = _record(tmp_path, compose_policies(kept, _manifest_and_log(tmp_path)), "kept")
     assert control["manifest_sha256"].startswith("sha256:")
     assert control["settings_sha256"] == settings.settings.sha256
+
+
+def test_a_kept_group_holding_a_manifest_and_settings_keeps_both_and_owns_the_settings(
+    tmp_path, monkeypatch
+):
+    """A kept subclass holding a manifest AND a settings policy still owns the settings
+    fields: beside a second settings policy it is refused up front (the record would name
+    only one set of settings), beside an ordinary policy it records both identities."""
+    settings_a = _settings(tmp_path, monkeypatch, "a")
+    settings_b = _settings(tmp_path, monkeypatch, "b")
+    manifest = _manifest_and_log(tmp_path, "m")
+    with pytest.raises(ValueError, match="same control-identity fields"):
+        compose_policies(_KeptGroup(manifest, settings_a), settings_b)
+    with pytest.raises(ValueError, match="same control-identity fields"):
+        compose_policies(settings_b, _KeptGroup(_noop, _KeptGroup(manifest, settings_a)))
+    with pytest.raises(ValueError, match="one manifest_policy per gate"):
+        compose_policies(_KeptGroup(manifest, settings_a), _manifest_and_log(tmp_path, "n"))
+    group = _KeptGroup(manifest, settings_a)
+    assert group.recusal_identity_keys is None  # it holds an undeclared carrier
+    _d, alone = _record(tmp_path, manifest, "m-alone")
+    _d, control = _record(tmp_path, compose_policies(group, _noop), "mixed")
+    assert control["manifest_sha256"] == alone["manifest_sha256"]
+    assert control["settings_sha256"] == settings_a.settings.sha256
