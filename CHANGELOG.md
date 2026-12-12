@@ -1929,8 +1929,13 @@ version.
   shows the entry and the invocation judged. A project's `protect` entry over the same
   folder wins. Recusal then defers: the host's own permission flow still decides whether
   the call runs. `recusal init` asks once, at a terminal only, whether to allow the routine
-  cleanup (`--allow-cleanup yes|no` answers it without asking); the `git clean` entry is
-  never written by it.
+  cleanup, and only where the gate it leaves reads settings files and has a project root
+  (`--allow-cleanup yes|no` answers it without asking; a `yes` elsewhere still writes it
+  and says that gate does not use it); the `git clean` entry is never written by it. It
+  adds the folders to an entry that already names cleanup folders where there is one, and
+  writes only a file the gate's own reader accepts: where the result would be over a limit,
+  or the file changed while it was being written, nothing is written and `init` exits 1.
+  Granting is an operator's act: it writes with the permissions of whoever runs it.
 - **The record says which settings applied.** Where a settings file is in force, a recorded
   decision carries `settings_sha256`, `settings_sources` and, where an entry changed the
   decision, `settings_entries` naming it and its file. A refusal by a settings entry names

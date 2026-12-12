@@ -1151,16 +1151,22 @@ home folder, for every project, and `.recusal.json` at a project's root.
   `{"rule": "destructive_command", "git": ["clean -fdx"]}`, does the same for `git clean`
   with any of `-f`, `-d`, `-x` and no path. Recusal then stops refusing; Claude Code's or
   Codex's own permission checks still decide whether the call runs. `recusal init` asks
-  once, at a terminal, whether to write the cleanup entry (`--allow-cleanup yes|no`
-  answers it); it never writes the `git clean` one.
+  once, at a terminal, whether to write the cleanup entry, and only where the gate it
+  leaves reads settings files and has a project root (`--allow-cleanup yes|no` answers
+  it; a `yes` elsewhere still writes it and says that gate does not use it); it never
+  writes the `git clean` one.
 - **A project's file only tightens.** `protect` names folders a call may not change, and a
   `protect` entry over a cleanup folder wins. `refuse` names a command the deny-list lets
   through, refused in either file. A repository someone clones can never loosen the gate.
 - **A file that cannot be read refuses every call**, naming the file and the place in it,
   never its contents: invalid JSON, a key written twice, a key or rule this release does
   not know, a file over 65,536 bytes or a list over 64 entries.
-- **The agent cannot write it.** A shell line, a file tool or a patch that would change
-  either file is refused, like the gate's other control files.
+- **The agent's file and shell edits of it are refused.** A shell line, a file tool or a
+  patch that would change either file is refused, like the gate's other control files.
+  Granting cleanup is an operator's act: `recusal init --allow-cleanup yes` writes the
+  home file with the permissions of whoever runs it, and nothing in it can tell a person
+  from a process running as that person. Where only an operator may grant, keep the home
+  file where the agent's account cannot write it, and run `init` yourself.
 - **The record says what applied.** Where a settings file is in force, each recorded
   decision carries the settings' digest and files and, where an entry changed the decision,
   that entry.
