@@ -789,12 +789,20 @@ def gate_source(
     posture: str = "deny-list",
     writable_root: Optional[str] = None,
     audit_log: Optional[str] = None,
+    scope: str = "project",
 ) -> str:
     """The Codex gate script for ``posture``. The allowlist needs ``writable_root`` as an
     absolute path: Codex runs each call in its own directory, and the gate moves there.
     ``audit_log``, an absolute path, makes an audited gate: its decisions are recorded to that
     :class:`recusal.audit.AuditLog`, and a call whose decision cannot be is refused (stderr
-    says when that refusal is not on record either: see :class:`_Watchdog`)."""
+    says when that refusal is not on record either: see :class:`_Watchdog`).
+
+    The deny-list gate applies the settings files (:mod:`recusal.settings`): the home
+    folder's, and, for a ``scope="project"`` gate, the project's at the root it is installed
+    in (``<project>/.codex/hooks/``). A ``scope="user"`` gate serves every project, so it has
+    no project root: no project file is read and no project-relative exception applies."""
+    if scope not in ("project", "user"):
+        raise ValueError(f"unknown scope: {scope!r}")
     audited = audit_log is not None
     audit_import = "    from recusal.audit import AuditLog\n" if audited else ""
     # an audited gate's own log is a protected path in either posture
@@ -803,11 +811,15 @@ def gate_source(
         imports = (
             audit_import
             + f"    from recusal.codex import {log_name}gate_protected_paths, run_codex_hook\n"
-            "    from recusal.deny_list import (\n"
-            "        CODEX_READ_ONLY_TOOLS,\n"
-            "        DEFAULT_PROTECTED_PATHS,\n"
-            "        deny_list_policy,\n"
-            "    )\n"
+            "    from recusal.deny_list import CODEX_READ_ONLY_TOOLS, DEFAULT_PROTECTED_PATHS\n"
+            "    from recusal.settings import settings_policy\n"
+            "    import os\n"
+        )
+        # the project root is where a project gate is installed, never a folder a call names
+        root = (
+            "os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))"
+            if scope == "project"
+            else "None"
         )
         # the interpreter running the gate, and its environment, are protected paths too:
         # a changed pyvenv.cfg or a replaced python.exe changes what the gate is
@@ -819,7 +831,8 @@ def gate_source(
                 "            + audit_protected_paths(AUDIT_LOG, __file__)\n        )"
             )
         policy = (
-            "deny_list_policy(\n"
+            "settings_policy(\n"
+            f"        {root},\n"
             f"        protected_paths={protected},\n"
             "        read_only_tools=CODEX_READ_ONLY_TOOLS,\n"
             "        patch_tool=True,\n"
@@ -1640,7 +1653,7 @@ def init(
             )
             return 1
 
-    source = gate_source(posture, writable_root, audit_log)
+    source = gate_source(posture, writable_root, audit_log, scope=scope)
     if not _interpreter_ok(python, source):
         out.write(
             f"REFUSING: {python} cannot import recusal or initialize the {posture} gate (-I: no "
