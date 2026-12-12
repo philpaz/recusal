@@ -16,6 +16,24 @@ from recusal.audit import load
 from recusal.settings import SETTINGS_NAME, SettingsError, load_settings, settings_policy
 
 CLEANUP = {"version": 1, "allow": [{"rule": "destructive_command", "remove": ["build"]}]}
+#: a list nested deeper than Python's JSON parser follows on 3.9 to 3.13
+DEEP = "[" * 30000 + "]" * 30000
+
+
+def _parser_stops_on(text):
+    """Whether this interpreter's JSON parser raises RecursionError on ``text``: 3.14 reads
+    nesting this deep, and then the strict schema refuses the file instead."""
+    try:
+        json.loads(text)
+    except RecursionError:
+        return True
+    return False
+
+
+#: what the reader says about a refuse list nested that deep, on this interpreter
+DEEP_SAYS = (
+    "nested too deeply" if _parser_stops_on(DEEP) else "refuse[0]: each entry must be an object"
+)
 
 
 @pytest.fixture
@@ -227,8 +245,8 @@ def test_with_no_project_root_ordinary_work_is_judged_and_cleanup_gets_no_except
         ("project", '{"version": 1, "protect": false}', '"protect" must be a list'),
         (
             "home",
-            '{"version": 1, "refuse": ' + "[" * 30000 + "]" * 30000 + "}",
-            "nested too deeply",
+            '{"version": 1, "refuse": ' + DEEP + "}",
+            DEEP_SAYS,
         ),
         (
             "home",
