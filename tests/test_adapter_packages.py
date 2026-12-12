@@ -358,7 +358,7 @@ def test_the_adapter_ships_inline_types_and_ci_checks_them_as_installed(director
     ci_flags = f"--python-version 3.12 {flags}"
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     job = ci.split(f"  adapter-{directory}-wheel:\n", 1)[1].split("\n  # ", 1)[0]
-    if directory == "pydantic-ai":
+    if directory in {"pydantic-ai", "openai-agents"}:
         ci_flags = (
             "--python-version 3.12 --check-untyped-defs --disallow-untyped-defs --disallow-incomplete-defs "
             "--warn-unused-ignores --warn-redundant-casts"

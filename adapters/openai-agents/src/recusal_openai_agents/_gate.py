@@ -94,6 +94,8 @@ from agents import (
     Agent,
     FunctionTool,
     ToolGuardrailFunctionOutput,
+    ToolInputGuardrail,
+    ToolInputGuardrailData,
     tool_input_guardrail,
 )
 from agents import _function_tool_arguments as _sdk_arguments
@@ -1134,7 +1136,7 @@ def _unjudgeable(tool_name: str, detail: str, proposal: Any, record: dict) -> st
         return f"Recusal refused `{tool_name}`: {detail}"
     bound = proposal if isinstance(proposal, dict) else {"input": proposal}
 
-    def unjudgeable(_name, _input):
+    def unjudgeable(_name: str, _input: dict[str, Any]) -> List[Finding]:
         return [Finding.fail("recusal_unjudgeable_input", severity="CRITICAL", message=detail)]
 
     try:
@@ -1297,7 +1299,11 @@ def _shared_name_reason(tools: Any) -> Optional[str]:
     )
 
 
-def _guardrail_for(policy: Policy, holder: list, recording: Optional[Recording] = None):
+def _guardrail_for(
+    policy: Policy,
+    holder: list[FunctionTool],
+    recording: Optional[Recording] = None,
+) -> ToolInputGuardrail[Any]:
     """A tool input guardrail bound to ONE tool: the gated copy ``gate_tools`` puts into
     ``holder`` after building it. The guardrail judges and pins that object, never a tool
     rediscovered by name from the agent (``data.agent.tools`` is metadata, and with a shared
@@ -1305,7 +1311,7 @@ def _guardrail_for(policy: Policy, holder: list, recording: Optional[Recording] 
     refuses every call. ``recording`` puts every decision, these refusals included, on an
     audit log; a ``recording`` that raises refuses the call."""
 
-    def gate(data) -> ToolGuardrailFunctionOutput:
+    def gate(data: ToolInputGuardrailData) -> ToolGuardrailFunctionOutput:
         ctx = data.context
         try:
             record = dict(recording(ctx)) if recording is not None else {}
@@ -1345,7 +1351,7 @@ def _guardrail_for(policy: Policy, holder: list, recording: Optional[Recording] 
     return tool_input_guardrail(name=GUARDRAIL_NAME)(gate)
 
 
-def recusal_guardrail(policy: Policy):
+def recusal_guardrail(policy: Policy) -> ToolInputGuardrail[Any]:
     """The guardrail as a standalone object, kept for the documented name: it is bound to no
     tool and therefore refuses every call. Attach guardrails with ``gate_tools`` or
     ``gated_agent``, which bind each one to the tool it protects."""
