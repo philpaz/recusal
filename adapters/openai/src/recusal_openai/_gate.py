@@ -99,6 +99,7 @@ from collections.abc import AsyncIterator, Iterator
 from typing import Any, Callable, List, Optional
 
 from openai.types.chat import ChatCompletion
+from openai.types.chat.chat_completion import Choice
 from openai.types.responses import Response
 
 import recusal
@@ -565,7 +566,7 @@ def _unjudgeable(name: str, plain: str, detail: str, proposal: Any, record: dict
         proposal = _NOT_JSON_DATA
     bound = proposal if isinstance(proposal, dict) else {"input": proposal}
 
-    def unjudgeable(_name, _input):
+    def unjudgeable(_name: str, _input: dict[str, Any]) -> List[Finding]:
         return [Finding.fail("recusal_unjudgeable_input", severity="CRITICAL", message=detail)]
 
     try:
@@ -961,7 +962,7 @@ def gate_function_calls(
     return outputs
 
 
-def _chosen(completion: ChatCompletion, choice: Any):
+def _chosen(completion: ChatCompletion, choice: Any) -> Choice:
     """The one assistant message this turn dispatches: ``completion.choices[choice]``.
 
     A completion requested with ``n > 1`` carries alternative messages, not one batch, so
