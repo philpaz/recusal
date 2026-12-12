@@ -325,25 +325,33 @@ def _relative(target: str, root: str) -> Optional[Tuple[str, ...]]:
     return t[len(r) :] if _under(t, r) else None
 
 
-def _is_git_clean(command: str) -> bool:
-    """Whether the line is one plain ``git clean`` with no path and no option but ``-f``,
+def _git_clean_flags(command: str) -> Optional[str]:
+    """The flag letters of one plain ``git clean`` with no path and no option but ``-f``,
     ``-d`` and ``-x``, each at most once (``-ff`` also deletes nested repositories, and is
-    not what the entry allows)."""
+    not what the entry allows), in the order written; None for any other line. Only those
+    three letters can come back, so what is recorded from it holds nothing else typed."""
     line = command.strip()
     if not line or any(c in _SHELL_SPECIAL for c in line):
-        return False
+        return None
     try:
         words = shlex.split(line)
     except ValueError:
-        return False
+        return None
     if words[:2] != ["git", "clean"] or len(words) < 3:
-        return False
+        return None
     letters = ""
     for word in words[2:]:
         if not word.startswith("-") or word.startswith("--") or len(word) < 2:
-            return False
+            return None
         letters += word[1:]
-    return set(letters) <= set("fdx") and len(letters) == len(set(letters))
+    if set(letters) <= set("fdx") and len(letters) == len(set(letters)):
+        return letters
+    return None
+
+
+def _is_git_clean(command: str) -> bool:
+    """Whether the line is one plain ``git clean`` the git entry can allow."""
+    return _git_clean_flags(command) is not None
 
 
 def _rm_targets(command: str) -> Optional[List[str]]:
@@ -614,8 +622,12 @@ def settings_policy(
     granted. ``home`` is the folder holding the user's settings file (the home folder by
     default). Other keyword arguments go to :func:`recusal.deny_list.deny_list_policy`.
 
-    The settings are read once, when the policy is built. A file that cannot be read gives a
-    policy that refuses every call, naming the file."""
+    The settings are read and checked once, when the policy is built, and the policy keeps
+    that snapshot for its lifetime. Editing a file does not change a policy already built:
+    removing an entry does NOT revoke what it allows in a policy that is running. To apply
+    an edit, build a new policy and use it for new calls; a hook started for each call
+    builds a new one every time. A file that cannot be read gives a policy that refuses
+    every call, naming the file."""
     from .deny_list import deny_list_policy
 
     base = deny_list_policy(**deny_list_options)
@@ -673,7 +685,7 @@ def settings_policy(
             return findings
         command = tool_input.get("command")
         if isinstance(command, str) and root is not None and _is_git_clean(command):
-            return git_clean(findings, call)
+            return git_clean(findings, call, _git_clean_flags(command) or "")
         targets = _rm_targets(command) if isinstance(command, str) else None
         if targets is None or root is None:
             return findings
@@ -704,7 +716,7 @@ def settings_policy(
         )
         return [f for f in findings if f is not rm[0]]
 
-    def git_clean(findings: List[Any], call: _Call) -> List[Any]:
+    def git_clean(findings: List[Any], call: _Call, flags: str) -> List[Any]:
         """``git clean`` deletes untracked files below the folder it runs in: allowed by the
         home file's own ``git`` entry, inside the project, where no project ``protect`` entry
         is in that folder or holds it."""
@@ -735,7 +747,10 @@ def settings_policy(
         found = [f for f in findings if f.check == "destructive_command"]
         if len(found) != 1 or found[0].context.get("operations") != ["git clean"]:
             return findings
-        call.entries.append(f"allow git clean -fdx ({settings.sources[0]})")
+        # the grant is a ceiling: the record keeps it and the invocation judged apart
+        call.entries.append(
+            f"allow git clean up to -fdx ({settings.sources[0]}); judged git clean -{flags}"
+        )
         return [f for f in findings if f is not found[0]]
 
     def policy(tool_name: str, tool_input: dict) -> List[Any]:

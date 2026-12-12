@@ -387,12 +387,36 @@ def test_git_clean_is_allowed_only_by_its_own_entry_and_on_the_record(place, tmp
     decision, ran, entry = _run(settings_policy(str(project)), "git clean -fdx", log)
     assert decision != "deny" and ran == ["git clean -fdx"]
     assert entry["action"]["control"]["settings_entries"] == [
-        f"allow git clean -fdx ({home / SETTINGS_NAME})"
+        f"allow git clean up to -fdx ({home / SETTINGS_NAME}); judged git clean -fdx"
     ]
     # its own consent: the cleanup entry alone does not allow it, and it does not allow cleanup
     assert _run(settings_policy(str(project)), "rm -rf build", log)[0] == "deny"
     _write(home, CLEANUP)
     assert _run(settings_policy(str(project)), "git clean -fdx", log)[0] == "deny"
+
+
+@pytest.mark.parametrize(
+    "command, judged",
+    [
+        ("git clean -fd", "-fd"),
+        ("git clean -f -d -x", "-fdx"),
+        ("git clean -xdf", "-xdf"),
+        ("git clean -f", "-f"),
+    ],
+)
+def test_the_record_keeps_the_grant_and_the_invocation_judged_apart(
+    place, tmp_path, command, judged
+):
+    """The grant is a ceiling (Philip, 2026-12-11): a call within it is allowed, and the
+    record names both what the entry grants and the flags of the line the gate judged."""
+    home, project, _other = place
+    _write(home, GIT_CLEAN)
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    decision, ran, entry = _run(settings_policy(str(project)), command, log)
+    assert decision != "deny" and ran == [command]
+    assert entry["action"]["control"]["settings_entries"] == [
+        f"allow git clean up to -fdx ({home / SETTINGS_NAME}); judged git clean {judged}"
+    ]
 
 
 @pytest.mark.parametrize("command", ["git clean -fd", "git clean -f -d -x", "git clean -xdf"])
@@ -590,3 +614,35 @@ def test_the_agent_cannot_write_either_settings_file_present_or_not(place, tool,
         assert "self_protection" in [f.check for f in found], (tool, path)
     # reading it is not a change
     assert policy("Read", {"file_path": str(project / SETTINGS_NAME)}) == []
+
+
+def test_a_built_policy_keeps_its_settings_and_an_edit_applies_by_building_a_new_one(
+    place, tmp_path
+):
+    """An embedded policy keeps the settings it was built with (Philip, 2026-12-11):
+    removing a grant from the file does not revoke it in the running policy; a policy built
+    after the edit refuses and records the new digest; a broken replacement refuses."""
+    home, project, _other = place
+    _write(home, CLEANUP)
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    before = settings_policy(str(project))
+    decision, _ran, entry = _run(before, "rm -rf build", log)
+    old_digest = entry["action"]["control"]["settings_sha256"]
+    assert decision != "deny"
+
+    path = _write(home, {"version": 1, "refuse": [{"program": "npm", "words": ["publish"]}]})
+    after = settings_policy(str(project))
+    decision, _ran, entry = _run(before, "rm -rf build", log)
+    assert decision != "deny"
+    assert entry["action"]["control"]["settings_sha256"] == old_digest
+    decision, _ran, entry = _run(after, "rm -rf build", log)
+    assert decision == "deny"
+    new_digest = entry["action"]["control"]["settings_sha256"]
+    assert new_digest != old_digest
+    assert "settings_entries" not in entry["action"]["control"]
+
+    path.write_text('{"version": 1, "allow": [', encoding="utf-8")
+    broken = settings_policy(str(project))
+    found = broken("Bash", {"command": "ls"})
+    assert [f.check for f in found] == ["settings_error"] and str(path) in found[0].message
+    assert _run(before, "rm -rf build", log)[0] != "deny"  # the first still keeps its own
