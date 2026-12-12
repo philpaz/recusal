@@ -23,9 +23,16 @@ expected_head=...)`` in :mod:`recusal.audit` is unchanged."""
 
 from typing import Any, Dict, List, NamedTuple, Optional
 
-from .audit import GENESIS, verify
+from .audit import GENESIS, load, verify, verify_file
 
-__all__ = ["Checkpoint", "History", "Disposition", "verify_through", "disposition"]
+__all__ = [
+    "Checkpoint",
+    "History",
+    "Disposition",
+    "verify_through",
+    "check_file",
+    "disposition",
+]
 
 
 class Checkpoint(NamedTuple):
@@ -38,8 +45,8 @@ class Checkpoint(NamedTuple):
 
 class History(NamedTuple):
     """How much of a log a checkpoint covers. ``through`` is the number of entries
-    independently verified (0 unless ``status`` is ``verified``); ``unwitnessed`` the
-    entries after them; ``problems`` says why where the status is not ``verified``."""
+    independently verified where ``status`` is ``verified`` (where it is ``short``, the
+    entries the log holds; otherwise 0); ``unwitnessed`` the entries after them; ``problems`` says why where the status is not ``verified``."""
 
     status: str
     through: int
@@ -89,6 +96,17 @@ def verify_through(entries: List[Dict[str, Any]], checkpoint: Checkpoint) -> His
             [f"entry {count - 1} is not the entry the checkpoint covers (its hash differs)"],
         )
     return History("verified", count, held - count, [])
+
+
+def check_file(path: str, checkpoint: Checkpoint) -> History:
+    """:func:`verify_through` for the log at ``path``, read **strictly** first, as
+    ``recusal audit verify`` reads it: a missing file or a nonblank line that does not
+    parse is ``broken``, never skipped. The entries are then read for the comparison, and
+    the chain is checked again on what was read."""
+    intact, problems = verify_file(path)
+    if not intact:
+        return History("broken", 0, 0, list(problems))
+    return verify_through(load(path), checkpoint)
 
 
 def disposition(entries: List[Dict[str, Any]], entry_hash: str, through: int) -> Disposition:

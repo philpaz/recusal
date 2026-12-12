@@ -1012,6 +1012,75 @@ def audit_verify_command(
     return 0 if intact else 1
 
 
+def audit_check_command(
+    log_path: str,
+    *,
+    checkpoint: str,
+    call: Optional[str] = None,
+    as_json: bool = False,
+    stdout: Optional[TextIO] = None,
+) -> int:
+    """Check an audit log against a checkpoint the customer fetched from their own witness.
+    Exit: 0 verified (later entries, if any, named as unwitnessed), 1 short, conflict or
+    broken, 2 a checkpoint that is not ``COUNT:HASH``.
+
+    Two results, never one green "verified": how far the history is verified, and, with
+    ``call``, what that verified prefix establishes for the entry with that hash. The log
+    is read strictly, as ``audit verify`` reads it."""
+    from .audit import load
+    from .checkpoint import Checkpoint, check_file, disposition
+
+    out = stdout if stdout is not None else sys.stdout
+    try:
+        length, last_hash = _parse_expect_head(checkpoint)
+    except ValueError:
+        return _fail_closed(f"--checkpoint must be COUNT:HASH, got {checkpoint!r}", as_json, out)
+    history = check_file(log_path, Checkpoint(length, last_hash))
+    verified = history.status == "verified"
+    held = history.through + history.unwitnessed
+    found = None
+    if call is not None and verified:
+        found = disposition(load(log_path), call, history.through)
+    code = 0 if verified else 1
+    if as_json:
+        payload: Dict[str, Any] = {
+            "status": history.status,
+            "through": history.through if verified else 0,
+            # the entries the log holds, where the check got that far
+            "entries": held
+            if verified
+            else (history.through if history.status == "short" else None),
+            "unwitnessed": history.unwitnessed,
+            "problems": history.problems,
+            "exit_code": code,
+        }
+        if call is not None:
+            payload["call"] = {
+                "hash": call,
+                "status": found.status if found else "not_established",
+                "detail": found.detail if found else "the history did not verify",
+            }
+        out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        return code
+    if verified:
+        line = f"VERIFIED through entry {history.through} of {held}"
+        if history.unwitnessed:
+            line += f"; {history.unwitnessed} later entries unwitnessed"
+        out.write(line + "\n")
+    else:
+        label = {"short": "SHORT OF CHECKPOINT", "conflict": "CONFLICT"}.get(
+            history.status, "BROKEN"
+        )
+        out.write(f"{label} - nothing verified\n")
+        for problem in history.problems:
+            out.write(f"  {problem}\n")
+    if call is not None:
+        status = found.status if found else "not_established"
+        detail = found.detail if found else "the history did not verify"
+        out.write(f"call {call}: {status} - {detail}\n")
+    return code
+
+
 def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
     """Return ``(offset, fragment, refusal)``; an empty refusal means it can be repaired.
 
@@ -2530,6 +2599,24 @@ def _run(argv: Optional[List[str]] = None) -> int:
         action="store_true",
         help="print COUNT:HASH after successful verification, for use as --expect-head",
     )
+    p_check = audit_sub.add_parser(
+        "check",
+        help="check a log against a checkpoint from your own witness: how far it is "
+        "verified, and what that shows for a call (exit 0 verified, 1 not, 2 error)",
+    )
+    p_check.add_argument("log", help="path to the JSONL audit log")
+    p_check.add_argument(
+        "--checkpoint",
+        metavar="COUNT:HASH",
+        required=True,
+        help="the checkpoint you fetched from your witness yourself",
+    )
+    p_check.add_argument(
+        "--call", metavar="HASH", help="the entry hash of a call: what the checkpoint shows"
+    )
+    p_check.add_argument(
+        "--json", action="store_true", help="emit the result as JSON instead of text"
+    )
     p_repair = audit_sub.add_parser(
         "repair", help="back up and remove an incomplete final record, then verify"
     )
@@ -2728,6 +2815,10 @@ def _run(argv: Optional[List[str]] = None) -> int:
                 expect_head=args.expect_head,
                 as_json=args.json,
                 print_head=args.print_head,
+            )
+        if args.audit_command == "check":
+            return audit_check_command(
+                args.log, checkpoint=args.checkpoint, call=args.call, as_json=args.json
             )
         if args.audit_command == "repair":
             return audit_repair_command(args.log, as_json=args.json)
