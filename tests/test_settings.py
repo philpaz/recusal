@@ -646,3 +646,67 @@ def test_a_built_policy_keeps_its_settings_and_an_edit_applies_by_building_a_new
     found = broken("Bash", {"command": "ls"})
     assert [f.check for f in found] == ["settings_error"] and str(path) in found[0].message
     assert _run(before, "rm -rf build", log)[0] != "deny"  # the first still keeps its own
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [("cleanup", frozenset({"src"})), ("protect", ()), ("sha256", "0" * 64), ("git_clean", True)],
+)
+def test_a_built_policy_s_settings_cannot_be_changed(place, name, value):
+    """The digest is taken once, so the settings it names must stay the ones applied."""
+    home, project, _other = place
+    _write(home, CLEANUP)
+    _write(project, PROTECT)
+    policy = settings_policy(str(project))
+    settings = policy.settings
+    with pytest.raises(AttributeError):
+        setattr(settings, name, value)
+    with pytest.raises(AttributeError):
+        delattr(settings, name)
+    assert isinstance(settings.cleanup, frozenset) and isinstance(settings.protect, tuple)
+    assert all(isinstance(parts, tuple) for _w, parts in settings.protect)
+    assert settings_policy(str(project))("Bash", {"command": "rm -rf src"}) != []
+
+
+def test_two_policies_judging_in_the_same_thread_keep_their_own_entries(place, tmp_path):
+    """Each policy's entries for a call belong to that policy: a second policy judging in
+    the same thread does not replace or clear the first one's."""
+    home, project, other = place
+    _write(home, CLEANUP)
+    _write(project, PROTECT)
+    first = settings_policy(str(project))
+    second = settings_policy(str(other))
+    assert first("Write", {"file_path": "infra/a.tf", "content": "x"})
+    second("Bash", {"command": "ls"})
+    entries = first.get_control_identity()["settings_entries"]
+    assert entries and entries[0].startswith("protect 'infra/'")
+    assert "settings_entries" not in second.get_control_identity()
+    second.reset_control_identity()
+    assert first.get_control_identity()["settings_entries"] == entries
+
+    log_one = AuditLog(str(tmp_path / "one.jsonl"))
+    log_two = AuditLog(str(tmp_path / "two.jsonl"))
+    _decision, _ran, one = _run(first, "rm -rf build", log_one)
+    _decision, _ran, two = _run(second, "ls", log_two)
+    assert one["action"]["control"]["settings_entries"][0].startswith("allow remove build")
+    assert "settings_entries" not in two["action"]["control"]
+    assert one["action"]["control"]["settings_sha256"] == first.settings.sha256
+    assert two["action"]["control"]["settings_sha256"] == second.settings.sha256
+
+
+def test_a_snapshot_built_from_lists_holds_no_list_that_could_change_it():
+    from recusal.settings import Settings, _Refuse
+
+    phrase = ["publish"]
+    parts = ["infra"]
+    settings = Settings(
+        cleanup=["build"],
+        protect=[("infra/", parts)],
+        sources=["a"],
+        sha256="0" * 64,
+        refuse=[_Refuse("npm", [phrase], "a", "npm publish")],
+    )
+    phrase.append("x")
+    parts.append("x")
+    assert settings.protect == (("infra/", ("infra",)),)
+    assert settings.refuse[0].phrases == (("publish",),)

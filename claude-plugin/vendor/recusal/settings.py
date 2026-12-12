@@ -61,7 +61,7 @@ import json
 import os
 import re
 import shlex
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Tuple
 
 from .evidence import Finding
 
@@ -96,7 +96,18 @@ class Settings:
     project ``protect`` entry, as written, to its path components; ``sources`` names the
     files read, and ``sha256`` is a digest over their bytes, so a record can name exactly the
     settings a decision used. ``refuse`` holds each refuse entry as its program, its phrases
-    (each as its lowercased words), the file it came from and the entry as written."""
+    (each as its lowercased words), the file it came from and the entry as written.
+
+    A snapshot that cannot change once built: every part is immutable and no attribute can
+    be set or removed, so the digest always names the settings the policy applies."""
+
+    __slots__ = ("refuse", "git_clean", "cleanup", "protect", "sources", "sha256")
+    refuse: Tuple["_Refuse", ...]
+    git_clean: bool
+    cleanup: FrozenSet[str]
+    protect: Tuple[Tuple[str, Tuple[str, ...]], ...]
+    sources: Tuple[str, ...]
+    sha256: str
 
     def __init__(
         self,
@@ -107,12 +118,31 @@ class Settings:
         refuse: Sequence["_Refuse"] = (),
         git_clean: bool = False,
     ) -> None:
-        self.refuse = tuple(refuse)
-        self.git_clean = git_clean
-        self.cleanup = frozenset(cleanup)
-        self.protect = tuple(protect)
-        self.sources = tuple(sources)
-        self.sha256 = sha256
+        put = object.__setattr__
+        put(
+            self,
+            "refuse",
+            tuple(
+                _Refuse(
+                    str(r.program),
+                    tuple(tuple(str(w) for w in p) for p in r.phrases),
+                    str(r.source),
+                    str(r.label),
+                )
+                for r in refuse
+            ),
+        )
+        put(self, "git_clean", bool(git_clean))
+        put(self, "cleanup", frozenset(str(c) for c in cleanup))
+        put(self, "protect", tuple((str(w), tuple(str(p) for p in ps)) for w, ps in protect))
+        put(self, "sources", tuple(str(s) for s in sources))
+        put(self, "sha256", str(sha256))
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError("settings are a snapshot read once; build a new policy to change them")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("settings are a snapshot read once; build a new policy to change them")
 
 
 def _no_duplicates(path: str):
@@ -527,11 +557,6 @@ class _Call:
         self.entries: List[str] = []
 
 
-_CALL: "contextvars.ContextVar[Optional[_Call]]" = contextvars.ContextVar(
-    "recusal_settings_call", default=None
-)
-
-
 def doctor_settings_findings(
     gate_source: str, project_root: Optional[str], home: Optional[str] = None
 ) -> List[Finding]:
@@ -638,6 +663,12 @@ def settings_policy(
         broken: Optional[str] = None
     except SettingsError as e:
         settings, broken = None, str(e)
+
+    # what this policy did for the call in progress: one variable per policy built, so two
+    # policies judging in the same thread or task never read each other's entries
+    current: "contextvars.ContextVar[Optional[_Call]]" = contextvars.ContextVar(
+        "recusal_settings_call", default=None
+    )
 
     def judge(tool_name: str, tool_input: dict, call: _Call) -> List[Any]:
         if broken is not None or settings is None:
@@ -755,7 +786,7 @@ def settings_policy(
 
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
         call = _Call()
-        _CALL.set(call)
+        current.set(call)
         return judge(tool_name, tool_input, call)
 
     def get_control_identity() -> Dict[str, Any]:
@@ -763,13 +794,13 @@ def settings_policy(
         if settings is not None and settings.sources:
             identity["settings_sha256"] = settings.sha256
             identity["settings_sources"] = list(settings.sources)
-        call = _CALL.get()
+        call = current.get()
         if call is not None and call.entries:
             identity["settings_entries"] = list(call.entries)
         return identity
 
     def reset_control_identity() -> None:
-        _CALL.set(None)
+        current.set(None)
 
     policy.get_control_identity = get_control_identity  # type: ignore[attr-defined]
     policy.reset_control_identity = reset_control_identity  # type: ignore[attr-defined]
