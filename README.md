@@ -563,7 +563,11 @@ decision: `policy`, or the gate's own refusal, `gate:timed_out`, `gate:malformed
 as `gate:codex_protected_cwd`. **Codex reports nothing back to a `PreToolUse` hook once it
 has the answer**, so `action.execution` is always `not_reported`: an entry says what was
 decided, never that the call ran, and a `defer` can still be stopped by Codex's own
-approvals.
+approvals. Where a [settings file](#change-the-default-without-code-recusaljson-beta) is in
+force, `action.control` also holds `settings_sha256` and `settings_sources`, the digest and
+the files read, and, where an entry changed the decision, `settings_entries` naming each
+with its file (a cleanup entry's `defer` is Recusal no longer refusing, never an approval).
+With no settings file these fields are absent, as before 0.22.
 
 When the gate's time runs out (45 seconds) before the policy's record is written, the
 policy's record is kept off the log and the refusal is recorded as `gate:timed_out`. When
