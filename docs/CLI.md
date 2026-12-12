@@ -70,6 +70,21 @@ On Python 3.11 and older, an entry nested nearly as deeply as the interpreter ca
 by one caller and not by another that runs deeper in its own stack. The next append may then miss
 it, and this command reports the chain as broken.
 
+## `audit check`
+
+Checks a JSONL audit log against a checkpoint you fetched yourself from your own witness, and
+gives two results, never one: how far the history is verified, and, for a call, what that
+verified part shows. Exit 0 verified, 1 short of the checkpoint, a conflict or broken, 2 a
+checkpoint that is not `COUNT:HASH`. Its argument is the path to the log. The log is read as
+`audit verify` reads it: a line it cannot read is a broken log. Entries after the checkpoint are
+named as unwitnessed, never verified. A call is never judged from a history that did not verify.
+
+| Flag | What it does |
+|---|---|
+| `--checkpoint COUNT:HASH` | The checkpoint from your witness. Required. |
+| `--call HASH` | The hash of a call's entry: reports it as allowed (deferred to the host, not that it ran), refused, superseded, provisional (its correction lies past the checkpoint) or not established. |
+| `--json` | Writes the result as JSON instead of text. |
+
 ## `audit repair`
 
 Backs up an incomplete final JSON record, truncates at its framing offset, then
