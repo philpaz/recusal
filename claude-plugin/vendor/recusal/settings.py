@@ -333,6 +333,22 @@ def _read(path: str) -> Optional[bytes]:
     return data
 
 
+def _home_of(path: str, data: bytes) -> Tuple[List[str], bool, List["_Refuse"]]:
+    """The home file's settings from its bytes, every check the gate makes: the size, the
+    shape, each entry and each list's length. The gate's reader and the consent writer both
+    judge a home file here, so the writer can never write what the reader refuses."""
+    if len(data) > MAX_SETTINGS_BYTES:
+        raise SettingsError(f"{path}: larger than {MAX_SETTINGS_BYTES} bytes")
+    doc = _parse(path, data, True)
+    folders, allows_git_clean = _cleanup_of(path, doc.get("allow", []))
+    if "protect" in doc:
+        raise SettingsError(
+            f'{path}: "protect" names folders of one project; write it in that '
+            "project's settings file"
+        )
+    return folders, allows_git_clean, _refuse_of(path, doc.get("refuse", []))
+
+
 def load_settings(home: Optional[str], project_root: Optional[str]) -> Settings:
     """Read the settings in force: ``<home>/.recusal.json`` and, where a project root is
     known, ``<project_root>/.recusal.json``. A file that is absent adds nothing; a file that
@@ -352,19 +368,15 @@ def load_settings(home: Optional[str], project_root: Optional[str]) -> Settings:
         data = _read(path)
         if data is None:
             continue
-        doc = _parse(path, data, is_home)
         if is_home:
-            folders, allows_git_clean = _cleanup_of(path, doc.get("allow", []))
+            folders, allows_git_clean, refused = _home_of(path, data)
             cleanup.extend(folders)
             git_clean = git_clean or allows_git_clean
-            if "protect" in doc:
-                raise SettingsError(
-                    f'{path}: "protect" names folders of one project; write it in that '
-                    "project's settings file"
-                )
+            refuse.extend(refused)
         else:
+            doc = _parse(path, data, is_home)
             protect.extend(_protect_of(path, doc.get("protect", [])))
-        refuse.extend(_refuse_of(path, doc.get("refuse", [])))
+            refuse.extend(_refuse_of(path, doc.get("refuse", [])))
         sources.append(path)
         label = b"home" if is_home else b"project"
         digest.update(label + b"\0" + data + b"\0")
@@ -374,34 +386,53 @@ def load_settings(home: Optional[str], project_root: Optional[str]) -> Settings:
 
 
 def grant_cleanup(home: Optional[str] = None) -> Tuple[str, List[str]]:
-    """Write the routine-cleanup consent to the home settings file: an ``allow`` entry for
-    the cleanup folders not yet allowed (``build``, ``dist``, ``node_modules``), for the
-    person running ``recusal init`` to give, never the agent. Returns the file and the
-    folders added (none when all were already allowed).
+    """Write the routine-cleanup consent to the home settings file: the cleanup folders not
+    yet allowed (``build``, ``dist``, ``node_modules``), for the operator running ``recusal
+    init`` to give. Returns the file and the folders added (none when all were already
+    allowed).
 
-    The file is read with the same strict reader as the gate: one that cannot be read is
-    left exactly as it is and :class:`SettingsError` raised. Every entry already there is
-    kept; the separate ``git clean`` consent is never written. The new file is written
-    beside the old and moved into place, so a write that fails leaves the old one whole."""
+    The file is read once, and judged with every check the gate makes (:func:`_home_of`);
+    one that cannot be read is left exactly as it is and :class:`SettingsError` raised.
+    The folders are added to an ``allow`` entry that already names cleanup folders, or, if
+    there is none, in a new entry. The exact bytes to be written are judged the same way
+    before anything is written: where they would be refused (more entries or bytes than the
+    limits allow) nothing is written and :class:`SettingsError` raised. Every entry already
+    there is kept; the separate ``git clean`` consent is never written. The new file is
+    written beside the old and moved into place, and only if the old file is still the
+    bytes that were read: an edit made meanwhile is never overwritten."""
     import tempfile
 
     folder = home if home is not None else os.path.expanduser("~")
     path = os.path.join(folder, SETTINGS_NAME)
-    current = load_settings(folder, None)  # raises on a file that cannot be read
-    missing = [name for name in CLEANUP_FOLDERS if name not in current.cleanup]
+    data = _read(path)  # the one snapshot everything below is derived from
+    allowed: List[str] = _home_of(path, data)[0] if data is not None else []
+    missing = [name for name in CLEANUP_FOLDERS if name not in allowed]
     if not missing:
         return path, []
-    data = _read(path)
     doc: Dict[str, Any] = json.loads(data.decode("utf-8")) if data is not None else {"version": 1}
-    doc.setdefault("allow", []).append({"rule": "destructive_command", "remove": missing})
-    text = json.dumps(doc, indent=2) + "\n"
-    _parse(path, text.encode("utf-8"), True)  # what is written must read back
+    entries = doc.setdefault("allow", [])
+    named = [e for e in entries if e.get("rule") == "destructive_command" and "remove" in e]
+    if named:
+        named[0]["remove"] = list(named[0]["remove"]) + missing
+    else:
+        entries.append({"rule": "destructive_command", "remove": missing})
+    proposed = (json.dumps(doc, indent=2) + "\n").encode("utf-8")
+    try:
+        _home_of(path, proposed)  # what is written must be what the gate reads
+    except SettingsError as e:
+        raise SettingsError(
+            f"nothing written: the file with the cleanup added would be refused ({e})"
+        ) from None
     handle, temporary = tempfile.mkstemp(prefix=".recusal-", suffix=".tmp", dir=folder)
     try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
+        with os.fdopen(handle, "wb") as f:
+            f.write(proposed)
             f.flush()
             os.fsync(f.fileno())
+        if _read(path) != data:
+            raise SettingsError(
+                f"{path}: changed while the cleanup was being added; nothing written"
+            )
         os.replace(temporary, path)
     except BaseException:
         try:

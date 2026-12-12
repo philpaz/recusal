@@ -19,6 +19,7 @@ import pytest
 
 from recusal import __main__ as cli
 from recusal.settings import (
+    MAX_SETTINGS_BYTES,
     SETTINGS_NAME,
     SettingsError,
     grant_cleanup,
@@ -102,8 +103,12 @@ def test_a_second_yes_keeps_every_entry_and_adds_no_second_consent(home):
     path, added = grant_cleanup(str(home))
     assert added == ["dist", "node_modules"]
     doc = json.loads((home / SETTINGS_NAME).read_text(encoding="utf-8"))
-    assert doc["allow"][:2] == existing["allow"] and doc["refuse"] == existing["refuse"]
-    assert doc["allow"][2] == {"rule": "destructive_command", "remove": ["dist", "node_modules"]}
+    # the folders join the entry that already names cleanup folders: no entry is added
+    assert doc["allow"] == [
+        {"rule": "destructive_command", "remove": ["build", "dist", "node_modules"]},
+        existing["allow"][1],
+    ]
+    assert doc["refuse"] == existing["refuse"]
     before = (home / SETTINGS_NAME).read_bytes()
     assert grant_cleanup(str(home)) == (path, [])
     code, out, _err = _ask(home, "yes")
@@ -181,3 +186,60 @@ def test_the_cli_writes_nothing_when_not_at_a_terminal(home, tmp_path, capsys):
     assert cli.main(["init", "--dir", str(project)]) == 0
     assert "not at a terminal" in capsys.readouterr().out
     assert not (home / SETTINGS_NAME).exists()
+
+
+GIT_ENTRY = {"rule": "destructive_command", "git": ["clean -fdx"]}
+
+
+def _home_file(home, doc):
+    path = home / SETTINGS_NAME
+    path.write_text(json.dumps(doc, separators=(",", ":")), encoding="utf-8")
+    load_settings(str(home), None)  # the starting file is one the gate reads
+    return path, path.read_bytes()
+
+
+def test_at_the_entry_limit_nothing_is_written_and_init_says_so(home):
+    path, before = _home_file(home, {"version": 1, "allow": [GIT_ENTRY] * 64})
+    with pytest.raises(SettingsError, match="nothing written"):
+        grant_cleanup(str(home))
+    assert path.read_bytes() == before
+    code, _out, err = _ask(home, "yes")
+    assert code == 1 and "nothing written" in err and path.read_bytes() == before
+    assert sorted(p.name for p in home.iterdir()) == [SETTINGS_NAME]
+
+
+def test_at_the_entry_limit_an_entry_naming_cleanup_folders_is_extended(home):
+    entries = [GIT_ENTRY] * 63 + [{"rule": "destructive_command", "remove": ["build"]}]
+    _home_file(home, {"version": 1, "allow": entries})
+    assert grant_cleanup(str(home))[1] == ["dist", "node_modules"]
+    settings = load_settings(str(home), None)  # still read by the gate
+    assert settings.cleanup == frozenset({"build", "dist", "node_modules"})
+    assert len(json.loads((home / SETTINGS_NAME).read_text(encoding="utf-8"))["allow"]) == 64
+
+
+def test_a_file_the_cleanup_would_take_past_the_byte_limit_is_left_as_it_is(home):
+    words = ["abcdefghij"] * 64
+    refuse = [{"program": f"tool{i}", "words": words} for i in range(64)]
+    path, before = _home_file(home, {"version": 1, "refuse": refuse})
+    assert len(before) < MAX_SETTINGS_BYTES  # read by the gate as it stands
+    with pytest.raises(SettingsError, match="nothing written.*larger than"):
+        grant_cleanup(str(home))
+    assert path.read_bytes() == before
+
+
+def test_an_edit_made_while_the_cleanup_is_added_is_never_overwritten(home, monkeypatch):
+    import tempfile
+
+    path, _before = _home_file(home, {"version": 1})
+    edited = b'{"version": 1, "refuse": [{"program": "npm", "words": ["publish"]}]}'
+    real = tempfile.mkstemp
+
+    def edit_then_make(*args, **kwargs):
+        path.write_bytes(edited)  # another writer, between the read and the write
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkstemp", edit_then_make)
+    with pytest.raises(SettingsError, match="changed while"):
+        grant_cleanup(str(home))
+    assert path.read_bytes() == edited
+    assert sorted(p.name for p in home.iterdir()) == [SETTINGS_NAME]
