@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Recusal gate for Codex CLI, scaffolded by ``recusal init --host codex``.
+
+Codex runs this before every tool call: a shell command, a file edit, an MCP tool, a
+sub-agent. A refusal holds whatever the approval mode. If recusal cannot be imported, the
+gate refuses the call rather than letting it through.
+
+The policy below is a starting point, not a guarantee; edit it, it is yours.
+Recipes: https://github.com/philpaz/recusal/blob/main/docs/COOKBOOK.md
+Threat model and the deny-list ceiling: SECURITY.md in the same repo.
+"""
+import sys
+
+#: This gate records its decisions to this audit log (recusal init --audit). A call
+#: whose decision cannot be recorded is refused, and stderr says when that refusal
+#: is not on record either. Codex reports nothing back once it has the answer: an
+#: entry says what was decided, never that the call ran.
+AUDIT_LOG = '/AUDIT/a.jsonl'
+
+try:
+    from recusal.audit import AuditLog
+    from recusal.codex import audit_protected_paths, gate_protected_paths, run_codex_hook
+    from recusal.deny_list import (
+        CODEX_READ_ONLY_TOOLS,
+        DEFAULT_PROTECTED_PATHS,
+        deny_list_policy,
+    )
+    policy = deny_list_policy(
+        protected_paths=(
+            DEFAULT_PROTECTED_PATHS
+            + gate_protected_paths(__file__)
+            + audit_protected_paths(AUDIT_LOG, __file__)
+        ),
+        read_only_tools=CODEX_READ_ONLY_TOOLS,
+        patch_tool=True,
+    )
+    audit = AuditLog(AUDIT_LOG, resume="tail")
+except BaseException as exc:  # noqa: BLE001 - a gate that cannot start refuses the call
+    sys.stderr.write(f"Recusal gate could not start ({type(exc).__name__}: {exc}); refusing\n")
+    sys.exit(2)
+
+if __name__ == "__main__":
+    # safe_errors: an unexpected exception reaches Codex and the audit record as a stable
+    # code and its class, never its text (which can carry a secret)
+    try:
+        code = run_codex_hook(policy, audit=audit, safe_errors=True)
+    except BaseException as exc:  # noqa: BLE001 - a gate that breaks refuses the call
+        sys.stderr.write(f"Recusal gate failed ({type(exc).__name__}); refusing\n")
+        code = 2
+    sys.exit(code)

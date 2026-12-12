@@ -189,7 +189,146 @@ def test_an_audit_log_is_configured_only_where_the_runner_is_handed_one(place):
     assert "configured to record" in on["settings_record"].message
     assert "shows only in the log itself" in on["settings_record"].message
     assert "keeps no audit log" in off["settings_record"].message
+    # an edited gate is not one init writes: nothing is claimed about its log
     none_given = plain.replace("run_codex_hook(policy,", "run_codex_hook(policy, audit=None,")
     assert none_given != plain
     found = _by_check(doctor_settings_findings(none_given, str(project), str(home)))
-    assert "keeps no audit log" in found["settings_record"].message
+    assert "settings_record" not in found
+    assert "could not be verified" in found["settings_read"].message
+
+
+#: the review's examples (2026-12-12): what doctor cannot establish, it does not claim
+UNUSED_EXAMPLE = (
+    "import sys\n"
+    "def example():\n"
+    "    from recusal.claude_code import run_pretooluse_hook\n"
+    "    from recusal.settings import settings_policy\n"
+    "    policy = settings_policy(None)\n"
+    "    run_pretooluse_hook(policy, safe_errors=True)\n"
+    "sys.exit(0)\n"
+)
+
+
+def test_code_that_never_runs_and_a_log_set_to_none_are_not_credited(place):
+    from recusal import codex
+
+    home, project = place
+    (home / SETTINGS_NAME).write_text(json.dumps(CLEANUP), encoding="utf-8")
+    found = _by_check(doctor_settings_findings(UNUSED_EXAMPLE, str(project), str(home)))
+    assert "could not be verified" in found["settings_read"].message
+    assert "settings_file" not in found and "settings_record" not in found
+    audited = codex.gate_source("deny-list", audit_log=str(project / "audit.jsonl"))
+    disabled = audited.replace(
+        '    audit = AuditLog(AUDIT_LOG, resume="tail")\n', "    audit = None\n"
+    )
+    assert disabled != audited
+    found = _by_check(doctor_settings_findings(disabled, str(project), str(home)))
+    assert "could not be verified" in found["settings_read"].message
+    assert "settings_record" not in found
+
+
+def test_only_a_string_may_stand_where_init_writes_a_path_and_nothing_may_be_added(place):
+    """Where init writes a folder or a log path, an installed gate may hold any path, but
+    only a written string: None or a name is something else. A statement added anywhere,
+    after the last one too, makes it a gate init did not write."""
+    from recusal import codex
+    from recusal.settings import gate_shape
+
+    _home, project = place
+    audited = codex.gate_source("deny-list", audit_log=str(project / "a.jsonl"))
+    assert gate_shape(audited) == ("settings", True)
+    line = f"AUDIT_LOG = {str(project / 'a.jsonl')!r}\n"
+    assert audited.count(line) == 1
+    for value in ("None", "LOG_PATH", "str(project)", "b'a.jsonl'"):
+        assert gate_shape(audited.replace(line, f"AUDIT_LOG = {value}\n")) == ("custom", False)
+    for extra in ("policy = None\n", "import os\n", "sys.exit(0)\n"):
+        assert gate_shape(audited + extra) == ("custom", False), extra
+        assert gate_shape(extra + audited) == ("custom", False), extra
+
+
+def test_every_gate_init_writes_is_recognised_as_written(place, tmp_path):
+    from recusal import codex
+    from recusal.__main__ import gate_source
+
+    home, project = place
+    root = str(tmp_path / "work")
+    log = str(tmp_path / "a.jsonl")
+    shapes = {
+        "claude deny-list": (gate_source("deny-list"), ("settings", False)),
+        "claude allowlist": (gate_source("allowlist", root), ("allowlist", False)),
+        "codex deny-list": (codex.gate_source("deny-list"), ("settings", False)),
+        "codex user": (codex.gate_source("deny-list", scope="user"), ("settings", False)),
+        "codex audited": (codex.gate_source("deny-list", audit_log=log), ("settings", True)),
+        "codex user audited": (
+            codex.gate_source("deny-list", audit_log=log, scope="user"),
+            ("settings", True),
+        ),
+        "codex allowlist": (codex.gate_source("allowlist", root), ("allowlist", False)),
+        "codex allowlist audited": (
+            codex.gate_source("allowlist", root, log),
+            ("allowlist", True),
+        ),
+        "0.21.0 claude": (GATE_021, ("deny-list", False)),
+        "0.21.0 codex": (CODEX_GATE_021, ("deny-list", False)),
+        "0.21.0 codex audited": (
+            (FIXTURES / "gate_0_21_0_codex_deny_list_audited.py.txt").read_text("utf-8"),
+            ("deny-list", True),
+        ),
+    }
+    from recusal.settings import gate_shape
+
+    for name, (source, shape) in shapes.items():
+        assert gate_shape(source) == shape, name
+
+
+def test_doctor_says_what_each_entry_in_force_does(place):
+    home, project = place
+    _write = lambda folder, doc: (folder / SETTINGS_NAME).write_text(json.dumps(doc), "utf-8")  # noqa: E731
+    _write(
+        home,
+        {
+            "version": 1,
+            "allow": [
+                {"rule": "destructive_command", "remove": ["build", "dist"]},
+                {"rule": "destructive_command", "git": ["clean -fdx"]},
+            ],
+            "refuse": [{"program": "npm", "words": ["publish"]}],
+        },
+    )
+    _write(project, {"version": 1, "protect": ["build/keep/"]})
+    from recusal import codex
+
+    message = _by_check(
+        doctor_settings_findings(codex.gate_source("deny-list"), str(project), str(home))
+    )["settings_file"].message
+    assert "allows removing build, removing dist, git clean up to -fdx at the project root" in (
+        message
+    )
+    assert "protects build/keep/" in message and "refuses npm publish" in message
+    assert "protect wins" in message
+    rootless = _by_check(
+        doctor_settings_findings(codex.gate_source("deny-list", scope="user"), None, str(home))
+    )["settings_file"].message
+    assert "apply to no folder here" in rootless and "protect wins" not in rootless
+
+
+def test_the_0_21_0_templates_doctor_rebuilds_are_byte_for_byte_what_0_21_0_wrote():
+    """doctor recognises a 0.21.0 gate by rebuilding 0.21.0's text from today's template;
+    the rebuild must be exactly what the v0.21.0 tag generates (the fixtures)."""
+    from recusal import codex
+    from recusal.__main__ import gate_source
+    from recusal.settings import (
+        _CLAUDE_0_21,
+        _CLAUDE_0_22,
+        _CODEX_0_21,
+        _CODEX_0_22,
+        _as_written_by_0_21,
+    )
+
+    audited = (FIXTURES / "gate_0_21_0_codex_deny_list_audited.py.txt").read_text("utf-8")
+    assert _as_written_by_0_21(gate_source("deny-list"), _CLAUDE_0_22, _CLAUDE_0_21) == GATE_021
+    assert _as_written_by_0_21(codex.gate_source("deny-list"), _CODEX_0_22, _CODEX_0_21) == (
+        CODEX_GATE_021
+    )
+    rebuilt = codex.gate_source("deny-list", audit_log="/AUDIT/a.jsonl")
+    assert _as_written_by_0_21(rebuilt, _CODEX_0_22, _CODEX_0_21) == audited

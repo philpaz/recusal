@@ -556,65 +556,136 @@ class _Call:
         self.entries: List[str] = []
 
 
-#: the policy builders a gate init writes may name, by what each does with settings files
-_GATE_BUILDERS = {
-    "settings_policy": "settings",
-    "deny_list_policy": "deny-list",
-    "allowlist_policy": "allowlist",
-}
-#: the hook runners a gate init writes hands its policy to
-_GATE_RUNNERS = ("run_pretooluse_hook", "run_codex_hook")
+#: The values init fills into a gate it writes, as placeholders: where a template holds one
+#: of these, an installed gate may hold any string there (its own folder or log path).
+_ROOT_PLACEHOLDER = os.path.join(os.path.abspath(os.sep), "recusal-doctor-placeholder-root")
+_AUDIT_PLACEHOLDER = os.path.join(os.path.abspath(os.sep), "recusal-doctor-placeholder.jsonl")
+_PLACEHOLDERS = frozenset({_ROOT_PLACEHOLDER, _AUDIT_PLACEHOLDER})
+
+#: How 0.21.0 wrote the lines 0.22 changed, in each deny-list gate; the rest is the same text
+_CLAUDE_0_22 = (
+    "import os\n\nfrom recusal.claude_code import run_pretooluse_hook\n"
+    "from recusal.settings import settings_policy\n",
+    "#\n# With the settings in .recusal.json applied: the one in your home folder, and the one\n"
+    "# at this project's root, which is where this gate is installed\n"
+    "# (<project>/.claude/hooks/recusal_gate.py), never a folder the call names.\n"
+    "PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\n"
+    "policy = settings_policy(PROJECT_ROOT)\n",
+)
+_CLAUDE_0_21 = (
+    "from recusal.claude_code import run_pretooluse_hook\n"
+    "from recusal.deny_list import deny_list_policy\n",
+    "policy = deny_list_policy()\n",
+)
+_CODEX_0_22 = (
+    "    from recusal.deny_list import CODEX_READ_ONLY_TOOLS, DEFAULT_PROTECTED_PATHS\n"
+    "    from recusal.settings import settings_policy\n"
+    "    import os\n"
+    "    policy = settings_policy(\n"
+    "        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),\n",
+)
+_CODEX_0_21 = (
+    "    from recusal.deny_list import (\n"
+    "        CODEX_READ_ONLY_TOOLS,\n"
+    "        DEFAULT_PROTECTED_PATHS,\n"
+    "        deny_list_policy,\n"
+    "    )\n"
+    "    policy = deny_list_policy(\n",
+)
 
 
-def _called_name(call: Any) -> Optional[str]:
-    func = call.func
-    if isinstance(func, ast.Name):
-        return func.id
-    if isinstance(func, ast.Attribute):
-        return func.attr
-    return None
+def _as_written_by_0_21(source: str, now: Tuple[str, ...], then: Tuple[str, ...]) -> str:
+    """A 0.22 deny-list gate's text as 0.21.0 wrote it: each changed passage put back."""
+    for new, old in zip(now, then):
+        if source.count(new) != 1:
+            raise ValueError("the 0.22 gate template changed; update its 0.21.0 passages")
+        source = source.replace(new, old)
+    return source
+
+
+def gate_templates() -> List[Tuple[str, bool, str]]:
+    """Every gate init writes, or wrote in 0.21.0, with placeholders for the values it fills
+    in: each as its kind (``"settings"``, ``"deny-list"`` for 0.21.0's, ``"allowlist"``),
+    whether it records to an audit log, and its source."""
+    from .__main__ import gate_source as claude_gate
+    from .codex import gate_source as codex_gate
+
+    claude = claude_gate("deny-list")
+    found = [
+        ("settings", False, claude),
+        ("allowlist", False, claude_gate("allowlist", _ROOT_PLACEHOLDER)),
+        ("deny-list", False, _as_written_by_0_21(claude, _CLAUDE_0_22, _CLAUDE_0_21)),
+    ]
+    for audit in (None, _AUDIT_PLACEHOLDER):
+        project = codex_gate("deny-list", audit_log=audit)
+        found += [
+            ("settings", audit is not None, project),
+            ("settings", audit is not None, codex_gate("deny-list", audit_log=audit, scope="user")),
+            ("allowlist", audit is not None, codex_gate("allowlist", _ROOT_PLACEHOLDER, audit)),
+            (
+                "deny-list",
+                audit is not None,
+                _as_written_by_0_21(project, _CODEX_0_22, _CODEX_0_21),
+            ),
+        ]
+    return found
+
+
+def _same_tree(gate: Any, template: Any) -> bool:
+    """Whether an installed gate's syntax tree is the template's, field by field; where the
+    template holds a placeholder string, the gate may hold any string."""
+    if isinstance(template, ast.Constant) and template.value in _PLACEHOLDERS:
+        return isinstance(gate, ast.Constant) and isinstance(gate.value, str)
+    if type(gate) is not type(template):
+        return False
+    if isinstance(template, ast.AST):
+        return all(
+            _same_tree(getattr(gate, name, None), getattr(template, name, None))
+            for name in template._fields
+        )
+    if isinstance(template, list):
+        return len(gate) == len(template) and all(map(_same_tree, gate, template))
+    return bool(gate == template)
+
+
+def _what_settings_do(settings: Settings, project_root: Optional[str]) -> str:
+    """What the settings in force do, entry by entry, for doctor: the cleanup each grant
+    allows (none without a project root), the folders protected and the commands refused;
+    where a cleanup and a protect entry both apply, the protect entry wins."""
+    said: List[str] = []
+    if settings.cleanup or settings.git_clean:
+        allowed = [f"removing {name}" for name in sorted(settings.cleanup)]
+        if settings.git_clean:
+            allowed.append("git clean up to -fdx")
+        if project_root:
+            said.append("allows " + ", ".join(allowed) + " at the project root")
+        else:
+            said.append("its cleanup grants (" + ", ".join(allowed) + ") apply to no folder here")
+    if settings.protect:
+        said.append("protects " + ", ".join(written for written, _parts in settings.protect))
+    if settings.refuse:
+        said.append("refuses " + ", ".join(entry.label for entry in settings.refuse))
+    if (settings.cleanup or settings.git_clean) and settings.protect and project_root:
+        said.append("a cleanup over a protected folder stays refused: protect wins")
+    return "".join("; " + part for part in said)
 
 
 def gate_shape(gate_source: str) -> Tuple[str, bool]:
-    """What an installed gate is, read from its code and never from its comments or text:
-    ``"settings"`` (the deny-list with settings files applied, as init writes from 0.22),
-    ``"deny-list"`` (the deny-list alone, as init wrote before 0.22), ``"allowlist"``, or
-    ``"custom"`` when it is none of these plainly: code that does not parse, more than one
-    assignment to ``policy``, a policy built by anything else, or no hook runner handed that
-    policy. With it, whether the runner is handed an audit log (configured to record; an
-    entry written shows only in the log itself)."""
+    """What an installed gate is, recognised only as one of the templates init writes, or
+    wrote in 0.21.0 (:func:`gate_templates`), compared as code: comments and layout do not
+    matter, any other difference does. ``"settings"`` reads settings files; ``"deny-list"``
+    is a gate written before 0.22, which does not; ``"allowlist"`` does not by design. Any
+    other gate, an edited one included, is ``"custom"``: what it does is not established
+    here, and doctor says so rather than guess. With it, whether the template records to an
+    audit log (configured to record; an entry written shows only in the log itself)."""
     try:
         tree = ast.parse(gate_source)
     except (SyntaxError, ValueError):
         return "custom", False
-    built: List[str] = []
-    runners: List[Any] = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if any(isinstance(n, ast.Name) and n.id == "policy" for n in targets):
-                value = node.value
-                name = _called_name(value) if isinstance(value, ast.Call) else None
-                built.append(name or "")
-        elif isinstance(node, ast.Call) and _called_name(node) in _GATE_RUNNERS:
-            runners.append(node)
-    if len(built) != 1 or built[0] not in _GATE_BUILDERS:
-        return "custom", False
-    handed = [
-        r
-        for r in runners
-        if r.args and isinstance(r.args[0], ast.Name) and r.args[0].id == "policy"
-    ]
-    if not handed or len(handed) != len(runners):
-        return "custom", False
-    audited = all(
-        any(
-            k.arg == "audit" and not (isinstance(k.value, ast.Constant) and k.value.value is None)
-            for k in r.keywords
-        )
-        for r in handed
-    )
-    return _GATE_BUILDERS[built[0]], audited
+    for kind, audited, template in gate_templates():
+        if _same_tree(tree, ast.parse(template)):
+            return kind, audited
+    return "custom", False
 
 
 def doctor_settings_findings(
@@ -697,7 +768,7 @@ def doctor_settings_findings(
     findings.append(
         Finding.ok(
             "settings_file",
-            message=f"settings in force: {files}; {where}",
+            message=f"settings in force: {files}; {where}{_what_settings_do(settings, project_root)}",
             sources=list(settings.sources),
             sha256=settings.sha256,
         )
