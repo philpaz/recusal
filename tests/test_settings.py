@@ -195,8 +195,11 @@ def test_with_no_project_root_ordinary_work_is_judged_and_cleanup_gets_no_except
 
 @pytest.mark.parametrize(
     "where, text, says",
-    [
-        ("home", '{"version": 1, "version": 1}', "written twice"),
+    # short ids: pytest puts the id in an environment variable, which Windows caps
+    ids=lambda value: str(value)[:48],
+    argvalues=[
+        ("home", '{"version": 1, "version": 1}', "holds the same key twice"),
+        ("home", '{"version": 1, "hunter2": 1, "hunter2": 2}', "holds the same key twice"),
         (
             "home",
             '{"version": 1, "allow": [{"rule": "credential_read", "remove": ["build"]}]}',
@@ -213,7 +216,47 @@ def test_with_no_project_root_ordinary_work_is_judged_and_cleanup_gets_no_except
             "only 'clean -fdx' can be named",
         ),
         ("home", '{"version": 2}', '"version" must be 1'),
-        ("home", '{"version": 1, "secret": "hunter2"}', "unknown key 'secret'"),
+        ("home", '{"version": 1, "hunter2": "x"}', "not one of allow, protect, refuse, version"),
+        ("home", '{"version": 1, "protect": false}', "write it in that project's settings file"),
+        ("home", '{"version": 1, "protect": null}', "write it in that project's settings file"),
+        ("home", '{"version": 1, "protect": []}', "write it in that project's settings file"),
+        ("home", '{"version": 1, "allow": null}', '"allow" must be a list'),
+        ("home", '{"version": 1, "allow": false}', '"allow" must be a list'),
+        ("home", '{"version": 1, "refuse": {}}', '"refuse" must be a list'),
+        ("project", '{"version": 1, "protect": null}', '"protect" must be a list'),
+        ("project", '{"version": 1, "protect": false}', '"protect" must be a list'),
+        (
+            "home",
+            '{"version": 1, "refuse": ' + "[" * 30000 + "]" * 30000 + "}",
+            "nested too deeply",
+        ),
+        (
+            "home",
+            '{"version": 1, "refuse": ['
+            + ", ".join(['{"program": "npm", "words": ["x"]}'] * 65)
+            + "]}",
+            "holds more than 64 entries",
+        ),
+        (
+            "project",
+            '{"version": 1, "protect": [' + ", ".join(['"a/"'] * 65) + "]}",
+            "holds more than 64 entries",
+        ),
+        (
+            "home",
+            '{"version": 1, "allow": [{"rule": "destructive_command", "remove": ['
+            + ", ".join(['"build"'] * 65)
+            + "]}]}",
+            "holds more than 64 entries",
+        ),
+        (
+            "home",
+            '{"version": 1, "refuse": [{"program": "npm", "words": ['
+            + ", ".join(['"x"'] * 65)
+            + "]}]}",
+            "holds more than 64 entries",
+        ),
+        ("home", '{"version": 1}' + " " * 65536, "larger than 65536 bytes"),
         ("home", "{not json", "not valid JSON"),
         (
             "project",
@@ -366,7 +409,7 @@ def test_a_project_file_may_refuse_and_the_refusal_names_the_entry_on_the_record
         ({"program": "npm", "words": ["--force"]}, "none an option or quoted"),
         ({"program": "npm", "words": ["push  origin"]}, "none an option or quoted"),
         ({"program": "npm", "words": []}, "a list of words or phrases"),
-        ({"program": "npm", "words": ["publish"], "why": "x"}, "unknown key 'why'"),
+        ({"program": "npm", "words": ["publish"], "hunter2": "x"}, "and nothing else"),
     ],
 )
 def test_a_refuse_entry_that_cannot_be_read_refuses_every_call(place, entry, says):
@@ -710,3 +753,53 @@ def test_a_snapshot_built_from_lists_holds_no_list_that_could_change_it():
     parts.append("x")
     assert settings.protect == (("infra/", ("infra",)),)
     assert settings.refuse[0].phrases == (("publish",),)
+
+
+def test_any_failure_reading_the_settings_refuses_every_call_naming_only_its_class(
+    place, monkeypatch
+):
+    """Beyond the errors the reader names, anything that fails while the settings are read
+    gives a policy that refuses every call; the failure's own text is never repeated."""
+    import recusal.settings as settings_module
+
+    def broken(home, project_root):
+        raise MemoryError("hunter2")
+
+    _home, project, _other = place
+    monkeypatch.setattr(settings_module, "load_settings", broken)
+    found = settings_policy(str(project))("Bash", {"command": "ls"})
+    assert [f.check for f in found] == ["settings_error"]
+    assert "MemoryError" in found[0].message and "hunter2" not in found[0].message
+
+
+def test_a_settings_file_is_read_no_further_than_the_limit(place, monkeypatch):
+    """A large file is refused without being read whole: the reader asks for one byte past
+    the limit, and no more."""
+    import recusal.settings as settings_module
+    from recusal.settings import MAX_SETTINGS_BYTES
+
+    home, project, _other = place
+    _write(home, '{"version": 1}' + " " * (4 * MAX_SETTINGS_BYTES))
+    asked = []
+    real_open = open
+
+    class Counting:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.handle.close()
+
+        def read(self, size=-1):
+            asked.append(size)
+            return self.handle.read(size)
+
+    monkeypatch.setattr(
+        settings_module, "open", lambda *a, **k: Counting(real_open(*a, **k)), raising=False
+    )
+    with pytest.raises(SettingsError, match="larger than"):
+        load_settings(str(home), str(project))
+    assert asked == [MAX_SETTINGS_BYTES + 1]

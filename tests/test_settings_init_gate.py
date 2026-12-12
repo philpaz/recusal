@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 import installed_python
+import pytest
 
 from recusal.__main__ import GATE_FILENAME, init
 from recusal.settings import SETTINGS_NAME
@@ -101,3 +102,23 @@ def test_a_gate_installed_in_the_home_folder_reads_that_file_once_as_the_home_fi
     # read twice, the home file's `allow` would be a project file's error refusing every call
     assert _ask(home, home, gate, "ls") == ("", "")
     assert _ask(home, home, gate, "rm -rf build") == ("", "")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"version": 1, "refuse": ' + "[" * 30000 + "]" * 30000 + "}",
+        '{"version": 1}' + " " * 70000,
+        '{"version": 1, "protect": [' + ", ".join(['"a/"'] * 65) + "]}",
+    ],
+    ids=["nested", "large", "many"],
+)
+def test_a_crafted_project_file_makes_the_gate_refuse_never_crash(tmp_path, text):
+    """A project's settings file arrives with any repository opened. One built to break the
+    reader (nesting the JSON parser cannot follow, a huge file, too many entries) must make
+    the installed gate refuse each call, never exit with an error Claude Code may let pass."""
+    home, project = _place(tmp_path)
+    gate = project / ".claude" / "hooks" / GATE_FILENAME
+    (project / SETTINGS_NAME).write_text(text, encoding="utf-8")
+    decision, reason = _ask(home, project, gate, "ls")
+    assert decision == "deny" and SETTINGS_NAME in reason

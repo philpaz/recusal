@@ -68,6 +68,12 @@ from .evidence import Finding
 
 #: The name of the settings file, in the home folder and at a project's root.
 SETTINGS_NAME = ".recusal.json"
+#: the most a settings file may hold, read no further: a project's file arrives with the
+#: repository opened, so its size and its entries are bounded before any is judged
+MAX_SETTINGS_BYTES = 65536
+#: the most entries one list of a settings file may hold (allow, protect, refuse, and
+#: each entry's own list)
+MAX_ENTRIES = 64
 #: the control-identity fields a settings policy records, and no others
 SETTINGS_IDENTITY_KEYS = frozenset({"settings_sha256", "settings_sources", "settings_entries"})
 
@@ -153,7 +159,7 @@ def _no_duplicates(path: str):
         seen: Dict[str, Any] = {}
         for key, value in pairs:
             if key in seen:
-                raise SettingsError(f"{path}: the key {key!r} is written twice")
+                raise SettingsError(f"{path}: an object holds the same key twice")
             seen[key] = value
         return seen
 
@@ -169,6 +175,8 @@ def _parse(path: str, data: bytes, home: bool) -> Dict[str, Any]:
         doc = json.loads(text, object_pairs_hook=_no_duplicates(path))
     except SettingsError:
         raise
+    except RecursionError:
+        raise SettingsError(f"{path}: nested too deeply to read") from None
     except ValueError as e:
         line = getattr(e, "lineno", None)
         where = f" at line {line}" if line else ""
@@ -177,7 +185,7 @@ def _parse(path: str, data: bytes, home: bool) -> Dict[str, Any]:
         raise SettingsError(f"{path}: the file must hold one JSON object")
     for key in doc:
         if key not in _TOP_KEYS:
-            raise SettingsError(f"{path}: unknown key {key!r}")
+            raise SettingsError(f"{path}: a key that is not one of " + ", ".join(sorted(_TOP_KEYS)))
         if key in _HOME_ONLY and not home:
             raise SettingsError(
                 f"{path}: {key!r} is read only from the settings file in the home folder; "
@@ -193,6 +201,7 @@ def _cleanup_of(path: str, entries: Any) -> Tuple[List[str], bool]:
     entry allows ``git clean -fdx``."""
     if not isinstance(entries, list):
         raise SettingsError(f'{path}: "allow" must be a list')
+    _bounded(path, "allow", entries)
     folders: List[str] = []
     git_clean = False
     for n, entry in enumerate(entries):
@@ -201,11 +210,8 @@ def _cleanup_of(path: str, entries: Any) -> Tuple[List[str], bool]:
             raise SettingsError(f"{where}: each entry must be an object")
         kind = "git" if "git" in entry else "remove"
         if set(entry) != {"rule", kind}:
-            extra = sorted(set(entry) - {"rule", kind})
             raise SettingsError(
-                f"{where}: unknown key {extra[0]!r}"
-                if extra
-                else f'{where}: needs "rule" and "remove" or "git"'
+                f'{where}: holds "rule" and one of "remove" or "git", and nothing else'
             )
         if entry["rule"] != "destructive_command":
             raise SettingsError(f"{where}: no exception can name that rule")
@@ -218,6 +224,7 @@ def _cleanup_of(path: str, entries: Any) -> Tuple[List[str], bool]:
         remove = entry["remove"]
         if not isinstance(remove, list) or not remove:
             raise SettingsError(f'{where}: "remove" must be a list of folders')
+        _bounded(where, "remove", remove)
         for m, name in enumerate(remove):
             if name not in CLEANUP_FOLDERS:
                 raise SettingsError(
@@ -234,6 +241,7 @@ def _parts(text: str) -> Tuple[str, ...]:
 def _protect_of(path: str, entries: Any) -> List[Tuple[str, Tuple[str, ...]]]:
     if not isinstance(entries, list):
         raise SettingsError(f'{path}: "protect" must be a list')
+    _bounded(path, "protect", entries)
     out: List[Tuple[str, Tuple[str, ...]]] = []
     for n, entry in enumerate(entries):
         where = f"{path}: protect[{n}]"
@@ -261,23 +269,20 @@ class _Refuse(NamedTuple):
 def _refuse_of(path: str, entries: Any) -> List[_Refuse]:
     if not isinstance(entries, list):
         raise SettingsError(f'{path}: "refuse" must be a list')
+    _bounded(path, "refuse", entries)
     out: List[_Refuse] = []
     for n, entry in enumerate(entries):
         where = f"{path}: refuse[{n}]"
         if not isinstance(entry, dict):
             raise SettingsError(f"{where}: each entry must be an object")
         if set(entry) != {"program", "words"}:
-            extra = sorted(set(entry) - {"program", "words"})
-            raise SettingsError(
-                f"{where}: unknown key {extra[0]!r}"
-                if extra
-                else f'{where}: needs "program" and "words"'
-            )
+            raise SettingsError(f'{where}: holds "program" and "words", and nothing else')
         program, words = entry["program"], entry["words"]
         if not isinstance(program, str) or not _PROGRAM_NAME.fullmatch(program):
             raise SettingsError(f"{where}.program: one program's name, with no path or blank")
         if not isinstance(words, list) or not words:
             raise SettingsError(f"{where}.words: a list of words or phrases")
+        _bounded(where, "words", words)
         phrases = []
         for m, phrase in enumerate(words):
             parts = phrase.split(" ") if isinstance(phrase, str) else []
@@ -291,14 +296,22 @@ def _refuse_of(path: str, entries: Any) -> List[_Refuse]:
     return out
 
 
+def _bounded(where: str, name: str, entries: List[Any]) -> None:
+    if len(entries) > MAX_ENTRIES:
+        raise SettingsError(f'{where}: "{name}" holds more than {MAX_ENTRIES} entries')
+
+
 def _read(path: str) -> Optional[bytes]:
     try:
         with open(path, "rb") as f:
-            return f.read()
+            data = f.read(MAX_SETTINGS_BYTES + 1)
     except FileNotFoundError:
         return None
     except OSError:
         raise SettingsError(f"{path}: cannot be read") from None
+    if len(data) > MAX_SETTINGS_BYTES:
+        raise SettingsError(f"{path}: larger than {MAX_SETTINGS_BYTES} bytes")
+    return data
 
 
 def load_settings(home: Optional[str], project_root: Optional[str]) -> Settings:
@@ -325,7 +338,7 @@ def load_settings(home: Optional[str], project_root: Optional[str]) -> Settings:
             folders, allows_git_clean = _cleanup_of(path, doc.get("allow", []))
             cleanup.extend(folders)
             git_clean = git_clean or allows_git_clean
-            if doc.get("protect"):
+            if "protect" in doc:
                 raise SettingsError(
                     f'{path}: "protect" names folders of one project; write it in that '
                     "project's settings file"
@@ -816,6 +829,10 @@ def settings_policy(
         broken: Optional[str] = None
     except SettingsError as e:
         settings, broken = None, str(e)
+    except Exception as e:  # noqa: BLE001 - anything else reading them refuses, never crashes
+        # a gate that crashed while it was built exits with an error the host may let pass;
+        # the class alone is named, never the text, which could carry what the file holds
+        settings, broken = None, f"the settings files could not be read ({type(e).__name__})"
 
     # what this policy did for the call in progress: one variable per policy built, so two
     # policies judging in the same thread or task never read each other's entries
