@@ -1898,7 +1898,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
 
-## [0.22.0] - unreleased
+## [0.22.0] - 2026-12-12
 
 A MINOR release of the kernel under `STABILITY.md`: a settings file, `.recusal.json`, that a
 person writes to change what the default deny-list does for them (Beta). With no settings
@@ -1962,6 +1962,8 @@ version.
   files elsewhere, and reading the protected path, are not.
 - **A `destructive_command` finding names its operations** (`context["operations"]`, for
   example `["rm -r"]`), so an exception never depends on a refusal's wording.
+- **`recusal demo` and the command's description say what the gate is:** "a gate for agent
+  tool calls", and the refusal "came from your policy, before the tool ran".
 
 ### Tested
 

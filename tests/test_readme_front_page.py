@@ -10,8 +10,6 @@ PyPI. The links in it are followed by ``tests/test_markdown_links.py``.
 import re
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 WORDS = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
@@ -61,47 +59,62 @@ def test_the_opening_counts_the_adapters_that_exist():
     assert f"[{WORDS[len(adapters)].lower()} adapter packages]" in opening
 
 
-def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, capsys, monkeypatch):
+def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatch):
     flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
     for claim in (
-        "**The deny-list refuses a call that names a credential store** (Beta)",
-        "17 stores by default, in a shell line or a file tool's path",
-        "`deny_list_policy(credential_reads=False)` turns it off",
-        "its known over-refusals, are in `SECURITY.md`",
-        "`tools/secret_check.py` writes decoy stores into a throwaway folder",
-        "`python tools/secret_check.py --seed 1`",
+        "**A settings file, `.recusal.json`** (Beta), in your home folder or at a project's root",
+        "A project's file only tightens",
+        "`allow`, which loosens, is read only from the home file",
+        "A settings file that cannot be read refuses every call, naming the file",
+        "A home-file entry lets `rm -r` of `build`, `dist` or `node_modules` past the deny-list",
+        "Recusal then defers and your host still decides",
+        "the gate refuses `recusal init` run by the agent where it could grant it",
+        "a refusal by a settings entry names the entry and its file",
+        "a gate written before 0.22 keeps working as it did and does not read settings files",
     ):
         assert claim in flat, claim
 
-    import sys
+    import json
 
     from recusal.deny_list import deny_list_policy
+    from recusal.settings import SETTINGS_NAME, settings_policy
 
-    # the first: a shell line and a file tool's path that name a store are refused by the
-    # rule the note names, and turned off by the option it gives. The rule opens no file;
-    # the home folder is a temporary one all the same
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    # each claim through the real policies, in a temporary home folder and project
+    home, project = tmp_path / "home", tmp_path / "project"
+    home.mkdir()
+    (project / "build").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(project)
+    cleanup = {"version": 1, "allow": [{"rule": "destructive_command", "remove": ["build"]}]}
+    rm = ("Bash", {"command": "rm -rf build"})
+
+    def checks(*call):
+        return [f.check for f in settings_policy(str(project), home=str(home))(*call)]
+
+    assert checks(*rm) == ["destructive_command"]
+    # the home file's allow lets the cleanup through
+    (home / SETTINGS_NAME).write_text(json.dumps(cleanup), encoding="utf-8")
+    assert checks(*rm) == []
+    (home / SETTINGS_NAME).unlink()
+    # the same allow in a project's file loosens nothing: the file is refused, every call
+    (project / SETTINGS_NAME).write_text(json.dumps(cleanup), encoding="utf-8")
+    assert checks(*rm) == ["settings_error"] and checks("Bash", {"command": "ls"})
+    # a project's refuse entry is named, with its file, in the refusal
+    refuse = {"version": 1, "refuse": [{"program": "npm", "words": ["publish"]}]}
+    (project / SETTINGS_NAME).write_text(json.dumps(refuse), encoding="utf-8")
+    found = settings_policy(str(project), home=str(home))("Bash", {"command": "npm publish"})
+    assert [f.check for f in found] == ["settings_refuse"]
+    assert str(project / SETTINGS_NAME) in found[0].message
+    # a file that cannot be read refuses every call and names the file
+    (project / SETTINGS_NAME).write_text("{not json", encoding="utf-8")
+    found = settings_policy(str(project), home=str(home))("Bash", {"command": "ls"})
+    assert [f.check for f in found] == ["settings_error"]
+    assert str(project / SETTINGS_NAME) in found[0].message
+    # the agent cannot grant the cleanup through init; the operator's "no" sets up a gate
     policy = deny_list_policy()
-    for tool, args in (
-        ("Bash", {"command": "cat ~/.ssh/id_rsa"}),
-        ("Read", {"file_path": "~/.aws/credentials"}),
-    ):
-        assert "credential_read" in [f.check for f in policy(tool, args)], args
-        assert deny_list_policy(credential_reads=False)(tool, args) == [], args
-    assert policy("Bash", {"command": "cat README.md"}) == []
-    # the over-refusals the note points to are written where it says
-    security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    assert "credential_read" in security and "known over-refusal" in security
-    # the second: the checker the note names takes the option it gives, as its own parser
-    # reads it
-    sys.path.insert(0, str(ROOT))
-    from tools import secret_check
-
-    with pytest.raises(SystemExit) as stop:
-        secret_check.main(["--help"])
-    assert stop.value.code == 0
-    assert "--seed" in capsys.readouterr().out
+    assert [f.check for f in policy("Bash", {"command": "recusal init"})] == ["consent_self_grant"]
+    assert policy("Bash", {"command": "recusal init --allow-cleanup no"}) == []
 
 
 def test_every_place_says_the_adapters_are_on_pypi_and_installs_them_by_name():
