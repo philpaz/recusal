@@ -604,7 +604,7 @@ jobs:
       # against the framework's own types, from outside the checkout.
       - name: Type-check the installed package
         run: |
-          cd /tmp && /tmp/adapter/bin/python -m mypy --python-version 3.12 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_openai
+          cd /tmp && /tmp/adapter/bin/python -m mypy --python-version 3.12 --check-untyped-defs --disallow-untyped-defs --disallow-incomplete-defs --warn-unused-ignores --warn-redundant-casts -p recusal_openai
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -619,7 +619,7 @@ jobs:
         run: cd /tmp && /tmp/adapter-py310/bin/python "$GITHUB_WORKSPACE/adapters/openai/smoke_test.py"
       - name: Type-check the installed package on Python 3.10
         run: |
-          cd /tmp && /tmp/adapter-py310/bin/python -m mypy --python-version 3.10 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_openai
+          cd /tmp && /tmp/adapter-py310/bin/python -m mypy --python-version 3.10 --check-untyped-defs --disallow-untyped-defs --disallow-incomplete-defs --warn-unused-ignores --warn-redundant-casts -p recusal_openai
 
   # The same proof for recusal-google-adk.
   adapter-google-adk-wheel:
