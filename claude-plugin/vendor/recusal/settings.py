@@ -55,6 +55,7 @@ installed (or the application that embeds the policy passes it); with no root, t
 project file to read and no project-relative exception.
 """
 
+import ast
 import contextvars
 import hashlib
 import json
@@ -555,34 +556,117 @@ class _Call:
         self.entries: List[str] = []
 
 
+#: the policy builders a gate init writes may name, by what each does with settings files
+_GATE_BUILDERS = {
+    "settings_policy": "settings",
+    "deny_list_policy": "deny-list",
+    "allowlist_policy": "allowlist",
+}
+#: the hook runners a gate init writes hands its policy to
+_GATE_RUNNERS = ("run_pretooluse_hook", "run_codex_hook")
+
+
+def _called_name(call: Any) -> Optional[str]:
+    func = call.func
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def gate_shape(gate_source: str) -> Tuple[str, bool]:
+    """What an installed gate is, read from its code and never from its comments or text:
+    ``"settings"`` (the deny-list with settings files applied, as init writes from 0.22),
+    ``"deny-list"`` (the deny-list alone, as init wrote before 0.22), ``"allowlist"``, or
+    ``"custom"`` when it is none of these plainly: code that does not parse, more than one
+    assignment to ``policy``, a policy built by anything else, or no hook runner handed that
+    policy. With it, whether the runner is handed an audit log (configured to record; an
+    entry written shows only in the log itself)."""
+    try:
+        tree = ast.parse(gate_source)
+    except (SyntaxError, ValueError):
+        return "custom", False
+    built: List[str] = []
+    runners: List[Any] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(n, ast.Name) and n.id == "policy" for n in targets):
+                value = node.value
+                name = _called_name(value) if isinstance(value, ast.Call) else None
+                built.append(name or "")
+        elif isinstance(node, ast.Call) and _called_name(node) in _GATE_RUNNERS:
+            runners.append(node)
+    if len(built) != 1 or built[0] not in _GATE_BUILDERS:
+        return "custom", False
+    handed = [
+        r
+        for r in runners
+        if r.args and isinstance(r.args[0], ast.Name) and r.args[0].id == "policy"
+    ]
+    if not handed or len(handed) != len(runners):
+        return "custom", False
+    audited = all(
+        any(
+            k.arg == "audit" and not (isinstance(k.value, ast.Constant) and k.value.value is None)
+            for k in r.keywords
+        )
+        for r in handed
+    )
+    return _GATE_BUILDERS[built[0]], audited
+
+
 def doctor_settings_findings(
     gate_source: str, project_root: Optional[str], home: Optional[str] = None
 ) -> List[Finding]:
-    """What ``doctor`` says about the settings files for an installed gate: whether the gate
-    reads them at all (a gate written before 0.22 does not, and init leaves it as it is),
-    which files are in force and whether they can be read, the project root the gate uses or
-    that it has none, and whether its decisions go to an audit log (an exception is on the
-    record only where one is kept).
+    """What ``doctor`` says about the settings files for an installed gate, read from the
+    gate's code (:func:`gate_shape`): whether it reads them (a gate written before 0.22 does
+    not, and init leaves it as it is; an allowlist gate does not by design; a custom gate
+    cannot be verified), which files are in force and whether they can be read, the project
+    root the gate uses or that it has none, and whether it is configured to record its
+    decisions to an audit log (an exception is on a record only where one is kept).
 
     ``project_root`` is the root the gate uses (None for a gate with none); ``home`` the
     folder holding the user's settings file (the home folder by default)."""
     home_folder = home if home is not None else os.path.expanduser("~")
-    reads = "settings_policy(" in gate_source
+    shape, audited = gate_shape(gate_source)
     present = [
         os.path.join(folder, SETTINGS_NAME)
         for folder in (home_folder, project_root)
         if folder and os.path.isfile(os.path.join(folder, SETTINGS_NAME))
     ]
+    exists = f"{', '.join(present)} exists, but " if present else ""
     findings: List[Finding] = []
-    if not reads:
+    if shape == "allowlist":
+        findings.append(
+            Finding.ok(
+                "settings_read",
+                message=f"{exists}this is an allowlist gate: it allows only what it names "
+                "and does not read settings files, by design",
+            )
+        )
+        return findings
+    if shape == "custom":
+        message = (
+            f"{exists}this gate is not one init writes, so whether it reads settings files "
+            "could not be verified"
+        )
+        findings.append(
+            Finding.fail("settings_read", severity="WARNING", message=message)
+            if present
+            else Finding.ok("settings_read", message=message)
+        )
+        return findings
+    if shape == "deny-list":
         if present:
             findings.append(
                 Finding.fail(
                     "settings_read",
                     severity="WARNING",
-                    message=f"{', '.join(present)} exists, but this gate was written before "
-                    "0.22 and does not read settings files: what it says is not applied. "
-                    "Move the gate aside and run init again to write one that does",
+                    message=f"{exists}this gate was written before 0.22 and does not read "
+                    "settings files: what they say is not applied. Move the gate aside and "
+                    "run init again to write one that does",
                 )
             )
         else:
@@ -618,11 +702,11 @@ def doctor_settings_findings(
             sha256=settings.sha256,
         )
     )
-    audited = "audit=" in gate_source or "AuditLog(" in gate_source
     findings.append(
         Finding.ok(
             "settings_record",
-            message="the gate's decisions, exceptions included, are recorded to its audit log"
+            message="the gate is configured to record its decisions, exceptions included, to "
+            "an audit log (whether an entry was written shows only in the log itself)"
             if audited
             else "this gate keeps no audit log: a call a settings entry lets through is on no "
             "record",
