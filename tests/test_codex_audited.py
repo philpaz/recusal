@@ -110,9 +110,11 @@ def _with(gate, tmp_path, name, lines):
 # --- the gate source ----------------------------------------------------------------------
 
 #: sha256 of the gate each posture wrote before audited gates existed (the allowlist with its
-#: root written as ROOT): a gate installed without --audit is that gate, byte for byte
+#: root written as ROOT): a gate installed without --audit is that gate, byte for byte. The
+#: deny-list gate's changed once since, on purpose, in 0.22: it applies the settings files
+#: (settings_policy, the project root where the gate is installed); the allowlist's has not.
 _UNAUDITED = {
-    "deny-list": "8c3cbfaaeba0a63f073442c7a3e84828b58b4e78d331c8d8fc742732d3a23c2c",
+    "deny-list": "d97a93ecabef17213fd09b10f98b149682d9d514e3d7ad054c68a6a7d8599cc4",
     "allowlist": "a1eaf12a50240742ec1e601436efa0b632a80ffea737b3c8a348c1d62f52de47",
 }
 

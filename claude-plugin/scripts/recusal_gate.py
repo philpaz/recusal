@@ -48,7 +48,7 @@ sys.path.insert(0, _VENDOR)
 try:
     import recusal
     from recusal.claude_code import run_pretooluse_hook
-    from recusal.deny_list import deny_list_policy
+    from recusal.settings import settings_policy
 except ImportError:
     sys.stderr.write(
         "recusal gate (plugin): the plugin's vendored recusal runtime is missing or "
@@ -80,7 +80,11 @@ if getattr(recusal, "__version__", None) != EXPECTED_RECUSAL_VERSION:
 # Reference deny-list: refuse known-destructive commands (recursive deletes,
 # force-pushes, secret-file writes, gate kill-switch edits), defer everything else
 # to Claude Code's normal permission flow.
-policy = deny_list_policy()
+#
+# With the settings file in your home folder (.recusal.json) applied. The plugin has no
+# trusted project root yet: until where CLAUDE_PROJECT_DIR comes from is confirmed for the
+# plugin's launch, no project's file is read and no project-relative exception applies.
+policy = settings_policy(None)
 
 
 if __name__ == "__main__":

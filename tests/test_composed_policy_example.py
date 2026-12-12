@@ -412,3 +412,144 @@ def test_isolation_keeps_identity_binding_and_reset(tmp_path):
     with_identity.reset_control_identity()
     assert with_identity.get_control_identity()["manifest_sha256"] is None
     assert compose_policies(_normalizer, _bound("db")).recusal_bound_server == "db"
+
+
+# --- a settings policy beside a manifest policy (0.22): both identities on one record ------
+
+
+def _settings(tmp_path, monkeypatch, label="s"):
+    """A settings policy over a home file allowing the cleanup of `build`, with HOME and
+    USERPROFILE pointed at a temporary folder: no real settings file is read."""
+    import json
+
+    from recusal.settings import SETTINGS_NAME, settings_policy
+
+    home = tmp_path / f"home-{label}"
+    project = tmp_path / f"project-{label}"
+    (project / "build").mkdir(parents=True, exist_ok=True)
+    home.mkdir(exist_ok=True)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    allow = [{"rule": "destructive_command", "remove": ["build"]}]
+    (home / SETTINGS_NAME).write_text(json.dumps({"version": 1, "allow": allow}), "utf-8")
+    monkeypatch.chdir(project)
+    return settings_policy(str(project))
+
+
+def _record_call(tmp_path, policy, label, tool, tool_input):
+    import json
+
+    from recusal.audit import AuditLog
+
+    path = tmp_path / f"audit-{label}.jsonl"
+    decision, _ = decide(tool, tool_input, policy, audit=AuditLog(path=str(path)), surface="t")
+    entry = json.loads(path.read_text(encoding="utf-8").splitlines()[-1])
+    return decision, entry["action"]["control"]
+
+
+def test_a_manifest_policy_and_a_settings_policy_compose_with_both_identities(
+    tmp_path, monkeypatch
+):
+    settings = _settings(tmp_path, monkeypatch)
+    manifest = _manifest_and_log(tmp_path)
+    composed = compose_policies(manifest, settings)
+    _d, alone = _record(tmp_path, manifest, "manifest-alone")
+    decision, control = _record(tmp_path, composed, "mcp")
+    assert decision == "defer"
+    assert control["manifest_sha256"] == alone["manifest_sha256"]
+    assert control["settings_sha256"] == settings.settings.sha256
+    assert control["settings_sources"] == list(settings.settings.sources)
+    # the cleanup the settings allow, through the composition, with its entry on the record;
+    # the manifest policy has no opinion on a shell call
+    decision, control = _record_call(
+        tmp_path, compose_policies(settings, manifest), "bash", "Bash", {"command": "rm -rf build"}
+    )
+    assert decision != "deny"
+    assert control["settings_entries"][0].startswith("allow remove build")
+    assert control["settings_sha256"] == settings.settings.sha256
+
+
+def test_two_settings_policies_in_one_gate_are_refused_up_front(tmp_path, monkeypatch):
+    first = _settings(tmp_path, monkeypatch, "a")
+    second = _settings(tmp_path, monkeypatch, "b")
+    with pytest.raises(ValueError, match="same control-identity fields"):
+        compose_policies(first, second)
+    with pytest.raises(ValueError, match="same control-identity fields"):
+        compose_policies(compose_policies(first, _noop), second)
+    with pytest.raises(ValueError, match="one manifest_policy per gate"):
+        compose_policies(first, _manifest_and_log(tmp_path, "a"), _manifest_and_log(tmp_path, "b"))
+
+
+class _DeclaredButWider:
+    """A carrier that declares the settings fields and also reports a manifest digest."""
+
+    recusal_identity_keys = frozenset({"settings_sha256"})
+
+    def __call__(self, tool_name, tool_input):
+        return []
+
+    def get_control_identity(self):
+        return {"settings_sha256": "x" * 64, "manifest_sha256": "sha256:" + "f" * 64}
+
+    def reset_control_identity(self):
+        pass
+
+
+def test_a_declared_carrier_records_only_the_fields_it_declared(tmp_path):
+    manifest = _manifest_and_log(tmp_path)
+    composed = compose_policies(_DeclaredButWider(), manifest)
+    _d, alone = _record(tmp_path, manifest, "alone")
+    _d, control = _record(tmp_path, composed, "both")
+    assert control["manifest_sha256"] == alone["manifest_sha256"]
+    assert control["settings_sha256"] == "x" * 64
+    assert compose_policies(_DeclaredButWider()).get_control_identity() == {
+        "settings_sha256": "x" * 64
+    }
+
+
+def test_a_nested_settings_group_beside_a_manifest_keeps_both(tmp_path, monkeypatch):
+    settings = _settings(tmp_path, monkeypatch)
+    composed = compose_policies(
+        _noop, compose_policies(settings, _noop), _manifest_and_log(tmp_path)
+    )
+    _d, control = _record(tmp_path, composed, "nested")
+    assert control["manifest_sha256"].startswith("sha256:")
+    assert control["settings_sha256"] == settings.settings.sha256
+
+
+class _KeptGroup(ComposedPolicy):
+    """A subclass, kept whole as one leaf, that adds nothing to the identity."""
+
+
+def test_a_kept_subclass_holding_a_settings_policy_composes_beside_a_manifest(
+    tmp_path, monkeypatch
+):
+    settings = _settings(tmp_path, monkeypatch)
+    kept = _KeptGroup(settings)
+    assert kept.recusal_identity_keys == settings.recusal_identity_keys
+    _d, control = _record(tmp_path, compose_policies(kept, _manifest_and_log(tmp_path)), "kept")
+    assert control["manifest_sha256"].startswith("sha256:")
+    assert control["settings_sha256"] == settings.settings.sha256
+
+
+def test_a_kept_group_holding_a_manifest_and_settings_keeps_both_and_owns_the_settings(
+    tmp_path, monkeypatch
+):
+    """A kept subclass holding a manifest AND a settings policy still owns the settings
+    fields: beside a second settings policy it is refused up front (the record would name
+    only one set of settings), beside an ordinary policy it records both identities."""
+    settings_a = _settings(tmp_path, monkeypatch, "a")
+    settings_b = _settings(tmp_path, monkeypatch, "b")
+    manifest = _manifest_and_log(tmp_path, "m")
+    with pytest.raises(ValueError, match="same control-identity fields"):
+        compose_policies(_KeptGroup(manifest, settings_a), settings_b)
+    with pytest.raises(ValueError, match="same control-identity fields"):
+        compose_policies(settings_b, _KeptGroup(_noop, _KeptGroup(manifest, settings_a)))
+    with pytest.raises(ValueError, match="one manifest_policy per gate"):
+        compose_policies(_KeptGroup(manifest, settings_a), _manifest_and_log(tmp_path, "n"))
+    group = _KeptGroup(manifest, settings_a)
+    assert group.recusal_identity_keys is None  # it holds an undeclared carrier
+    _d, alone = _record(tmp_path, manifest, "m-alone")
+    _d, control = _record(tmp_path, compose_policies(group, _noop), "mixed")
+    assert control["manifest_sha256"] == alone["manifest_sha256"]
+    assert control["settings_sha256"] == settings_a.settings.sha256

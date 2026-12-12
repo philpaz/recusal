@@ -258,6 +258,13 @@ _EXTRA_DESTRUCTIVE = re.compile(
     r"|\$psdefaultparametervalues\b[^;\n]{0,256}:r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?[\"'\]\s=]"
     r"|" + "|".join(_GIT + verb for verb in _GIT_WORKTREE_LOSS)
 )
+# The same, told apart for the operations a refusal names (``Finding.context["operations"]``):
+# ``git clean -f`` alone, and everything else the pattern above matches. Together they match
+# exactly what it matches.
+_GIT_CLEAN_LOSS = re.compile(_GIT + _GIT_WORKTREE_LOSS[0])
+_EXTRA_DESTRUCTIVE_NOT_CLEAN = re.compile(
+    _EXTRA_DESTRUCTIVE.pattern.replace("|" + _GIT + _GIT_WORKTREE_LOSS[0], "", 1)
+)
 _MAX_CMD_LEN = 4096  # commands longer than this are refused, not adjudicated (DoS guard)
 # \S{0,256} (bounded), not \S*, so a long run of '>' can't make this O(n^2) (ReDoS guard).
 _REDIRECT_TO_SECRET = re.compile(
@@ -395,6 +402,14 @@ def _names_secret(variants: Iterable[str], written: Sequence[str]) -> bool:
     )
 
 
+#: Verbs that only create, or set a timestamp: a file (touch), a folder (mkdir, cmd's md), a
+#: pipe or a device node. Not a write to what exists, but a change at a path all the same:
+#: what is created where a control file or folder is expected changes what the gate relies
+#: on. Counted beside _SELF_PROTECT_VERB for a line naming a protected control path, and by
+#: a settings file's protect entries (recusal.settings), one classification for both.
+_CREATE_VERB = re.compile(
+    r"(?<![\w.-])(?:touch|mkdir|md|mkfifo|mknod)(?:\.exe)?(?![\w.-])", re.IGNORECASE
+)
 _SELF_PROTECT_VERB = re.compile(
     r"\b(rm|unlink|shred|truncate|mv|move|cp|copy|xcopy|robocopy|ren|rename|tee|dd"
     r"|install|uninstall|rsync|ln|mklink|set-content|add-content|clear-content|out-file|new-item"
@@ -876,6 +891,9 @@ DEFAULT_SELF_PROTECT: Tuple[str, ...] = (
     "codex/managed_config.toml",
     ".claude/plugins/installed_plugins.json",
     ".claude/plugins/known_marketplaces.json",
+    # the settings file (recusal.settings), in the home folder and at a project's root: what
+    # the gate allows and refuses is a person's to write, never the agent's, present or not
+    ".recusal.json",
 )
 # `.mcp.json` and `mcp-manifest.json` are control-plane artifacts of the same rank as the
 # hook itself: the config decides which server processes launch, and the manifest is the
@@ -4086,12 +4104,21 @@ def analyze_command(
     ):
         markers.append("git history loss")
     if markers:
+        # the operations refused, as fixed names a caller can rely on (the message is for
+        # people): each marker, with "destructive" told apart into "git clean" and the rest
+        operations = {m for m in markers if m != "destructive"}
+        if "destructive" in markers:
+            if _search_any(_GIT_CLEAN_LOSS, variants):
+                operations.add("git clean")
+            if _search_any(_EXTRA_DESTRUCTIVE_NOT_CLEAN, variants):
+                operations.add("destructive")
         findings.append(
             Finding.fail(
                 "destructive_command",
                 severity="CRITICAL",
                 message=f"refusing destructive command ({', '.join(sorted(set(markers)))})",
                 command=raw,
+                operations=sorted(operations),
             )
         )
     if (
@@ -4199,7 +4226,9 @@ def analyze_command(
     # Any redirection in a line that names a protected path counts as a write to it, as on
     # main: a target held in a variable, a `cd` by any path, or a process substitution
     # (`>(tee ...)`) would each hide which file a narrower reading thinks is written.
-    if _search_any(_SELF_PROTECT_VERB, variants) and targets_protected:
+    if targets_protected and (
+        _search_any(_SELF_PROTECT_VERB, variants) or _search_any(_CREATE_VERB, variants)
+    ):
         findings.append(
             Finding.fail(
                 "self_protection",
