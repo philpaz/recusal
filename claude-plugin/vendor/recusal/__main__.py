@@ -2283,10 +2283,10 @@ def _add_mcp_source_args(p: argparse.ArgumentParser) -> None:
 #: the one-time question init asks at a terminal (Philip 2026-12-10: "yes, add the init
 #: question to .22"); routine cleanup only, never git clean, which has its own consent
 CLEANUP_QUESTION = (
-    "Allow the gate to let through a recursive rm of build, dist or node_modules, when the "
-    "folder named is directly under a project's root? This writes an allow entry to "
-    ".recusal.json in your home folder, for every project; a project can still protect a "
-    "folder. [y/N] "
+    "Stop refusing a recursive rm of build, dist or node_modules, when the folder named is "
+    "directly under a project's root? Your agent's own permission checks still decide "
+    "whether it runs. This writes an allow entry to .recusal.json in your home folder, for "
+    "every project; a project can still protect a folder. [y/N] "
 )
 
 

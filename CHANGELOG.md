@@ -1898,6 +1898,73 @@ adapter is a separate distribution on PyPI under its own version and tag.
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
 
+## [0.22.0] - unreleased
+
+A MINOR release of the kernel under `STABILITY.md`: a settings file, `.recusal.json`, that a
+person writes to change what the default deny-list does for them (Beta). With no settings
+file, what is refused does not change, except that creating a file at a protected control
+path is now refused too. **Existing projects:** a gate written before 0.22 keeps working as
+it did and does not read settings files; `recusal doctor` and `recusal init` say so where a
+settings file is present, and moving the gate aside and running `recusal init` again writes
+one that does. The plugin's vendored copy is regenerated. Each adapter stays on its own
+version.
+
+### Added
+
+- **The settings file (Beta).** Two places hold it: `.recusal.json` in the home folder, for
+  every project, and `.recusal.json` at a project's root. A project's file only tightens:
+  `protect` names folders a call may not change, and `refuse` names commands the deny-list
+  lets through that are to be refused (`{"program": "npm", "words": ["publish"]}`). `allow`,
+  which loosens, is read only from the home file, so a repository someone clones can never
+  loosen the gate. Every gate `recusal init` writes reads it (Claude Code, and the Codex
+  project and user gates), and so does the Claude Code plugin; a gate with no project root
+  of its own (the Codex user gate, the plugin) reads the home file only. An application that embeds
+  the policy builds it with `settings_policy(project_root)`; the settings are read once,
+  when the policy is built, and an edit, revoking a permission included, applies only to a
+  policy built after it.
+- **Routine cleanup may be let through.** A home-file `allow` entry for `build`, `dist` or
+  `node_modules` lets a recursive `rm` of that folder, directly under the project root, past
+  the `destructive_command` refusal and nothing else. A separate home-file entry does the
+  same for `git clean` with any of `-f`, `-d`, `-x`, each once, and no path; the record
+  shows the entry and the invocation judged. A project's `protect` entry over the same
+  folder wins. Recusal then defers: the host's own permission flow still decides whether
+  the call runs. `recusal init` asks once, at a terminal only, whether to allow the routine
+  cleanup (`--allow-cleanup yes|no` answers it without asking); the `git clean` entry is
+  never written by it.
+- **The record says which settings applied.** Where a settings file is in force, a recorded
+  decision carries `settings_sha256`, `settings_sources` and, where an entry changed the
+  decision, `settings_entries` naming it and its file. A refusal by a settings entry names
+  the entry and the file.
+- **`recusal doctor` checks the settings.** It recognises only the gates `recusal init`
+  writes (any other is "could not be verified"), says which settings files are in force and
+  what each entry does, warns where a gate written before 0.22 sits beside a settings file
+  it ignores, and fails where a settings file cannot be read. A warning is now marked
+  `[WARN]` (it was `[FAIL]` beside a passing verdict); a failure that refuses is `[FAIL]`.
+
+### Changed
+
+- **A settings file that cannot be read refuses every call**, naming the file and the place
+  in it, never its contents: invalid JSON, a key written twice, an unknown key or rule, a
+  file over 65,536 bytes, a list over 64 entries, or nesting too deep to read.
+- **Creating a file at a protected control path is refused** (`touch`, `mkdir`, `md`,
+  `mkfifo`, `mknod`), as is creating one inside a folder protected as a tree. Creating
+  files elsewhere, and reading the protected path, are not.
+- **A `destructive_command` finding names its operations** (`context["operations"]`, for
+  example `["rm -r"]`), so an exception never depends on a refusal's wording.
+
+### Tested
+
+- Ordinary developer work: 116 lines (Python packaging and tests, git, Node, databases,
+  containers, files in the project); 114 pass and 2 are known over-refusals, listed in
+  `tests/fixtures/developer_day.json`.
+- An upgrade from the released 0.21.0 wheel to this release's wheel, in one project, for
+  Claude Code and an audited Codex gate: the gates kept their decisions, and after `init`
+  wrote new ones, `rm -rf build` changed from refused, to deferred with the home entry, to
+  refused with the project's `protect` entry, with the gate, `doctor` and the verified
+  audit log in agreement.
+- The time a gate adds to each call on Windows: about 140 ms warm, 250 ms with no bytecode
+  cache; Python's own start is 19 ms of it.
+
 ## [0.21.0] - 2026-12-11
 
 A MINOR release of the kernel under `STABILITY.md`: the default deny-list adds the
