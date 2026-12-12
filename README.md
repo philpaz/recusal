@@ -376,8 +376,12 @@ python -m recusal init          # or: recusal init
 
 scaffolds `.claude/hooks/recusal_gate.py` (the deny-list starter, edit it, it's yours) and
 registers the fail-closed launcher in `.claude/settings.json`, merging with (never
-clobbering) an existing file; re-running is a no-op, and an existing gate file is never
-overwritten. `--posture allowlist` scaffolds the default-deny variant instead. Claude Code
+clobbering) an existing file; an existing gate file is never overwritten, and re-running
+changes nothing (where it keeps a gate written before 0.22 beside a settings file, it says
+that gate ignores the file). The gate reads the settings file
+([`.recusal.json`](#change-the-default-without-code-recusaljson-beta)), and `init` asks
+once, at a terminal, whether to allow routine cleanup. `--posture allowlist` scaffolds the
+default-deny variant instead. Claude Code
 asks you to confirm the new hook on the next session: a permission-changing hook is a
 deliberate step.
 
@@ -393,8 +397,9 @@ claude plugin install recusal-gate@recusal
 The plugin ships the same deny-list shim and adjudicates with its own vendored copy of
 the package - no `pip install` step. A missing, substituted (an ambient package
 instead of the vendored copy), or version-mismatched runtime refuses every tool call
-rather than silently disabling itself. For a policy tailored to one project, prefer
-`python -m recusal init` and edit the scaffolded gate. Under the managed setting
+rather than silently disabling itself. The plugin reads the home folder's
+`.recusal.json`; for a policy tailored to one project, prefer `python -m recusal init`,
+whose gate also reads the project's file, or edit the scaffolded gate. Under the managed setting
 `allowManagedHooksOnly`, Claude Code blocks plugin hooks unless managed `enabledPlugins`
 force-enables that exact `recusal-gate@recusal` ID
 ([settings reference](https://code.claude.com/docs/en/settings-reference#what-runs-under-allowmanagedhooksonly)):
@@ -1118,6 +1123,53 @@ high-stakes one. Choose by the channel. Both ship, and both are pinned as tests.
 > **Recusal governs *this* repository exactly this way**: a real hook refuses `rm -rf`,
 > force-pushes, and secret-file writes to its own maintainers. Verbatim, reproducible,
 > CI-locked proof: [`docs/PROVEN.md`](https://github.com/philpaz/recusal/blob/main/docs/PROVEN.md).
+
+### Change the default without code: `.recusal.json` (Beta)
+
+The deny-list gates `recusal init` writes read a settings file, so a person can change what
+the default refuses without editing the gate. Two places hold one: `.recusal.json` in your
+home folder, for every project, and `.recusal.json` at a project's root.
+
+```json
+{
+  "version": 1,
+  "allow": [
+    {"rule": "destructive_command", "remove": ["build", "dist", "node_modules"]}
+  ],
+  "protect": ["infra/", ".github/workflows/"],
+  "refuse": [{"program": "npm", "words": ["publish"]}]
+}
+```
+
+- **`allow` loosens, and is read only from the home file.** It names `build`, `dist` or
+  `node_modules`: a recursive `rm` of that folder, directly under the project root, is no
+  longer refused for being destructive (every other check still runs). A separate entry,
+  `{"rule": "destructive_command", "git": ["clean -fdx"]}`, does the same for `git clean`
+  with any of `-f`, `-d`, `-x` and no path. Recusal then stops refusing; Claude Code's or
+  Codex's own permission checks still decide whether the call runs. `recusal init` asks
+  once, at a terminal, whether to write the cleanup entry (`--allow-cleanup yes|no`
+  answers it); it never writes the `git clean` one.
+- **A project's file only tightens.** `protect` names folders a call may not change, and a
+  `protect` entry over a cleanup folder wins. `refuse` names a command the deny-list lets
+  through, refused in either file. A repository someone clones can never loosen the gate.
+- **A file that cannot be read refuses every call**, naming the file and the place in it,
+  never its contents: invalid JSON, a key written twice, a key or rule this release does
+  not know, a file over 65,536 bytes or a list over 64 entries.
+- **The agent cannot write it.** A shell line, a file tool or a patch that would change
+  either file is refused, like the gate's other control files.
+- **The record says what applied.** Where a settings file is in force, each recorded
+  decision carries the settings' digest and files and, where an entry changed the decision,
+  that entry.
+
+Which gates read it: the Claude Code gate and the Codex project gate read both files; the
+Codex user gate and the Claude Code plugin, which have no project root of their own, read
+the home file only. An allowlist gate reads neither, by design, and neither does a gate
+written before 0.22: `recusal doctor` warns where one sits beside a settings file, and
+moving that gate aside and running `recusal init` again writes one that reads it. An
+application that embeds the policy builds it with `settings_policy(project_root)`; the
+files are read once, when the policy is built, so an edit (a revoked permission included)
+applies to a policy built after it. The full rules are in the module documentation of
+[`recusal/settings.py`](https://github.com/philpaz/recusal/blob/main/recusal/settings.py).
 
 ## MCP tools, the same gate
 
