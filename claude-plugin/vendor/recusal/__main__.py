@@ -2269,6 +2269,80 @@ def _add_mcp_source_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+#: the one-time question init asks at a terminal (Philip 2026-12-10: "yes, add the init
+#: question to .22"); routine cleanup only, never git clean, which has its own consent
+CLEANUP_QUESTION = (
+    "Allow the gate to let through a recursive rm of build, dist or node_modules, when the "
+    "folder named is directly under a project's root? This writes an allow entry to "
+    ".recusal.json in your home folder, for every project; a project can still protect a "
+    "folder. [y/N] "
+)
+
+
+def cleanup_question(
+    code: int,
+    posture: str,
+    answer: Optional[str],
+    *,
+    stdin: Any = None,
+    stdout: Any = None,
+    stderr: Any = None,
+    home: Optional[str] = None,
+) -> int:
+    """After init has written a gate (``code`` 0), ask once whether to allow routine
+    cleanup, unless ``answer`` ("yes" or "no", from ``--allow-cleanup``) already says. It
+    is asked only at a terminal: anywhere else nothing is asked and nothing is written. An
+    allowlist gate does not read settings files, so it is not asked. Returns init's code,
+    or 1 when the answer was yes and the home file could not be written."""
+    from .settings import CLEANUP_FOLDERS, SettingsError, grant_cleanup, load_settings
+
+    stdin = sys.stdin if stdin is None else stdin
+    stdout = sys.stdout if stdout is None else stdout
+    stderr = sys.stderr if stderr is None else stderr
+    if code != 0:
+        return code
+    if posture != "deny-list":
+        if answer is not None:
+            stdout.write("Cleanup not written: an allowlist gate does not read settings files.\n")
+        return code
+    folder = home if home is not None else os.path.expanduser("~")
+    try:
+        already = load_settings(folder, None).cleanup
+    except SettingsError as e:
+        stderr.write(f"recusal init: cleanup not asked: {e}\n")
+        return 1 if answer == "yes" else code
+    if all(name in already for name in CLEANUP_FOLDERS):
+        stdout.write("Routine cleanup (build, dist, node_modules) is already allowed.\n")
+        return code
+    if answer is None:
+        interactive = all(
+            callable(getattr(s, "isatty", None)) and s.isatty() for s in (stdin, stdout)
+        )
+        if not interactive:
+            stdout.write(
+                "Routine cleanup not asked (not at a terminal): a recursive rm of build, "
+                "dist or node_modules stays refused. To allow it: recusal init "
+                "--allow-cleanup yes\n"
+            )
+            return code
+        stdout.write(CLEANUP_QUESTION)
+        stdout.flush()
+        reply = stdin.readline().strip().lower()
+        answer = "yes" if reply in ("y", "yes") else "no"
+    if answer != "yes":
+        stdout.write(
+            "Nothing written: a recursive rm of build, dist or node_modules stays refused.\n"
+        )
+        return code
+    try:
+        path, added = grant_cleanup(folder)
+    except (SettingsError, OSError, ValueError) as e:
+        stderr.write(f"recusal init: cleanup not written: {e}\n")
+        return 1
+    stdout.write(f"Wrote to {path}: allow removing {', '.join(added)} at a project root.\n")
+    return code
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Run a command. An error no command answers itself is exit 2: 1 means something else."""
     for stream, options in (
@@ -2355,6 +2429,15 @@ def _run(argv: Optional[List[str]] = None) -> int:
         "hash-chained audit log; a call whose decision cannot be recorded is refused, and "
         "stderr says when that refusal is not on record. A relative PATH is "
         "resolved against --dir now, and the gate holds the absolute path",
+    )
+    p_init.add_argument(
+        "--allow-cleanup",
+        choices=["yes", "no"],
+        default=None,
+        help="answer the one-time cleanup question without being asked: yes writes an "
+        "allow entry for build, dist and node_modules to .recusal.json in your home folder "
+        "(a recursive rm of those folders directly under a project root); no writes "
+        "nothing. Without it, init asks only when run at a terminal",
     )
 
     p_verdict = sub.add_parser(
@@ -2555,7 +2638,7 @@ def _run(argv: Optional[List[str]] = None) -> int:
                     parser.error("--repair-launcher and --launcher are for Claude Code only")
                 from .codex import init as codex_init
 
-                return codex_init(
+                code = codex_init(
                     args.dir,
                     posture=args.posture,
                     writable_root=None
@@ -2565,16 +2648,20 @@ def _run(argv: Optional[List[str]] = None) -> int:
                     python=args.python,
                     audit=args.audit,
                 )
+                return cleanup_question(code, args.posture, args.allow_cleanup)
             if args.scope != "project" or args.python is not None or args.audit is not None:
                 parser.error("--scope, --python and --audit are for --host codex only")
             if args.repair_launcher:
+                if args.allow_cleanup is not None:
+                    parser.error("--allow-cleanup goes with init, not --repair-launcher")
                 return repair_launcher(args.dir, launcher=args.launcher)
-            return init(
+            code = init(
                 args.dir,
                 posture=args.posture,
                 writable_root=args.writable_root,
                 launcher=args.launcher,
             )
+            return cleanup_question(code, args.posture, args.allow_cleanup)
         except OSError as exc:
             sys.stderr.write(f"recusal init: {exc}\n")
             return 1

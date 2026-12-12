@@ -373,6 +373,45 @@ def load_settings(home: Optional[str], project_root: Optional[str]) -> Settings:
     )
 
 
+def grant_cleanup(home: Optional[str] = None) -> Tuple[str, List[str]]:
+    """Write the routine-cleanup consent to the home settings file: an ``allow`` entry for
+    the cleanup folders not yet allowed (``build``, ``dist``, ``node_modules``), for the
+    person running ``recusal init`` to give, never the agent. Returns the file and the
+    folders added (none when all were already allowed).
+
+    The file is read with the same strict reader as the gate: one that cannot be read is
+    left exactly as it is and :class:`SettingsError` raised. Every entry already there is
+    kept; the separate ``git clean`` consent is never written. The new file is written
+    beside the old and moved into place, so a write that fails leaves the old one whole."""
+    import tempfile
+
+    folder = home if home is not None else os.path.expanduser("~")
+    path = os.path.join(folder, SETTINGS_NAME)
+    current = load_settings(folder, None)  # raises on a file that cannot be read
+    missing = [name for name in CLEANUP_FOLDERS if name not in current.cleanup]
+    if not missing:
+        return path, []
+    data = _read(path)
+    doc: Dict[str, Any] = json.loads(data.decode("utf-8")) if data is not None else {"version": 1}
+    doc.setdefault("allow", []).append({"rule": "destructive_command", "remove": missing})
+    text = json.dumps(doc, indent=2) + "\n"
+    _parse(path, text.encode("utf-8"), True)  # what is written must read back
+    handle, temporary = tempfile.mkstemp(prefix=".recusal-", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    return path, missing
+
+
 def _same(a: str, b: str) -> bool:
     return os.path.normcase(a) == os.path.normcase(b)
 
