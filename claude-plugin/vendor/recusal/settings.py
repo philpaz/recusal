@@ -447,11 +447,6 @@ _HOLDING_VERB = re.compile(
     r"(?<![\w.-])(?:rm|unlink|shred|mv|move|ren|rename|rmdir|rd|del|erase|remove-item|ri"
     r"|move-item|mi|rename-item|rni)(?:\.exe)?(?![\w.-])"
 )
-#: verbs that only create (a file, a folder, a pipe or device node): a change to a protected
-#: folder too, though the deny-list's own test for a write does not count them
-_CREATE_VERB = re.compile(
-    r"(?<![\w.-])(?:touch|mkdir|md|mkfifo|mknod)(?:\.exe)?(?![\w.-])", re.IGNORECASE
-)
 #: what splits a reading of a line into the words that may name a path
 _PATH_SPLIT = re.compile(r"[\s;&|()<>`'\",=]+")
 
@@ -509,6 +504,7 @@ def _protected_change(
     deny-list reads, with assigned names read in."""
     from .codex import patch_files
     from .deny_list import (
+        _CREATE_VERB,
         _SELF_PROTECT_VERB,
         _WRITE_TOOLS,
         DEFAULT_COMMAND_KEYS,

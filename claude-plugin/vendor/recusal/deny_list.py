@@ -402,6 +402,14 @@ def _names_secret(variants: Iterable[str], written: Sequence[str]) -> bool:
     )
 
 
+#: Verbs that only create, or set a timestamp: a file (touch), a folder (mkdir, cmd's md), a
+#: pipe or a device node. Not a write to what exists, but a change at a path all the same:
+#: what is created where a control file or folder is expected changes what the gate relies
+#: on. Counted beside _SELF_PROTECT_VERB for a line naming a protected control path, and by
+#: a settings file's protect entries (recusal.settings), one classification for both.
+_CREATE_VERB = re.compile(
+    r"(?<![\w.-])(?:touch|mkdir|md|mkfifo|mknod)(?:\.exe)?(?![\w.-])", re.IGNORECASE
+)
 _SELF_PROTECT_VERB = re.compile(
     r"\b(rm|unlink|shred|truncate|mv|move|cp|copy|xcopy|robocopy|ren|rename|tee|dd"
     r"|install|uninstall|rsync|ln|mklink|set-content|add-content|clear-content|out-file|new-item"
@@ -4218,7 +4226,9 @@ def analyze_command(
     # Any redirection in a line that names a protected path counts as a write to it, as on
     # main: a target held in a variable, a `cd` by any path, or a process substitution
     # (`>(tee ...)`) would each hide which file a narrower reading thinks is written.
-    if _search_any(_SELF_PROTECT_VERB, variants) and targets_protected:
+    if targets_protected and (
+        _search_any(_SELF_PROTECT_VERB, variants) or _search_any(_CREATE_VERB, variants)
+    ):
         findings.append(
             Finding.fail(
                 "self_protection",
