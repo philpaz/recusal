@@ -729,7 +729,14 @@ def _what_settings_do(settings: Settings, project_root: Optional[str]) -> str:
         if settings.git_clean:
             allowed.append("git clean up to -fdx")
         if project_root:
-            said.append("allows " + ", ".join(allowed) + " at the project root")
+            # an exception changes recusal's answer only: it defers, and the host's own
+            # permission flow still decides whether the call runs
+            said.append(
+                "does not refuse "
+                + ", ".join(allowed)
+                + " at the project root (recusal defers; the host's own permission flow "
+                "still decides)"
+            )
         else:
             said.append("its cleanup grants (" + ", ".join(allowed) + ") apply to no folder here")
     if settings.protect:
@@ -757,6 +764,25 @@ def gate_shape(gate_source: str) -> Tuple[str, bool]:
         if _same_tree(tree, ast.parse(template)):
             return kind, audited
     return "custom", False
+
+
+def kept_gate_warnings(
+    gate_path: str, project_root: Optional[str], home: Optional[str] = None
+) -> List[str]:
+    """What ``init`` says when it keeps a gate that is already there: doctor's own settings
+    findings for that gate, the ones that did not pass, so that a gate written before 0.22
+    beside a settings file is named at the moment the person reruns init, not only when
+    they think to run doctor. A gate that cannot be read gives none (doctor reports it)."""
+    try:
+        with open(gate_path, encoding="utf-8") as f:
+            source = f.read()
+    except (OSError, ValueError):
+        return []
+    return [
+        f"{f.check}: {f.message}"
+        for f in doctor_settings_findings(source, project_root, home)
+        if not f.passed
+    ]
 
 
 def doctor_settings_findings(
@@ -806,9 +832,9 @@ def doctor_settings_findings(
                 Finding.fail(
                     "settings_read",
                     severity="WARNING",
-                    message=f"{exists}this gate was written before 0.22 and does not read "
-                    "settings files: what they say is not applied. Move the gate aside and "
-                    "run init again to write one that does",
+                    message=f"settings present but inactive: {exists}this gate was written "
+                    "before 0.22 and does not read settings files: what they say is not "
+                    "applied. Move the gate aside and run init again to write one that does",
                 )
             )
         else:

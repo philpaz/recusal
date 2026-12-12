@@ -301,9 +301,11 @@ def test_doctor_says_what_each_entry_in_force_does(place):
     message = _by_check(
         doctor_settings_findings(codex.gate_source("deny-list"), str(project), str(home))
     )["settings_file"].message
-    assert "allows removing build, removing dist, git clean up to -fdx at the project root" in (
-        message
-    )
+    assert (
+        "does not refuse removing build, removing dist, git clean up to -fdx at the project "
+        "root (recusal defers; the host's own permission flow still decides)"
+    ) in message
+    assert "allows" not in message  # an exception defers to the host; it grants nothing
     assert "protects build/keep/" in message and "refuses npm publish" in message
     assert "protect wins" in message
     rootless = _by_check(

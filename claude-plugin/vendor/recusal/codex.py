@@ -1703,6 +1703,16 @@ def init(
 
     if os.path.exists(gate):
         out.write(f"gate exists, left untouched: {gate}\n")
+        from .settings import kept_gate_warnings
+
+        # the root the gate itself uses, as doctor reads it: none for a user gate
+        kept_root = (
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(gate))))
+            if scope == "project"
+            else None
+        )
+        for warning in kept_gate_warnings(gate, kept_root):
+            out.write(f"WARNING: {warning}\n")
     else:
         os.makedirs(os.path.dirname(gate), exist_ok=True)
         _atomic_write(gate, source, expected="")

@@ -754,6 +754,10 @@ def init(
     # 1) The gate script. Never overwrite: an existing gate is the user's policy.
     if os.path.exists(gate_path):
         out.write(f"gate exists, left untouched: {gate_path}\n")
+        from .settings import kept_gate_warnings
+
+        for warning in kept_gate_warnings(gate_path, os.path.abspath(project_dir)):
+            out.write(f"WARNING: {warning}\n")
     else:
         os.makedirs(hooks_dir, exist_ok=True)
         _atomic_write(gate_path, gate_source(posture, writable_root), expected="")
@@ -1501,7 +1505,14 @@ def doctor_command(
         out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     else:
         for f in findings:
-            mark = "ok  " if f.passed else "FAIL"
+            # a warning is not a failure: the verdict still passes, so the mark says so
+            mark = (
+                "ok  "
+                if f.passed
+                else {"WARNING": "WARN", "INFO": "info"}.get(
+                    str(getattr(f.severity, "value", f.severity)), "FAIL"
+                )
+            )
             out.write(f"  [{mark}] {f.check}: {f.message}\n")
         out.write(f"{verdict.decision.value} - {verdict.message}\n")
     return EXIT_BY_DECISION[verdict.decision]
