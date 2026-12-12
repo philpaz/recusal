@@ -50,6 +50,25 @@ What the exception promises is about the path NAMED in the call, resolved from t
 the call runs in: the gate reads no disk to decide it, so a folder that is a link
 somewhere else is outside the promise.
 
+An exception (``remove``, or the ``git`` entry's ``git clean``) is granted only where two
+checks, made independently, both say so, and is withheld where either is unsure:
+
+1. the deny-list's refusal names exactly the one operation the entry allows (its
+   ``operations``: ``["rm -r"]`` or ``["git clean"]``), never another beside it, and its
+   wording is never read; and
+2. this module's own narrow reading of the line finds one plain command of that kind and
+   nothing else: no second command, no word the shell would change, no option outside the
+   entry's, and every target a folder the entry names directly under the project root
+   (for ``git clean``, the folder it runs in inside the project, with no path argument).
+
+A line either check cannot read plainly keeps its refusal. The deny-list does not hand over
+the targets; the second check reads them itself, more narrowly than the first, so the two
+must agree before anything is let through.
+
+A settings file is read no further than ``MAX_SETTINGS_BYTES`` and no list in it may hold
+more than ``MAX_ENTRIES`` entries; a file past either, or one that fails to read in any
+other way, refuses every call.
+
 The project root is never worked out from the call. A gate passes it in from where it was
 installed (or the application that embeds the policy passes it); with no root, there is no
 project file to read and no project-relative exception.
