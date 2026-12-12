@@ -398,8 +398,11 @@ def grant_cleanup(home: Optional[str] = None) -> Tuple[str, List[str]]:
     before anything is written: where they would be refused (more entries or bytes than the
     limits allow) nothing is written and :class:`SettingsError` raised. Every entry already
     there is kept; the separate ``git clean`` consent is never written. The new file is
-    written beside the old and moved into place, and only if the old file is still the
-    bytes that were read: an edit made meanwhile is never overwritten."""
+    written beside the old and moved into place: the replacement is atomic, so the file is
+    always one whole version or the other. Just before the move the old file is read again,
+    and where it is no longer the bytes that were read nothing is written. That check is
+    best effort: an edit that lands between it and the move is replaced. Nothing here
+    serializes two writers; run one ``init`` at a time."""
     import tempfile
 
     folder = home if home is not None else os.path.expanduser("~")

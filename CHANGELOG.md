@@ -1934,7 +1934,9 @@ version.
   and says that gate does not use it); the `git clean` entry is never written by it. It
   adds the folders to an entry that already names cleanup folders where there is one, and
   writes only a file the gate's own reader accepts: where the result would be over a limit,
-  or the file changed while it was being written, nothing is written and `init` exits 1.
+  nothing is written and `init` exits 1. The replacement is atomic; a last check before it
+  writes nothing where the file has changed since it was read, best effort (an edit landing
+  between that check and the move is replaced, and two `init` runs are not serialized).
   Granting is an operator's act: it writes with the permissions of whoever runs it, and
   the gate refuses `recusal init` run by the agent where it could grant (an answer other
   than `no`, or none, which a terminal the agent drives could give), by any path and

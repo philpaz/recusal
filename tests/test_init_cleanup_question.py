@@ -227,7 +227,7 @@ def test_a_file_the_cleanup_would_take_past_the_byte_limit_is_left_as_it_is(home
     assert path.read_bytes() == before
 
 
-def test_an_edit_made_while_the_cleanup_is_added_is_never_overwritten(home, monkeypatch):
+def test_an_edit_seen_before_the_move_is_kept_and_nothing_is_written(home, monkeypatch):
     import tempfile
 
     path, _before = _home_file(home, {"version": 1})
