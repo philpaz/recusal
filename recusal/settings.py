@@ -67,6 +67,8 @@ from .evidence import Finding
 
 #: The name of the settings file, in the home folder and at a project's root.
 SETTINGS_NAME = ".recusal.json"
+#: the control-identity fields a settings policy records, and no others
+SETTINGS_IDENTITY_KEYS = frozenset({"settings_sha256", "settings_sources", "settings_entries"})
 
 #: The folders the cleanup exception can name, and no others.
 CLEANUP_FOLDERS = ("build", "dist", "node_modules")
@@ -805,4 +807,7 @@ def settings_policy(
     policy.get_control_identity = get_control_identity  # type: ignore[attr-defined]
     policy.reset_control_identity = reset_control_identity  # type: ignore[attr-defined]
     policy.settings = settings  # type: ignore[attr-defined]
+    # the only identity fields this policy records, so a composition can carry them beside
+    # a manifest policy's digest
+    policy.recusal_identity_keys = SETTINGS_IDENTITY_KEYS  # type: ignore[attr-defined]
     return policy

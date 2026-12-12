@@ -23,8 +23,8 @@ from recusal.claude_code import findings_of, identity_getter  # noqa: E402
 
 
 class ComposedPolicy:
-    """Every finding of every policy, in order, with the control identity of the one that
-    carries it.
+    """Every finding of every policy, in order, with the control identity of each policy
+    that carries one.
 
     Findings: concatenated, so the existing Recusal decision fold picks the worst severity.
     Each leaf's return is held to the evaluator's contract first (``None`` or an iterable
@@ -38,12 +38,15 @@ class ComposedPolicy:
     the manifest digest this adjudication verified through it) and calls
     ``reset_control_identity()`` before each adjudication. A composition that forwarded
     findings but not these two would keep the verdict and lose the evidence of which
-    approved manifest governed it, so both are forwarded here. Exactly one inner policy may
-    carry a control identity (a nested composition of this exact class is flattened into its
-    leaves first, so a group of plain policies never counts as one; a subclass stays one
-    leaf, so an overridden ``__call__`` keeps running): two manifest policies in one gate would
-    have two digests and
-    one record, so that composition is refused up front rather than recorded ambiguously.
+    approved manifest governed it, so both are forwarded here. At most one inner policy may
+    carry an identity without declaring its fields (a manifest policy); others declare the
+    fields they record (``recusal_identity_keys``: a settings policy's ``settings_*``), and
+    each records only those, so one record names the manifest AND the settings a decision
+    used. (A nested composition of this exact class is flattened into its leaves first, so
+    a group of plain policies never counts as one; a subclass stays one leaf, so an
+    overridden ``__call__`` keeps running.) Two manifest policies, or two policies declaring
+    the same field, would put two values in one place on one record, so that composition is
+    refused up front rather than recorded ambiguously.
     Connection binding: a leaf bound to one MCP server connection by ``claude_named``
     (examples/openai_agents_mcp_gate.py) carries ``recusal_bound_server``; the composition
     carries the same, so a gate refuses it for any other server exactly as it refuses the
@@ -85,16 +88,33 @@ class ComposedPolicy:
         carriers = []
         for p in self.policies:
             if isinstance(p, ComposedPolicy):
-                if p._carrier is not None or _overrides_identity(type(p)):
+                if p._carriers or _overrides_identity(type(p)):
                     carriers.append(p)
             elif identity_getter(p) is not None:
                 carriers.append(p)
-        if len(carriers) > 1:
+        # A carrier that declares the identity fields it records (``recusal_identity_keys``,
+        # as a settings policy does) records only those; at most one carrier may leave them
+        # undeclared (a manifest policy), and it records every field no declared one owns.
+        # Two carriers that could write the same field are refused: one record names one
+        # manifest, and one set of settings.
+        undeclared = [c for c in carriers if _identity_keys(c) is None]
+        if len(undeclared) > 1:
             raise ValueError(
                 "compose_policies: more than one policy carries a control identity; one gate "
                 "records one manifest digest, so compose one manifest_policy per gate"
             )
-        self._carrier = carriers[0] if carriers else None
+        owned: set = set()
+        for c in carriers:
+            keys = _identity_keys(c)
+            if keys is not None:
+                if owned & keys:
+                    raise ValueError(
+                        "compose_policies: two policies record the same control-identity "
+                        f"fields {sorted(owned & keys)!r}; compose one settings policy per gate"
+                    )
+                owned |= keys
+        self._carriers = tuple(carriers)
+        self._owned = frozenset(owned)
         servers = []
         for p in self.policies:
             server = getattr(p, "recusal_bound_server", None)
@@ -142,17 +162,43 @@ class ComposedPolicy:
         gate that installs this composition on a server checks it is that one."""
         return self._bound_server
 
+    @property
+    def recusal_identity_keys(self):
+        """The identity fields this composition records, when every carrier in it declares
+        its own; None when one does not (it may record any field)."""
+        if _overrides_identity(type(self)):
+            return None
+        keys = set()
+        for c in self._carriers:
+            own = _identity_keys(c)
+            if own is None:
+                return None
+            keys |= own
+        return frozenset(keys)
+
     def get_control_identity(self):
-        if self._carrier is None:
-            return {}
-        getter = identity_getter(self._carrier)
-        return dict(getter()) if getter is not None else {}
+        identity = {}
+        for carrier in self._carriers:
+            getter = identity_getter(carrier)
+            if getter is None:
+                continue
+            keys = _identity_keys(carrier)
+            for key, value in dict(getter()).items():
+                if (key in keys) if keys is not None else (key not in self._owned):
+                    identity[key] = value
+        return identity
 
     def reset_control_identity(self):
         for check in self.policies:
             reset = getattr(check, "reset_control_identity", None)
             if callable(reset):
                 reset()
+
+
+def _identity_keys(policy):
+    """The identity fields a carrier declares it records, or None when it does not say."""
+    keys = getattr(policy, "recusal_identity_keys", None)
+    return frozenset(keys) if keys is not None else None
 
 
 def _overrides_identity(cls) -> bool:
