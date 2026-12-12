@@ -2299,13 +2299,27 @@ def cleanup_question(
     stdout: Any = None,
     stderr: Any = None,
     home: Optional[str] = None,
+    gate: Optional[Tuple[str, Optional[str]]] = None,
 ) -> int:
     """After init has written a gate (``code`` 0), ask once whether to allow routine
     cleanup, unless ``answer`` ("yes" or "no", from ``--allow-cleanup``) already says. It
     is asked only at a terminal: anywhere else nothing is asked and nothing is written. An
-    allowlist gate does not read settings files, so it is not asked. Returns init's code,
-    or 1 when the answer was yes and the home file could not be written."""
-    from .settings import CLEANUP_FOLDERS, SettingsError, grant_cleanup, load_settings
+    allowlist gate does not read settings files, so it is not asked.
+
+    ``gate`` is the installed gate and the project root it uses, as init leaves them. The
+    question is asked only where that gate uses the grant (:func:`cleanup_unused_by`): a
+    gate kept from before 0.22, a custom gate or one with no project root is not asked, and
+    the home file is left as it is. ``--allow-cleanup yes`` there still writes the grant,
+    for provisioning, and says plainly that this gate does not use it and that it applies
+    to every other project whose gate does. Returns init's code, or 1 when the answer was
+    yes and the home file could not be written."""
+    from .settings import (
+        CLEANUP_FOLDERS,
+        SettingsError,
+        cleanup_unused_by,
+        grant_cleanup,
+        load_settings,
+    )
 
     stdin = sys.stdin if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
@@ -2325,15 +2339,18 @@ def cleanup_question(
     if all(name in already for name in CLEANUP_FOLDERS):
         stdout.write("Routine cleanup (build, dist, node_modules) is already allowed.\n")
         return code
+    unused = cleanup_unused_by(*gate) if gate is not None else None
+    if unused is not None and answer != "yes":
+        stdout.write(f"Routine cleanup not asked: {unused}. Home settings unchanged.\n")
+        return code
     if answer is None:
         interactive = all(
             callable(getattr(s, "isatty", None)) and s.isatty() for s in (stdin, stdout)
         )
         if not interactive:
             stdout.write(
-                "Routine cleanup not asked (not at a terminal): a recursive rm of build, "
-                "dist or node_modules stays refused. To allow it: recusal init "
-                "--allow-cleanup yes\n"
+                "Routine cleanup not asked (not at a terminal). Home settings unchanged. "
+                "To allow it: recusal init --allow-cleanup yes\n"
             )
             return code
         stdout.write(CLEANUP_QUESTION)
@@ -2341,9 +2358,7 @@ def cleanup_question(
         reply = stdin.readline().strip().lower()
         answer = "yes" if reply in ("y", "yes") else "no"
     if answer != "yes":
-        stdout.write(
-            "Nothing written: a recursive rm of build, dist or node_modules stays refused.\n"
-        )
+        stdout.write("Nothing written. Home settings unchanged.\n")
         return code
     try:
         path, added = grant_cleanup(folder)
@@ -2351,7 +2366,31 @@ def cleanup_question(
         stderr.write(f"recusal init: cleanup not written: {e}\n")
         return 1
     stdout.write(f"Wrote to {path}: allow removing {', '.join(added)} at a project root.\n")
+    if unused is not None:
+        stdout.write(
+            f"This gate does not use it: {unused}. It applies to every other project "
+            "whose gate reads settings files.\n"
+        )
     return code
+
+
+def _installed_gate(args: Any) -> Tuple[str, Optional[str]]:
+    """The gate ``init`` leaves for these arguments, and the project root it uses: the
+    Claude Code gate under the project's .claude folder, rooted at the project; the Codex
+    gate in its config folder, rooted three folders up for a project install and with no
+    root for a user install (as doctor reads them)."""
+    if args.host == "codex":
+        from .codex import GATE_FILENAME as CODEX_GATE
+        from .codex import config_folder
+
+        gate = os.path.join(config_folder(args.dir, args.scope), "hooks", CODEX_GATE)
+        root = (
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(gate))))
+            if args.scope == "project"
+            else None
+        )
+        return gate, root
+    return os.path.join(args.dir, ".claude", "hooks", GATE_FILENAME), os.path.abspath(args.dir)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -2659,7 +2698,9 @@ def _run(argv: Optional[List[str]] = None) -> int:
                     python=args.python,
                     audit=args.audit,
                 )
-                return cleanup_question(code, args.posture, args.allow_cleanup)
+                return cleanup_question(
+                    code, args.posture, args.allow_cleanup, gate=_installed_gate(args)
+                )
             if args.scope != "project" or args.python is not None or args.audit is not None:
                 parser.error("--scope, --python and --audit are for --host codex only")
             if args.repair_launcher:
@@ -2672,7 +2713,9 @@ def _run(argv: Optional[List[str]] = None) -> int:
                 writable_root=args.writable_root,
                 launcher=args.launcher,
             )
-            return cleanup_question(code, args.posture, args.allow_cleanup)
+            return cleanup_question(
+                code, args.posture, args.allow_cleanup, gate=_installed_gate(args)
+            )
         except OSError as exc:
             sys.stderr.write(f"recusal init: {exc}\n")
             return 1

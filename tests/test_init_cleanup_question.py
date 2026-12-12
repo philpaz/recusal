@@ -243,3 +243,110 @@ def test_an_edit_made_while_the_cleanup_is_added_is_never_overwritten(home, monk
         grant_cleanup(str(home))
     assert path.read_bytes() == edited
     assert sorted(p.name for p in home.iterdir()) == [SETTINGS_NAME]
+
+
+# The question is asked only where the installed gate uses the grant (review of 7b0ad5b):
+# a successful init does not by itself mean the gate it leaves reads settings files.
+FIXTURES = Path(__file__).parent / "fixtures"
+GATE_021 = (FIXTURES / "gate_0_21_0_claude_deny_list.py.txt").read_text(encoding="utf-8")
+
+
+def _project_with_gate(tmp_path, source=None):
+    project = tmp_path / "project"
+    project.mkdir()
+    gate = project / ".claude" / "hooks" / "recusal_gate.py"
+    if source is not None:
+        gate.parent.mkdir(parents=True)
+        gate.write_text(source, encoding="utf-8")
+    assert cli.init(str(project), stdout=io.StringIO()) == 0
+    return str(gate), str(project)
+
+
+def test_a_gate_init_writes_is_asked(home, tmp_path):
+    gate = _project_with_gate(tmp_path)
+    out, err = _Terminal(), io.StringIO()
+    code = cli.cleanup_question(
+        0,
+        "deny-list",
+        None,
+        stdin=_Terminal("y\n"),
+        stdout=out,
+        stderr=err,
+        home=str(home),
+        gate=gate,
+    )
+    assert code == 0 and cli.CLEANUP_QUESTION in out.getvalue()
+    assert load_settings(str(home), None).cleanup == frozenset({"build", "dist", "node_modules"})
+
+
+@pytest.mark.parametrize(
+    "source, why",
+    [(GATE_021, "written before 0.22"), (GATE_021 + "\nEDITED = True\n", "not one init writes")],
+    ids=["kept from 0.21", "custom"],
+)
+def test_a_gate_that_ignores_settings_is_not_asked_and_home_is_unchanged(
+    home, tmp_path, source, why
+):
+    gate = _project_with_gate(tmp_path, source)
+    out = _Terminal()
+    code = cli.cleanup_question(
+        0,
+        "deny-list",
+        None,
+        stdin=_Terminal("y\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        home=str(home),
+        gate=gate,
+    )
+    assert code == 0 and cli.CLEANUP_QUESTION not in out.getvalue()
+    assert why in out.getvalue() and "Home settings unchanged" in out.getvalue()
+    assert not (home / SETTINGS_NAME).exists()
+
+
+def test_a_gate_with_no_project_root_is_not_asked(home, tmp_path):
+    gate, _root = _project_with_gate(tmp_path)
+    out = _Terminal()
+    code = cli.cleanup_question(
+        0,
+        "deny-list",
+        None,
+        stdin=_Terminal("y\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        home=str(home),
+        gate=(gate, None),
+    )
+    assert code == 0 and cli.CLEANUP_QUESTION not in out.getvalue()
+    assert "no project root" in out.getvalue() and not (home / SETTINGS_NAME).exists()
+
+
+def test_a_codex_user_install_is_not_asked_and_its_gate_never_uses_the_grant(
+    home, tmp_path, python, monkeypatch
+):
+    project = tmp_path / "project"
+    (project / "build").mkdir(parents=True)
+    argv = ["init", "--host", "codex", "--scope", "user", "--dir", str(project)]
+    assert cli.main(argv + ["--python", python]) == 0
+    assert not (home / SETTINGS_NAME).exists()
+    # provisioning still writes it, and says plainly where it applies
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+    assert cli.main(argv + ["--python", python, "--allow-cleanup", "yes"]) == 0
+    assert "This gate does not use it: this gate has no project root" in out.getvalue()
+    assert "every other project whose gate reads settings files" in out.getvalue()
+    monkeypatch.chdir(project)
+    assert settings_policy(None)("Bash", {"command": "rm -rf build"}) != []
+
+
+def test_a_kept_021_gate_with_the_flag_writes_and_says_this_gate_does_not_use_it(
+    home, tmp_path, capsys
+):
+    project = tmp_path / "project"
+    gate = project / ".claude" / "hooks" / "recusal_gate.py"
+    gate.parent.mkdir(parents=True)
+    gate.write_text(GATE_021, encoding="utf-8")
+    assert cli.main(["init", "--dir", str(project), "--allow-cleanup", "yes"]) == 0
+    out = capsys.readouterr().out
+    assert "This gate does not use it: the gate kept here was written before 0.22" in out
+    assert load_settings(str(home), None).cleanup == frozenset({"build", "dist", "node_modules"})

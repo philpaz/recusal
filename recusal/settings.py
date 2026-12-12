@@ -797,6 +797,35 @@ def gate_shape(gate_source: str) -> Tuple[str, bool]:
     return "custom", False
 
 
+def cleanup_unused_by(gate_path: str, project_root: Optional[str]) -> Optional[str]:
+    """Why the installed gate at ``gate_path`` would not use a cleanup exception, or None
+    when it would: it must be a gate init writes that reads settings files
+    (:func:`gate_shape`) and have a project root, because the exception names folders
+    directly under one. ``project_root`` is the root the gate uses (None for a gate with
+    none, such as a Codex gate installed for every project)."""
+    try:
+        with open(gate_path, encoding="utf-8") as f:
+            source = f.read()
+    except (OSError, ValueError):
+        return "the gate here could not be read"
+    shape, _audited = gate_shape(source)
+    if shape == "deny-list":
+        return "the gate kept here was written before 0.22 and does not read settings files"
+    if shape == "allowlist":
+        return "an allowlist gate does not read settings files"
+    if shape == "custom":
+        return (
+            "the gate here is not one init writes, so whether it reads settings files "
+            "could not be verified"
+        )
+    if not project_root:
+        return (
+            "this gate has no project root (it is installed for every project), so a "
+            "cleanup exception never applies to it"
+        )
+    return None
+
+
 def kept_gate_warnings(
     gate_path: str, project_root: Optional[str], home: Optional[str] = None
 ) -> List[str]:
