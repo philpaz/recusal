@@ -32,7 +32,10 @@ writes, moves or removes anything and names a path in it (read from the folder t
 in and from each folder the line ``cd``s into); a line that moves or removes is also refused
 where it names a folder holding a protected one. As the deny-list judges its own controls, a
 line that writes anywhere and names a protected path is refused even where the protected
-path is only read (``cp infra/a.tf src/``): a known over-refusal, never a missed write.
+path is only read (``cp infra/a.tf src/``): a known over-refusal. KNOWN GAP, to be fixed
+before release: a shell line's words are split on blanks and quotes, so a protected folder
+whose name holds a blank (``"my infra/"``) is missed by a shell write to it, quoted or
+escaped; the file tools are not affected.
 
 ``refuse`` names commands the default deny-list lets through that a person wants refused,
 in either file (it only tightens): a ``program`` and the ``words`` that, with it, make the
