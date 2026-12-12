@@ -1766,6 +1766,22 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
     else:
         findings.append(Finding.ok("codex_gate", message=gate))
         findings.append(_audit_finding(gate))
+        try:
+            with open(gate, encoding="utf-8") as fh:
+                gate_text = fh.read()
+        except (OSError, ValueError):
+            gate_text = ""
+        if gate_text:
+            from .settings import doctor_settings_findings
+
+            # the root the gate itself uses: where a project gate is installed, none for a
+            # user gate, which serves every project
+            root = (
+                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(gate))))
+                if scope == "project"
+                else None
+            )
+            findings.extend(doctor_settings_findings(gate_text, root))
     try:
         with open(hooks_path, encoding="utf-8") as fh:
             hooks_file = load_hooks_file(fh.read())

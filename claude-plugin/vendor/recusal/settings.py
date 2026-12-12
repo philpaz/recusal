@@ -501,6 +501,82 @@ _CALL: "contextvars.ContextVar[Optional[_Call]]" = contextvars.ContextVar(
 )
 
 
+def doctor_settings_findings(
+    gate_source: str, project_root: Optional[str], home: Optional[str] = None
+) -> List[Finding]:
+    """What ``doctor`` says about the settings files for an installed gate: whether the gate
+    reads them at all (a gate written before 0.22 does not, and init leaves it as it is),
+    which files are in force and whether they can be read, the project root the gate uses or
+    that it has none, and whether its decisions go to an audit log (an exception is on the
+    record only where one is kept).
+
+    ``project_root`` is the root the gate uses (None for a gate with none); ``home`` the
+    folder holding the user's settings file (the home folder by default)."""
+    home_folder = home if home is not None else os.path.expanduser("~")
+    reads = "settings_policy(" in gate_source
+    present = [
+        os.path.join(folder, SETTINGS_NAME)
+        for folder in (home_folder, project_root)
+        if folder and os.path.isfile(os.path.join(folder, SETTINGS_NAME))
+    ]
+    findings: List[Finding] = []
+    if not reads:
+        if present:
+            findings.append(
+                Finding.fail(
+                    "settings_read",
+                    severity="WARNING",
+                    message=f"{', '.join(present)} exists, but this gate was written before "
+                    "0.22 and does not read settings files: what it says is not applied. "
+                    "Move the gate aside and run init again to write one that does",
+                )
+            )
+        else:
+            findings.append(
+                Finding.ok(
+                    "settings_read",
+                    message="this gate does not read settings files (written before 0.22)",
+                )
+            )
+        return findings
+    try:
+        settings = load_settings(home_folder, project_root)
+    except SettingsError as e:
+        findings.append(
+            Finding.fail(
+                "settings_file",
+                severity="CRITICAL",
+                message=f"the gate refuses every call: a settings file cannot be read ({e})",
+            )
+        )
+        return findings
+    where = (
+        f"project root {project_root}"
+        if project_root
+        else "this gate has no project root; project settings are not applied"
+    )
+    files = ", ".join(settings.sources) if settings.sources else "no settings file"
+    findings.append(
+        Finding.ok(
+            "settings_file",
+            message=f"settings in force: {files}; {where}",
+            sources=list(settings.sources),
+            sha256=settings.sha256,
+        )
+    )
+    audited = "audit=" in gate_source or "AuditLog(" in gate_source
+    findings.append(
+        Finding.ok(
+            "settings_record",
+            message="the gate's decisions, exceptions included, are recorded to its audit log"
+            if audited
+            else "this gate keeps no audit log: a call a settings entry lets through is on no "
+            "record",
+        )
+    )
+    return findings
+
+
 def settings_policy(
     project_root: Optional[str],
     *,

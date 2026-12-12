@@ -1462,6 +1462,12 @@ def doctor_findings(project_dir: str) -> List[Finding]:
             )
         )
 
+    if gate_source_text:
+        from .settings import doctor_settings_findings
+
+        # the gate's project root is the project it is installed in
+        findings.extend(doctor_settings_findings(gate_source_text, os.path.abspath(project_dir)))
+
     findings.append(
         Finding.ok(
             "recusal_version",
