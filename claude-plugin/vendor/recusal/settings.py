@@ -32,10 +32,10 @@ writes, moves or removes anything and names a path in it (read from the folder t
 in and from each folder the line ``cd``s into); a line that moves or removes is also refused
 where it names a folder holding a protected one. As the deny-list judges its own controls, a
 line that writes anywhere and names a protected path is refused even where the protected
-path is only read (``cp infra/a.tf src/``): a known over-refusal. KNOWN GAP, to be fixed
-before release: a shell line's words are split on blanks and quotes, so a protected folder
-whose name holds a blank (``"my infra/"``) is missed by a shell write to it, quoted or
-escaped; the file tools are not affected.
+path is only read (``cp infra/a.tf src/``): a known over-refusal. A quoted or escaped name
+holding a blank (``"my infra/"``) is read whole. KNOWN GAP, to be fixed before release: a
+line whose only change is ``touch`` or ``mkdir`` is not read as a change, as the deny-list
+does not read it as one for its own controls.
 
 ``refuse`` names commands the default deny-list lets through that a person wants refused,
 in either file (it only tightens): a ``program`` and the ``words`` that, with it, make the
@@ -425,6 +425,24 @@ def _relative_ci(target: str, root: str) -> Optional[Tuple[str, ...]]:
     return t[len(r) :] if t[: len(r)] == r else None
 
 
+def _path_words(text: str) -> List[str]:
+    """The words of a shell reading that may name a path: split on blanks, quotes and shell
+    punctuation, and also as the shell splits them, so a quoted or escaped name holding a
+    blank (``"my infra/a.tf"``, ``my\\ infra/a.tf``) stays one word. Both splits are kept:
+    a word one split misses the other gives, so this can only refuse more."""
+    words = _PATH_SPLIT.split(text)
+    # a line with an unbalanced quote is also read with that quote closed
+    for closed in (text, text + '"', text + "'"):
+        try:
+            lexer = shlex.shlex(closed, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            words += list(lexer)
+            break
+        except ValueError:
+            continue
+    return words
+
+
 def _covers(
     rel: Tuple[str, ...], protect: Sequence[Tuple[str, Tuple[str, ...]]], holding: bool
 ) -> Optional[str]:
@@ -479,7 +497,7 @@ def _protected_change(
         holding = any(_HOLDING_VERB.search(text) for text in readings)
         bases = [here] + [os.path.join(here, os.path.expanduser(d)) for d in _cd_targets(line)]
         for text in readings:
-            for word in _PATH_SPLIT.split(text):
+            for word in _path_words(text):
                 if word and not word.startswith("-"):
                     named += [(os.path.join(base, word), holding) for base in bases]
     for path, holding in named:

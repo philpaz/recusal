@@ -493,6 +493,54 @@ def test_work_beside_a_protected_folder_is_not_refused(place, tool, tool_input):
     assert settings_policy(str(project))(tool, tool_input) == [], (tool, tool_input)
 
 
+BLANK = {"version": 1, "protect": ["my infra/", "a/my infra/"]}
+
+
+@pytest.mark.parametrize(
+    "tool, tool_input",
+    [
+        ("Write", {"file_path": "my infra/a.tf", "content": "x"}),
+        ("Bash", {"command": 'echo x > "my infra/a.tf"'}),
+        ("Bash", {"command": "echo x > 'my infra/a.tf'"}),
+        ("Bash", {"command": r"echo x > my\ infra/a.tf"}),
+        ("Bash", {"command": 'echo x >"my infra/a.tf"'}),
+        ("Bash", {"command": 'echo x > "my infra/a.tf'}),  # an unbalanced quote
+        ("Bash", {"command": 'mv "my infra" old'}),
+        ("Bash", {"command": 'mv old "my infra"'}),
+        ("Bash", {"command": 'cp src/a "my infra/"'}),
+        ("Bash", {"command": 'rm "my infra/a.tf"'}),
+        ("Bash", {"command": 'cd "my infra" && echo x > a.tf'}),
+        ("Bash", {"command": 'echo x | tee "a/my infra/b.tf"'}),
+        ("Bash", {"command": "mv a elsewhere"}),  # the folder holding a protected one
+    ],
+)
+def test_a_protected_folder_with_a_blank_in_its_name_is_protected_in_the_shell_too(
+    place, tool, tool_input
+):
+    _home, project, _other = place
+    (project / "my infra").mkdir()
+    (project / "a" / "my infra").mkdir(parents=True)
+    _write(project, BLANK)
+    found = settings_policy(str(project))(tool, tool_input)
+    assert "settings_protect" in [f.check for f in found], (tool, tool_input)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'cat "my infra/a.tf"',
+        'ls "my infra"',
+        'echo x > "my infrastructure/a.tf"',
+        "echo x > my/infra.tf",
+        'echo x > "src/my infra.txt"',
+    ],
+)
+def test_beside_a_protected_folder_with_a_blank_in_its_name_is_not_refused(place, command):
+    _home, project, _other = place
+    _write(project, BLANK)
+    assert settings_policy(str(project))("Bash", {"command": command}) == [], command
+
+
 def test_a_protected_change_is_on_the_record_and_no_root_means_no_project_file(place, tmp_path):
     _home, project, _other = place
     path = _write(project, PROTECT)
