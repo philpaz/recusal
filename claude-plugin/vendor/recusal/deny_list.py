@@ -2540,8 +2540,11 @@ _RUNNER_WORDS = frozenset(
     | {"if", "while", "until", "run", "dlx", "x", "tool", "watch", "setsid", "flock"}
     | {"script", "parallel", "ionice", "chronic", "start-process", "saps", "iex"}
     | {"invoke-expression"}
+    # environment managers and terminal drivers that run the command after them
+    | {"poetry", "hatch", "pipenv", "pdm", "conda", "mamba", "micromamba", "tox", "nox"}
+    | {"winpty", "unbuffer", "screen"}
 )
-_RUNNER_PYTHON = re.compile(r"(?:python|pypy)[\d.]*")
+_RUNNER_PYTHON = re.compile(r"(?:python|pypy)w?[\d.]*")
 #: Runners whose first word after their options is theirs, not the command's: `flock FILE`.
 _RUNNERS_WITH_ARGUMENT = frozenset({"flock"})
 #: An option of a runner, or a word it reads as one: `-u`, `/c`, `5`, `A=1`.
@@ -2883,6 +2886,111 @@ def _program_switched_off(rule: _ProgramRule, words: Tuple[_Word, ...], k: int) 
     starts = [0, 1] if plain and plain[0][1] else [0]
     found = [arg for arg, _ in plain]
     return any(tuple(found[s : s + len(p)]) == p for s in starts for p in rule.phrases)
+
+
+#: The names ``recusal`` runs under as a command word: its console script (any path, with
+#: ``.exe`` or the like) and its module after ``python -m`` / ``py -m`` (the module word is
+#: a command word there, as is ``-mrecusal`` written as one word).
+_CONSENT_PROGRAM = re.compile(
+    r"(?:-m\s*)?recusal(?:\.__main__)?(?:\.exe|\.cmd|\.bat|\.ps1|\.py)?(?:[@=<>~!].*)?"
+    r"|(?:\$\(|`).*\brecusal\b.*"
+)
+#: The init options that take a value: a word read as one is its value, not an answer.
+_INIT_VALUE_OPTIONS = (
+    "--dir",
+    "--posture",
+    "--writable-root",
+    "--launcher",
+    "--host",
+    "--scope",
+    "--python",
+    "--audit",
+)
+#: A command substitution that names recusal, quoted or not: `$(which recusal)`.
+_SUBSTITUTED_PROGRAM = re.compile(
+    r"[\"']?(?:\$\([^()`]*\brecusal\b[^()`]*\)|`[^`]*\brecusal\b[^`]*`)[\"']?"
+)
+#: The runners that hand a command its words from stdin.
+_STDIN_ARGUMENTS = frozenset({"xargs", "parallel"})
+#: find's options that run a command: the words after one are that command's.
+_FIND_EXEC = re.compile(r"(?<!\S)-(?:exec|execdir|ok|okdir)\s+")
+#: A word the shell rewrites before init sees it: a variable, a substitution.
+_DYNAMIC_WORD = re.compile(r"[$`]")
+#: How far past ``recusal`` its init options are read, in characters.
+_CONSENT_ARGS_READ = 1024
+
+
+def _grants_consent(texts: Iterable[str]) -> bool:
+    """Whether a line runs ``recusal init`` where it could give the cleanup consent: with
+    ``--allow-cleanup`` set to anything but ``no`` (argparse's abbreviations included:
+    ``--al yes``, ``--allow-cleanup=yes``; the last one given wins, as in argparse), or
+    with no answer at all, which a terminal the agent drives could give. Not refused: an
+    answer of ``no``, ``--repair-launcher`` (which never asks), ``--help``, and every
+    other ``recusal`` command. ``recusal`` is found where :func:`_command_words` finds a
+    command: by any path, after ``python -m``, ``py -3.12 -m``, ``uvx``, ``pipx run``,
+    ``uv run``, ``sudo``, ``env``, a shell's ``-c`` and the other runner words."""
+    readings = list(texts)
+    for text in list(readings):
+        if "recusal" not in text:
+            continue
+        # `$(which recusal) init`: the substitution read as the program it names
+        named = _SUBSTITUTED_PROGRAM.sub("recusal", text)
+        if named != text:
+            readings.append(named)
+        # `find . -exec recusal init {} +`: what find runs, read as a command of its own
+        readings += [text[m.end() :] for m in _FIND_EXEC.finditer(text)]
+    for text in readings:
+        if "recusal" not in text:
+            continue
+        for _, words, k in _command_words(text):
+            offset, word = words[k]
+            if not _CONSENT_PROGRAM.fullmatch(_bare_word(word)):
+                continue
+            stop = offset + len(word) + _CONSENT_ARGS_READ
+            args = [
+                piece.strip("'\"")
+                for at, w in words[k + 1 :]
+                if at <= stop
+                # PowerShell's `-ArgumentList "init","--allow-cleanup","yes"`
+                for piece in (w.split(",") if '","' in w or "','" in w else [w])
+            ]
+            if not args:
+                # its words come from stdin: `echo init | xargs recusal`; elsewhere a bare
+                # word may be another command's argument (`uv --offline remove recusal`)
+                if any(_bare_word(w) in _STDIN_ARGUMENTS for _, w in words[:k]):
+                    return True
+                continue
+            first = next((i for i, a in enumerate(args) if not a.startswith("-")), None)
+            if first is not None and _DYNAMIC_WORD.search(args[first]):
+                return True  # `recusal $sub`: the subcommand is not on the line
+            if first is None or args[first] != "init":
+                continue
+            answer: Optional[str] = None
+            harmless = False
+            options = args[first + 1 :]
+            for i, arg in enumerate(options):
+                if arg == "--":
+                    break
+                name, eq, value = arg.partition("=")
+                if _DYNAMIC_WORD.search(arg) and not (
+                    i > 0 and options[i - 1] in _INIT_VALUE_OPTIONS
+                ):
+                    # `--allow-cleanup no $X`: what the shell puts here could be a yes
+                    if not any(name.startswith(o) for o in _INIT_VALUE_OPTIONS if eq):
+                        return True
+                if len(name) >= 4 and "--allow-cleanup".startswith(name):
+                    following = options[i + 1] if i + 1 < len(options) else ""
+                    # `no>out.txt`: a redirection glued to the word is not part of it
+                    answer = re.split(r"[<>|&;]", value if eq else following)[0]
+                elif name == "-h" or (len(name) >= 3 and "--repair-launcher".startswith(name)):
+                    harmless = True
+                elif len(name) >= 4 and "--help".startswith(name):
+                    harmless = True
+            if answer is None and harmless:
+                continue
+            if answer != "no":
+                return True
+    return False
 
 
 def _command_offsets(text: str) -> Iterable[int]:
@@ -4218,6 +4326,28 @@ def analyze_command(
                         command=raw,
                     )
                 )
+    # The cleanup consent is the operator's to give: an agent that runs `recusal init` and
+    # can answer yes would widen its own gate (review of 7b0ad5b, Philip 2026-12-12).
+    try:
+        spoken_init = _without_messages(raw)
+        grants = _grants_consent(
+            _tool_readings(
+                spoken_init, variants if spoken_init == raw else _command_readings(spoken_init)
+            ).texts
+        )
+    except Exception:  # noqa: BLE001 - a line this cannot judge is refused
+        grants = True
+    if grants:
+        findings.append(
+            Finding.fail(
+                "consent_self_grant",
+                severity="CRITICAL",
+                message="refusing `recusal init` run by the agent where it could give the "
+                "cleanup consent: granting it is the operator's act. To set up a gate "
+                "without it, add --allow-cleanup no",
+                command=raw,
+            )
+        )
     targets_protected = (
         any(seg in pv for pv in path_variants for seg in protected_paths)
         or _search_any(_CD_INTO_CONTROL, variants)

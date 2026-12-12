@@ -1935,7 +1935,11 @@ version.
   adds the folders to an entry that already names cleanup folders where there is one, and
   writes only a file the gate's own reader accepts: where the result would be over a limit,
   or the file changed while it was being written, nothing is written and `init` exits 1.
-  Granting is an operator's act: it writes with the permissions of whoever runs it.
+  Granting is an operator's act: it writes with the permissions of whoever runs it, and
+  the gate refuses `recusal init` run by the agent where it could grant (an answer other
+  than `no`, or none, which a terminal the agent drives could give), by any path and
+  through `python -m`, `py -m`, `uvx`, `pipx run`, `uv run` and the other launchers
+  (`consent_self_grant`); `--allow-cleanup no` sets up a gate without it.
 - **The record says which settings applied.** Where a settings file is in force, a recorded
   decision carries `settings_sha256`, `settings_sources` and, where an entry changed the
   decision, `settings_entries` naming it and its file. A refusal by a settings entry names

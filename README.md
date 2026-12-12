@@ -1163,10 +1163,12 @@ home folder, for every project, and `.recusal.json` at a project's root.
   not know, a file over 65,536 bytes or a list over 64 entries.
 - **The agent's file and shell edits of it are refused.** A shell line, a file tool or a
   patch that would change either file is refused, like the gate's other control files.
-  Granting cleanup is an operator's act: `recusal init --allow-cleanup yes` writes the
-  home file with the permissions of whoever runs it, and nothing in it can tell a person
-  from a process running as that person. Where only an operator may grant, keep the home
-  file where the agent's account cannot write it, and run `init` yourself.
+  Granting cleanup is an operator's act. The gate refuses `recusal init` run by the agent
+  where it could grant (an answer other than `no`, or none, which a terminal the agent
+  drives could give), by any path and through `python -m` and the other launchers;
+  `--allow-cleanup no` sets up a gate without it. Code the agent runs that calls the
+  writer itself is beyond a command check: where only an operator may grant, keep the
+  home file where the agent's account cannot write it, and run `init` yourself.
 - **The record says what applied.** Where a settings file is in force, each recorded
   decision carries the settings' digest and files and, where an entry changed the decision,
   that entry.
