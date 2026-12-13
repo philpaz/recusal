@@ -129,19 +129,21 @@ def test_the_page_is_one_offline_file_that_fetches_nothing(tmp_path):
 
 
 def test_every_value_is_escaped_and_no_argument_is_shown(tmp_path):
-    folder = tmp_path / "a&b"
+    folder = tmp_path / "x&y"
     folder.mkdir()
     hostile = {
         "tool": "<script>alert(1)</script>",
         "arguments": {"path": "private argument"},
         "control": {"settings_entries": ["<rule>"], "secret": "private control"},
     }
-    path, entries = _log(folder, [(PASS, hostile)])
+    path, entries = _log(folder, [(PASS, hostile)], name="a&b.jsonl")
     code, _, page = _page(tmp_path, path, "--checkpoint", _head(entries, 1))
     assert code == 0
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page and "&lt;rule&gt;" in page
     assert "<script" not in page and "<rule>" not in page
-    assert "a&amp;b" in page and "a&b" not in page
+    assert "a&amp;b.jsonl" in page and "a&b" not in page
+    # the log's folder is named nowhere, escaped or not (D-V1)
+    assert "x&amp;y" not in page and "x&y" not in page
     assert "private argument" not in page and "private control" not in page
     parsed = _Page(page)
     assert parsed.elements <= ELEMENTS
@@ -370,7 +372,8 @@ def test_each_coloured_box_says_its_status_in_words(tmp_path):
     statuses = [c["status"] for c in printed["calls"]]
     assert statuses == ["allowed", "refused", "retry", "superseded", "provisional", "refused"]
     boxes = _Page(page).states
-    assert boxes[:2] == [["pass", "VERIFIED"], ["pending", "checkpoint as_given"]]
+    # never a green VERIFIED beside a checkpoint taken as given (D-V1): neutral, same words
+    assert boxes[:2] == [["pending", "VERIFIED"], ["pending", "checkpoint as_given"]]
     assert boxes[2:] == [[_audit_html.STATES[s], s] for s in statuses]
     assert code == 3 and _Page(page).fields["exit_code"] == "3"
     assert (
@@ -436,8 +439,57 @@ def test_a_shown_value_is_ascii_so_no_character_can_disguise_it(tmp_path):
 def test_the_page_names_the_command_that_gives_the_result_again(tmp_path):
     path, entries = _log(tmp_path, [PASS, FAIL])
     _, _, page = _page(tmp_path, path, "--checkpoint", _head(entries, 2))
-    again = f"recusal audit check {path} --checkpoint {_head(entries, 2)} --json"
+    # the log by its file name: the reader runs it beside their own copy (D-V1)
+    again = f"recusal audit check audit.jsonl --checkpoint {_head(entries, 2)} --json"
     assert f"<code>{html.escape(again)}</code>" in page
+
+
+# ---- green only beside an authenticated checkpoint; no folder named (D-V1) ------------------
+
+
+def test_the_history_is_green_only_beside_an_authenticated_checkpoint():
+    state = _audit_html._history_state
+    assert state("verified", "authenticated") == "pass"
+    for anchor in ("as_given", "not_checked", "anything else"):
+        assert state("verified", anchor) == "pending"
+        # what is not green keeps its colour: a failed history is never made neutral
+        assert [state(s, anchor) for s in ("short", "conflict", "broken")] == [
+            "retry",
+            "refused",
+            "refused",
+        ]
+    assert _audit_html.AUTHENTICATED == "authenticated"
+
+
+def test_a_verified_history_beside_a_signed_checkpoint_not_checked_is_neutral(tmp_path):
+    path, entries = _log(tmp_path, [PASS, FAIL])
+    root = Tree(entry_leaves(entries)).root()
+    origin = "acme.example/recusal-audit/v1"
+    signature = base64.b64encode(bytes(range(4)) + bytes(64)).decode("ascii")
+    cp = tmp_path / "signed"
+    text = checkpoint_text(origin, 2, root)
+    cp.write_bytes(f"{text}\n{chr(0x2014)} {origin} {signature}\n".encode("utf-8"))
+    _, out, page = _page(tmp_path, path, "--checkpoint-file", str(cp))
+    boxes = _Page(page).states
+    assert boxes[:2] == [["pending", "VERIFIED"], ["pending", "checkpoint not_checked"]]
+    assert out.startswith("VERIFIED: the first 2 of 2 entries")  # the words unchanged
+    assert 'data-state="pass"><span class="tag">VERIFIED' not in page
+
+
+def test_no_part_of_the_page_names_the_log_s_folders(tmp_path):
+    folder = tmp_path / "operator-private-folder"
+    folder.mkdir()
+    path, entries = _log(folder, [PASS, FAIL])
+    for checkpoint, name in ((_head(entries, 2), "ok.html"), (f"5:{'a' * 64}", "short.html")):
+        code, out, page = _page(tmp_path, path, "--checkpoint", checkpoint, "--json", name=name)
+        for said in (page, out):
+            assert "operator-private-folder" not in said and str(tmp_path) not in said
+        assert _Page(page).fields["source.name"] == "audit.jsonl"
+        assert json.loads(out)["source"]["name"] == "audit.jsonl"
+    missing = str(folder / "gone" / "page.html")
+    code, out = _run(path, "--checkpoint", _head(entries, 2), "--html", missing)
+    assert code == 2 and "cannot write --html 'page.html', a new file: " in out
+    assert "operator-private-folder" not in out
 
 
 def test_a_history_that_did_not_verify_lists_no_call_whatever_it_counts(tmp_path, monkeypatch):

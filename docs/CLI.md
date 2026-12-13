@@ -90,7 +90,7 @@ number of entries and a place in the log always its `seq`, counted from 0: `VERI
 |---|---|
 | `--checkpoint COUNT:HASH` | The checkpoint from your witness, as a count and the last entry's hash. Give this or `--checkpoint-file`. |
 | `--checkpoint-file FILE` | The checkpoint from your witness as a C2SP checkpoint (origin, size, Merkle root), alone or as a signed note. It matches where the Merkle root of the log's first entries, as many as its size, is its root. Its signatures are not checked yet. One with extension lines is refused (exit 2), with the lines named: no signature covers them. |
-| `--call HASH` | The hash of a call's entry: reports it as allowed (deferred to the host, not that it ran), refused or retry, each as of the checkpoint (a correction recorded after it, or left out of the log handed over, would not appear), superseded, provisional (its correction lies past the checkpoint) or not established. |
+| `--call HASH` | The hash of a call's entry: reports it as allowed (deferred to the host, not that it ran), refused or retry, each as of the checkpoint (a correction recorded after it, or left out of the log handed over, would not appear), superseded, provisional (its correction lies past the checkpoint) or not established. Only a permit is superseded or provisional: a refusal or retry that a later refusal names stays refused or retry. |
 | `--json` | Writes the result as JSON instead of text, with the bytes it read (their SHA-256 and size), the checkpoint and each call. |
 | `--html FILE` | Also writes the result as one offline HTML page, to a new file only (an existing file, the log itself included, is refused with exit 2 and left as it was). Without `--call` it lists every entry the checkpoint covers, as calls, in the page and in what is printed alike, up to 5,000 (a page of about 11 MB); past that it writes nothing and exits 2, and `--call HASH` writes one call's page. |
 
@@ -112,15 +112,17 @@ lets it fetch nothing, so opening it tells no one. Every value in it is escaped.
   arguments;
 - what the check does not cover: whether a call ran, anything after the checkpoint, an entry
   left out of the log handed over, who made the checkpoint, when it was made, and arguments;
-- the bytes judged (the log's name, SHA-256 and size) and the command that gives the result
-  again from the log and the checkpoint you hold;
+- the bytes judged (the log's file name, SHA-256 and size; never the folders it is in, here,
+  in the JSON or in what is printed) and the command that gives the result again from the
+  log and the checkpoint you hold;
 - the result twice as the command gives it: its lines, and its JSON (`audit check --json`), in
   `<pre id="recusal-check">`.
 
 Each field the page shows names its place in the JSON (`data-field="calls.0.status"`), and
 each line the command prints is on the page, in order, marked `class="words"`, so a page can be
 read back against the JSON it carries. Each status is said in words beside its colour. The
-page is a view of one run, not evidence:
+history is never green beside a checkpoint that is `as_given` or `not_checked`: there it is
+neutral, with the same words. The page is a view of one run, not evidence:
 the log and your own checkpoint are. [`examples/audit_check_html_demo.py`](../examples/audit_check_html_demo.py)
 writes three pages from a synthetic log.
 

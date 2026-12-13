@@ -14,8 +14,9 @@ separate questions.
   ``allowed`` (the gate let it through: Recusal deferred to the host, not that it ran),
   ``refused`` and ``retry``, each as of the checkpoint: the words name the entries it covers,
   since nothing recorded after it, or left out of the log handed over, can appear here;
-  ``superseded`` (a later refusal inside the prefix names it), ``provisional`` (that refusal
-  lies past the checkpoint: unwitnessed, so the final authorization is not established),
+  ``superseded`` (a permit that a later refusal inside the prefix names), ``provisional``
+  (that refusal lies past the checkpoint: unwitnessed, so the final authorization is not
+  established),
   ``not_established`` (the call lies past the checkpoint, is not in the log, or the history
   did not verify).
 
@@ -38,9 +39,10 @@ import base64
 import bisect
 import hashlib
 import json
+import os
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
-from .audit import GENESIS, _read_strict, _unreadable, verify
+from .audit import GENESIS, _read_strict, verify
 from .tlog import Tree, entry_leaves, parse_checkpoint, split_note
 
 __all__ = [
@@ -165,9 +167,11 @@ def disposition(
     whose hash is ``entry_hash``. ``through`` is the :class:`History` :func:`verify_through`
     gave (any status but ``verified`` establishes nothing), or its count of verified entries.
 
-    A refusal that names an entry (``action.supersedes_hash``, as the hooks write after a
+    A refusal that names a permit (``action.supersedes_hash``, as the hooks write after a
     permit whose record could not be completed) supersedes it: inside the verified prefix
-    that is ``superseded``; past it, ``provisional``, since the correction is unwitnessed.
+    that is ``superseded``; past it, ``provisional``, since the correction is unwitnessed. A
+    refusal or retry that a later refusal names stays ``refused`` or ``retry`` (0.23 sign-off,
+    4.8).
     ``allowed``, ``refused`` and ``retry`` name where the checkpoint ends (0.23 sign-off,
     4.2): a correction recorded after it, or held back from the log handed over, would not
     appear here."""
@@ -219,12 +223,18 @@ def _dispose(
     entries: List[Dict[str, Any]], book: _Book, entry_hash: str, count: int
 ) -> Tuple[Disposition, Optional[int], Optional[int]]:
     """:func:`disposition` over a verified prefix of ``count`` entries, with the call's
-    position and the refusal that names it (``None`` where there is none)."""
+    position and the refusal that supersedes it (``None`` where there is none).
+
+    Only a permit is superseded (0.23 sign-off, 4.8): the hooks name an entry in a refusal
+    after a permit whose record could not be completed, so ``superseded`` and ``provisional``
+    apply where the entry's decision is PASS alone. A refusal or a retry that a later refusal
+    names stays ``refused`` or ``retry``."""
     position = book.positions.get(entry_hash)
     if position is None:
         return Disposition("not_established", "no entry in this log has that hash"), None, None
-    correction = _correction(book, entry_hash, position)
-    found = _decide(entries[position].get("decision"), position, correction, count)
+    decision = entries[position].get("decision")
+    correction = _correction(book, entry_hash, position) if decision == "PASS" else None
+    found = _decide(decision, position, correction, count)
     return found, position, correction
 
 
@@ -338,9 +348,11 @@ class Anchor(NamedTuple):
 
 
 class Source(NamedTuple):
-    """The bytes that were judged: the path as given, their SHA-256 and size (``None`` where
+    """The bytes that were judged: the log's file name, their SHA-256 and size (``None`` where
     the file could not be read), and the entries they hold (``None`` where the log is
-    broken)."""
+    broken). The name is the last part of the path given, never its folders: a result sent to
+    an auditor names the log by its file name and SHA-256 and does not show where the
+    operator keeps it (D-V1, 2026-12-13)."""
 
     name: str
     sha256: Optional[str]
@@ -512,7 +524,7 @@ class Check(NamedTuple):
                 noun = "entry" if later == 1 else "entries"
                 first += f"; {later} later {noun} ({_span(n, n + later)}) unwitnessed"
         else:
-            first = f"{_LABELS[history.status]} - nothing verified"
+            first = f"{_LABELS[history.status]}: nothing verified"
         checkpoint = None
         if anchor.form == "c2sp":
             root = base64.b64encode(bytes.fromhex(anchor.head)).decode("ascii")
@@ -525,7 +537,7 @@ class Check(NamedTuple):
             _ANCHOR_WORDS[anchor.status],
             tuple(history.problems),
             checkpoint,
-            tuple(f"call {c.hash}: {c.status} - {c.detail}" for c in self.calls),
+            tuple(f"call {c.hash}: {c.status}: {c.detail}" for c in self.calls),
             _EXIT_WORDS.get(self.exit_code, "not an exit code recusal audit check gives"),
             _LIMITS,
         )
@@ -573,6 +585,17 @@ def _call(entries: List[Dict[str, Any]], book: _Book, entry_hash: str, history: 
     )
 
 
+def _unreadable(name: str, exc: BaseException) -> str:
+    """Why a log that could not be read is not an intact log, naming it by its file ``name``
+    alone: an operating system's message would carry the whole path, so only its reason is
+    kept (``strerror``)."""
+    if isinstance(exc, FileNotFoundError):
+        return f"no audit log named {name!r}: a missing log is not an intact log"
+    if isinstance(exc, OSError):
+        return f"cannot read the audit log {name!r}: {exc.strerror or type(exc).__name__}"
+    return f"cannot read the audit log {name!r}: {exc}"  # UnicodeDecodeError names no path
+
+
 #: The call statuses that leave the call's final authorization unknown: never exit 0.
 _UNSETTLED = ("provisional", "not_established")
 
@@ -600,20 +623,22 @@ def check_log(
     every entry the checkpoint covers, in order (none where the history did not verify). The
     file is read once, strictly, as ``recusal audit verify`` reads it; every result comes
     from the entries of that one read, in one pass however many calls are asked. A file that
-    cannot be read is ``broken``."""
+    cannot be read is ``broken``. The result names the log by its file name and SHA-256 only
+    (:class:`Source`), and no word of it carries the path."""
     from . import __version__
 
     if covered and calls is not None:
         raise ValueError("give calls or covered, not both")
     entries: List[Dict[str, Any]] = []
+    name = os.path.basename(os.path.normpath(path))
     try:
         read = _read_strict(path)
     except (OSError, UnicodeDecodeError) as exc:
-        source = Source(path, None, None, None)
-        history = History("broken", 0, 0, [_unreadable(path, exc)])
+        source = Source(name, None, None, None)
+        history = History("broken", 0, 0, [_unreadable(name, exc)])
     else:
         held = len(read.entries) if read.intact else None
-        source = Source(path, hashlib.sha256(read.data).hexdigest(), len(read.data), held)
+        source = Source(name, hashlib.sha256(read.data).hexdigest(), len(read.data), held)
         if read.intact:
             entries = read.entries
             history = _against(entries, anchor)

@@ -10,12 +10,15 @@
 - Never plain VERIFIED: the checkpoint's status (``as_given``, ``not_checked``) stands beside
   the history, in words and JSON; a signed checkpoint whose signatures are not checked exits 2.
 - A ``short`` history verifies nothing (``through`` 0) and no call is judged from it.
-- ``allowed`` names its boundary; a call that is provisional or not established exits 3."""
+- ``allowed`` names its boundary; a call that is provisional or not established exits 3.
+- Only a permit is superseded or provisional (the sign-off's 4.8).
+- The result names the log by its file name and SHA-256, never its folders (D-V1)."""
 
 import base64
 import hashlib
 import io
 import json
+import os
 import re
 from pathlib import Path
 
@@ -95,7 +98,8 @@ def test_a_check_names_the_bytes_it_judged(tmp_path):
     check = check_log(path, _head(entries, 3))
     data = Path(path).read_bytes()
     assert check.format == RESULT_FORMAT == 1 and check.recusal_version == recusal.__version__
-    assert check.source == Source(path, hashlib.sha256(data).hexdigest(), len(data), 3)
+    # the log by its file name and SHA-256, never its folders (D-V1)
+    assert check.source == Source("audit.jsonl", hashlib.sha256(data).hexdigest(), len(data), 3)
     assert check.history == History("verified", 3, 0, []) and check.calls == ()
     assert check.exit_code == 0
 
@@ -119,7 +123,7 @@ def test_the_json_carries_every_field_and_keeps_the_existing_keys(tmp_path):
     assert (payload["format"], payload["recusal_version"]) == (1, recusal.__version__)
     data = Path(path).read_bytes()
     assert payload["source"] == {
-        "name": path,
+        "name": "audit.jsonl",
         "sha256": hashlib.sha256(data).hexdigest(),
         "size": len(data),
         "entries": 2,
@@ -181,7 +185,7 @@ def test_the_checkpoint_s_status_is_named_beside_every_history(tmp_path, status)
             f.write("{not json\n")
     check = check_log(path, anchor)
     label = {"short": "SHORT OF CHECKPOINT", "conflict": "CONFLICT", "broken": "BROKEN"}[status]
-    assert check.lines()[0] == f"{label} - nothing verified; {AS_GIVEN}"
+    assert check.lines()[0] == f"{label}: nothing verified; {AS_GIVEN}"
     assert check.lines()[1:] == [f"  {p}" for p in check.history.problems]
     assert check.history.problems and check.exit_code == 1
 
@@ -418,7 +422,7 @@ def test_allowed_names_where_the_checkpoint_ends(tmp_path):
     assert check_log(str(whole), head, calls=permit["hash"]).calls[0].status == "provisional"
     shown = check_log(str(cut), head, calls=permit["hash"]).calls[0]
     assert shown.status == "allowed" and shown.detail == _allowed("the first entry")
-    assert check.lines()[-1] == f"call {entries[0]['hash']}: allowed - {detail}"
+    assert check.lines()[-1] == f"call {entries[0]['hash']}: allowed: {detail}"
 
 
 def test_refused_and_retry_name_where_the_checkpoint_ends_as_allowed_does(tmp_path):
@@ -438,6 +442,118 @@ def test_refused_and_retry_name_where_the_checkpoint_ends_as_allowed_does(tmp_pa
     assert found["allowed"] == _allowed("the first 7 entries")
 
 
+# ---- only a permit is superseded (the sign-off's 4.8) ----------------------------------------
+
+REFUSED_AT_3 = (
+    "as of the checkpoint (the first 3 entries), the gate refused it. What was recorded after "
+    "the checkpoint, or left out of the log handed over, would not appear here"
+)
+
+
+def _named_by_a_refusal(tmp_path, decision, inside):
+    """A call recorded as ``decision`` (seq 0), then a refusal naming it, inside a checkpoint
+    at 3 (seq 1) or past it (seq 3)."""
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(str(path))
+    call = log.append(decision, action={"call": "named"})
+    if inside:
+        log.append(FAIL, action={"supersedes_seq": 0, "supersedes_hash": call["hash"]})
+    log.append(PASS, action={"call": "filler"})
+    log.append(PASS, action={"call": "filler 2"})
+    if not inside:
+        log.append(FAIL, action={"supersedes_seq": 0, "supersedes_hash": call["hash"]})
+    return str(path), load(str(path)), call["hash"]
+
+
+@pytest.mark.parametrize("inside", [True, False], ids=["inside", "past"])
+def test_a_refusal_named_by_a_later_refusal_stays_refused(tmp_path, inside):
+    # the review's input: "a FAIL entry inside the checkpoint, then a FAIL past it whose
+    # action.supersedes_hash names it" read "provisional ... the final authorization is not
+    # established"; and inside, it read "superseded"
+    path, entries, named = _named_by_a_refusal(tmp_path, FAIL, inside)
+    head = _head(entries, 3)
+    check = check_log(path, head, calls=named)
+    call = check.calls[0]
+    assert (call.status, call.detail, call.corrected_by) == ("refused", REFUSED_AT_3, None)
+    assert check.exit_code == 0 and check.lines()[-1] == f"call {named}: refused: {REFUSED_AT_3}"
+    assert disposition(entries, named, check.history) == ("refused", REFUSED_AT_3)
+
+
+@pytest.mark.parametrize("inside", [True, False], ids=["inside", "past"])
+def test_a_retry_named_by_a_later_refusal_stays_retry(tmp_path, inside):
+    path, entries, named = _named_by_a_refusal(tmp_path, RETRY, inside)
+    call = check_log(path, _head(entries, 3), calls=named).calls[0]
+    assert (call.status, call.corrected_by) == ("retry", None)
+
+
+@pytest.mark.parametrize("inside, status", [(True, "superseded"), (False, "provisional")])
+def test_a_permit_named_by_a_later_refusal_is_still_superseded_or_provisional(
+    tmp_path, inside, status
+):
+    path, entries, named = _named_by_a_refusal(tmp_path, PASS, inside)
+    call = check_log(path, _head(entries, 3), calls=named).calls[0]
+    assert (call.status, call.corrected_by) == (status, 1 if inside else 3)
+
+
+def test_every_covered_call_is_judged_by_its_own_decision(tmp_path):
+    # the listing (covered=True) shares the index: a refusal named twice is still refused
+    path, entries, named = _named_by_a_refusal(tmp_path, FAIL, True)
+    check = check_log(path, _head(entries, 4), covered=True)
+    assert [(c.status, c.corrected_by) for c in check.calls] == [
+        ("refused", None),
+        ("refused", None),
+        ("allowed", None),
+        ("allowed", None),
+    ]
+
+
+# ---- the log by its file name and SHA-256, never its folders (D-V1) --------------------------
+
+PRIVATE = "operator-private-folder"
+
+
+@pytest.mark.parametrize("given", ["verified", "short", "conflict", "broken", "missing",
+                                   "not utf-8", "a folder"])  # fmt: skip
+def test_no_word_or_json_of_a_check_names_the_log_s_folders(tmp_path, given):
+    folder = tmp_path / PRIVATE
+    folder.mkdir()
+    path, entries = _log(folder, [PASS, FAIL])
+    anchor = {"short": Anchor.count_hash(5, "a" * 64), "conflict": Anchor.count_hash(2, "a" * 64)}
+    if given == "broken":
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("{not json\n")
+    if given == "missing":
+        path = str(folder / "absent.jsonl")
+    if given == "not utf-8":
+        Path(path).write_bytes(b"\xff\xfe not text\n")
+    if given == "a folder":  # the operating system's error names the path it could not read
+        path = str(folder / "dir.jsonl")
+        Path(path).mkdir()
+    check = check_log(path, anchor.get(given, _head(entries, 2)), covered=True)
+    said = "\n".join(check.lines()) + json.dumps(check.to_dict())
+    assert PRIVATE not in said and str(tmp_path) not in said
+    assert check.source.name == os.path.basename(path)
+    if given == "verified":
+        assert check.history.status == "verified" and len(check.calls) == 2
+    elif given in ("short", "conflict"):
+        assert check.history.status == given
+    else:
+        assert check.history.status == "broken" and os.path.basename(path) in said
+
+
+@pytest.mark.parametrize("given", ["missing", "a folder"])
+def test_the_command_names_a_checkpoint_file_by_its_file_name(tmp_path, given):
+    folder = tmp_path / PRIVATE
+    folder.mkdir()
+    cp = folder / "cp.txt"
+    if given == "a folder":
+        cp.mkdir()
+    for as_json in (False, True):
+        code, text = _cli(str(SPIKE_LOG), {"checkpoint_file": str(cp), "as_json": as_json})
+        assert code == 2 and "cannot read --checkpoint-file 'cp.txt': " in text
+        assert PRIVATE not in text and str(tmp_path).replace("\\", "\\\\") not in text
+
+
 # ---- one numbering: counts are entries, places are seq (the sign-off's 4.6) ------------------
 
 BARE_ENTRY = re.compile(r"\bentry \d")
@@ -451,7 +567,7 @@ def test_the_review_s_own_case_reads_as_a_count_then_a_seq(tmp_path):
     assert check.lines() == [
         "VERIFIED: the first 3 of 5 entries (seq 0 to 2); 2 later entries (seq 3 to 4) "
         f"unwitnessed; {AS_GIVEN}",
-        f"call {entries[3]['hash']}: not_established - the call is seq 3, past the "
+        f"call {entries[3]['hash']}: not_established: the call is seq 3, past the "
         "checkpoint, which covers seq 0 to 2",
     ]
 
@@ -524,11 +640,16 @@ def test_every_history_status_has_a_scenario(tmp_path):
 # ---- what cannot be read -------------------------------------------------------------------
 
 
-def test_a_log_that_cannot_be_read_is_broken_in_verify_file_s_words(tmp_path):
+def test_a_log_that_cannot_be_read_is_broken_and_named_by_its_file_name(tmp_path):
+    # verify_file's words carry the path; the check's name the file alone (D-V1)
     absent = str(tmp_path / "absent.jsonl")
     check = check_log(absent, Anchor.count_hash(0, GENESIS), calls="f" * 64)
-    assert check.source == Source(absent, None, None, None)
-    assert check.history == History("broken", 0, 0, verify_file(absent)[1])
+    assert check.source == Source("absent.jsonl", None, None, None)
+    assert check.history == History(
+        "broken", 0, 0, ["no audit log named 'absent.jsonl': a missing log is not an intact log"]
+    )
+    assert not verify_file(absent)[0] and tmp_path.name in verify_file(absent)[1][0]
+    assert tmp_path.name not in "\n".join(check.lines()) + json.dumps(check.to_dict())
     assert check.calls[0].detail == "the history did not verify" and check.exit_code == 1
 
 
@@ -538,7 +659,7 @@ def test_a_damaged_log_is_broken_and_still_names_its_bytes(tmp_path):
         f.write("{not json\n")
     check = check_log(path, _head(entries, 2))
     data = Path(path).read_bytes()
-    assert check.source == Source(path, hashlib.sha256(data).hexdigest(), len(data), None)
+    assert check.source == Source("audit.jsonl", hashlib.sha256(data).hexdigest(), len(data), None)
     assert check.history == History("broken", 0, 0, verify_file(path)[1])
 
 
@@ -584,7 +705,7 @@ def test_the_command_exits_3_for_a_call_it_cannot_settle(tmp_path):
     head = f"7:{entries[6]['hash']}"
     for status, expected in [("allowed", 0), ("provisional", 3), ("not_established", 3)]:
         code, text = _cli(path, {"checkpoint": head, "call": calls[status]})
-        assert code == expected and f": {status} - " in text.splitlines()[-1]
+        assert code == expected and f": {status}: " in text.splitlines()[-1]
         code, text = _cli(path, {"checkpoint": head, "call": calls[status], "as_json": True})
         assert code == expected == json.loads(text)["exit_code"]
 

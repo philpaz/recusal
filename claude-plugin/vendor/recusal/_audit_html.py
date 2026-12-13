@@ -15,7 +15,10 @@ history's line, each problem, a C2SP checkpoint's line, and each call's line.
 One self-contained file: no script, no font file, no image, no link to anything, and a
 Content-Security-Policy that lets it fetch nothing, so it reads the same anywhere and opening
 it tells no one. Every value is HTML-escaped. Colour is never the only signal: each coloured
-state carries its status in words. The look is recusal.io's: its palette, and Newsreader,
+state carries its status in words. The history is green only beside a checkpoint whose
+signatures were checked (``authenticated``); beside one taken as given or not checked it is
+neutral, with the same words. The page names the log by its file name and SHA-256, never by
+its folders. The look is recusal.io's: its palette, and Newsreader,
 Inter and IBM Plex Mono where installed, with the site's fallbacks."""
 
 import html
@@ -133,6 +136,21 @@ def _state(status: str) -> str:
     return STATES.get(status, "pending")
 
 
+#: The one checkpoint status beside which the history may show green: its signatures checked
+#: against a key the reader gave. Beside any other, a green VERIFIED would read as one green
+#: "verified" for a checkpoint nobody authenticated (D-V1, 2026-12-13).
+AUTHENTICATED = "authenticated"
+
+
+def _history_state(status: str, anchor_status: str) -> str:
+    """The history box's colour: as :data:`STATES` gives it, except that green stands only
+    beside an authenticated checkpoint; elsewhere the box is neutral, its words unchanged."""
+    state = _state(status)
+    if state == "pass" and anchor_status != AUTHENTICATED:
+        return "pending"
+    return state
+
+
 def _fields(rows: List[Any]) -> str:
     """A definition list of ``(label, field, value)``: each value in a ``dd`` that names its
     field (``data-field``) by its place in the JSON (``anchor.head``, ``calls.0.status``; a
@@ -213,7 +231,7 @@ def render(check: "Check") -> str:
         '<section id="result"><h2>The result</h2>',
         "<p>Two results, never one: how far the history is verified, and beside it what is "
         "known of the checkpoint it was checked against.</p>",
-        f'<div class="verdict" data-state="{_e(_state(history.status))}">'
+        f'<div class="verdict" data-state="{_e(_history_state(history.status, anchor.status))}">'
         f'<span class="tag">{_e(words.label)}</span><p class="words">{_e(words.headline)}</p></div>',
     ]
     if words.problems:
@@ -276,7 +294,7 @@ def render(check: "Check") -> str:
         '<section id="inputs"><h2>The bytes judged</h2>',
         _fields(
             [
-                ("Log", "source.name", source.name),
+                ("Log, by its file name", "source.name", source.name),
                 ("SHA-256 of the bytes read", "source.sha256", source.sha256),
                 ("Bytes read", "source.size", source.size),
                 ("recusal version", "recusal_version", check.recusal_version),

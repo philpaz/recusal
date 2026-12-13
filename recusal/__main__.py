@@ -1055,7 +1055,7 @@ def audit_check_command(
             with open(checkpoint_file, "rb") as fh:
                 raw = fh.read()
         except OSError as exc:
-            why = f"cannot read --checkpoint-file {checkpoint_file!r}: {exc}"
+            why = f"cannot read --checkpoint-file {_file_name(checkpoint_file)}: {_why(exc)}"
             return _fail_closed(why, as_json, out)
         try:
             anchor = Anchor.c2sp(raw.decode("utf-8"))
@@ -1074,7 +1074,8 @@ def audit_check_command(
         try:
             page = open(html, "x", encoding="utf-8", newline="\n")
         except OSError as exc:
-            why = f"cannot write --html {html!r}, a new file: {exc}; nothing written"
+            name, reason = _file_name(html), _why(exc)
+            why = f"cannot write --html {name}, a new file: {reason}; nothing written"
             return _fail_closed(why, as_json, out)
         written = False
         try:
@@ -1085,7 +1086,7 @@ def audit_check_command(
                     page.write(render(check))
             written = listed
         except OSError as exc:
-            why = f"cannot write --html {html!r}: {exc}; nothing written"
+            why = f"cannot write --html {_file_name(html)}: {_why(exc)}; nothing written"
             return _fail_closed(why, as_json, out)
         finally:
             if not written:
@@ -1102,6 +1103,17 @@ def audit_check_command(
     else:
         out.write("".join(line + "\n" for line in check.lines()))
     return check.exit_code
+
+
+def _file_name(path: str) -> str:
+    """A file ``audit check`` names in its words: its file name alone, quoted, never the
+    folders it is in (D-V1: what is printed may be sent to an auditor)."""
+    return repr(os.path.basename(os.path.normpath(path)))
+
+
+def _why(exc: OSError) -> str:
+    """An operating system error's reason without the path it carries."""
+    return exc.strerror or type(exc).__name__
 
 
 #: The most calls ``audit check --html`` lists: the page holds each call the checkpoint covers,
