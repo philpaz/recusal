@@ -12,11 +12,13 @@ import base64
 import hashlib
 import os
 import shutil
+import sys
 import threading
 from pathlib import Path
 
 import pytest
 
+from recusal import _signing
 from recusal.audit import AuditLog, load
 from recusal.evidence import Finding, compute_verdict
 from recusal.tlog import (
@@ -27,6 +29,7 @@ from recusal.tlog import (
     entry_leaves,
     split_note,
 )
+from recusal.tlog_deliver import WitnessError, deliver_checkpoint
 from recusal.tlog_witness import Cosigned, TreeWitness
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -361,3 +364,85 @@ def test_the_store_survives_a_copy_of_its_folder(tmp_path, tree):
     witness.add_checkpoint(_request(0, tree, 40))
     shutil.copytree(tmp_path / "a", tmp_path / "b")
     assert _witness(tmp_path / "b").latest(ORIGIN) == witness.latest(ORIGIN)
+
+
+# ---- a witness from its key file (the witness extra) -----------------------------------------
+
+needs_signing = pytest.mark.skipif(not _signing.available(), reason=f"needs {_signing.INSTALL}")
+W = "customer.example/w1"
+
+
+@pytest.fixture
+def key_files(tmp_path):
+    """Test-only keys made here: the log's (named after ORIGIN) and the witness's."""
+    if not _signing.available():
+        pytest.skip(f"needs {_signing.INSTALL}")
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    return {
+        "log": (str(keys / "log.key"), _signing.generate_key(ORIGIN, str(keys / "log.key"))),
+        "w": (str(keys / "w.key"), _signing.generate_key(W, str(keys / "w.key"))),
+    }
+
+
+def _ten(tmp_path):
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(str(path))
+    for i in range(10):
+        log.append(PASS, action={"tool": "Bash", "n": i})
+    return str(path)
+
+
+@needs_signing
+def test_a_witness_from_its_key_file_cosigns_under_its_verifier_key(tmp_path, key_files):
+    log_file, log_vkey = key_files["log"]
+    witness = TreeWitness.from_key_file(str(tmp_path / "state"), key_files["w"][0],
+                                        logs={ORIGIN: [log_vkey]})  # fmt: skip
+    done = deliver_checkpoint(_ten(tmp_path), ORIGIN, witness.add_checkpoint, key_files=[log_file])
+    found = _signing.check_note(
+        *split_note(done.note + done.cosignature), [log_vkey, key_files["w"][1]]
+    )
+    assert [(s.name, s.role, s.status) for s in found] == [
+        (ORIGIN, "log", "verified"),
+        (W, "cosigner", "verified"),
+    ]
+    assert witness.latest(ORIGIN).size == 10
+
+
+@needs_signing
+def test_a_witness_from_its_key_file_trusts_only_the_keys_given(tmp_path, key_files):
+    other = str(tmp_path / "other.key")
+    _signing.generate_key(ORIGIN, other)  # the log's name, another key
+    witness = TreeWitness.from_key_file(str(tmp_path / "state"), key_files["w"][0],
+                                        logs={ORIGIN: [key_files["log"][1]]})  # fmt: skip
+    with pytest.raises(WitnessError) as refused:
+        deliver_checkpoint(_ten(tmp_path), ORIGIN, witness.add_checkpoint, key_files=[other])
+    assert refused.value.status == 403 and witness.latest(ORIGIN).size == 0
+
+
+@needs_signing
+def test_a_witness_key_named_after_a_log_it_cosigns_is_refused(tmp_path, key_files):
+    log_file, log_vkey = key_files["log"]
+    with pytest.raises(ValueError, match="a log it cosigns: its lines would read as that log"):
+        TreeWitness.from_key_file(str(tmp_path / "state"), log_file, logs={ORIGIN: [log_vkey]})
+
+
+def test_keys_trusted_for_a_log_are_a_list_not_one_string(tmp_path):
+    with pytest.raises(ValueError, match="are a list, not one string"):
+        TreeWitness.from_key_file(str(tmp_path / "state"), str(tmp_path / "w.key"),
+                                  logs={ORIGIN: "acme.example+00000000+AA=="})  # fmt: skip
+
+
+def test_without_the_extra_no_witness_is_made(tmp_path, monkeypatch):
+    for name in list(sys.modules):
+        if name == "cryptography" or name.startswith("cryptography."):
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "cryptography", None)
+    key = tmp_path / "w.key"
+    key.write_text(
+        f"PRIVATE+KEY+{W}+00000000+{base64.b64encode(bytes([6]) + bytes(32)).decode()}\n"
+    )
+    os.chmod(key, 0o600)
+    with pytest.raises(_signing.SigningUnavailable, match=r'pip install "recusal\[witness\]"'):
+        TreeWitness.from_key_file(str(tmp_path / "state"), str(key), logs={ORIGIN: []})
+    assert not (tmp_path / "state").exists()

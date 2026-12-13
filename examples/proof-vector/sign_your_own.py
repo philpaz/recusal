@@ -29,7 +29,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from recusal import AuditLog, Finding, decide  # noqa: E402
 from recusal.__main__ import audit_check_command, key_generate_command  # noqa: E402
-from recusal._signing import load_key, trusts  # noqa: E402
 from recusal.tlog_deliver import deliver_checkpoint  # noqa: E402
 from recusal.tlog_witness import TreeWitness  # noqa: E402
 
@@ -72,11 +71,8 @@ def sign_your_own(folder: Path) -> int:
             ("Bash", {"command": "git status"}),
         ):
             decide(tool, arguments, _policy, audit=log, surface="demo")
-        witness = TreeWitness(
-            os.path.join(private, "witness"),
-            sign=load_key(witness_file).sign,
-            logs={ORIGIN: trusts([log_vkey])},
-        )
+        state = os.path.join(private, "witness")
+        witness = TreeWitness.from_key_file(state, witness_file, logs={ORIGIN: [log_vkey]})
         done = deliver_checkpoint(path, ORIGIN, witness.add_checkpoint, key_files=[log_file])
     cosigned = folder / "checkpoint.cosigned"
     cosigned.write_text(done.note + done.cosignature, encoding="utf-8", newline="\n")
