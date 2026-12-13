@@ -577,9 +577,31 @@ OTHER_RULES_HERE = [
 
 
 @pytest.mark.parametrize("command", PASSES + OTHER_RULES_ONLY + OTHER_RULES_HERE)
-def test_each_passing_form_is_not_refused_by_this_check(command):
+def test_each_passing_form_is_not_refused_by_this_check(command, tmp_path, monkeypatch):
+    # judged in an empty folder: the line, not the folder it runs in, is what this reads
+    monkeypatch.chdir(tmp_path)
     checks = [f.check for f in deny_list_policy()("Bash", {"command": command})]
     assert "consent_self_grant" not in checks, (command, checks)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a wildcard matches names without case on Windows")
+def test_a_comment_read_as_a_wildcard_that_reaches_a_protected_file_is_refused(
+    tmp_path, monkeypatch
+):
+    """Not a change in 0.22.1: a wide reading takes `no #` for the wildcard `no*`, and
+    where that matches a file this policy protects (in a folder named `recusal`, as a
+    checkout of recusal is: `NOTICE`), the answer read is that file's name, not `no`. Found
+    by CI, where the checkout is `D:\\a\\recusal\\recusal`; refused, never let through."""
+    here = tmp_path / "recusal"
+    here.mkdir()
+    (here / "NOTICE").write_text("x", encoding="utf-8")
+    monkeypatch.chdir(here)
+    command = "recusal init --allow-cleanup no # set up the gate"
+    checks = [f.check for f in deny_list_policy()("Bash", {"command": command})]
+    assert "consent_self_grant" in checks, checks
+    (here / "NOTICE").unlink()
+    checks = [f.check for f in deny_list_policy()("Bash", {"command": command})]
+    assert "consent_self_grant" not in checks, checks
 
 
 @pytest.mark.parametrize("host", ["claude", "codex"])

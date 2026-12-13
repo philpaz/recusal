@@ -232,10 +232,12 @@ def test_each_spelling_of_the_event_s_folder_is_judged_as_that_folder(tmp_path):
         assert decision == "deny" and "'infra/'" in reason, (name, cwd, reason)
         assert _ask(home, cwd, gate, "rm -rf build", started=project)[0] == "deny", name
     # and the root, so spelled, is the root: its cleanup granted (but where a trailing dot,
-    # which Windows drops, spells it: the grant compares names as written, so refuses)
+    # which Windows drops, spells it, or upper case on a system whose names ignore case but
+    # whose comparison does not, as macOS: the grant compares names as written, so refuses)
+    refused = {"trailing dot"} | ({"upper"} if os.name != "nt" else set())
     for name, cwd in _spellings(project).items():
         granted = _ask(home, cwd, gate, "rm -rf build", started=project / "infra")
-        assert granted == (("deny", granted[1]) if name == "trailing dot" else ("", "")), name
+        assert granted == (("deny", granted[1]) if name in refused else ("", "")), name
 
 
 def test_a_long_unc_path_is_read_as_the_unc_path_it_names():
