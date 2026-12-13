@@ -13,6 +13,8 @@ the shipped deny list does.
 - Writes to secret files, such as `.env`.
 - Writes to the controls that govern the session: `.claude/settings.json`, `.mcp.json`
   and the MCP manifest.
+- Reads of a credential store, such as `cat ~/.ssh/id_rsa`: SSH keys, cloud credentials,
+  tokens and the kubeconfig. Reading a project's `.env` is not refused by default.
 - Uninstalling, reinstalling or shadowing the `recusal` package itself.
 
 Anything else defers: Claude Code's own permission prompts still apply. The plugin adds

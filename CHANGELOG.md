@@ -11,6 +11,12 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Added
 
+- **A verified audit refusal report example and cookbook recipe 25**
+  (`examples/audit_report.py`): inspect decisions, refusal counts by tool and failing check,
+  and control identities in an existing log; verification must pass before entries are
+  loaded and summarized. The work of [@hananbahi527](https://github.com/hananbahi527), in
+  [#422](https://github.com/philpaz/recusal/pull/422). Thank you!
+
 - **`recusal-llamaindex` 0.1.0: a gate for LlamaIndex function tools** (`adapters/llamaindex`).
   `gated_tool(tool, policy)` asks the policy before the function runs, with defaults filled in and
   values converted to their declared types, and the model reads the reason of a refusal.
@@ -1898,7 +1904,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
 
-## [0.22.0] - unreleased
+## [0.22.0] - 2026-12-12
 
 A MINOR release of the kernel under `STABILITY.md`: a settings file, `.recusal.json`, that a
 person writes to change what the default deny-list does for them (Beta). With no settings
@@ -1962,6 +1968,8 @@ version.
   files elsewhere, and reading the protected path, are not.
 - **A `destructive_command` finding names its operations** (`context["operations"]`, for
   example `["rm -r"]`), so an exception never depends on a refusal's wording.
+- **`recusal demo` and the command's description say what the gate is:** "a gate for agent
+  tool calls", and the refusal "came from your policy, before the tool ran".
 
 ### Tested
 

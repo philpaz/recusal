@@ -2,16 +2,15 @@
   <a href="https://recusal.io">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/philpaz/recusal/main/assets/banner-gate-strip.png">
-      <img alt="recusal, deterministic governance for AI agents" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/banner-gate-strip-light.png" width="880">
+      <img alt="recusal: a gate inside your Python agent" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/banner-gate-strip-light.png" width="880">
     </picture>
   </a>
 </p>
 
 # Recusal
 
-**Recusal checks each tool call an AI agent proposes against your policy, and refuses
-the unsafe or unapproved ones before the tool runs. No model makes that decision; your
-policy functions do.**
+**Recusal checks tool calls routed through the gate against your policy; if the policy
+refuses a call, the tool does not run.**
 
 Zero dependencies. Runs beside the tools you already have.
 
@@ -90,25 +89,28 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.21.0**
+> **New with 0.22.0**
 >
-> - **The deny-list refuses a call that names a credential store** (Beta): OpenSSH private
->   keys, AWS, Google Cloud and Azure credentials, `.netrc`, Git's stored
->   credentials, the kubeconfig and more, 17 stores by default, in a shell line or a file
->   tool's path. It judges names and opens no file; `deny_list_policy(credential_reads=False)`
->   turns it off. What it reads, and its known over-refusals, are in `SECURITY.md`.
-> - **Measure it yourself.** `tools/secret_check.py` writes decoy stores into a throwaway
->   folder, runs generated reads of them in your own bash, PowerShell and file tools, and
->   counts every read that showed a decoy and still passed the gate. From a clone, try
->   `python tools/secret_check.py --seed 1`.
+> - **A settings file, `.recusal.json`** (Beta), in your home folder or at a project's root.
+>   A project's file only tightens: `protect` names folders a call may not change, `refuse`
+>   names commands to refuse. `allow`, which loosens, is read only from the home file, so a
+>   repository someone clones can never loosen the gate. A settings file that cannot be read
+>   refuses every call, naming the file.
+> - **Routine cleanup may be let through.** A home-file entry lets `rm -r` of `build`, `dist`
+>   or `node_modules` past the deny-list; Recusal then defers and your host still decides.
+>   `recusal init` asks, at a terminal only, and the gate refuses `recusal init` run by the
+>   agent where it could grant it.
+> - **The record and `recusal doctor` say which settings applied**, and a refusal by a
+>   settings entry names the entry and its file.
 >
-> **Existing Claude Code projects:** nothing to repair after 0.20.0.
+> **Existing projects:** a gate written before 0.22 keeps working as it did and does not read
+> settings files; `recusal doctor` says so. Move it aside and run `recusal init` again for one
+> that does.
 >
-> Each adapter is on PyPI under its own name and version. The newest is
-> `recusal-llamaindex`. Under `recusal/`, 0.21.0
-> differs from 0.20.0 in the deny-list and its reading of PowerShell, and the Codex hook's
-> reading of a patch. The full list is
-> in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0210---2026-12-11).
+> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.22.0
+> differs from 0.21.0 in the settings file, file creation at a protected path, `init`,
+> `doctor` and the demo's wording. The full list is
+> in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0220---2026-12-12).
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -1537,7 +1539,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.21.0   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.22.0   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl
@@ -1725,10 +1727,11 @@ Thank you to the people who have made Recusal better:
   [#303](https://github.com/philpaz/recusal/pull/303); and the check that the
   wheel of every adapter installs, runs and type-checks on its minimum Python as well as
   on 3.12, in [#310](https://github.com/philpaz/recusal/pull/310) and
-  [#320](https://github.com/philpaz/recusal/pull/320); and the `recusal audit repair` command
+  [#320](https://github.com/philpaz/recusal/pull/320); the `recusal audit repair` command
   and `recusal audit verify --print-head`, in
   [#365](https://github.com/philpaz/recusal/pull/365) and
-  [#372](https://github.com/philpaz/recusal/pull/372).
+  [#372](https://github.com/philpaz/recusal/pull/372); and the verified refusal report
+  and cookbook recipe 25, in [#422](https://github.com/philpaz/recusal/pull/422).
 - [@noqt](https://github.com/noqt): the weekly lane that smoke-tests each installed adapter
   wheel against the newest framework release, in
   [#268](https://github.com/philpaz/recusal/pull/268).
