@@ -143,7 +143,9 @@ def _scenario_wrong_subject(write: Writer) -> None:
             write("     verdict PASS  -> ALLOWED, the tool executes")
         write("")
     write("   The refusal is a tool_result, so the agent self-corrects instead of")
-    write("   writing to the wrong customer. No model decided this; a function did.")
+    write(
+        "   writing to the wrong customer. The refusal came from your policy, before the tool ran."
+    )
 
 
 def _scenario_destructive_shell(write: Writer) -> None:
@@ -306,8 +308,8 @@ def run_demo(write: Writer, scenario: str = "all") -> int:
     if not selected:  # pragma: no cover - argparse constrains the choices
         raise ValueError(f"unknown demo scenario: {scenario}")
 
-    write("RECUSAL, deterministic governance for agent tool calls")
-    write("Offline: no API key, no network, no model in the decision path.")
+    write("RECUSAL, a gate for agent tool calls")
+    write("Offline: no API key, no network.")
     write("")
     for index, (_, _, run) in enumerate(selected):
         if index:
@@ -322,7 +324,7 @@ def run_demo(write: Writer, scenario: str = "all") -> int:
     write("verdict every time, including the no. Next:")
     write("")
     write("  recusal init            scaffold a fail-closed Claude Code PreToolUse gate")
-    write("  recusal doctor          prove the gate is actually installed, in CI")
+    write("  recusal doctor          check the gate is installed, in CI")
     write("  recusal mcp pin --help  pin an approved MCP catalog, then refuse drift")
     write("")
     write("Policies to copy: docs/COOKBOOK.md. Boundaries and residuals: SECURITY.md.")

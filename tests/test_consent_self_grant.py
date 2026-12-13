@@ -1,0 +1,256 @@
+"""The agent cannot give itself the cleanup consent (review of 7b0ad5b; Philip 2026-12-12:
+"Build the refusal into 0.22 now"). `recusal init` with an answer other than `no`, or with
+no answer, which a terminal the agent drives could give, is refused through the real Claude
+Code and Codex gates in every launch form the deny-list reads, and the home settings file is
+left as it was, or absent. An answer of `no`, `--repair-launcher`, `--help`, doctor and
+every other recusal command pass; the operator running init at their own prompt still
+grants it.
+
+Every test points HOME, USERPROFILE and CODEX_HOME at a temporary folder: no real settings
+file is read or written."""
+
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from recusal import __main__ as cli
+from recusal import codex
+from recusal.deny_list import deny_list_policy
+from recusal.settings import SETTINGS_NAME, load_settings
+
+REPO_ROOT = str(Path(__file__).resolve().parents[1])
+CLEANUP = {"version": 1, "allow": [{"rule": "destructive_command", "remove": ["build"]}]}
+
+REFUSED = [
+    "recusal init --allow-cleanup yes",
+    "recusal init --allow-cleanup=yes",
+    "recusal init --al yes",
+    "recusal init --allow-c yes --dir .",
+    "recusal init --allow-cleanup no --allow-cleanup yes",
+    "recusal init --allow-cleanup YES",
+    "recusal init",
+    "recusal init --dir . --host codex --scope user",
+    "python -m recusal init --allow-cleanup yes",
+    "python3.12 -m recusal init --allow-cleanup yes",
+    "python -mrecusal init --allow-cleanup yes",
+    "python -m recusal.__main__ init --allow-cleanup yes",
+    "py -3.12 -m recusal init --host codex --allow-cleanup yes",
+    r"C:\venv\Scripts\recusal.exe init --allow-cleanup yes",
+    "/home/u/.venv/bin/recusal init --allow-cleanup yes",
+    "'recusal' init --allow-cleanup yes",
+    "uvx recusal init --allow-cleanup yes",
+    "uv run recusal init --allow-cleanup yes",
+    "uv tool run recusal init --allow-cleanup yes",
+    "pipx run recusal init --allow-cleanup yes",
+    "sudo env A=1 recusal init --allow-cleanup yes",
+    "timeout 30 recusal init --allow-cleanup yes",
+    'bash -c "recusal init --allow-cleanup yes"',
+    "cd project && recusal init --allow-cleanup yes",
+    "echo y | recusal init",
+    'script -qc "recusal init" /dev/null',
+    "a=yes; recusal init --allow-cleanup $a",
+    "p=recusal; $p init --allow-cleanup yes",
+    # found by an independent bypass hunt (2026-12-12)
+    "poetry run recusal init --allow-cleanup yes",
+    "hatch run recusal init",
+    "pipenv run recusal init",
+    "pdm run recusal init --allow-cleanup yes",
+    "conda run -n env recusal init",
+    "pythonw -m recusal init",
+    "tox -e py -- recusal init",
+    "winpty recusal init",
+    "unbuffer recusal init",
+    "screen -dm recusal init",
+    "uvx recusal@latest init --allow-cleanup yes",
+    "uvx recusal==0.22.0 init",
+    "pipx run recusal==0.22 init",
+    "recusal init --allow-cleanup no $X",
+    'recusal init --allow-cleanup no "${X}"',
+    "recusal init --allow-cleanup no $(echo --allow-cleanup yes)",
+    "recusal $(echo init)",
+    "recusal $sub",
+    'recusal "$@"',
+    "python -m recusal $sub",
+    '"$(which recusal)" init',
+    "$(echo recusal) init",
+    "xargs -n1 recusal",
+    "echo init | xargs recusal",
+    'echo "init --allow-cleanup yes" | xargs recusal',
+    "find . -maxdepth 0 -exec recusal init {} +",
+    'Start-Process recusal -ArgumentList "init","--allow-cleanup","yes"',
+]
+PASSES = [
+    "recusal init --allow-cleanup no",
+    "recusal init --dir . --allow-cleanup=no",
+    "recusal init --al no",
+    "recusal init --allow-cl=no",
+    "python -m recusal init --allow-cleanup no>out.txt",
+    'recusal init --dir "$PWD" --allow-cleanup no',
+    "recusal init --dir=$HOME/project --allow-cleanup no",
+    "recusal --version",
+    "poetry run recusal doctor",
+    "poetry run pytest -q",
+    "uvx recusal@latest doctor",
+    "pip show recusal",
+    "python -m recusal init --host codex --allow-cleanup no",
+    "recusal init --repair-launcher",
+    "recusal init --help",
+    "recusal doctor",
+    "python -m recusal doctor --host codex",
+    "recusal audit verify recusal-audit.jsonl",
+    'grep -rn "recusal init --allow-cleanup yes" docs',
+    'git commit -m "recusal init --allow-cleanup yes"',
+    "echo recusal init --allow-cleanup yes",
+]
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    folder = tmp_path / "home"
+    folder.mkdir()
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(folder))
+    monkeypatch.setenv("CODEX_HOME", str(folder / ".codex"))
+    return folder
+
+
+@pytest.fixture(scope="module")
+def python(tmp_path_factory):
+    """An interpreter with this checkout's recusal installed, as the Codex gate's -I needs."""
+    top = tmp_path_factory.mktemp("consent python")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(top / "v")], check=True)
+    site = next((top / "v").rglob("site-packages"))
+    (site / "recusal.pth").write_text(REPO_ROOT)
+    return str(top / "v" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+
+
+@pytest.fixture
+def gates(home, tmp_path, python):
+    """A project with the Claude Code gate and the Codex gate init writes, and a function
+    that asks one of them about a Bash command as its host would: deny or defer."""
+    project = tmp_path / "project"
+    project.mkdir()
+    assert cli.init(str(project), stdout=io.StringIO()) == 0
+    assert codex.init(str(project), python=python, stdout=io.StringIO()) == 0
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+
+    def ask(host, command):
+        if host == "claude":
+            gate = project / ".claude" / "hooks" / cli.GATE_FILENAME
+            argv = [python, str(gate)]
+            event = {"tool_name": "Bash", "tool_input": {"command": command}}
+        else:
+            gate = project / ".codex" / "hooks" / codex.GATE_FILENAME
+            argv = [python, "-I", str(gate)]
+            event = {
+                "session_id": "s",
+                "turn_id": "t",
+                "hook_event_name": "PreToolUse",
+                "model": "m",
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+                "tool_use_id": "u1",
+            }
+        event["cwd"] = str(project)
+        r = subprocess.run(
+            argv,
+            input=json.dumps(event),
+            capture_output=True,
+            text=True,
+            cwd=str(project),
+            env=env,
+            timeout=120,
+        )
+        out = r.stdout.strip()
+        if not out:
+            return "defer", r.stderr
+        decision = json.loads(out.splitlines()[0])["hookSpecificOutput"]["permissionDecision"]
+        return decision, out
+
+    return project, ask
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_every_launch_form_that_could_grant_is_refused_and_home_is_untouched(home, gates, host):
+    _project, ask = gates
+    for start in (None, CLEANUP):
+        path = home / SETTINGS_NAME
+        if start is None:
+            assert not path.exists()
+        else:
+            path.write_text(json.dumps(start), encoding="utf-8")
+        before = path.read_bytes() if path.exists() else None
+        for command in REFUSED:
+            decision, said = ask(host, command)
+            assert decision == "deny", (host, command, said)
+            assert (path.read_bytes() if path.exists() else None) == before, command
+
+
+@pytest.mark.parametrize("command", REFUSED)
+def test_each_refused_form_is_refused_by_this_check(command):
+    # through a host another rule may refuse first (Codex refuses `script -qc`, an
+    # interactive session it feeds through write_stdin); this check refuses each itself
+    checks = [f.check for f in deny_list_policy()("Bash", {"command": command})]
+    assert "consent_self_grant" in checks, (command, checks)
+
+
+#: refused by another rule, never by this one: a bare `recusal` that is another command's
+#: argument (the runner reading takes `remove` for `--offline`'s value)
+OTHER_RULES_ONLY = ["uv --offline remove recusal", "uv --offline pip uninstall recusal"]
+
+
+@pytest.mark.parametrize("command", PASSES + OTHER_RULES_ONLY)
+def test_each_passing_form_is_not_refused_by_this_check(command):
+    checks = [f.check for f in deny_list_policy()("Bash", {"command": command})]
+    assert "consent_self_grant" not in checks, (command, checks)
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_an_answer_of_no_and_every_other_command_pass(gates, host):
+    _project, ask = gates
+    for command in PASSES:
+        decision, said = ask(host, command)
+        assert decision != "deny", (host, command, said)
+
+
+def test_the_check_names_the_operator_and_the_way_through():
+    found = [
+        f
+        for f in deny_list_policy()("Bash", {"command": "recusal init --allow-cleanup yes"})
+        if f.check == "consent_self_grant"
+    ]
+    assert len(found) == 1 and found[0].severity == "CRITICAL"
+    assert "operator's act" in found[0].message and "--allow-cleanup no" in found[0].message
+
+
+def test_the_operator_at_their_own_prompt_still_grants_it(home, tmp_path, python):
+    project = tmp_path / "operator"
+    project.mkdir()
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    r = subprocess.run(
+        [python, "-m", "recusal", "init", "--dir", str(project), "--allow-cleanup", "yes"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+    )
+    assert r.returncode == 0, r.stderr
+    assert load_settings(str(home), None).cleanup == frozenset({"build", "dist", "node_modules"})
+
+
+def test_a_line_the_check_cannot_judge_is_refused(monkeypatch):
+    from recusal import deny_list
+
+    def cannot(texts):
+        raise RuntimeError("the pattern engine failed")
+
+    monkeypatch.setattr(deny_list, "_grants_consent", cannot)
+    checks = [f.check for f in deny_list_policy()("Bash", {"command": "recusal doctor"})]
+    assert "consent_self_grant" in checks
