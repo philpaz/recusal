@@ -11,6 +11,8 @@ Subcommands:
   adjudicates them, and a nonzero exit blocks the merge;
 - ``audit verify`` / ``audit repair``: verify a hash-chained log or back up and remove
   an incomplete final record before strict verification (``recusal.audit``);
+- ``key generate``: make a log's or a witness's signing key in a new file and print its
+  verifier key (``recusal._signing``, the ``witness`` extra);
 - ``doctor``: health-check a scaffolded gate, so "the gate silently isn't installed"
   is caught by CI instead of discovered during an incident;
 - ``mcp pin`` / ``mcp verify``: pin an MCP server tool catalog to a deterministic
@@ -1020,19 +1022,28 @@ def audit_check_command(
     checkpoint: Optional[str] = None,
     checkpoint_file: Optional[str] = None,
     keys: Sequence[str] = (),
+    witnesses: Sequence[str] = (),
     call: Optional[str] = None,
     as_json: bool = False,
     html: Optional[str] = None,
+    max_age: Optional[str] = None,
+    origin: Optional[str] = None,
+    now: Optional[float] = None,
     stdout: Optional[TextIO] = None,
 ) -> int:
     """Check an audit log against a checkpoint the customer fetched from their own witness:
     ``checkpoint`` as ``COUNT:HASH``, or ``checkpoint_file``, a C2SP checkpoint whose
-    signatures are checked against ``keys`` (verifier key strings, ``--key``). Exit: 0
+    signatures are checked against ``keys`` (verifier key strings, ``--key``) and
+    ``witnesses``, the witnesses the customer requires (``--witness``), each of whose
+    cosignatures must verify (0.23 ruling D-W1). Exit: 0
     verified (later entries, if any, named as unwitnessed), 1 short, conflict or broken, or a
-    signature by a key given failed, 2 no checkpoint it can read (or one it refuses), a signed
-    checkpoint whose log signature was not checked against a key given, keys it cannot use,
-    or an ``html`` file it cannot write, 3 verified but a call is provisional or not
-    established.
+    signature by a key given failed, 2 no checkpoint it can read (or one it refuses, one of
+    another origin than ``origin`` among them), a signed checkpoint whose log signature was not
+    checked against a key given, one a witness required did not cosign (``witness_missing``),
+    a witness key named after the log, one past ``max_age`` (a limit the caller sets, digits and a
+    unit: freshness not established), keys it cannot use, or an ``html`` file it cannot write,
+    3 verified but a call is provisional or not established. ``now`` (POSIX seconds) is the
+    time the age is read against; without it, this computer's clock.
 
     Two results, never one green "verified": how far the history is verified, and, with
     ``call``, what that verified prefix establishes for the entry with that hash; beside
@@ -1047,16 +1058,59 @@ def audit_check_command(
     :data:`HTML_CALLS` of them; past that it writes nothing and exits 2, as it does when the
     file cannot be written."""
     from ._signing import SigningUnavailable, read_keys
-    from .checkpoint import Anchor, ExtensionLines, NoSignature, check_log
+    from .checkpoint import (
+        Anchor,
+        ExtensionLines,
+        NoSignature,
+        NotAWitness,
+        OtherOrigin,
+        check_log,
+    )
+    from .tlog import _origin
 
     out = stdout if stdout is not None else sys.stdout
     try:
         read_keys(keys)
     except ValueError as exc:
         return _fail_closed(f"--key is not a verifier key you can use: {exc}", as_json, out)
+    try:
+        read_keys(witnesses)
+        read_keys([*keys, *witnesses])
+    except ValueError as exc:
+        why = f"--witness is not a verifier key you can use: {exc}"
+        return _fail_closed(why, as_json, out)
+    limit = None
+    if max_age is not None:
+        try:
+            limit = _parse_duration(max_age)
+        except ValueError:
+            why = (
+                "--max-age is a whole number above 0 and a unit, s, m, h or d (written as 90m, say), "
+                f"got {max_age!r}"
+            )
+            return _fail_closed(why, as_json, out)
+    if origin is not None:
+        try:
+            _origin(origin, "--origin")
+        except ValueError as exc:
+            return _fail_closed(f"--origin is not a log's origin: {exc}", as_json, out)
     if checkpoint is not None and checkpoint_file is None:
         if keys:
             why = "--key checks a signed C2SP checkpoint (--checkpoint-file); COUNT:HASH has none"
+            return _fail_closed(why, as_json, out)
+        if witnesses:
+            why = (
+                "--witness requires a cosignature on a C2SP checkpoint (--checkpoint-file); "
+                "COUNT:HASH has none"
+            )
+            return _fail_closed(why, as_json, out)
+        if limit is not None:
+            why = "--max-age judges a C2SP checkpoint's signed time; COUNT:HASH has none"
+            return _fail_closed(why, as_json, out)
+        if origin is not None:
+            why = (
+                "--origin pins a C2SP checkpoint's origin (--checkpoint-file); COUNT:HASH has none"
+            )
             return _fail_closed(why, as_json, out)
         try:
             anchor = Anchor.count_hash(*_parse_expect_head(checkpoint))
@@ -1065,6 +1119,7 @@ def audit_check_command(
                 f"--checkpoint must be COUNT:HASH, got {checkpoint!r}", as_json, out
             )
     elif checkpoint_file is not None and checkpoint is None:
+        flag = "--key" if keys else "--witness"
         try:
             with open(checkpoint_file, "rb") as fh:
                 raw = fh.read()
@@ -1072,12 +1127,14 @@ def audit_check_command(
             why = f"cannot read --checkpoint-file {_file_name(checkpoint_file)}: {_why(exc)}"
             return _fail_closed(why, as_json, out)
         try:
-            anchor = Anchor.c2sp(raw.decode("utf-8"), keys)
+            anchor = Anchor.c2sp(raw.decode("utf-8"), keys, origin=origin, witnesses=witnesses)
         except SigningUnavailable as exc:
-            return _fail_closed(f"--key cannot be checked here: {exc}", as_json, out)
+            return _fail_closed(f"{flag} cannot be checked here: {exc}", as_json, out)
         except NoSignature as exc:
-            return _fail_closed(f"--key checks nothing: --checkpoint-file {exc}", as_json, out)
-        except ExtensionLines as exc:
+            return _fail_closed(f"{flag} checks nothing: --checkpoint-file {exc}", as_json, out)
+        except NotAWitness as exc:
+            return _fail_closed(f"--witness is refused: {exc}", as_json, out)
+        except (ExtensionLines, OtherOrigin) as exc:
             return _fail_closed(f"--checkpoint-file is refused: {exc}", as_json, out)
         except ValueError as exc:  # a UnicodeDecodeError too
             return _fail_closed(f"--checkpoint-file is not a C2SP checkpoint: {exc}", as_json, out)
@@ -1085,7 +1142,7 @@ def audit_check_command(
         why = "give one checkpoint: --checkpoint COUNT:HASH or --checkpoint-file FILE"
         return _fail_closed(why, as_json, out)
     if html is None:
-        check = check_log(log_path, anchor, calls=call)
+        check = check_log(log_path, anchor, calls=call, max_age=limit, now=now)
     else:
         from ._audit_html import render
 
@@ -1098,7 +1155,9 @@ def audit_check_command(
         written = False
         try:
             with page:
-                check = check_log(log_path, anchor, calls=call, covered=call is None)
+                check = check_log(
+                    log_path, anchor, calls=call, covered=call is None, max_age=limit, now=now
+                )
                 listed = len(check.calls) <= HTML_CALLS
                 if listed:
                     page.write(render(check))
@@ -1121,6 +1180,20 @@ def audit_check_command(
     else:
         out.write("".join(line + "\n" for line in check.lines()))
     return check.exit_code
+
+
+_DURATION = re.compile(r"([0-9]+)([smhd])")
+_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def _parse_duration(text: str) -> int:
+    """``--max-age``'s duration in seconds: ASCII digits, above 0, and one unit (``s``, ``m``,
+    ``h`` or ``d``), else ``ValueError``. No unit is assumed, and no digit but 0 to 9 is read
+    (a mistyped limit must not pass as another: 0.23 sign-off, 4.7)."""
+    found = _DURATION.fullmatch(text)
+    if found is None or int(found.group(1)) == 0:
+        raise ValueError(f"not a duration: {text!r}")
+    return int(found.group(1)) * _UNIT_SECONDS[found.group(2)]
 
 
 def _file_name(path: str) -> str:
@@ -1331,6 +1404,65 @@ def audit_repair_command(
         unsynced or 1,
         problems,
     )
+
+
+def key_generate_command(
+    name: str,
+    out_path: str,
+    *,
+    algorithm: str = "ML-DSA-44",
+    as_json: bool = False,
+    stdout: Optional[TextIO] = None,
+) -> int:
+    """``recusal key generate``: make a new private key named ``name`` in a new file at
+    ``out_path`` (:func:`recusal._signing.generate_key`) and print its verifier key, the
+    public half, for whoever checks its signatures. Exit 0 made; 2 refused, with nothing
+    written: no ``witness`` extra, a file already at ``out_path`` (never written over), a
+    folder that cannot take it, or a name no log or witness may have. The private key is
+    never printed."""
+    out = sys.stdout if stdout is None else stdout
+    from ._signing import SigningUnavailable, generate_key, parse_key
+
+    try:
+        vkey = generate_key(name, out_path, algorithm=algorithm)
+    except SigningUnavailable as exc:
+        return _fail_closed(f"no key was made: {exc}", as_json, out)
+    except FileExistsError:
+        why = f"no key was made: {out_path} exists, and a key file is never written over"
+        return _fail_closed(why, as_json, out)
+    except OSError as exc:
+        return _fail_closed(f"no key was made: cannot create {out_path}: {_why(exc)}", as_json, out)
+    except ValueError as exc:
+        return _fail_closed(f"no key was made: {exc}", as_json, out)
+    key_id = parse_key(vkey).key_id.hex()
+    if os.name == "nt":
+        access = (
+            "made with mode 0600, which Windows does not enforce: the file takes its folder's "
+            "access list, which recusal neither sets nor checks, so keep it in a folder only "
+            "its owner can open"
+        )
+    else:
+        access = "owner-only (mode 0600)"
+    if as_json:
+        payload = {
+            "name": name,
+            "algorithm": algorithm,
+            "key_id": key_id,
+            "key_file": out_path,
+            "key_file_access": access,
+            "verifier_key": vkey,
+            "exit_code": 0,
+        }
+        out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        return 0
+    out.write(
+        f"made a new {algorithm} key named {name}, key ID {key_id}\n"
+        f"private key: in {out_path}, a new file, {access}; it signs, so give it to no one\n"
+        "verifier key (public: give it to whoever checks this key's signatures, with "
+        "audit check --key, or --witness for a witness's key):\n"
+        f"{vkey}\n"
+    )
+    return 0
 
 
 def _launcher_platform_findings(gate_hooks: List[dict]) -> List[Finding]:
@@ -2627,8 +2759,9 @@ def _run(argv: Optional[List[str]] = None) -> int:
     p_check = audit_sub.add_parser(
         "check",
         help="check a log against a checkpoint from your own witness: how far it is "
-        "verified, and what that shows for a call (exit 0 verified, 1 not, 2 error or a "
-        "signed checkpoint not checked, 3 a call provisional or not established)",
+        "verified, and what that shows for a call (exit 0 verified, 1 not, 2 error, a "
+        "signed checkpoint not checked, or one overdue under --max-age, 3 a call provisional "
+        "or not established)",
     )
     p_check.add_argument("log", help="path to the JSONL audit log")
     p_check_anchor = p_check.add_mutually_exclusive_group(required=True)
@@ -2653,6 +2786,16 @@ def _run(argv: Optional[List[str]] = None) -> int:
         "signatures; repeat for the log's and each witness's key (needs recusal[witness])",
     )
     p_check.add_argument(
+        "--witness",
+        metavar="KEYSTRING",
+        action="append",
+        default=[],
+        dest="witnesses",
+        help="the verifier key of a witness you require, obtained yourself: its cosignature "
+        "must verify (witnessed), else exit 2 where it is missing, 1 where it fails; repeat "
+        "for each witness you require (needs recusal[witness])",
+    )
+    p_check.add_argument(
         "--call", metavar="HASH", help="the entry hash of a call: what the checkpoint shows"
     )
     p_check.add_argument(
@@ -2664,11 +2807,53 @@ def _run(argv: Optional[List[str]] = None) -> int:
         help="also write the result as one offline HTML page, a new file; without --call it "
         "lists every entry the checkpoint covers, up to 5000",
     )
+    p_check.add_argument(
+        "--max-age",
+        metavar="DURATION",
+        help="a freshness limit you set, digits and a unit, s, m, h or d; none by default. "
+        "Past it by this computer's clock, or with no signed time that verifies, the "
+        "checkpoint is overdue: exit 2, freshness not established",
+    )
+    p_check.add_argument(
+        "--origin",
+        metavar="ORIGIN",
+        help="the log origin you expect (NAME/recusal-audit/v1/DEPLOYMENT): a checkpoint of "
+        "any other is refused, exit 2",
+    )
     p_repair = audit_sub.add_parser(
         "repair", help="back up and remove an incomplete final record, then verify"
     )
     p_repair.add_argument("log", help="path to the JSONL audit log")
     p_repair.add_argument(
+        "--json", action="store_true", help="emit the result as JSON instead of text"
+    )
+
+    p_key = sub.add_parser("key", help="make a signing key (needs recusal[witness])")
+    key_sub = p_key.add_subparsers(dest="key_command")
+    p_generate = key_sub.add_parser(
+        "generate",
+        help="make a new private key in a new file and print its verifier key (exit 0 made, "
+        "2 refused, nothing written)",
+    )
+    p_generate.add_argument(
+        "name",
+        help="the key's name: a log's key is named after its origin "
+        "(NAME/recusal-audit/v1/DEPLOYMENT), a witness's after the witness",
+    )
+    p_generate.add_argument(
+        "--out",
+        required=True,
+        metavar="FILE",
+        help="the new key file; an existing file is never written over",
+    )
+    p_generate.add_argument(
+        "--algorithm",
+        choices=("ML-DSA-44", "Ed25519"),
+        default="ML-DSA-44",
+        help="ML-DSA-44 (the default), or Ed25519 for a log's opt-in second signature line, "
+        "a key of its own that signs only the log's own checkpoints",
+    )
+    p_generate.add_argument(
         "--json", action="store_true", help="emit the result as JSON instead of text"
     )
 
@@ -2869,13 +3054,23 @@ def _run(argv: Optional[List[str]] = None) -> int:
                 checkpoint=args.checkpoint,
                 checkpoint_file=args.checkpoint_file,
                 keys=args.keys,
+                witnesses=args.witnesses,
                 call=args.call,
                 as_json=args.json,
                 html=args.html,
+                max_age=args.max_age,
+                origin=args.origin,
             )
         if args.audit_command == "repair":
             return audit_repair_command(args.log, as_json=args.json)
         p_audit.print_help()
+        return 2
+    if args.command == "key":
+        if args.key_command == "generate":
+            return key_generate_command(
+                args.name, args.out, algorithm=args.algorithm, as_json=args.json
+            )
+        p_key.print_help()
         return 2
     if args.command == "mcp":
         if args.mcp_command == "pin":

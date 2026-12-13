@@ -118,6 +118,7 @@ def test_the_json_carries_every_field_and_keeps_the_existing_keys(tmp_path):
         "recusal_version",
         "source",
         "anchor",
+        "age",
         "status",
         "through",
         "entries",
@@ -139,8 +140,21 @@ def test_the_json_carries_every_field_and_keeps_the_existing_keys(tmp_path):
         "size": 1,
         "head": entries[0]["hash"],
         "origin": None,
+        "deployment": None,
         "status": "as_given",
         "signatures": [],
+        "required": [],
+    }
+    # a COUNT:HASH carries no time: no clock is read, and no limit applies
+    assert payload["age"] == {
+        "status": "no_limit",
+        "source": None,
+        "signer": None,
+        "signed": None,
+        "limit": None,
+        "clock": None,
+        "now": None,
+        "seconds": None,
     }
     assert payload["calls"] == [
         {
@@ -211,9 +225,18 @@ def test_the_c2sp_checkpoint_at_65_verifies_the_spike_log_through_65():
     assert check.lines() == [
         "VERIFIED: the first 65 of 68 entries (seq 0 to 64); 3 later entries (seq 65 to 67) "
         f"unwitnessed; {AS_GIVEN}",
-        f"checkpoint: C2SP, origin {ORIGIN}, size 65, root {ROOT_65}",
+        f"checkpoint: C2SP, origin {ORIGIN}, size 65, root {ROOT_65}, deployment agents-eu1",
+        _no_time(65),
     ]
     assert check.exit_code == 0
+
+
+def _no_time(n):
+    """The age line of a C2SP checkpoint over ``n`` entries that no signed time dates."""
+    return (
+        f"age: no signed time dates the first {n} entries (seq 0 to {n - 1}): no log signature "
+        "with a time verifies under a key you gave; no freshness limit configured"
+    )
 
 
 @pytest.mark.parametrize("size", [0, 1, 2, 3, 40, 64, 65, 67, 68])
@@ -245,7 +268,7 @@ def test_a_signed_checkpoint_is_named_not_checked():
         "VERIFIED: the first 40 of 68 entries (seq 0 to 39); 28 later entries (seq 40 to 67) "
         f"unwitnessed; {NOT_CHECKED}"
     )
-    assert check.lines()[2:] == [C40_LINE] and check.exit_code == 2
+    assert check.lines()[2:] == [C40_LINE, _no_time(40)] and check.exit_code == 2
     assert check.to_dict()["anchor"]["status"] == "not_checked"
     assert check.to_dict()["anchor"]["signatures"] == [
         {
@@ -658,7 +681,14 @@ def test_every_history_status_has_a_scenario(tmp_path):
     }
     # a failed signature needs the witness extra to be found: its own tests, below
     assert seen == set(HISTORY_STATUSES) - {"signature_failed"} and len(HISTORY_STATUSES) == 5
-    assert set(ANCHOR_STATUSES) == {"as_given", "not_checked", "authenticated", "signature_failed"}
+    assert set(ANCHOR_STATUSES) == {
+        "as_given",
+        "not_checked",
+        "authenticated",
+        "witnessed",
+        "witness_missing",
+        "signature_failed",
+    }
 
 
 # ---- signatures checked against the keys given (recusal[witness]) -----------------------------
@@ -687,18 +717,25 @@ def _tampered(note, line_index, at=100):
 @needs_signing
 def test_an_ml_dsa_log_signature_under_the_key_given_is_authenticated():
     keys = [KEYS["log_pq"], KEYS["w_mldsa"]]
-    check = check_log(str(PQ_LOG), Anchor.c2sp(C31_NOTE, keys))
+    # the age is read against the time given, so the words are the same on every run
+    check = check_log(str(PQ_LOG), Anchor.c2sp(C31_NOTE, keys), now=1797121126 + 600)
     assert check.anchor.status == "authenticated" and check.exit_code == 0
     assert check.history == History("verified", 31, 0, [])
     assert check.lines() == [
         "VERIFIED: the first 31 of 31 entries (seq 0 to 30); checkpoint authenticated (checked "
-        "against a checkpoint you supplied; its log's signature verifies under a key you gave "
+        "against a checkpoint you supplied with no witness required (--witness), so nothing "
+        "shows a witness of yours saw it; its log's signature verifies under a key you gave "
         "(ML-DSA-44))",
-        f"checkpoint: C2SP, origin {PQ}, size 31, root {C31_NOTE.splitlines()[2]}",
+        f"checkpoint: C2SP, origin {PQ}, size 31, root {C31_NOTE.splitlines()[2]}, "
+        "deployment agents-pq",
         f"signature by {PQ}, key ID 690e874c: ML-DSA-44, log, verified, "
         "time 1797121126 (2026-12-13T00:18:46Z)",
         f"signature by {W_ML}, key ID 37cfd0b3: ML-DSA-44, cosigner, verified, "
         "time 1797121126 (2026-12-13T00:18:46Z)",
+        f"age: {PQ} signed the first 31 entries (seq 0 to 30) at time 1797121126 "
+        "(2026-12-13T00:18:46Z), in the log's own signature, its operator's claim: 10 minutes "
+        "(600 seconds) old by the time given, which read time 1797121726 (2026-12-13T00:28:46Z); "
+        "no freshness limit configured",
     ]
     signatures = check.to_dict()["anchor"]["signatures"]
     assert [(s["type"], s["status"], s["time"]) for s in signatures] == [
@@ -888,7 +925,8 @@ def test_the_command_reads_a_c2sp_checkpoint_file(tmp_path, capsys):
     assert out == (
         "VERIFIED: the first 65 of 68 entries (seq 0 to 64); 3 later entries (seq 65 to 67) "
         f"unwitnessed; {AS_GIVEN}\n"
-        f"checkpoint: C2SP, origin {ORIGIN}, size 65, root {ROOT_65}\n"
+        f"checkpoint: C2SP, origin {ORIGIN}, size 65, root {ROOT_65}, deployment agents-eu1\n"
+        f"{_no_time(65)}\n"
     )
     code, text = _cli(str(SPIKE_LOG), {"checkpoint_file": str(cp), "as_json": True})
     payload = json.loads(text)
@@ -903,8 +941,9 @@ def test_a_signed_checkpoint_file_says_its_signatures_are_not_checked(tmp_path):
     assert code == 2 and text == (
         "VERIFIED: the first 40 of 68 entries (seq 0 to 39); 28 later entries (seq 40 to 67) "
         f"unwitnessed; {NOT_CHECKED}\n"
-        f"checkpoint: C2SP, origin {ORIGIN}, size 40, root {ROOT_40}\n"
+        f"checkpoint: C2SP, origin {ORIGIN}, size 40, root {ROOT_40}, deployment agents-eu1\n"
         f"{C40_LINE}\n"
+        f"{_no_time(40)}\n"
     )
     code, text = _cli(str(SPIKE_LOG), {"checkpoint_file": str(cp), "as_json": True})
     payload = json.loads(text)

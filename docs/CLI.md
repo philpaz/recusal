@@ -5,7 +5,7 @@ Every command and flag of `python -m recusal` (also installed as `recusal`), as
 flag is missing here, so this page cannot fall behind the code.
 
 ```text
-python -m recusal [--version] {init,verdict,audit,mcp,doctor,demo} ...
+python -m recusal [--version] {init,verdict,audit,key,mcp,doctor,demo} ...
 ```
 
 | Flag | What it does |
@@ -77,16 +77,33 @@ gives two results, never one: how far the history is verified, and, for a call, 
 verified part shows. Beside them it names what is known of who made the checkpoint:
 `as_given` (taken as supplied, with no signature), `not_checked` (it carries signatures, but
 none by its log was checked against a key you gave), `authenticated` (its log's signature
-verifies under a key you gave with `--key`, and no signature by a key you gave fails) or
-`signature_failed` (a signature by a key you gave does not verify: the checkpoint is refused
+verifies under a key you gave with `--key`, and no signature by a key you gave fails; no
+witness was required), `witnessed` (that, and every witness you required with `--witness`
+cosigned it), `witness_missing` (a witness you required has no cosignature on it under the
+key you gave) or `signature_failed` (a signature by a key you gave does not verify: the checkpoint is refused
 whole, and the history is `SIGNATURE FAILED`, verifying nothing). Each signature line is named
 with its signer, key ID, algorithm, role (`log` where its name is the checkpoint's origin,
 `cosigner` otherwise), status (`verified`, `failed`, `unknown_key` for a line by no key you
 gave, `not_checked` where you gave none) and, where it verified and carries one, its time. Exit
 0 verified, 1 short of the checkpoint, a conflict, broken or a signature failed, 2 no
 checkpoint it can read (or one it refuses), a signed checkpoint whose log signature was not
-checked against a key you gave, a key it cannot use, or an `--html` file it cannot write, 3
-verified but a call is provisional or not established. Its
+checked against a key you gave, one a witness you required did not cosign, a checkpoint past the limit you set with `--max-age`
+(freshness not established; the history still verified), a key it cannot use, or an `--html`
+file it cannot write, 3 verified but a call is provisional or not established. Where more than
+one applies, the lowest is given.
+
+A C2SP checkpoint's line names its deployment: the last part of an origin in the form recusal
+writes, `NAME/recusal-audit/v1/DEPLOYMENT`, or `no deployment` for any other origin. Its age
+follows the signature lines: whose signed time dates the entries it covers, that time, and how
+old it is by this computer's clock; then the limit you set and whether the checkpoint is
+`fresh` or `overdue`, or `no freshness limit configured`. With `--witness` the time is the
+cosignature's of the witness you required (the oldest, where you name more than one), and
+the words say the witness confirmed the entries covered; without it the time is the log's own
+signature's, and the words call it its operator's claim. The clock is read only where a signed time
+verified, and the JSON's `age` names it (`clock`: `system`) with its reading (`now`). A
+checkpoint may travel with the log; a recent time in it does not show that no newer checkpoint
+exists, which needs a source for the witness's latest state other than the checkpoint handed
+over. Its
 argument is the path to the log. The log is read once, as `audit verify` reads it: a line it
 cannot read is a broken log, and every result comes from that one read. Entries after the
 checkpoint are named as unwitnessed, never verified. A history short of the checkpoint verifies
@@ -99,8 +116,11 @@ number of entries and a place in the log always its `seq`, counted from 0: `VERI
 | `--checkpoint COUNT:HASH` | The checkpoint from your witness, as a count and the last entry's hash. Give this or `--checkpoint-file`. |
 | `--checkpoint-file FILE` | The checkpoint from your witness as a C2SP checkpoint (origin, size, Merkle root), alone or as a signed note. It matches where the Merkle root of the log's first entries, as many as its size, is its root. A signed one exits 2 unless `--key` checks its log's signature. One with extension lines is refused (exit 2), with the lines named: no signature covers them. |
 | `--key KEYSTRING` | A verifier key (`name+keyid+key`, C2SP signed-note) you obtained yourself, to check the checkpoint's signatures: the log's (ML-DSA-44, or Ed25519) and any witness's. Repeat it for each key. A line whose name and key ID match a key given is verified; any other is `unknown_key`. A key proves who signed only if you obtained its full key string yourself. Needs `pip install "recusal[witness]"` (cryptography 48.0.0 or later) where a line is by a key given; without it the command says so and exits 2. A key given with `--checkpoint COUNT:HASH`, or with a checkpoint that carries no signature, exits 2. |
+| `--witness KEYSTRING` | The verifier key of a witness you require, obtained yourself (the C2SP signed-note form, as `--key` takes). Its cosignature on the checkpoint, by that name and key ID, must verify: where every witness you name has one, and the log's signature verifies under a key you gave, the checkpoint is `witnessed`. A witness with no such line (absent, or a line under another key) makes it `witness_missing`, exit 2, and one whose cosignature fails `signature_failed`, exit 1. Each witness required is named in a line of its own. Its age is then measured from the witnesses' cosignatures (the oldest, where you name more than one), never from the log's own time. A key named after the checkpoint's origin is the log's own, not a witness, and is refused with exit 2. Repeat it for each witness you require. Without it, a checkpoint whose log signature verifies is `authenticated`, and the words say no witness was required. Needs `pip install "recusal[witness]"`; given with `--checkpoint COUNT:HASH` it exits 2. |
 | `--call HASH` | The hash of a call's entry: reports it as allowed (deferred to the host, not that it ran), refused or retry, each as of the checkpoint (a correction recorded after it, or left out of the log handed over, would not appear), superseded, provisional (its correction lies past the checkpoint) or not established. Only a permit is superseded or provisional: a refusal or retry that a later refusal names stays refused or retry. |
-| `--json` | Writes the result as JSON instead of text, with the bytes it read (their SHA-256 and size), the checkpoint and each call. |
+| `--json` | Writes the result as JSON instead of text, with the bytes it read (their SHA-256 and size), the checkpoint (its deployment too), its age and each call. |
+| `--max-age DURATION` | A freshness limit you set for a C2SP checkpoint: a whole number above 0 and one unit, `s`, `m`, `h` or `d` (written as `90m`, say). There is no default: without the flag the age is shown with the words `no freshness limit configured`. With it, the checkpoint is `fresh` where its signed time is within the limit by this computer's clock, and otherwise `overdue`, as it is where no signed time verifies under a key you gave: the history is still checked and shown, and the command exits 2, freshness not established. Given with `--checkpoint COUNT:HASH`, which carries no time, it exits 2. |
+| `--origin ORIGIN` | The log origin you expect, in full. A C2SP checkpoint of any other origin is refused with exit 2, its origin and deployment named beside the one you gave: a checkpoint of another deployment verifies nothing. Given with `--checkpoint COUNT:HASH`, which names no origin, it exits 2. Without it, a log key you gave still names its origin (a key's name is its log's origin), and the deployment is printed for you to read. |
 | `--html FILE` | Also writes the result as one offline HTML page, to a new file only (an existing file, the log itself included, is refused with exit 2 and left as it was). Without `--call` it lists every entry the checkpoint covers, as calls, in the page and in what is printed alike, up to 5,000 (a page of about 11 MB); past that it writes nothing and exits 2, and `--call HASH` writes one call's page. |
 
 ### The `--html` page
@@ -112,9 +132,11 @@ lets it fetch nothing, so opening it tells no one. Every value in it is escaped.
 - the history (`VERIFIED`, `SHORT OF CHECKPOINT`, `CONFLICT`, `BROKEN` or `SIGNATURE FAILED`),
   the command's own first line, each problem, and what the exit code means;
 - the checkpoint and what is known of who made it, in words (`as_given`, `not_checked`,
-  `authenticated` or `signature_failed`; an authenticated checkpoint names its log
-  signature's algorithm, and says where it is Ed25519 only, a classical signature), and each
-  of its signature lines: its status, the command's line for it, and its fields;
+  `authenticated`, `witnessed`, `witness_missing` or `signature_failed`; an authenticated or
+  witnessed checkpoint names its log signature's algorithm, and says where it is Ed25519
+  only, a classical signature), its deployment, each of its signature lines (its status, the
+  command's line for it, and its fields), each witness you required (`verified`, `failed` or
+  `missing`, with its line and fields), and its age (`no_limit`, `fresh` or `overdue`) with its fields;
 - each call: its status, its `seq`, the decision recorded, whether the checkpoint covers it, the
   refusal that names it, and the command's words for it, each ending at the checkpoint's
   boundary. Beside a call only the entry's tool, the entry a refusal names, and what decided it
@@ -122,8 +144,9 @@ lets it fetch nothing, so opening it tells no one. Every value in it is escaped.
   arguments;
 - what the check does not cover: whether a call ran, anything after the checkpoint, an entry
   left out of the log handed over, who made the checkpoint unless its log's signature
-  verifies under a key you gave, how old it is (a signature's time is shown as its signer
-  wrote it, compared with no clock), and arguments;
+  verifies under a key you gave, that a witness of yours saw it unless you required that
+  witness, how old it is beyond the signed time named (the log's own
+  time is its operator's claim), whether a newer checkpoint exists, and arguments;
 - the bytes judged (the log's file name, SHA-256 and size; never the folders it is in, here,
   in the JSON or in what is printed) and the command that gives the result again from the
   log and the checkpoint you hold;
@@ -133,8 +156,9 @@ lets it fetch nothing, so opening it tells no one. Every value in it is escaped.
 Each field the page shows names its place in the JSON (`data-field="calls.0.status"`), and
 each line the command prints is on the page, in order, marked `class="words"`, so a page can be
 read back against the JSON it carries. Each status is said in words beside its colour. The
-history is green only beside an `authenticated` checkpoint; beside one that is `as_given` or
-`not_checked` it is neutral, with the same words. The page is a view of one run, not evidence:
+history is green only beside a `witnessed` checkpoint that is not `overdue`; beside any other
+(`authenticated` with no witness required among them), or an overdue one, it is neutral, with
+the same words. The page is a view of one run, not evidence:
 the log and your own checkpoint are. [`examples/audit_check_html_demo.py`](../examples/audit_check_html_demo.py)
 writes three pages from a synthetic log.
 
@@ -154,6 +178,33 @@ the same for a log that is written under two names.
 | Flag | What it does |
 |---|---|
 | `--json` | Writes the offset, backup path, repair status and verification result as JSON. |
+
+## `key generate`
+
+`recusal key generate NAME --out FILE` makes a new private key named NAME in a new file and
+prints its verifier key, the public half, on the last line. A log's key is named after the
+log's origin (`<domain>/recusal-audit/v1/<deployment>`); a witness's key after the witness.
+Give the verifier key to whoever checks the signatures (`audit check --key`, or `--witness`
+for a witness's key); give the key file to no one, and the private key is never printed. Exit
+0 made; exit 2 refused, with nothing written: without `pip install "recusal[witness]"`, where
+FILE exists (a key file is never written over), where its folder cannot take it, or for a
+name a log or witness may not have (empty, over 255 bytes, or holding a space, a plus or a
+control character).
+
+The file is one line, `PRIVATE+KEY+<name>+<key ID>+base64(type || seed)`, with a 32-byte
+seed: the layout in which Go's note package (`golang.org/x/mod/sumdb/note`) writes a signer
+key, for Ed25519 (type 1) and ML-DSA-44 (type 6). `tests/test_signing.py` reads that
+package's documented example key and gets its documented verifier key, and checks that a key
+file recusal writes is the line Go's code builds from the same seed. On POSIX the file is
+made owner-only (mode 0600). On Windows the mode is not enforced: the file takes its folder's
+access list, which recusal neither sets nor checks, so keep it in a folder only its owner can
+open; the command says so when it runs there.
+
+| Flag | What it does |
+|---|---|
+| `--out FILE` | The new key file. Required. An existing file is never written over. |
+| `--algorithm {ML-DSA-44,Ed25519}` | ML-DSA-44, the default, for a log or a witness. Ed25519 makes a log's opt-in second signature line: a key of its own beside the ML-DSA-44 one, which signs only the log's own checkpoints. |
+| `--json` | Writes the name, algorithm, key ID, key file, its access and the verifier key as JSON. |
 
 ## `mcp pin` and `mcp verify`
 

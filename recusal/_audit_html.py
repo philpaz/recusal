@@ -10,15 +10,16 @@ the command gives it: its lines, and its JSON, the object ``audit check --json``
 ``<pre id="recusal-check">``, so a reader can compare their own run with it.
 
 Each line the command prints is on the page, in order, in an element of class ``words``: the
-history's line, each problem, a C2SP checkpoint's line, each of its signature lines, and each
-call's line.
+history's line, each problem, a C2SP checkpoint's line, each of its signature lines, each
+witness required, its age, and each call's line.
 
 One self-contained file: no script, no font file, no image, no link to anything, and a
 Content-Security-Policy that lets it fetch nothing, so it reads the same anywhere and opening
 it tells no one. Every value is HTML-escaped. Colour is never the only signal: each coloured
 state carries its status in words. The history is green only beside a checkpoint whose
-signatures were checked (``authenticated``); beside one taken as given or not checked it is
-neutral, with the same words. The page names the log by its file name and SHA-256, never by
+log signature was checked and that every witness the reader required cosigned
+(``witnessed``, 0.23 ruling D-W1), and that is not overdue; beside any other it is neutral,
+with the same words. The page names the log by its file name and SHA-256, never by
 its folders. The look is recusal.io's: its palette, and Newsreader,
 Inter and IBM Plex Mono where installed, with the site's fallbacks."""
 
@@ -46,10 +47,16 @@ STATES = {
     "not_established": "pending",
     "as_given": "pending",
     "not_checked": "pending",
-    "authenticated": "pass",
+    "authenticated": "pending",
+    "witnessed": "pass",
+    "witness_missing": "retry",
+    "missing": "retry",
     "signature_failed": "refused",
     "failed": "refused",
     "unknown_key": "pending",
+    "no_limit": "pending",
+    "fresh": "pass",
+    "overdue": "retry",
 }
 
 #: Calls listed with their details open; past this many, each opens on its own.
@@ -141,17 +148,20 @@ def _state(status: str) -> str:
     return STATES.get(status, "pending")
 
 
-#: The one checkpoint status beside which the history may show green: its signatures checked
-#: against a key the reader gave. Beside any other, a green VERIFIED would read as one green
-#: "verified" for a checkpoint nobody authenticated (D-V1, 2026-12-13).
-AUTHENTICATED = "authenticated"
+#: The one checkpoint status beside which the history may show green: its log's signature
+#: checked against a key the reader gave and every witness the reader required cosigning it
+#: (0.23 ruling D-W1, which supersedes D-V1's "green when authenticated"). Beside any other,
+#: a green VERIFIED would read as one green "verified" for a checkpoint no witness of the
+#: reader's was shown to have seen.
+WITNESSED = "witnessed"
 
 
-def _history_state(status: str, anchor_status: str) -> str:
-    """The history box's colour: as :data:`STATES` gives it, except that green stands only
-    beside an authenticated checkpoint; elsewhere the box is neutral, its words unchanged."""
+def _history_state(status: str, anchor_status: str, age_status: str = "no_limit") -> str:
+    """The history box's colour (and the age box's): as :data:`STATES` gives it, except that
+    green stands only beside a witnessed checkpoint that is not overdue; elsewhere the box
+    is neutral, its words unchanged."""
     state = _state(status)
-    if state == "pass" and anchor_status != AUTHENTICATED:
+    if state == "pass" and (anchor_status != WITNESSED or age_status == "overdue"):
         return "pending"
     return state
 
@@ -206,7 +216,10 @@ def _signatures(check: "Check", lines: Any) -> List[str]:
     if not found:
         return [_fields([("Signature lines", "anchor.signatures", found)])]
     count = f"{len(found)} signature {'line' if len(found) == 1 else 'lines'}"
-    out = [f"<p>{count}, each checked only against a key given with <code>--key</code>:</p>"]
+    out = [
+        f"<p>{count}, each checked only against a key given with <code>--key</code> or "
+        "<code>--witness</code>:</p>"
+    ]
     for i, (s, line) in enumerate(zip(found, lines)):
         key = f"anchor.signatures.{i}."
         rows = [
@@ -226,16 +239,75 @@ def _signatures(check: "Check", lines: Any) -> List[str]:
     return out
 
 
+def _required(check: "Check", lines: Any) -> List[str]:
+    """Each witness the reader required (``--witness``): what became of it in a coloured box,
+    the command's own line for it (``lines``), then its fields."""
+    required = check.anchor.required
+    if not required:
+        return [_fields([("Witnesses required (--witness)", "anchor.required", required)])]
+    out = []
+    for i, (r, line) in enumerate(zip(required, lines)):
+        key = f"anchor.required.{i}."
+        rows = [
+            ("Witness required (key name)", key + "name", r.name),
+            ("Key ID", key + "key_id", r.key_id),
+            ("Status", key + "status", r.status),
+            ("Time its cosignature carries (POSIX seconds)", key + "time", r.time),
+        ]
+        out.append(
+            f'<div class="verdict" data-state="{_e(_state(r.status))}">'
+            f'<span class="tag">witness required {_e(r.status)}</span>'
+            f'<div><p class="words">{_e(line)}</p>{_fields(rows)}</div></div>'
+        )
+    return out
+
+
+def _age_box(check: "Check", line: Any) -> List[str]:
+    """The checkpoint's age: for a C2SP checkpoint its status in a box with the command's own
+    line for it (``line``), then its fields, which a ``COUNT:HASH`` shows too (none read)."""
+    age = check.age
+    out = []
+    if line is not None:
+        state = _history_state(age.status, check.anchor.status)
+        out.append(
+            f'<div class="verdict" data-state="{_e(state)}">'
+            f'<span class="tag">age {_e(age.status)}</span><p class="words">{_e(line)}</p></div>'
+        )
+    out.append(
+        _fields(
+            [
+                ("Age: how it stands", "age.status", age.status),
+                ("Whose signed time dates it", "age.source", age.source),
+                ("Signed by (key name)", "age.signer", age.signer),
+                ("The signed time (POSIX seconds)", "age.signed", age.signed),
+                ("Freshness limit you set (seconds, --max-age)", "age.limit", age.limit),
+                ("Clock read against", "age.clock", age.clock),
+                ("Clock's reading (POSIX seconds)", "age.now", age.now),
+                ("Age (seconds)", "age.seconds", age.seconds),
+            ]
+        )
+    )
+    return out
+
+
 def _again(check: "Check") -> str:
     """The command that gives this history again, from the log and the checkpoint you hold
-    (and the keys you gave, where a signature line was checked against one)."""
+    (and the keys you gave, where a signature line was checked against one, each witness you
+    required, and the limit applied)."""
     anchor = check.anchor
     if anchor.form == "count_hash":
         given = f"--checkpoint {anchor.size}:{anchor.head}"
     else:
         given = "--checkpoint-file YOUR-CHECKPOINT-FILE"
-        if any(s.status != "not_checked" for s in anchor.signatures):
+        required = {(r.name, r.key_id) for r in anchor.required}
+        others = [s for s in anchor.signatures if (s.name, s.key_id) not in required]
+        # a line by a key no one gave reads unknown_key once any key is given: --witness explains it
+        unchecked = ("not_checked", "unknown_key") if required else ("not_checked",)
+        if any(s.status not in unchecked for s in others):
             given += " --key YOUR-KEY-STRING"
+        given += " --witness YOUR-WITNESS-KEY-STRING" * len(anchor.required)
+        if check.age.limit is not None:
+            given += f" --max-age {check.age.limit}s"
     return f"recusal audit check {check.source.name} {given} --json"
 
 
@@ -266,7 +338,8 @@ def render(check: "Check") -> str:
         '<section id="result"><h2>The result</h2>',
         "<p>Two results, never one: how far the history is verified, and beside it what is "
         "known of the checkpoint it was checked against.</p>",
-        f'<div class="verdict" data-state="{_e(_history_state(history.status, anchor.status))}">'
+        f'<div class="verdict" data-state="'
+        f'{_e(_history_state(history.status, anchor.status, check.age.status))}">'
         f'<span class="tag">{_e(words.label)}</span><p class="words">{_e(words.headline)}</p></div>',
     ]
     if words.problems:
@@ -293,10 +366,13 @@ def render(check: "Check") -> str:
                 ("Size (entries it covers)", "anchor.size", anchor.size),
                 (head, "anchor.head", anchor.head),
                 ("Origin", "anchor.origin", anchor.origin),
+                ("Deployment (the origin's last part)", "anchor.deployment", anchor.deployment),
                 ("Status", "anchor.status", anchor.status),
             ]
         ),
         *_signatures(check, words.signatures),
+        *_required(check, words.required),
+        *_age_box(check, words.age),
         "</section>",
         '<section id="history"><h2>The history</h2>',
         _fields(

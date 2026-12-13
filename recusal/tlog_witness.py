@@ -42,7 +42,8 @@ witness's cosignature lines, and each function in ``logs`` says whether a note's
 lines hold a valid signature by that log's key. No signature algorithm is in the standard
 library; with the ``recusal[witness]`` extra, :mod:`recusal._signing` supplies both: a
 witness's ML-DSA-44 key (``load_key(path).sign``; tlog-witness: "Witnesses SHOULD use
-ML-DSA-44.") and ``trusts(keys)`` for each log. One process: a lock makes each
+ML-DSA-44.") and ``trusts(keys)`` for each log; :meth:`TreeWitness.from_key_file` builds a
+witness from the two, given a key file and each log's verifier keys. One process: a lock makes each
 check-and-record atomic, as the spec requires ("checking the old size against the latest
 checkpoint and persisting the new checkpoint must be performed atomically"); two processes
 sharing a store folder are not serialized."""
@@ -53,7 +54,7 @@ import json
 import os
 import threading
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from ._atomic import atomic_write
 from .tlog import (
@@ -110,6 +111,30 @@ class TreeWitness:
         self.sign = sign
         self.logs = dict(logs)
         self._lock = threading.Lock()
+
+    @classmethod
+    def from_key_file(
+        cls, folder: str, key_file: str, *, logs: Mapping[str, Sequence[str]]
+    ) -> "TreeWitness":
+        """The witness in ``folder``, cosigning with the private key in ``key_file`` (as
+        ``recusal key generate`` writes it), and trusting for each origin in ``logs`` the
+        verifier keys given for it (``trusts(keys)``). Needs the ``witness`` extra: without it
+        :class:`recusal._signing.SigningUnavailable` is raised and nothing is made. Keys given
+        as one string, or a witness key named after an origin it cosigns (its lines would
+        read as that log's own), raise ``ValueError``."""
+        from ._signing import load_key, trusts
+
+        for origin, keys in logs.items():
+            if isinstance(keys, str):
+                raise ValueError(f"the keys trusted for {origin} are a list, not one string")
+        signer = load_key(key_file)
+        if signer.name in logs:
+            raise ValueError(
+                f"the witness's key is named {signer.name}, a log it cosigns: its lines would "
+                "read as that log's own"
+            )
+        trusted = {origin: trusts(list(keys)) for origin, keys in logs.items()}
+        return cls(folder, sign=signer.sign, logs=trusted)
 
     def latest(self, origin: str) -> Cosigned:
         """What the customer reads from their witness: the tree head it last cosigned."""

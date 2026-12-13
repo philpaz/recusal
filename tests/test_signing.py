@@ -598,3 +598,91 @@ def test_a_build_without_ml_dsa_says_so(monkeypatch, tmp_path):
     text, lines = _split(C31)
     with pytest.raises(SigningUnavailable, match="OpenSSL 3.5.0 or later"):
         check_note(text, lines, [KEYS["log_pq"]])
+
+
+# ---- key files in the layout of Go's note package --------------------------------------------
+#
+# golang.org/x/mod/sumdb/note, read 2026-12-13 (github.com/golang/mod, master):
+#
+# note.go, the package documentation: a signer key is "a plain text string of the form
+# "PRIVATE+KEY+<name>+<hash>+<keydata>"", and its example pair is the one below.
+# note.go, the algorithms: "algEd25519 = 1", "algMLDSA44 = 6".
+# note.go, GenerateKey (Ed25519):
+#     pubkey := append([]byte{algEd25519}, pub...)
+#     privkey := append([]byte{algEd25519}, priv.Seed()...)
+#     h := keyHash(name, pubkey)
+#     skey = fmt.Sprintf("PRIVATE+KEY+%s+%08x+%s", name, h, base64.StdEncoding.EncodeToString(privkey))
+#     vkey = fmt.Sprintf("%s+%08x+%s", name, h, base64.StdEncoding.EncodeToString(pubkey))
+# note.go, keyHash: h := sha256.New(); h.Write([]byte(name)); h.Write([]byte("\n"));
+#     h.Write(key); sum := h.Sum(nil); return binary.BigEndian.Uint32(sum)
+# mldsa.go ("//go:build go1.27 && !fips140v1.0"), generateMLDSA44Key:
+#     seed := make([]byte, mldsa.PrivateKeySize)
+#     pubkey := append([]byte{algMLDSA44}, priv.PublicKey().Bytes()...)
+#     privkey := append([]byte{algMLDSA44}, seed...)
+#     h := keyHash(name, pubkey)
+#     and the same two fmt.Sprintf lines.
+# crypto/mldsa (github.com/golang/go, master): "PrivateKeySize = 32".
+
+GO_SKEY = "PRIVATE+KEY+PeterNeumann+c74f20a3+AYEKFALVFGyNhPJEMzD1QIDr+Y7hfZx09iUvxdXHKDFz"
+GO_VKEY = "PeterNeumann+c74f20a3+ARpc2QcUPDhMQegwxbzhKqiBfsVkmqq/LDE4izWy10TW"
+
+
+def _go_key_hash(name, key):
+    """keyHash, line for line."""
+    return struct.unpack(">I", hashlib.sha256(name.encode("utf-8") + b"\n" + key).digest()[:4])[0]
+
+
+def _go_keys(name, alg, seed, public):
+    """The signer and verifier keys GenerateKey and generateMLDSA44Key build, line for line."""
+    pubkey, privkey = bytes([alg]) + public, bytes([alg]) + seed
+    h = _go_key_hash(name, pubkey)
+    skey = f"PRIVATE+KEY+{name}+{h:08x}+{base64.b64encode(privkey).decode('ascii')}"
+    return skey, f"{name}+{h:08x}+{base64.b64encode(pubkey).decode('ascii')}"
+
+
+def test_go_s_documented_key_pair_is_what_its_code_builds_and_its_verifier_key_reads():
+    """The example pair, taken apart and built again by Go's own lines: the type byte and a
+    32-byte seed. recusal reads the verifier key with the standard library alone."""
+    privkey = base64.b64decode(GO_SKEY.split("+", 4)[4], validate=True)
+    pubkey = base64.b64decode(GO_VKEY.split("+", 2)[2], validate=True)
+    assert (privkey[0], len(privkey), pubkey[0], len(pubkey)) == (0x01, 33, 0x01, 33)
+    assert _go_keys("PeterNeumann", 0x01, privkey[1:], pubkey[1:]) == (GO_SKEY, GO_VKEY)
+    key = parse_key(GO_VKEY)
+    assert (key.name, key.key_id.hex(), key.type, key.public) == (
+        "PeterNeumann",
+        "c74f20a3",
+        0x01,
+        pubkey[1:],
+    )
+
+
+@needs_signing
+@pytest.mark.parametrize("ending", ["", "\n", "\r\n"])
+def test_a_key_file_holding_go_s_documented_signer_key_reads(tmp_path, ending):
+    """Go's documented signer key in a file, as a program would write the string
+    GenerateKey returns (with or without a line end): recusal loads the key the documented
+    verifier key names, and what it signs verifies under that verifier key."""
+    path = tmp_path / "go.key"
+    path.write_bytes((GO_SKEY + ending).encode("ascii"))
+    os.chmod(path, 0o600)
+    signer = load_key(str(path), now=lambda: NOW)
+    assert (signer.name, signer.algorithm, signer.vkey) == ("PeterNeumann", "Ed25519", GO_VKEY)
+    text = checkpoint_text("PeterNeumann", 0, hashlib.sha256(b"").digest())
+    note = text + "\n" + signer.sign(text.encode("utf-8"))
+    found = check_note(*split_note(note), [GO_VKEY])
+    assert [(s.name, s.algorithm, s.role, s.status) for s in found] == [
+        ("PeterNeumann", "Ed25519", "log", "verified")
+    ]
+
+
+@needs_signing
+@pytest.mark.parametrize("algorithm, alg", [("ML-DSA-44", 0x06), ("Ed25519", 0x01)])
+def test_a_key_file_recusal_writes_is_the_line_go_s_code_builds_from_its_seed(
+    tmp_path, algorithm, alg
+):
+    path = tmp_path / "log.key"
+    vkey = generate_key(EU1, str(path), algorithm=algorithm)
+    line = path.read_bytes().decode("utf-8")
+    seed = base64.b64decode(line.rstrip("\n").split("+", 4)[4], validate=True)[1:]
+    assert len(seed) == 32 and line.count("\n") == 1 and line.endswith("\n")
+    assert _go_keys(EU1, alg, seed, parse_key(vkey).public) == (line[:-1], vkey)
