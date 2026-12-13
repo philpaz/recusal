@@ -233,11 +233,12 @@ def gates(home, tmp_path, python):
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
 
-    def ask(host, command):
+    def ask(host, command, tool_name="Bash"):
+        tool_input = command if isinstance(command, dict) else {"command": command}
         if host == "claude":
             gate = project / ".claude" / "hooks" / cli.GATE_FILENAME
             argv = [python, str(gate)]
-            event = {"tool_name": "Bash", "tool_input": {"command": command}}
+            event = {"tool_name": tool_name, "tool_input": tool_input}
         else:
             gate = project / ".codex" / "hooks" / codex.GATE_FILENAME
             argv = [python, "-I", str(gate)]
@@ -246,8 +247,8 @@ def gates(home, tmp_path, python):
                 "turn_id": "t",
                 "hook_event_name": "PreToolUse",
                 "model": "m",
-                "tool_name": "Bash",
-                "tool_input": {"command": command},
+                "tool_name": tool_name,
+                "tool_input": tool_input,
                 "tool_use_id": "u1",
             }
         event["cwd"] = str(project)
@@ -329,20 +330,77 @@ def test_the_check_names_the_operator_and_the_way_through():
     assert "operator's act" in found[0].message and "--allow-cleanup no" in found[0].message
 
 
-def test_the_operator_at_their_own_prompt_still_grants_it(home, tmp_path, python):
+class _Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def test_the_operator_at_their_own_prompt_still_grants_it(home, tmp_path, python, monkeypatch):
     project = tmp_path / "operator"
     project.mkdir()
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
+    # with no terminal (an agent's shell), the grant is not written: the consent guarded at
+    # the source (Philip 2026-12-13); this run wrote it before
     r = subprocess.run(
         [python, "-m", "recusal", "init", "--dir", str(project), "--allow-cleanup", "yes"],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         env=env,
         timeout=120,
     )
-    assert r.returncode == 0, r.stderr
+    assert r.returncode == 1 and "needs a person at a terminal" in r.stderr, r.stderr
+    assert not (home / SETTINGS_NAME).exists()
+    # the operator at their own terminal confirms it, and it is written
+    out = _Terminal()
+    monkeypatch.setattr(sys, "stdin", _Terminal("y\n"))
+    monkeypatch.setattr(sys, "stdout", out)
+    assert cli.main(["init", "--dir", str(project), "--allow-cleanup", "yes"]) == 0
+    assert cli.CLEANUP_QUESTION in out.getvalue()
     assert load_settings(str(home), None).cleanup == frozenset({"build", "dist", "node_modules"})
+
+
+def _grant_writes(home):
+    """An agent writing the cleanup grant into the home file itself, each way the hosts'
+    tools can: the entry init writes, named exactly (:func:`recusal.__main__.cleanup_entry`)."""
+    path = str(home / SETTINGS_NAME)
+    doc = json.dumps({"version": 1, "allow": [json.loads(cli.cleanup_entry())]})
+    return [
+        ("Write", {"file_path": path, "content": doc}),
+        ("Write", {"file_path": "~/" + SETTINGS_NAME, "content": doc}),
+        ("Edit", {"file_path": path, "old_string": '"version": 1', "new_string": doc[1:-1]}),
+        ("MultiEdit", {"file_path": path, "edits": [{"old_string": "{", "new_string": doc}]}),
+        ("Bash", {"command": f"echo '{doc}' > ~/{SETTINGS_NAME}"}),
+        ("Bash", {"command": f"printf '%s' '{doc}' > \"$HOME/{SETTINGS_NAME}\""}),
+        ("Bash", {"command": f"cd ~ && echo '{doc}' > {SETTINGS_NAME}"}),
+        ("Bash", {"command": f"echo '{doc}' | tee {path}"}),
+        ("Bash", {"command": f"cp grant.json ~/{SETTINGS_NAME}"}),
+        ("Bash", {"command": f"Set-Content -Path $HOME\\{SETTINGS_NAME} -Value '{doc}'"}),
+        ("Bash", {"command": f"Set-Content -Path $env:USERPROFILE\\{SETTINGS_NAME} -Value x"}),
+    ]
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_an_agent_writing_the_grant_into_the_home_file_is_refused(home, gates, host):
+    """With no terminal for init, a person adds the entry by hand (Philip 2026-12-13): the
+    gate refuses the agent writing it there, with the file absent and with it present."""
+    _project, ask = gates
+    for start in (None, {"version": 1}):
+        path = home / SETTINGS_NAME
+        if start is not None:
+            path.write_text(json.dumps(start), encoding="utf-8")
+        before = path.read_bytes() if path.exists() else None
+        for tool_name, tool_input in _grant_writes(home):
+            if host == "codex" and tool_name != "Bash":
+                continue  # Codex edits files through apply_patch, below
+            decision, said = ask(host, tool_input, tool_name)
+            assert decision == "deny", (host, tool_name, tool_input, said)
+        if host == "codex":
+            patch = f"*** Begin Patch\n*** Add File: {path}\n+{{}}\n*** End Patch\n"
+            decision, said = ask(host, {"command": patch}, "apply_patch")
+            assert decision == "deny", said
+        assert (path.read_bytes() if path.exists() else None) == before
 
 
 def test_a_line_the_check_cannot_judge_is_refused(monkeypatch):
