@@ -54,7 +54,16 @@ default ("no freshness limit configured"). With one, a checkpoint is ``fresh`` o
 ``overdue``; overdue still verifies the history, and freshness is not established (exit 2).
 Where the history verified and the checkpoint is overdue, the first line says so (ruling
 D-B1): it leads with OVERDUE, who confirmed the entries covered, how old that is and the
-limit, and the history's own line follows it unchanged (:attr:`Check.headline`). The
+limit, and the history's own line follows it unchanged (:attr:`Check.headline`).
+
+Where a witness the reader required (``--witness``) did not confirm the checkpoint, that
+leads instead (ruling D-H1, applying D-W1): the first line says NOT WITNESSED
+(``witness_missing``) or SIGNATURE FAILED (``signature_failed``), names each such witness, and
+says what the entries are then checked against, the operator's own signature where its log's
+signature verified; a history that verified follows as MATCHES CHECKPOINT, "match the
+checkpoint the log's own key signed", never VERIFIED, which would read as the reader's own
+verdict; and each call is ``not_established``, never ``allowed`` or ``refused``. The exit
+codes are as before. The
 deployment is the last part of an origin in the form recusal writes (D-S1,
 ``<domain>/recusal-audit/v1/<deployment>``); a checkpoint for another origin than the one
 pinned is refused (:class:`OtherOrigin`)."""
@@ -130,10 +139,13 @@ AGE_SOURCES = ("log", "witness")
 #: The clock an age is read against: this computer's (``system``), or a time the caller gave.
 CLOCKS = ("system", "given")
 #: What the first line of a result leads with (:attr:`Check.headline`, the JSON's
-#: ``headline``): ``overdue`` where the history verified and the checkpoint is past the limit
-#: the reader set (0.23 ruling D-B1: "when `--max-age` is exceeded, the FIRST line must say
-#: OVERDUE"), and otherwise the history's status. The history's own status is unchanged.
-HEADLINE_STATUSES = HISTORY_STATUSES + ("overdue",)
+#: ``headline``): ``witness_missing`` or ``signature_failed`` where a witness the reader
+#: required did not confirm the checkpoint (0.23 ruling D-H1: "The JSON `headline` carries
+#: "witness_missing" or "signature_failed""); else ``overdue`` where the history verified and
+#: the checkpoint is past the limit the reader set (ruling D-B1: "when `--max-age` is exceeded,
+#: the FIRST line must say OVERDUE"); and otherwise the history's status. The history's own
+#: status is unchanged.
+HEADLINE_STATUSES = HISTORY_STATUSES + ("witness_missing", "overdue")
 
 #: The origin recusal writes (0.23 ruling D-S1): ``<domain>/recusal-audit/v1/<deployment>``.
 _DEPLOYMENT = re.compile(r".+/recusal-audit/v1/([^/]+)")
@@ -699,6 +711,17 @@ _REQUIRED_WORDS = {
     "failed": "its cosignature does not verify under the key you gave",
     "missing": "missing: the checkpoint carries no signature line by that name and key ID",
 }
+#: What the first line leads with where a witness the reader required did not confirm the
+#: checkpoint (ruling D-H1), by the headline it gives.
+_LEADS = {"witness_missing": "NOT WITNESSED", "signature_failed": "SIGNATURE FAILED"}
+#: The history's label where it verified against a checkpoint that a witness the reader
+#: required did not confirm (D-H1): never VERIFIED, which reads as the reader's own verdict.
+_MATCHED = "MATCHES CHECKPOINT"
+#: A witness the reader required that did not confirm the checkpoint, by what became of it.
+_UNCONFIRMED_WORDS = {
+    "missing": "has no cosignature on it under the key you gave (--witness)",
+    "failed": "has a cosignature on it that does not verify under the key you gave (--witness)",
+}
 _EXIT_WORDS = {
     0: "the history verified, and no call listed is provisional or not established",
     1: "the history did not verify: short of the checkpoint, in conflict with it, or broken, "
@@ -870,10 +893,95 @@ def _overdue_words(age: Age, anchor: "Anchor") -> str:
     return f"OVERDUE: {said}: freshness not established"
 
 
+def _is_overdue(history: History, age: Age) -> bool:
+    """Whether the first lines say OVERDUE (ruling D-B1): the history verified and the
+    checkpoint is past the limit the reader set."""
+    return history.status == "verified" and age.status == "overdue"
+
+
 def _required_words(r: Required) -> str:
     """One witness the reader required, in words: who, and what became of it."""
     line = f"witness required, {r.name}, key ID {r.key_id}: {_REQUIRED_WORDS[r.status]}"
     return line if r.time is None else f"{line}, {_when(r.time)}"
+
+
+def _unconfirmed(anchor: "Anchor") -> Tuple[Required, ...]:
+    """The witnesses the reader required (``--witness``) whose cosignature did not verify."""
+    return tuple(r for r in anchor.required if r.status != "verified")
+
+
+def _led_by(anchor: "Anchor") -> Optional[str]:
+    """What the first line leads with where a witness the reader required did not confirm
+    ``anchor`` (ruling D-H1): ``signature_failed`` where a signature on it failed, else
+    ``witness_missing``; ``None`` where every witness required confirmed it, or none was."""
+    if not _unconfirmed(anchor):
+        return None
+    return "signature_failed" if anchor.status == "signature_failed" else "witness_missing"
+
+
+def _unconfirmed_reason(anchor: "Anchor") -> str:
+    """Why nothing is established for a call where a witness the reader required did not
+    confirm ``anchor`` (D-H1: "not established (no witness you required confirmed this
+    checkpoint)"); "not every" where one of several did confirm it."""
+    if len(_unconfirmed(anchor)) == len(anchor.required):
+        return "no witness you required confirmed this checkpoint"
+    return "not every witness you required confirmed this checkpoint"
+
+
+def _logged(anchor: "Anchor") -> bool:
+    """Whether a signature by the checkpoint's own log verifies under a key the reader gave."""
+    return any(s.role == "log" and s.status == "verified" for s in anchor.signatures)
+
+
+def _vouched(anchor: "Anchor") -> str:
+    """What the entries of a checkpoint that a witness required did not confirm are checked
+    against, in words: the signatures on it that verify under a key the reader gave, the
+    log's own (the operator's) first."""
+    said = ["the operator's own signature (the log's key)"] if _logged(anchor) else []
+    names: List[str] = []
+    for s in anchor.signatures:
+        if s.role != "log" and s.status == "verified" and s.name not in names:
+            names.append(s.name)
+    said += [f"the cosignature of {name}" for name in names]
+    if not said:
+        return (
+            "no signature on it verifies under a key you gave, so nothing shows who made the "
+            "checkpoint the entries are checked against"
+        )
+    return "the entries are checked only against " + " and ".join(said)
+
+
+def _witness_words(anchor: "Anchor") -> Optional[str]:
+    """The first line where a witness the reader required did not confirm the checkpoint
+    (ruling D-H1): NOT WITNESSED or SIGNATURE FAILED, why, each witness required that did not
+    confirm it by name and key ID, and what the entries are checked against; where a signature
+    failed, that the checkpoint is refused whole, so that no entry is checked at all."""
+    led = _led_by(anchor)
+    if led is None:
+        return None
+    reason = _unconfirmed_reason(anchor)
+    who = ", and ".join(
+        f"{r.name} (key ID {r.key_id}) {_UNCONFIRMED_WORDS[r.status]}" for r in _unconfirmed(anchor)
+    )
+    if led == "signature_failed":
+        then = (
+            "a signature on it fails under the key you gave for it, so the checkpoint is "
+            "refused whole and no entry is checked against it"
+        )
+    else:
+        then = _vouched(anchor)
+    return f"{_LEADS[led]}: {reason}: {who}; {then}"
+
+
+def _matching(anchor: "Anchor") -> str:
+    """The checkpoint a history that verified matches, where a witness required did not
+    confirm it (D-H1: "matches the checkpoint the log's own key signed")."""
+    if _logged(anchor):
+        return "the checkpoint the log's own key signed"
+    return (
+        "the checkpoint you supplied, on which no signature by its log verifies under a key "
+        "you gave (--key)"
+    )
 
 
 def _failed(signatures: Tuple[Signature, ...]) -> List[str]:
@@ -888,17 +996,21 @@ def _failed(signatures: Tuple[Signature, ...]) -> List[str]:
 
 
 class Words(NamedTuple):
-    """What a check says, in its parts: :meth:`Check.lines` is ``overdue`` (only where
-    :attr:`Check.headline` is ``overdue``: the first line then says OVERDUE), ``history``
-    (the history beside the checkpoint's status), each problem (indented), ``checkpoint``,
-    ``signatures`` (one line for each signature line of the checkpoint), ``required`` (one
-    for each witness required), ``age`` and ``calls``, in that order, and the command prints
-    those lines.
+    """What a check says, in its parts: :meth:`Check.lines` is ``witness`` (only where a
+    witness the reader required did not confirm the checkpoint: the first line then says NOT
+    WITNESSED or SIGNATURE FAILED, ``witness_label``; ruling D-H1), ``overdue`` (only where the
+    history verified and the checkpoint is past the limit the reader set: that line says
+    OVERDUE; ruling D-B1), ``history`` (the history beside the checkpoint's status), each
+    problem (indented), ``checkpoint``, ``signatures`` (one line for each signature line of
+    the checkpoint), ``required`` (one for each witness required), ``age`` and ``calls``, in
+    that order, and the command prints those lines.
     ``label`` names the history, ``anchor`` what is known of the checkpoint, ``exit`` what
     the exit code means, and ``limits`` what a check does not cover; a page shows each part
     in its place."""
 
     label: str
+    witness_label: Optional[str]
+    witness: Optional[str]
     overdue: Optional[str]
     history: str
     anchor: str
@@ -927,11 +1039,17 @@ class Check(NamedTuple):
 
     @property
     def headline(self) -> str:
-        """What the first line leads with (:data:`HEADLINE_STATUSES`): ``overdue`` where the
-        history verified and the checkpoint is past the limit the reader set, so that a reader
-        of the first line sees it (ruling D-B1); otherwise the history's status. A history
-        that did not verify leads with its own status, as it exits 1 whatever the age."""
-        if self.history.status == "verified" and self.age.status == "overdue":
+        """What the first line leads with (:data:`HEADLINE_STATUSES`): ``witness_missing`` or
+        ``signature_failed`` where a witness the reader required did not confirm the
+        checkpoint, whatever the history (ruling D-H1: an operator-signed history never
+        headlines as VERIFIED); else ``overdue`` where the history verified and the checkpoint
+        is past the limit the reader set, so that a reader of the first line sees it (ruling
+        D-B1); otherwise the history's status. A history that did not verify leads with its
+        own status otherwise, as it exits 1 whatever the age."""
+        led = _led_by(self.anchor)
+        if led is not None:
+            return led
+        if _is_overdue(self.history, self.age):
             return "overdue"
         return self.history.status
 
@@ -971,12 +1089,13 @@ class Check(NamedTuple):
         }
 
     def lines(self) -> List[str]:
-        """The words, one line each: OVERDUE first where that is the headline, then the
-        history beside the checkpoint's status, each problem, a C2SP checkpoint's origin,
-        size, root and deployment, each of its signatures, each witness required, its age,
-        then each call."""
+        """The words, one line each: NOT WITNESSED or SIGNATURE FAILED first where a witness
+        required did not confirm the checkpoint, then OVERDUE where the history verified past
+        the limit, then the history beside the checkpoint's status, each problem, a C2SP
+        checkpoint's origin, size, root and deployment, each of its signatures, each witness
+        required, its age, then each call."""
         words = self.words()
-        out = [] if words.overdue is None else [words.overdue]
+        out = [line for line in (words.witness, words.overdue) if line is not None]
         out += [words.history] + [f"  {problem}" for problem in words.problems]
         if words.checkpoint is not None:
             out.append(words.checkpoint)
@@ -988,12 +1107,19 @@ class Check(NamedTuple):
     def words(self) -> Words:
         """Every word of this result, in its parts (:class:`Words`)."""
         history, anchor = self.history, self.anchor
+        led = _led_by(anchor)
+        label = _MATCHED if led is not None and history.status == "verified" else None
         if history.status == "verified":
             n, later = history.through, history.unwitnessed
             total = n + later
-            first = f"VERIFIED: the first {n} of {total} {'entry' if total == 1 else 'entries'}"
+            first = f"the first {n} of {total} {'entry' if total == 1 else 'entries'}"
             if n:
                 first += f" ({_span(0, n)})"
+            if label is None:
+                first = f"VERIFIED: {first}"
+            else:  # D-H1: what it matches, never the reader's own verdict
+                verb = "matches" if n == 1 else "match"
+                first = f"{label}: {first} {verb} {_matching(anchor)}"
             if later:
                 noun = "entry" if later == 1 else "entries"
                 first += f"; {later} later {noun} ({_span(n, n + later)}) unwitnessed"
@@ -1014,8 +1140,10 @@ class Check(NamedTuple):
             )
         said = _anchor_words(anchor)
         return Words(
-            _LABELS[history.status],
-            _overdue_words(self.age, anchor) if self.headline == "overdue" else None,
+            label or _LABELS[history.status],
+            None if led is None else _LEADS[led],
+            _witness_words(anchor),
+            _overdue_words(self.age, anchor) if _is_overdue(history, self.age) else None,
             f"{first}; checkpoint {anchor.status} ({said})",
             said,
             tuple(history.problems),
@@ -1055,10 +1183,24 @@ def _against(entries: List[Dict[str, Any]], anchor: Anchor) -> History:
     return _covered(entries, Checkpoint(anchor.size, anchor.head))
 
 
-def _call(entries: List[Dict[str, Any]], book: _Book, entry_hash: str, history: History) -> Call:
+def _call(
+    entries: List[Dict[str, Any]],
+    book: _Book,
+    entry_hash: str,
+    history: History,
+    unconfirmed: Optional[str] = None,
+) -> Call:
+    """What the check establishes for the call whose entry has ``entry_hash``. Where a
+    witness the reader required did not confirm the checkpoint, ``unconfirmed`` says so, and
+    the call is ``not_established`` for that reason, never ``allowed`` or ``refused`` (ruling
+    D-H1); where it would be not established anyway, its own reason follows."""
     if history.status != "verified":
-        return Call(entry_hash, None, None, "not_established", _NOT_VERIFIED, False, None, ())
+        detail = _NOT_VERIFIED if unconfirmed is None else f"{unconfirmed}, and {_NOT_VERIFIED}"
+        return Call(entry_hash, None, None, "not_established", detail, False, None, ())
     found, position, correction = _dispose(entries, book, entry_hash, history.through)
+    if unconfirmed is not None:
+        also = f", and {found.detail}" if found.status == "not_established" else ""
+        found = Disposition("not_established", unconfirmed + also)
     if position is None:
         return Call(entry_hash, None, None, found.status, found.detail, False, None, ())
     entry = entries[position]
@@ -1164,7 +1306,8 @@ def check_log(
     else:
         asked = () if calls is None else (calls,) if isinstance(calls, str) else tuple(calls)
     book = _book(entries) if asked else _Book({}, {})
-    found = tuple(_call(entries, book, h, history) for h in asked)
+    reason = None if _led_by(anchor) is None else _unconfirmed_reason(anchor)
+    found = tuple(_call(entries, book, h, history, reason) for h in asked)
     return Check(
         RESULT_FORMAT,
         __version__,

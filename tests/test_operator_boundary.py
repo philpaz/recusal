@@ -15,14 +15,19 @@ Each check runs that command as its own process, twice, each with ``--html``: on
 ``--json``, once in words. In each run the page carries what was printed and the exit code is
 the JSON's; across the two, the words and the JSON are one result but for the clock's reading
 (two processes read it a moment apart); and the page's title and boxes say the JSON's
-statuses. Each case's statuses and exit code are asserted exactly. The witness's clock is set 61 minutes behind this computer's, so its cosignatures
+statuses, led by NOT WITNESSED or SIGNATURE FAILED, then OVERDUE, as the JSON's ``headline``
+says (rulings D-H1 and D-B1). Each case's statuses and exit code are asserted exactly. The
+witness's clock is set 61 minutes behind this computer's, so its cosignatures
 read as 61 minutes old, as they would to a customer checking 61 minutes after they were made.
 
 (a) The operator controls the log signer.
 
 - A rewritten history under a checkpoint only its own log key signed: ``witness_missing``,
   exit 2, not established. So is the same history cosigned by a witness the operator runs,
-  whose key the customer did not configure.
+  whose key the customer did not configure. The first line says NOT WITNESSED and names the
+  customer's witness; the history's line follows as MATCHES CHECKPOINT ("match the checkpoint
+  the log's own key signed"), never VERIFIED; the forged permit is not established, never
+  allowed; and nothing on the page is green (ruling D-H1).
 - The checkpoint the customer's witness cosigned, beside a log rewritten under it:
   ``conflict``, exit 1.
 
@@ -38,6 +43,7 @@ read as 61 minutes old, as they would to a customer checking 61 minutes after th
   witness's name by another key: ``witness_missing``, exit 2. As ruling D-W1 sets them out:
   "A named witness whose line is absent or whose key is unknown: `witness_missing`, exit 2
   (not established). A named witness's cosignature that fails: `signature_failed`, exit 1."
+  Each leads with the witness (NOT WITNESSED, or SIGNATURE FAILED), as D-H1 rules.
 
 (c) Dropping or holding back records.
 
@@ -147,6 +153,10 @@ LABELS = {
     "broken": "BROKEN",
     "signature_failed": "SIGNATURE FAILED",
 }
+#: What leads where a witness the customer required did not confirm the checkpoint, by the
+#: headline (ruling D-H1); and the history's label then, where it verified: never VERIFIED.
+LEADS = {"witness_missing": "NOT WITNESSED", "signature_failed": "SIGNATURE FAILED"}
+MATCHED = "MATCHES CHECKPOINT"
 _PAGES = itertools.count()
 
 
@@ -283,17 +293,15 @@ def _steady_json(result: Dict[str, Any]) -> Dict[str, Any]:
     return dict(result, age=dict(result["age"], now="#", seconds="#"))
 
 
-def _history_box(page: str) -> Tuple[str, str, str]:
-    """The history's box on the page: its colour, its tag and its words."""
-    tags = "|".join(LABELS.values())
-    found = re.search(
-        r'<div class="verdict" data-state="([^"]*)"><span class="tag">(' + tags + r")</span>"
+def _boxes(page: str) -> List[Tuple[str, str, str]]:
+    """The page's boxes that carry a line of the command's, in order: each one's colour, tag
+    and words."""
+    found = re.findall(
+        r'<div class="verdict" data-state="([^"]*)"><span class="tag">([^<]*)</span>'
         r'<p class="words">([^<]*)</p></div>',
         page,
     )
-    assert found is not None
-    state, tag, said = found.groups()
-    return state, tag, html.unescape(said)
+    return [(state, tag, html.unescape(said)) for state, tag, said in found]
 
 
 def _agree(code: int, printed: str, words_code: int, words: str, pages: Tuple[str, str]) -> Seen:
@@ -311,17 +319,29 @@ def _agree(code: int, printed: str, words_code: int, words: str, pages: Tuple[st
     assert _steady(lines) == _steady(page_words)
     assert _steady_json(words_page_json) == _steady_json(result)
     status, anchor = result["status"], result["anchor"]["status"]
-    overdue = result["headline"] == "overdue"
-    assert result["headline"] == ("overdue" if status == "verified" and
-                                  result["age"]["status"] == "overdue" else status)  # fmt: skip
-    title = f"recusal audit check: {'OVERDUE, ' if overdue else ''}{LABELS[status]}, "
-    assert f"<title>{title}checkpoint {anchor}</title>" in page
-    state, tag, said = _history_box(page)
-    assert (tag, said) == (LABELS[status], page_words[1 if overdue else 0])
+    unconfirmed = [r for r in result["anchor"]["required"] if r["status"] != "verified"]
+    led = (anchor if anchor == "signature_failed" else "witness_missing") if unconfirmed else None
+    overdue = status == "verified" and result["age"]["status"] == "overdue"
+    assert result["headline"] == (led or ("overdue" if overdue else status))
+    # the lines that lead, each in a box of its own, then the history's (D-H1, D-B1)
+    label = MATCHED if led is not None and status == "verified" else LABELS[status]
+    tags = [LEADS[led]] if led is not None else []
+    tags += ["OVERDUE"] if overdue else []
+    tags.append(label)
+    boxes = _boxes(page)[: len(tags)]
+    assert [(tag, said) for _, tag, said in boxes] == list(zip(tags, page_words))
+    heads = tags if label not in tags[:-1] else tags[:-1]
+    assert f"<title>recusal audit check: {', '.join(heads)}, checkpoint {anchor}</title>" in page
     # green only beside a witnessed checkpoint that is not overdue (D-W1): never one green
-    # "verified" for a checkpoint no witness of the customer's was shown to have seen
+    # "verified" for a checkpoint no witness of the customer's was shown to have seen; and
+    # beside a witness required that did not confirm it, nothing green at all (D-H1)
     green = status == "verified" and anchor == "witnessed" and not overdue
-    assert (state == "pass") == green, (state, status, anchor)
+    assert (boxes[-1][0] == "pass") == green, (boxes[-1][0], status, anchor)
+    if led is not None:
+        assert 'data-state="pass"' not in page.split("</style>", 1)[1]
+        assert {call["status"] for call in result["calls"]} <= {"not_established"}
+    else:
+        assert not any(line.startswith(("NOT WITNESSED", MATCHED)) for line in lines)
     assert f'<span class="tag">checkpoint {anchor}</span>' in page
     for required in result["anchor"]["required"]:
         assert f'<span class="tag">witness required {required["status"]}</span>' in page
@@ -487,6 +507,38 @@ LOG_OK = (ORIGIN, "log", "verified")
 WITNESS_OK = (WITNESS, "cosigner", "verified")
 
 
+def _not_witnessed(seen: Seen) -> str:
+    """The first line where the customer's witness has no cosignature on the checkpoint under
+    its key (ruling D-H1): it names the witness, and says the entries are checked only against
+    the operator's own signature."""
+    key_id = seen.result["anchor"]["required"][0]["key_id"]
+    return (
+        f"NOT WITNESSED: no witness you required confirmed this checkpoint: {WITNESS} (key ID "
+        f"{key_id}) has no cosignature on it under the key you gave (--witness); the entries are "
+        "checked only against the operator's own signature (the log's key)"
+    )
+
+
+def _signature_failed(seen: Seen) -> str:
+    """The first line where a cosignature under the customer's witness's name and key ID
+    does not verify under its key (ruling D-H1): the checkpoint is refused whole."""
+    key_id = seen.result["anchor"]["required"][0]["key_id"]
+    return (
+        f"SIGNATURE FAILED: no witness you required confirmed this checkpoint: {WITNESS} (key ID "
+        f"{key_id}) has a cosignature on it that does not verify under the key you gave "
+        "(--witness); a signature on it fails under the key you gave for it, so the checkpoint is "
+        "refused whole and no entry is checked against it"
+    )
+
+
+#: The history's line, where it matches a checkpoint only the operator's log key signed.
+MATCHED_SIX = (
+    "MATCHES CHECKPOINT: the first 6 of 6 entries (seq 0 to 5) match the checkpoint the log's own "
+    "key signed; checkpoint witness_missing ("
+)
+UNCONFIRMED = "no witness you required confirmed this checkpoint"
+
+
 def test_the_honest_history_is_witnessed(scene):
     """The control: the log as the gate wrote it, against the checkpoint the customer fetched
     from their witness, reads witnessed, green, exit 0."""
@@ -507,16 +559,22 @@ def test_a_rewritten_history_signed_by_the_log_key_alone_is_witness_missing(scen
     seen = scene.check(rewritten, scene.file("log-signed.checkpoint", note),
                        call=_hash(rewritten, 3))  # fmt: skip
     _expect(seen, status="verified", anchor="witness_missing", code=2, through=6,
-            required=["missing"], signatures=[LOG_OK],
-            first="VERIFIED: the first 6 of 6 entries (seq 0 to 5); checkpoint witness_missing (")  # fmt: skip
-    assert "so it is not established that your witness saw it" in seen.words[0]
+            required=["missing"], signatures=[LOG_OK])  # fmt: skip
+    # the first line leads with the witness that did not confirm it, and the history's line
+    # never reads as the customer's verdict (D-H1)
+    assert seen.result["headline"] == "witness_missing"
+    assert seen.words[0] == _not_witnessed(seen)
+    assert seen.words[1].startswith(MATCHED_SIX)
+    assert "so it is not established that your witness saw it" in seen.words[1]
     assert [line for line in seen.words if line.startswith("witness required, ")] == [
         f"witness required, {WITNESS}, key ID {seen.result['anchor']['required'][0]['key_id']}: "
         "missing: the checkpoint carries no signature line by that name and key ID"
     ]
-    # the forged permit's own line reads as the log says; what is not established is said on
-    # the first line and by the exit code (D-W1: "exit 2 (not established)")
-    assert seen.result["calls"][0]["status"] == "allowed"
+    # the forged permit: the log records it as a permit at seq 3, and it is not established,
+    # never allowed (D-H1: "never 'allowed' or 'refused'")
+    call = seen.result["calls"][0]
+    assert (call["status"], call["recorded"], call["position"]) == ("not_established", "PASS", 3)
+    assert seen.words[-1] == f"call {call['hash']}: not_established: {UNCONFIRMED}"
 
 
 def test_a_rewritten_history_cosigned_by_a_witness_the_customer_did_not_configure(scene):
@@ -528,6 +586,9 @@ def test_a_rewritten_history_cosigned_by_a_witness_the_customer_did_not_configur
     seen = scene.check(rewritten, record, call=_hash(rewritten, 3))
     _expect(seen, status="verified", anchor="witness_missing", code=2, through=6,
             required=["missing"], signatures=[LOG_OK, (ROGUE, "cosigner", "unknown_key")])  # fmt: skip
+    # the operator's witness counts for nothing: only the log's own signature is checked
+    assert seen.words[0] == _not_witnessed(seen) and seen.words[1].startswith(MATCHED_SIX)
+    assert seen.result["calls"][0]["status"] == "not_established"
 
 
 def test_the_witness_s_checkpoint_beside_a_log_rewritten_under_it_is_a_conflict(scene):
@@ -606,8 +667,11 @@ def test_a_cosignature_forged_under_the_witness_s_name_and_key_id_fails(scene, f
     cosigned = note + forge(scene, text) + "\n"
     seen = scene.check(rewritten, scene.file("forged.checkpoint", cosigned))
     _expect(seen, status="signature_failed", anchor="signature_failed", code=1,
-            required=["failed"], signatures=[LOG_OK, (WITNESS, "cosigner", "failed")],
-            first="SIGNATURE FAILED: nothing verified; checkpoint signature_failed (")  # fmt: skip
+            required=["failed"], signatures=[LOG_OK, (WITNESS, "cosigner", "failed")])  # fmt: skip
+    assert seen.words[0] == _signature_failed(seen)
+    assert seen.words[1].startswith(
+        "SIGNATURE FAILED: nothing verified; checkpoint signature_failed ("
+    )
     key_id = seen.result["anchor"]["required"][0]["key_id"]
     assert seen.result["problems"] == [
         f"the cosigner signature by {WITNESS} (key ID {key_id}, ML-DSA-44) does not verify "
@@ -623,6 +687,7 @@ def test_a_line_under_the_witness_s_name_by_another_key_is_witness_missing(scene
     seen = scene.check(rewritten, scene.file("impostor.checkpoint", note + line))
     _expect(seen, status="verified", anchor="witness_missing", code=2, through=6,
             required=["missing"], signatures=[LOG_OK, (WITNESS, "cosigner", "unknown_key")])  # fmt: skip
+    assert seen.words[0] == _not_witnessed(seen) and seen.words[1].startswith(MATCHED_SIX)
 
 
 def _copied_from_an_earlier_size(scene: Scene, rewritten: Path) -> str:
@@ -655,6 +720,7 @@ def test_the_witness_s_cosignature_copied_from_another_checkpoint_fails(scene, c
     seen = scene.check(rewritten, scene.file("copied.checkpoint", cosigned))
     _expect(seen, status="signature_failed", anchor="signature_failed", code=1,
             required=["failed"], signatures=[LOG_OK, (WITNESS, "cosigner", "failed")])  # fmt: skip
+    assert seen.words[0] == _signature_failed(seen)
 
 
 # ---- (c) dropping or holding back records ----------------------------------------------------------

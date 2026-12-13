@@ -10,10 +10,12 @@ the command gives it: its lines, and its JSON, the object ``audit check --json``
 ``<pre id="recusal-check">``, so a reader can compare their own run with it.
 
 Each line the command prints is on the page, in order, in an element of class ``words``: the
-OVERDUE line where that is the check's headline (ruling D-B1: in a box of its own, above the
-history's, and first in the page's title), the history's line, each problem, a C2SP
-checkpoint's line, each of its signature lines, each witness required, its age, and each
-call's line. The headline itself is a field, as the JSON gives it.
+NOT WITNESSED or SIGNATURE FAILED line where a witness the reader required did not confirm the
+checkpoint (ruling D-H1: in a box of its own, first, and first in the page's title), the
+OVERDUE line where the history verified past the limit (ruling D-B1: in a box of its own,
+above the history's), the history's line, each problem, a C2SP checkpoint's line, each of its
+signature lines, each witness required, its age, and each call's line. The headline itself is
+a field, as the JSON gives it.
 
 One self-contained file: no script, no font file, no image, no link to anything, and a
 Content-Security-Policy that lets it fetch nothing, so it reads the same anywhere and opening
@@ -21,7 +23,8 @@ it tells no one. Every value is HTML-escaped. Colour is never the only signal: e
 state carries its status in words. The history is green only beside a checkpoint whose
 log signature was checked and that every witness the reader required cosigned
 (``witnessed``, 0.23 ruling D-W1), and that is not overdue; beside any other it is neutral,
-with the same words. The page names the log by its file name and SHA-256, never by
+with the same words. Where a witness the reader required did not confirm the checkpoint,
+nothing on the page is green (D-H1). The page names the log by its file name and SHA-256, never by
 its folders. The look is recusal.io's: its palette, and Newsreader,
 Inter and IBM Plex Mono where installed, with the site's fallbacks."""
 
@@ -146,8 +149,11 @@ def _v(value: Any) -> str:
     return str(value)
 
 
-def _state(status: str) -> str:
-    return STATES.get(status, "pending")
+def _state(status: str, quiet: bool = False) -> str:
+    """The colour of ``status``; never green where ``quiet``: a page where a witness the
+    reader required did not confirm the checkpoint shows nothing green (ruling D-H1)."""
+    state = STATES.get(status, "pending")
+    return "pending" if quiet and state == "pass" else state
 
 
 #: The one checkpoint status beside which the history may show green: its log's signature
@@ -211,9 +217,9 @@ def _card(i: int, call: "Call", line: str, opened: bool) -> str:
     )
 
 
-def _signatures(check: "Check", lines: Any) -> List[str]:
-    """Each signature line of the checkpoint: its status in a coloured box, the command's own
-    line for it (``lines``), then its fields."""
+def _signatures(check: "Check", lines: Any, quiet: bool) -> List[str]:
+    """Each signature line of the checkpoint: its status in a coloured box (never green where
+    ``quiet``), the command's own line for it (``lines``), then its fields."""
     found = check.anchor.signatures
     if not found:
         return [_fields([("Signature lines", "anchor.signatures", found)])]
@@ -234,16 +240,17 @@ def _signatures(check: "Check", lines: Any) -> List[str]:
             ("Time it carries (POSIX seconds)", key + "time", s.time),
         ]
         out.append(
-            f'<div class="verdict" data-state="{_e(_state(s.status))}">'
+            f'<div class="verdict" data-state="{_e(_state(s.status, quiet))}">'
             f'<span class="tag">{_e(s.status)}</span>'
             f'<div><p class="words">{_e(line)}</p>{_fields(rows)}</div></div>'
         )
     return out
 
 
-def _required(check: "Check", lines: Any) -> List[str]:
-    """Each witness the reader required (``--witness``): what became of it in a coloured box,
-    the command's own line for it (``lines``), then its fields."""
+def _required(check: "Check", lines: Any, quiet: bool) -> List[str]:
+    """Each witness the reader required (``--witness``): what became of it in a coloured box
+    (never green where ``quiet``), the command's own line for it (``lines``), then its
+    fields."""
     required = check.anchor.required
     if not required:
         return [_fields([("Witnesses required (--witness)", "anchor.required", required)])]
@@ -257,7 +264,7 @@ def _required(check: "Check", lines: Any) -> List[str]:
             ("Time its cosignature carries (POSIX seconds)", key + "time", r.time),
         ]
         out.append(
-            f'<div class="verdict" data-state="{_e(_state(r.status))}">'
+            f'<div class="verdict" data-state="{_e(_state(r.status, quiet))}">'
             f'<span class="tag">witness required {_e(r.status)}</span>'
             f'<div><p class="words">{_e(line)}</p>{_fields(rows)}</div></div>'
         )
@@ -313,15 +320,30 @@ def _again(check: "Check") -> str:
     return f"recusal audit check {check.source.name} {given} --json"
 
 
-def _overdue_box(check: "Check", line: Any) -> List[str]:
-    """Where the check's headline is ``overdue``, the command's first line, in a box of its
-    own above the history's (ruling D-B1), and the lede says why it comes first."""
+def _witness_box(check: "Check", label: Any, line: Any) -> List[str]:
+    """Where a witness the reader required did not confirm the checkpoint, the command's
+    first line, in a box of its own above every other (ruling D-H1), and the lede says why it
+    comes first."""
     if line is None:
         return []
     return [
-        "<p>The checkpoint is past the limit you set, so that comes first: freshness is not "
-        "established, whatever the history shows.</p>",
+        "<p>A witness you required (<code>--witness</code>) did not confirm this checkpoint, "
+        "so that comes first: whatever the history shows, that witness did not confirm it.</p>",
         f'<div class="verdict" data-state="{_e(_state(check.headline))}">'
+        f'<span class="tag">{_e(label)}</span><p class="words">{_e(line)}</p></div>',
+    ]
+
+
+def _overdue_box(line: Any) -> List[str]:
+    """Where the history verified and the checkpoint is past the limit the reader set, the
+    command's OVERDUE line, in a box of its own above the history's (ruling D-B1), and the
+    lede says why it comes before the history."""
+    if line is None:
+        return []
+    return [
+        "<p>The checkpoint is past the limit you set, so that comes before the history: "
+        "freshness is not established, whatever the history shows.</p>",
+        f'<div class="verdict" data-state="{_e(_state("overdue"))}">'
         f'<span class="tag">OVERDUE</span><p class="words">{_e(line)}</p></div>',
     ]
 
@@ -330,7 +352,10 @@ def render(check: "Check") -> str:
     """The page for ``check``, as the module describes."""
     words = check.words()
     source, anchor, history = check.source, check.anchor, check.history
-    lead = "OVERDUE, " if words.overdue is not None else ""
+    quiet = words.witness is not None
+    heads = [words.witness_label] if words.witness_label is not None else []
+    heads += ["OVERDUE"] if words.overdue is not None else []
+    heads += [] if words.label in heads else [words.label]
     out = [
         "<!DOCTYPE html>",
         '<html lang="en">',
@@ -340,7 +365,7 @@ def render(check: "Check") -> str:
         '<meta http-equiv="Content-Security-Policy" '
         "content=\"default-src 'none'; style-src 'unsafe-inline'\">",
         f'<meta name="generator" content="recusal {_e(check.recusal_version)}">',
-        f"<title>recusal audit check: {lead}{_e(words.label)}, checkpoint "
+        f"<title>recusal audit check: {_e(', '.join(heads))}, checkpoint "
         f"{_e(anchor.status)}</title>",
         f"<style>{_STYLE}</style>",
         "</head>",
@@ -355,7 +380,8 @@ def render(check: "Check") -> str:
         '<section id="result"><h2>The result</h2>',
         "<p>Two results, never one: how far the history is verified, and beside it what is "
         "known of the checkpoint it was checked against.</p>",
-        *_overdue_box(check, words.overdue),
+        *_witness_box(check, words.witness_label, words.witness),
+        *_overdue_box(words.overdue),
         f'<div class="verdict" data-state="'
         f'{_e(_history_state(history.status, anchor.status, check.age.status))}">'
         f'<span class="tag">{_e(words.label)}</span><p class="words">{_e(words.history)}</p></div>',
@@ -389,8 +415,8 @@ def render(check: "Check") -> str:
                 ("Status", "anchor.status", anchor.status),
             ]
         ),
-        *_signatures(check, words.signatures),
-        *_required(check, words.required),
+        *_signatures(check, words.signatures, quiet),
+        *_required(check, words.required, quiet),
         *_age_box(check, words.age),
         "</section>",
         '<section id="history"><h2>The history</h2>',

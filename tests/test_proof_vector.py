@@ -4,7 +4,8 @@ Its files are the committed spike fixture byte for byte, with no private key amo
 three commands its README gives print what ``expected/`` holds at the clock ``expected/``
 names, 61 minutes after the witness's time; run as the README gives them, on this computer's
 clock, they differ from it only where they say how old the witness's cosignature is: the age
-line, and the first line of run 3, which says OVERDUE (ruling D-B1). ``sign_your_own.py`` makes
+line, and the first line of run 3, which says OVERDUE (ruling D-B1). Run 2's first line says
+NOT WITNESSED, and its history's MATCHES CHECKPOINT (ruling D-H1). ``sign_your_own.py`` makes
 a vector that the same check reads as witnessed under the keys it made, and not under the
 published ones."""
 
@@ -137,6 +138,9 @@ def test_each_run_on_this_computer_s_clock_differs_only_where_it_says_the_age(
     expected = (VECTOR / "expected" / EXPECTED[index]).read_text(encoding="utf-8").splitlines()
     assert code == CODES[index] and len(out) == len(expected)
     assert expected[0].startswith("OVERDUE: ") == (index == 2)  # run 3 leads with it (D-B1)
+    # run 2's witness did not cosign: NOT WITNESSED leads, and its history is never VERIFIED
+    assert expected[0].startswith("NOT WITNESSED: ") == (index == 1)  # (D-H1)
+    assert expected[1].startswith("MATCHES CHECKPOINT: ") == (index == 1)
     for line, held in zip(out, expected):
         if held.startswith("age: ") and "old by the time given" in held:
             stem = held.split(" old by the time given")[0].rsplit(": ", 1)[0]

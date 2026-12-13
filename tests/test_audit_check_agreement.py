@@ -17,7 +17,11 @@ review: the agreement test).
 - the statuses these runs reach are exactly the declared ones, and each table of words or
   colours has exactly those keys. The statuses only a key can reach (authenticated, a failed
   signature) come from runs over the 0.23 spike's real ML-DSA-44 note, with the witness
-  extra installed."""
+  extra installed;
+- one headline leads the words, the JSON and the page: NOT WITNESSED or SIGNATURE FAILED where
+  a witness required did not confirm the checkpoint (ruling D-H1), then OVERDUE (ruling D-B1),
+  then the history, never VERIFIED beside an unconfirmed witness, with no call allowed or
+  refused and nothing green on the page."""
 
 import ast
 import base64
@@ -38,7 +42,7 @@ import recusal
 import recusal.checkpoint as checkpoint
 from recusal import _audit_html, _signing
 from recusal.__main__ import audit_check_command, main
-from recusal._signing import SIGNATURE_STATUSES
+from recusal._signing import SIGNATURE_STATUSES, Signature
 from recusal.audit import AuditLog, load
 from recusal.checkpoint import (
     AGE_SOURCES,
@@ -54,7 +58,9 @@ from recusal.checkpoint import (
     Call,
     Check,
     History,
+    Required,
     Source,
+    check_log,
 )
 from recusal.evidence import Finding, compute_verdict
 from recusal.tlog import Tree, checkpoint_text, entry_leaves
@@ -240,6 +246,7 @@ KEYED = {
     "signature": {"verified", "failed", "unknown_key"},
     "required": set(REQUIRED_STATUSES),
     "age": {"fresh"},
+    "headline": {"signature_failed", "witness_missing"},
 }
 
 
@@ -280,6 +287,26 @@ def _signed_cases(tmp_path):
             "witness failed",
             log,
             ["--checkpoint-file", str(bad_witness), *log_key, "--witness", keys["w_mldsa"]],
+            [],
+        ),
+        # ruling D-H1: each way a witness required does not confirm the checkpoint
+        (
+            "witness missing, past a limit",
+            log,
+            [*good, *log_key, "--witness", keys["w_ed25519"], "--max-age", "1h"],
+            [],
+        ),
+        (
+            "one of two witnesses missing",
+            log,
+            [*good, *log_key, "--witness", keys["w_mldsa"], "--witness", keys["w_ed25519"]],
+            ["--call", entry],
+        ),
+        ("witness missing, no log key", log, [*good, "--witness", keys["w_ed25519"]], []),
+        (
+            "log signature failed, witness missing",
+            log,
+            ["--checkpoint-file", str(bad), *log_key, "--witness", keys["w_ed25519"]],
             [],
         ),
     ]
@@ -404,9 +431,9 @@ def test_the_runs_reach_every_status_and_the_tables_name_exactly_those(runs):
     assert reached["signature"] == set(SIGNATURE_STATUSES) - KEYED["signature"]
     assert reached["required"] == set(REQUIRED_STATUSES) - KEYED["required"]
     assert reached["age"] == set(AGE_STATUSES) - KEYED["age"]
-    assert reached["headline"] == set(HEADLINE_STATUSES) - KEYED["history"]
+    assert reached["headline"] == set(HEADLINE_STATUSES) - KEYED["headline"]
     assert reached["exits"] == {0, 1, 2, 3}
-    assert set(HEADLINE_STATUSES) == set(HISTORY_STATUSES) | {"overdue"}
+    assert set(HEADLINE_STATUSES) == set(HISTORY_STATUSES) | {"witness_missing", "overdue"}
     assert set(HEADLINE_STATUSES) <= set(_audit_html.STATES)
     assert set(_audit_html.STATES) == set(
         HISTORY_STATUSES
@@ -418,6 +445,8 @@ def test_the_runs_reach_every_status_and_the_tables_name_exactly_those(runs):
     )
     assert set(checkpoint._REQUIRED_WORDS) == set(REQUIRED_STATUSES)
     assert set(checkpoint._LABELS) == set(HISTORY_STATUSES)
+    assert set(checkpoint._LEADS) == {"witness_missing", "signature_failed"}
+    assert set(checkpoint._UNCONFIRMED_WORDS) == set(REQUIRED_STATUSES) - {"verified"}
     assert set(checkpoint._ANCHOR_WORDS) == set(ANCHOR_STATUSES)
     assert set(checkpoint._EXIT_WORDS) == {0, 1, 2, 3}
     assert set(checkpoint._SOURCE_WORDS) == set(AGE_SOURCES)
@@ -595,30 +624,289 @@ def _title(page):
     return re.search(r"<title>([^<]*)</title>", page).group(1)
 
 
+#: What the first line leads with where a witness required did not confirm the checkpoint
+#: (ruling D-H1), by the headline; and the history's label then, where it verified.
+LEADS = {"witness_missing": "NOT WITNESSED", "signature_failed": "SIGNATURE FAILED"}
+MATCHED = "MATCHES CHECKPOINT"
+
+
+def _body(page):
+    """The page after its style sheet, whose rules name every colour."""
+    return page.split("</style>", 1)[1]
+
+
 def test_the_words_the_json_and_the_page_lead_with_one_headline(runs, frozen_runs):
-    """D-B1: "when `--max-age` is exceeded, the FIRST line must say OVERDUE". Where the history
-    verified and the checkpoint is overdue, the first line says OVERDUE, the JSON's
-    ``headline`` is ``overdue`` beside its unchanged ``status``, and the page's title and first
-    box say OVERDUE with that line; the history's own line follows, in its own box. Elsewhere
-    the history leads, and nothing leads with OVERDUE."""
+    """D-H1: "When `--witness` is given and a required witness is missing or failed, the FIRST
+    line leads with it", the history's line follows, "reworded so it never reads as the
+    customer's verdict", each call is not established, the JSON's ``headline`` is
+    ``witness_missing`` or ``signature_failed``, and the page leads with that box, with
+    nothing on it green. D-B1: "when `--max-age` is exceeded, the FIRST line must say OVERDUE":
+    where the history verified and the checkpoint is overdue, OVERDUE comes next, in the
+    words, the title and a box of its own. Then the history's own line, in its own box. The
+    exit codes are as they were: 2 where a witness is missing, 1 where a signature failed."""
+    reached = set()
     for run in runs + frozen_runs:
         result, words, page, name = run["json"], run["words"], run["page"], run["name"]
-        label = checkpoint._LABELS[result["status"]]
+        unconfirmed = [r for r in result["anchor"]["required"] if r["status"] != "verified"]
+        anchor = result["anchor"]["status"]
+        led = (
+            (anchor if anchor == "signature_failed" else "witness_missing") if unconfirmed else None
+        )
         overdue = result["status"] == "verified" and result["age"]["status"] == "overdue"
-        assert result["headline"] == ("overdue" if overdue else result["status"]), name
+        expected = led or ("overdue" if overdue else result["status"])
+        assert result["headline"] == expected, name
         assert _Text(page).fields["headline"] == result["headline"], name
-        boxes, at = _boxes(page), 1 if overdue else 0
+        matched = led is not None and result["status"] == "verified"
+        label = MATCHED if matched else checkpoint._LABELS[result["status"]]
+        boxes, at, heads = _boxes(page), (led is not None) + overdue, []
         assert words[at].startswith(f"{label}: ") and "OVERDUE" not in words[at], name
         assert boxes[at][1:] == (label, html.escape(words[at])), name
+        assert not any(line.startswith("VERIFIED") for line in words) or led is None, name
+        if led is not None:
+            reached.add(led)
+            assert words[0].startswith(f"{LEADS[led]}: "), name
+            for r in unconfirmed:
+                assert f": {r['name']} (key ID {r['key_id']}) has " in words[0], name
+            assert boxes[0] == (_audit_html.STATES[led], LEADS[led], html.escape(words[0])), name
+            assert 'data-state="pass"' not in _body(page), name  # nothing on it green
+            assert result["exit_code"] == (1 if anchor == "signature_failed" else 2), name
+            heads.append(LEADS[led])
+            every = len(unconfirmed) == len(result["anchor"]["required"])
+            reason = "no witness" if every else "not every witness"
+            for call in result["calls"]:
+                assert call["status"] == "not_established", name
+                assert call["detail"].startswith(f"{reason} you required confirmed this "), name
+        else:
+            assert not any(line.startswith(("NOT WITNESSED", MATCHED)) for line in words), name
+            assert {tag for _, tag, _ in boxes} & {"NOT WITNESSED", MATCHED} == set(), name
         if overdue:
-            assert words[0].startswith("OVERDUE: "), name
-            assert words[0].endswith(": freshness not established"), name
-            assert boxes[0] == ("retry", "OVERDUE", html.escape(words[0])), name
-            assert _title(page).startswith(f"recusal audit check: OVERDUE, {label}, "), name
+            assert words[at - 1].startswith("OVERDUE: "), name
+            assert words[at - 1].endswith(": freshness not established"), name
+            assert boxes[at - 1] == ("retry", "OVERDUE", html.escape(words[at - 1])), name
+            heads.append("OVERDUE")
         else:
             assert not any(line.startswith("OVERDUE") for line in words), name
             assert "OVERDUE" not in [tag for _, tag, _ in boxes], name
-            assert _title(page).startswith(f"recusal audit check: {label}, "), name
+        heads += [] if label in heads else [label]
+        assert _title(page) == f"recusal audit check: {', '.join(heads)}, checkpoint {anchor}", name
+    assert reached == ({"witness_missing", "signature_failed"} if SIGNING else set())
+
+
+def _run(runs, name):
+    return next(run for run in runs if run["name"] == name)
+
+
+#: The spike's witnesses, by the name and key ID of their keys (tlog_spike_keys.json).
+ED25519_WITNESS = "customer.example/witness-ed25519 (key ID 62143b3b)"
+MLDSA_WITNESS = "customer.example/witness-mldsa (key ID 37cfd0b3)"
+_MISSING = "has no cosignature on it under the key you gave (--witness)"
+_ONLY_THE_LOG = "the entries are checked only against the operator's own signature (the log's key)"
+_REFUSED = (
+    "a signature on it fails under the key you gave for it, so the checkpoint is refused whole "
+    "and no entry is checked against it"
+)
+
+
+@pytest.mark.skipif(not SIGNING, reason=f"needs {_signing.INSTALL}")
+def test_a_witness_you_required_that_did_not_confirm_leads_in_these_words(runs):
+    """Ruling D-H1, word for word, over the spike's real note: who did not confirm it, what the
+    entries are then checked against, and the history's line after it."""
+    none = "NOT WITNESSED: no witness you required confirmed this checkpoint: "
+    matched = "MATCHES CHECKPOINT: the first 31 of 31 entries (seq 0 to 30) match the checkpoint "
+    missing = _run(runs, "witness missing")
+    assert missing["words"][0] == f"{none}{ED25519_WITNESS} {_MISSING}; {_ONLY_THE_LOG}"
+    assert missing["words"][1].startswith(
+        f"{matched}the log's own key signed; checkpoint witness_missing ("
+    )
+    # every call the checkpoint covers, listed on the page: 31 permits, none of them allowed
+    calls = missing["json"]["calls"]
+    assert len(calls) == 31 and {c["recorded"] for c in calls} == {"PASS"}
+    witnessed = _run(runs, "witnessed")["json"]["calls"]
+    assert [c["status"] for c in witnessed] == ["allowed"]  # the control: witnessed, allowed
+    assert {(c["status"], c["detail"]) for c in calls} == {
+        ("not_established", "no witness you required confirmed this checkpoint")
+    }
+    assert missing["words"][-1].endswith(
+        ": not_established: no witness you required confirmed this checkpoint"
+    )
+    aged = _run(runs, "witness missing, past a limit")
+    assert [aged["words"][0], aged["words"][2]] == missing["words"][:2]
+    assert aged["words"][1] == (
+        "OVERDUE: no signed time dates the first 31 entries (seq 0 to 30): a witness you required "
+        "(--witness) has no cosignature that verifies, so nothing shows the checkpoint within the "
+        "limit you set (--max-age), 60 minutes (3600 seconds): freshness not established"
+    )
+    assert (aged["json"]["headline"], aged["code"]) == ("witness_missing", 2)
+    one = _run(runs, "one of two witnesses missing")
+    assert one["words"][0] == (
+        "NOT WITNESSED: not every witness you required confirmed this checkpoint: "
+        f"{ED25519_WITNESS} {_MISSING}; {_ONLY_THE_LOG} and the cosignature of "
+        "customer.example/witness-mldsa"
+    )
+    assert [(c["status"], c["detail"]) for c in one["json"]["calls"]] == [
+        ("not_established", "not every witness you required confirmed this checkpoint")
+    ]
+    assert '<span class="tag">witness required verified</span>' in one["page"]
+    keyless = _run(runs, "witness missing, no log key")
+    assert keyless["words"][0] == (
+        f"{none}{ED25519_WITNESS} {_MISSING}; no signature on it verifies under a key you gave, "
+        "so nothing shows who made the checkpoint the entries are checked against"
+    )
+    assert keyless["words"][1].startswith(
+        f"{matched}you supplied, on which no signature by its log verifies under a key you gave "
+        "(--key); checkpoint witness_missing ("
+    )
+    failed = _run(runs, "witness failed")
+    assert failed["words"][0] == (
+        "SIGNATURE FAILED: no witness you required confirmed this checkpoint: "
+        f"{MLDSA_WITNESS} has a cosignature on it that does not verify under the key you gave "
+        f"(--witness); {_REFUSED}"
+    )
+    assert failed["words"][1].startswith("SIGNATURE FAILED: nothing verified; checkpoint ")
+    both = _run(runs, "log signature failed, witness missing")
+    assert both["words"][0] == (
+        "SIGNATURE FAILED: no witness you required confirmed this checkpoint: "
+        f"{ED25519_WITNESS} {_MISSING}; {_REFUSED}"
+    )
+    assert [run["code"] for run in (missing, aged, one, keyless, failed, both)] == [
+        2,
+        2,
+        2,
+        2,
+        1,
+        1,
+    ]
+    # with no witness required, a failed log signature leads with the history, as before
+    alone = _run(runs, "signature failed")
+    assert alone["words"][0].startswith("SIGNATURE FAILED: nothing verified; checkpoint ")
+    assert (
+        _title(alone["page"])
+        == "recusal audit check: SIGNATURE FAILED, checkpoint signature_failed"
+    )
+
+
+ORIGIN_PQ = "acme.example/recusal-audit/v1/dh1"
+LOG_LINE = Signature(ORIGIN_PQ, "0a0b0c0d", 6, "ML-DSA-44", "log", "verified", 1797121126)
+WITNESS_LINE = Signature("customer.example/w1", "01020304", 6, "ML-DSA-44", "cosigner", "verified",
+                         1797121100)  # fmt: skip
+W1_VERIFIED = Required("customer.example/w1", "01020304", "verified", 1797121100)
+W2_MISSING = Required("customer.example/w2", "05060708", "missing", None)
+
+
+def _decided(tmp_path):
+    """A log whose first six entries hold a permit, a refusal, a retry, a permit a refusal
+    inside the checkpoint names, that refusal and a permit; a seventh past it; and the root
+    of the first six."""
+    path, entries = _log(tmp_path / "decided", [PASS, FAIL, RETRY, PASS])
+    log = AuditLog(str(path))
+    log.append(FAIL, action={"tool": "Bash", "supersedes_hash": entries[3]["hash"]})
+    log.append(PASS, action={"tool": "Bash", "n": 5})
+    log.append(PASS, action={"tool": "Bash", "n": 6})
+    entries = load(str(path))
+    return path, entries, Tree(entry_leaves(entries[:6])).root().hex()
+
+
+def _anchor(head, status, signatures, required, size=6):
+    return Anchor("c2sp", size, head, ORIGIN_PQ, status, signatures, required)
+
+
+def test_each_call_beside_a_witness_that_did_not_confirm_is_not_established(tmp_path):
+    """D-H1: "Each call's status reads 'not established (no witness you required confirmed
+    this checkpoint)', never 'allowed' or 'refused'": what the log records is kept beside it,
+    and a call not established anyway keeps its own reason after that one. The control: the
+    same log against the same checkpoint, witnessed."""
+    path, entries, head = _decided(tmp_path)
+    asked = [e["hash"] for e in entries] + ["f" * 64]
+    witnessed = _anchor(head, "witnessed", (LOG_LINE, WITNESS_LINE), (W1_VERIFIED,))
+    control = check_log(str(path), witnessed, calls=asked)
+    assert [c.status for c in control.calls] == [
+        "allowed", "refused", "retry", "superseded", "refused", "allowed", "not_established",
+        "not_established",
+    ]  # fmt: skip
+    missing = witnessed._replace(status="witness_missing", signatures=(LOG_LINE,),
+                                 required=(W2_MISSING,))  # fmt: skip
+    check = check_log(str(path), missing, calls=asked)
+    reason = "no witness you required confirmed this checkpoint"
+    assert [(c.status, c.detail) for c in check.calls] == [("not_established", reason)] * 6 + [
+        ("not_established", f"{reason}, and the call is seq 6, past the checkpoint, which covers "
+                            "seq 0 to 5"),
+        ("not_established", f"{reason}, and no entry in this log has that hash"),
+    ]  # fmt: skip
+    kept = ("position", "recorded", "witnessed", "corrected_by", "shown")
+    for found, held in zip(check.calls, control.calls):
+        assert [getattr(found, k) for k in kept] == [getattr(held, k) for k in kept]
+    assert (check.headline, check.exit_code, control.exit_code) == ("witness_missing", 2, 3)
+    some = witnessed._replace(status="witness_missing", required=(W1_VERIFIED, W2_MISSING))
+    partly = check_log(str(path), some, calls=asked[:1])
+    assert [(c.status, c.detail) for c in partly.calls] == [
+        ("not_established", "not every witness you required confirmed this checkpoint")
+    ]
+    # a history that did not verify: the witness first, then that
+    conflict = check_log(str(path), missing._replace(head="0" * 64), calls=asked[:1])
+    assert [(c.status, c.detail) for c in conflict.calls] == [
+        ("not_established", f"{reason}, and the history did not verify")
+    ]
+
+
+def test_a_history_that_did_not_verify_follows_the_witness_s_line(tmp_path):
+    """D-H1 leads whatever the history: a conflict with a checkpoint no witness required
+    confirmed says NOT WITNESSED first, then CONFLICT, and still exits 1."""
+    path, _, _ = _decided(tmp_path)
+    check = check_log(str(path), _anchor("0" * 64, "witness_missing", (LOG_LINE,), (W2_MISSING,)))
+    lines, page = check.lines(), _audit_html.render(check)
+    assert (check.headline, check.history.status, check.exit_code) == (
+        "witness_missing",
+        "conflict",
+        1,
+    )
+    assert lines[0] == (
+        "NOT WITNESSED: no witness you required confirmed this checkpoint: customer.example/w2 "
+        f"(key ID 05060708) {_MISSING}; {_ONLY_THE_LOG}"
+    )
+    assert lines[1].startswith("CONFLICT: nothing verified; checkpoint witness_missing (")
+    assert [tag for _, tag, _ in _boxes(page)[:2]] == ["NOT WITNESSED", "CONFLICT"]
+    assert (
+        _title(page) == "recusal audit check: NOT WITNESSED, CONFLICT, checkpoint witness_missing"
+    )
+    assert 'data-state="pass"' not in _body(page)
+    text = _Text(page)
+    assert text.copies["recusal-words"] == "\n".join(lines)
+    assert text.words == [line.strip() for line in lines]
+    _assert_fields_read_back(page, check.to_dict())
+
+
+def _verified_boxes(page):
+    """The colour and tag of each box for a signature line or a witness required that
+    verified."""
+    return re.findall(
+        r'data-state="([^"]*)"><span class="tag">(verified|witness required verified)</span>', page
+    )
+
+
+def test_one_entry_matches_and_the_page_shows_nothing_green(tmp_path):
+    """The history's line for one entry, and a page beside a witness that did not confirm the
+    checkpoint where every signature box and the witness that did confirm it would otherwise
+    be green."""
+    path, entries, _ = _decided(tmp_path)
+    head = Tree(entry_leaves(entries[:1])).root().hex()
+    some = _anchor(head, "witness_missing", (LOG_LINE, WITNESS_LINE), (W1_VERIFIED, W2_MISSING), 1)
+    check = check_log(str(path), some, covered=True)
+    lines, page = check.lines(), _audit_html.render(check)
+    assert lines[1].startswith(
+        "MATCHES CHECKPOINT: the first 1 of 7 entries (seq 0) matches the checkpoint the log's own "
+        "key signed; 6 later entries (seq 1 to 6) unwitnessed; checkpoint witness_missing ("
+    )
+    assert 'data-state="pass"' not in _body(page)
+    # each signature line that verified, and the witness that confirmed it, in a neutral box
+    assert _verified_boxes(page) == [("pending", "verified")] * 2 + [
+        ("pending", "witness required verified")
+    ]
+    # the control: the same boxes beside a witnessed checkpoint are green
+    witnessed = some._replace(status="witnessed", required=(W1_VERIFIED,))
+    green = _audit_html.render(check._replace(anchor=witnessed))
+    assert _verified_boxes(green) == [("pass", "verified")] * 2 + [
+        ("pass", "witness required verified")
+    ]
 
 
 def _aged(path, status, exit_code):
@@ -779,3 +1067,25 @@ def test_the_ast_check_sees_a_reader_import_and_a_judging_name():
     assert imports - {"html", "json", "typing"} == {".checkpoint", "os"}
     names = {n.id for n in ast.walk(planted) if isinstance(n, ast.Name)}
     assert names & JUDGES == {"disposition"}
+
+
+def test_a_witness_that_confirmed_it_is_not_the_operator_s_signature(tmp_path):
+    """Witnesses required with no log key given: one cosignature verifies and the log's line is
+    by no key given. The words credit that witness alone, never the operator's own signature,
+    and the history matches the checkpoint as supplied, not one the log's key signed."""
+    path, _, head = _decided(tmp_path)
+    unchecked = LOG_LINE._replace(status="unknown_key", type=None, algorithm="unknown", time=None)
+    lines_on_it, required = (unchecked, WITNESS_LINE), (W1_VERIFIED, W2_MISSING)
+    assert checkpoint._anchor_status(lines_on_it, required) == "witness_missing"
+    check = check_log(str(path), _anchor(head, "witness_missing", lines_on_it, required))
+    lines = check.lines()
+    assert lines[0] == (
+        "NOT WITNESSED: not every witness you required confirmed this checkpoint: "
+        f"customer.example/w2 (key ID 05060708) {_MISSING}; the entries are checked only against "
+        "the cosignature of customer.example/w1"
+    )
+    assert lines[1].startswith(
+        "MATCHES CHECKPOINT: the first 6 of 7 entries (seq 0 to 5) match the checkpoint you "
+        "supplied, on which no signature by its log verifies under a key you gave (--key); 1 "
+        "later entry (seq 6) unwitnessed; checkpoint witness_missing ("
+    )

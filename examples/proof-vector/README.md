@@ -28,7 +28,7 @@ You need recusal with the witness extra. From a checkout, at the repository root
 # 1. the log's key, and the witness you require: witnessed, the first 31 entries, exit 0
 recusal audit check audit.jsonl --checkpoint-file checkpoint.cosigned --key "$(cat log.vkey)" --witness "$(cat witness.vkey)"
 
-# 2. the checkpoint the log signed alone, the same witness required: witness_missing, exit 2
+# 2. the checkpoint the log signed alone, the same witness required: NOT WITNESSED, exit 2
 recusal audit check audit.jsonl --checkpoint-file checkpoint.log-signed --key "$(cat log.vkey)" --witness "$(cat witness.vkey)"
 
 # 3. both keys and a one-hour limit: the 31 entries match, OVERDUE, exit 2
@@ -42,7 +42,11 @@ runs 1 and 3 differ from `expected/` only where they say how old the witness's c
 by your clock: the age line, and the first line of run 3. Run 1 has no limit and exits 0 at any
 time. Run 3 is overdue on any clock later than an hour after the witness's time, and its first
 line says so: OVERDUE, the entries the witness confirmed, how old that is, and your limit. The
-history's own line, VERIFIED, follows it.
+history's own line, VERIFIED, follows it. Run 2's first line says NOT WITNESSED: the witness
+you required did not cosign the checkpoint, so the entries are checked only against the
+log's own signature, the operator's. The history's line follows it as MATCHES CHECKPOINT,
+never VERIFIED, and a call you ask about with `--call` is not established, never allowed or
+refused.
 
 Without `--key` and `--witness`, the same command does not authenticate the checkpoint: it
 says the signatures were not checked and exits 2.
