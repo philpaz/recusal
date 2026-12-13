@@ -399,10 +399,13 @@ def test_the_colours_are_the_sites_verdict_colours():
         "not_established": "pending",
         "as_given": "pending",
         "not_checked": "pending",
-        "authenticated": "pass",
+        "authenticated": "pending",
+        "witnessed": "pass",
+        "witness_missing": "retry",
         "signature_failed": "refused",
         "failed": "refused",
         "unknown_key": "pending",
+        "missing": "retry",
         "no_limit": "pending",
         "fresh": "pass",
         "overdue": "retry",
@@ -451,13 +454,20 @@ def test_the_page_names_the_command_that_gives_the_result_again(tmp_path):
     assert f"<code>{html.escape(again)}</code>" in page
 
 
-# ---- green only beside an authenticated checkpoint; no folder named (D-V1) ------------------
+# ---- green only beside a witnessed checkpoint (D-W1, superseding D-V1); no folder named -----
 
 
-def test_the_history_is_green_only_beside_an_authenticated_checkpoint():
+def test_the_history_is_green_only_beside_a_witnessed_checkpoint():
     state = _audit_html._history_state
-    assert state("verified", "authenticated") == "pass"
-    for anchor in ("as_given", "not_checked", "signature_failed", "anything else"):
+    assert state("verified", "witnessed") == "pass"
+    for anchor in (
+        "as_given",
+        "not_checked",
+        "authenticated",  # the log vouching for itself: no witness was required
+        "witness_missing",
+        "signature_failed",
+        "anything else",
+    ):
         assert state("verified", anchor) == "pending"
         # what is not green keeps its colour: a failed history is never made neutral
         assert [state(s, anchor) for s in ("short", "conflict", "broken", "signature_failed")] == [
@@ -466,17 +476,20 @@ def test_the_history_is_green_only_beside_an_authenticated_checkpoint():
             "refused",
             "refused",
         ]
-    assert _audit_html.AUTHENTICATED == "authenticated"
+    assert _audit_html.WITNESSED == "witnessed"
 
 
 def test_an_overdue_checkpoint_is_never_green():
     state = _audit_html._history_state
-    assert state("verified", "authenticated", "fresh") == "pass"
-    assert state("verified", "authenticated", "no_limit") == "pass"
-    assert state("verified", "authenticated", "overdue") == "pending"
-    # the age box itself: green within the limit beside an authenticated checkpoint only
-    assert state("fresh", "authenticated") == "pass"
+    assert state("verified", "witnessed", "fresh") == "pass"
+    assert state("verified", "witnessed", "no_limit") == "pass"
+    assert state("verified", "witnessed", "overdue") == "pending"
+    assert state("verified", "authenticated", "fresh") == "pending"
+    # the age box itself: green within the limit beside a witnessed checkpoint only
+    assert state("fresh", "witnessed") == "pass"
+    assert state("fresh", "authenticated") == "pending"
     assert state("fresh", "not_checked") == "pending"
+    assert state("overdue", "witnessed") == "retry"
     assert state("overdue", "authenticated") == "retry"
 
 
@@ -487,7 +500,7 @@ needs_signing = pytest.mark.skipif(not _signing.available(), reason=f"needs {_si
 
 
 @needs_signing
-def test_beside_an_authenticated_checkpoint_the_history_is_green_and_each_line_shown(tmp_path):
+def test_beside_an_authenticated_checkpoint_the_history_is_neutral_and_each_line_shown(tmp_path):
     keys = json.loads((FIXTURES / "tlog_spike_keys.json").read_text(encoding="utf-8"))
     log = str(FIXTURES / "tlog_spike_pq_audit.jsonl")
     cp = str(FIXTURES / "tlog_spike_pq_C31.cosigned")
@@ -496,7 +509,11 @@ def test_beside_an_authenticated_checkpoint_the_history_is_green_and_each_line_s
     )
     assert code == 0
     parsed = _Page(page)
-    assert parsed.states[:2] == [["pass", "VERIFIED"], ["pass", "checkpoint authenticated"]]
+    # the log's own key and a witness's given with --key: no witness was required (D-W1)
+    assert parsed.states[:2] == [
+        ["pending", "VERIFIED"],
+        ["pending", "checkpoint authenticated"],
+    ]
     assert [["pass", "verified"]] * 2 == [s for s in parsed.states if s[1] == "verified"]
     assert parsed.fields["anchor.signatures.0.algorithm"] == "ML-DSA-44"
     assert parsed.fields["anchor.signatures.1.role"] == "cosigner"
@@ -504,6 +521,26 @@ def test_beside_an_authenticated_checkpoint_the_history_is_green_and_each_line_s
     for line in out.splitlines()[2:4]:
         assert f'<p class="words">{html.escape(line)}</p>' in page
     assert "YOUR-CHECKPOINT-FILE --key YOUR-KEY-STRING --json" in page
+    assert parsed.elements <= ELEMENTS
+
+
+@needs_signing
+def test_beside_a_witnessed_checkpoint_the_history_is_green_and_the_witness_named(tmp_path):
+    keys = json.loads((FIXTURES / "tlog_spike_keys.json").read_text(encoding="utf-8"))
+    log = str(FIXTURES / "tlog_spike_pq_audit.jsonl")
+    cp = str(FIXTURES / "tlog_spike_pq_C31.cosigned")
+    given = ["--checkpoint-file", cp, "--key", keys["log_pq"], "--witness", keys["w_mldsa"]]
+    code, out, page = _page(tmp_path, log, *given)
+    assert code == 0
+    parsed = _Page(page)
+    assert parsed.states[:2] == [["pass", "VERIFIED"], ["pass", "checkpoint witnessed"]]
+    assert ["pass", "witness required verified"] in parsed.states
+    assert parsed.fields["anchor.required.0.name"] == "customer.example/witness-mldsa"
+    assert parsed.fields["anchor.required.0.status"] == "verified"
+    assert parsed.fields["age.source"] == "witness"
+    witness = next(line for line in out.splitlines() if line.startswith("witness required, "))
+    assert f'<p class="words">{html.escape(witness)}</p>' in page
+    assert "YOUR-CHECKPOINT-FILE --key YOUR-KEY-STRING --witness YOUR-WITNESS-KEY-STRING" in page
     assert parsed.elements <= ELEMENTS
 
 

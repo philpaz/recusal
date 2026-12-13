@@ -435,15 +435,22 @@ def test_a_clock_given_is_read_as_whole_seconds_and_an_age_of_0_is_old_not_ahead
 
 
 @needs_signing
-def test_an_authenticated_history_is_green_only_while_fresh(tmp_path, keys):
+def test_a_history_is_green_only_while_witnessed_and_fresh(tmp_path, keys):
+    """Green beside a witnessed checkpoint within the limit (D-W1); beside one authenticated by
+    the log's own key alone, neutral however fresh; past the limit, neutral."""
     path, entries = _log(tmp_path, [PASS])
     cp = tmp_path / "cp"
-    cp.write_bytes(_sign(keys, _text(entries), log=NOW - 3660).encode("utf-8"))
-    for limit, code, age, history in (("2h", 0, "pass", "pass"), ("1h", 2, "retry", "pending")):
-        page = tmp_path / f"{limit}.html"
+    cp.write_bytes(_sign(keys, _text(entries), log=NOW - 3660, w1=NOW - 3660).encode("utf-8"))
+    cases = [
+        ("2h", (), 0, "pending", "pending"),
+        ("2h", ("w1",), 0, "pass", "pass"),
+        ("1h", ("w1",), 2, "retry", "pending"),
+    ]
+    for i, (limit, required, code, age, history) in enumerate(cases):
+        page = tmp_path / f"{i}.html"
         got = audit_check_command(path, checkpoint_file=str(cp), keys=_vkeys(keys, "log"),
-                                  max_age=limit, html=str(page), now=NOW,
-                                  stdout=io.StringIO())  # fmt: skip
+                                  witnesses=_vkeys(keys, *required), max_age=limit,
+                                  html=str(page), now=NOW, stdout=io.StringIO())  # fmt: skip
         text = page.read_text(encoding="utf-8")
         assert got == code
         assert f'<div class="verdict" data-state="{history}"><span class="tag">VERIFIED' in text

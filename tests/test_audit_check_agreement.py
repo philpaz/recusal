@@ -44,6 +44,7 @@ from recusal.checkpoint import (
     ANCHOR_STATUSES,
     CALL_STATUSES,
     HISTORY_STATUSES,
+    REQUIRED_STATUSES,
     RESULT_FORMAT,
     Anchor,
     Call,
@@ -130,7 +131,7 @@ def _json_fields(result):
     for key, value in result.items():
         if key in ("source", "anchor", "age"):
             for k, v in value.items():
-                if k == "signatures" and v:  # each line's fields, by index
+                if k in ("signatures", "required") and v:  # each item's fields, by index
                     out.update(
                         {
                             f"{key}.{k}.{i}.{name}": _shown_as(field)
@@ -231,8 +232,9 @@ SIGNING = _signing.available()
 #: The statuses only a checkpoint checked against a key reaches (recusal[witness]).
 KEYED = {
     "history": {"signature_failed"},
-    "anchor": {"authenticated", "signature_failed"},
+    "anchor": {"authenticated", "witnessed", "witness_missing", "signature_failed"},
     "signature": {"verified", "failed", "unknown_key"},
+    "required": set(REQUIRED_STATUSES),
     "age": {"fresh"},
 }
 
@@ -240,7 +242,9 @@ KEYED = {
 def _signed_cases(tmp_path):
     """The spike's real ML-DSA-44 note C31 over its own log, checked against keys given:
     authenticated (the log's key; the witness's line by a key not given), and the same note
-    with one byte of the log's signature changed."""
+    with one byte of the log's signature changed; with the witness required (--witness):
+    witnessed, a witness the note has no line by (the spike's Ed25519 witness), and the note
+    with one byte of the witness's cosignature changed."""
     keys = json.loads((FIXTURES / "tlog_spike_keys.json").read_text(encoding="utf-8"))
     log = FIXTURES / "tlog_spike_pq_audit.jsonl"
     note = (FIXTURES / "tlog_spike_pq_C31.cosigned").read_text(encoding="utf-8")
@@ -253,17 +257,33 @@ def _signed_cases(tmp_path):
     bad.write_bytes(
         f"{text}\n\n{chr(0x2014)} {name} {base64.b64encode(raw).decode()}\n{rest}".encode()
     )
+    name, signature = rest.rstrip("\n").split(" ")[1:]
+    raw = bytearray(base64.b64decode(signature))
+    raw[300] ^= 1
+    bad_witness = tmp_path / "witness-failed.cosigned"
+    bad_witness.write_bytes(
+        f"{text}\n\n{first}\n{chr(0x2014)} {name} {base64.b64encode(raw).decode()}\n".encode()
+    )
     good = ["--checkpoint-file", str(FIXTURES / "tlog_spike_pq_C31.cosigned")]
+    log_key = ["--key", keys["log_pq"]]
     entry = load(str(log))[5]["hash"]
     return [
-        ("authenticated", log, [*good, "--key", keys["log_pq"]], ["--call", entry]),
-        ("signature failed", log, ["--checkpoint-file", str(bad), "--key", keys["log_pq"]], []),
+        ("authenticated", log, [*good, *log_key], ["--call", entry]),
+        ("signature failed", log, ["--checkpoint-file", str(bad), *log_key], []),
+        ("witnessed", log, [*good, *log_key, "--witness", keys["w_mldsa"]], ["--call", entry]),
+        ("witness missing", log, [*good, *log_key, "--witness", keys["w_ed25519"]], []),
+        (
+            "witness failed",
+            log,
+            ["--checkpoint-file", str(bad_witness), *log_key, "--witness", keys["w_mldsa"]],
+            [],
+        ),
     ]
 
 
 #: The cases whose checkpoint carries a signed time that verifies: their two processes read
 #: the age against one clock held still (two processes a second apart would read two ages).
-HELD = {"authenticated"}
+HELD = {"authenticated", "witnessed"}
 #: ``recusal audit check ...`` as ``python -m recusal`` runs it, with the clock it reads held
 #: at a time given (ruling D-F1: "The clock must be injectable for tests").
 _HELD_CLOCK = (
@@ -363,6 +383,7 @@ def _reached(runs):
         "calls": {call["status"] for run in runs for call in run["json"]["calls"]},
         "anchor": {run["json"]["anchor"]["status"] for run in runs},
         "signature": {s["status"] for run in runs for s in run["json"]["anchor"]["signatures"]},
+        "required": {r["status"] for run in runs for r in run["json"]["anchor"]["required"]},
         "age": {run["json"]["age"]["status"] for run in runs},
         "exits": {run["code"] for run in runs},
     }
@@ -376,11 +397,18 @@ def test_the_runs_reach_every_status_and_the_tables_name_exactly_those(runs):
     assert reached["calls"] == set(CALL_STATUSES)
     assert reached["anchor"] == set(ANCHOR_STATUSES) - KEYED["anchor"]
     assert reached["signature"] == set(SIGNATURE_STATUSES) - KEYED["signature"]
+    assert reached["required"] == set(REQUIRED_STATUSES) - KEYED["required"]
     assert reached["age"] == set(AGE_STATUSES) - KEYED["age"]
     assert reached["exits"] == {0, 1, 2, 3}
     assert set(_audit_html.STATES) == set(
-        HISTORY_STATUSES + CALL_STATUSES + ANCHOR_STATUSES + SIGNATURE_STATUSES + AGE_STATUSES
+        HISTORY_STATUSES
+        + CALL_STATUSES
+        + ANCHOR_STATUSES
+        + SIGNATURE_STATUSES
+        + REQUIRED_STATUSES
+        + AGE_STATUSES
     )
+    assert set(checkpoint._REQUIRED_WORDS) == set(REQUIRED_STATUSES)
     assert set(checkpoint._LABELS) == set(HISTORY_STATUSES)
     assert set(checkpoint._ANCHOR_WORDS) == set(ANCHOR_STATUSES)
     assert set(checkpoint._EXIT_WORDS) == {0, 1, 2, 3}
@@ -394,6 +422,7 @@ def test_with_keys_the_runs_reach_every_status(runs, frozen_runs):
     assert reached["calls"] == set(CALL_STATUSES)
     assert reached["anchor"] == set(ANCHOR_STATUSES)
     assert reached["signature"] == set(SIGNATURE_STATUSES)
+    assert reached["required"] == set(REQUIRED_STATUSES)
     assert reached["age"] == set(AGE_STATUSES)
     assert {run["json"]["age"]["source"] for run in runs + frozen_runs} == {None, *AGE_SOURCES}
     assert reached["exits"] == {0, 1, 2, 3}

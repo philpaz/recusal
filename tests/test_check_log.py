@@ -143,6 +143,7 @@ def test_the_json_carries_every_field_and_keeps_the_existing_keys(tmp_path):
         "deployment": None,
         "status": "as_given",
         "signatures": [],
+        "required": [],
     }
     # a COUNT:HASH carries no time: no clock is read, and no limit applies
     assert payload["age"] == {
@@ -680,7 +681,14 @@ def test_every_history_status_has_a_scenario(tmp_path):
     }
     # a failed signature needs the witness extra to be found: its own tests, below
     assert seen == set(HISTORY_STATUSES) - {"signature_failed"} and len(HISTORY_STATUSES) == 5
-    assert set(ANCHOR_STATUSES) == {"as_given", "not_checked", "authenticated", "signature_failed"}
+    assert set(ANCHOR_STATUSES) == {
+        "as_given",
+        "not_checked",
+        "authenticated",
+        "witnessed",
+        "witness_missing",
+        "signature_failed",
+    }
 
 
 # ---- signatures checked against the keys given (recusal[witness]) -----------------------------
@@ -715,7 +723,8 @@ def test_an_ml_dsa_log_signature_under_the_key_given_is_authenticated():
     assert check.history == History("verified", 31, 0, [])
     assert check.lines() == [
         "VERIFIED: the first 31 of 31 entries (seq 0 to 30); checkpoint authenticated (checked "
-        "against a checkpoint you supplied; its log's signature verifies under a key you gave "
+        "against a checkpoint you supplied with no witness required (--witness), so nothing "
+        "shows a witness of yours saw it; its log's signature verifies under a key you gave "
         "(ML-DSA-44))",
         f"checkpoint: C2SP, origin {PQ}, size 31, root {C31_NOTE.splitlines()[2]}, "
         "deployment agents-pq",

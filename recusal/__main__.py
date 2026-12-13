@@ -1020,6 +1020,7 @@ def audit_check_command(
     checkpoint: Optional[str] = None,
     checkpoint_file: Optional[str] = None,
     keys: Sequence[str] = (),
+    witnesses: Sequence[str] = (),
     call: Optional[str] = None,
     as_json: bool = False,
     html: Optional[str] = None,
@@ -1030,11 +1031,14 @@ def audit_check_command(
 ) -> int:
     """Check an audit log against a checkpoint the customer fetched from their own witness:
     ``checkpoint`` as ``COUNT:HASH``, or ``checkpoint_file``, a C2SP checkpoint whose
-    signatures are checked against ``keys`` (verifier key strings, ``--key``). Exit: 0
+    signatures are checked against ``keys`` (verifier key strings, ``--key``) and
+    ``witnesses``, the witnesses the customer requires (``--witness``), each of whose
+    cosignatures must verify (0.23 ruling D-W1). Exit: 0
     verified (later entries, if any, named as unwitnessed), 1 short, conflict or broken, or a
     signature by a key given failed, 2 no checkpoint it can read (or one it refuses, one of
     another origin than ``origin`` among them), a signed checkpoint whose log signature was not
-    checked against a key given, one past ``max_age`` (a limit the caller sets, digits and a
+    checked against a key given, one a witness required did not cosign (``witness_missing``),
+    a witness key named after the log, one past ``max_age`` (a limit the caller sets, digits and a
     unit: freshness not established), keys it cannot use, or an ``html`` file it cannot write,
     3 verified but a call is provisional or not established. ``now`` (POSIX seconds) is the
     time the age is read against; without it, this computer's clock.
@@ -1052,7 +1056,14 @@ def audit_check_command(
     :data:`HTML_CALLS` of them; past that it writes nothing and exits 2, as it does when the
     file cannot be written."""
     from ._signing import SigningUnavailable, read_keys
-    from .checkpoint import Anchor, ExtensionLines, NoSignature, OtherOrigin, check_log
+    from .checkpoint import (
+        Anchor,
+        ExtensionLines,
+        NoSignature,
+        NotAWitness,
+        OtherOrigin,
+        check_log,
+    )
     from .tlog import _origin
 
     out = stdout if stdout is not None else sys.stdout
@@ -1060,6 +1071,12 @@ def audit_check_command(
         read_keys(keys)
     except ValueError as exc:
         return _fail_closed(f"--key is not a verifier key you can use: {exc}", as_json, out)
+    try:
+        read_keys(witnesses)
+        read_keys([*keys, *witnesses])
+    except ValueError as exc:
+        why = f"--witness is not a verifier key you can use: {exc}"
+        return _fail_closed(why, as_json, out)
     limit = None
     if max_age is not None:
         try:
@@ -1079,6 +1096,12 @@ def audit_check_command(
         if keys:
             why = "--key checks a signed C2SP checkpoint (--checkpoint-file); COUNT:HASH has none"
             return _fail_closed(why, as_json, out)
+        if witnesses:
+            why = (
+                "--witness requires a cosignature on a C2SP checkpoint (--checkpoint-file); "
+                "COUNT:HASH has none"
+            )
+            return _fail_closed(why, as_json, out)
         if limit is not None:
             why = "--max-age judges a C2SP checkpoint's signed time; COUNT:HASH has none"
             return _fail_closed(why, as_json, out)
@@ -1094,6 +1117,7 @@ def audit_check_command(
                 f"--checkpoint must be COUNT:HASH, got {checkpoint!r}", as_json, out
             )
     elif checkpoint_file is not None and checkpoint is None:
+        flag = "--key" if keys else "--witness"
         try:
             with open(checkpoint_file, "rb") as fh:
                 raw = fh.read()
@@ -1101,11 +1125,13 @@ def audit_check_command(
             why = f"cannot read --checkpoint-file {_file_name(checkpoint_file)}: {_why(exc)}"
             return _fail_closed(why, as_json, out)
         try:
-            anchor = Anchor.c2sp(raw.decode("utf-8"), keys, origin=origin)
+            anchor = Anchor.c2sp(raw.decode("utf-8"), keys, origin=origin, witnesses=witnesses)
         except SigningUnavailable as exc:
-            return _fail_closed(f"--key cannot be checked here: {exc}", as_json, out)
+            return _fail_closed(f"{flag} cannot be checked here: {exc}", as_json, out)
         except NoSignature as exc:
-            return _fail_closed(f"--key checks nothing: --checkpoint-file {exc}", as_json, out)
+            return _fail_closed(f"{flag} checks nothing: --checkpoint-file {exc}", as_json, out)
+        except NotAWitness as exc:
+            return _fail_closed(f"--witness is refused: {exc}", as_json, out)
         except (ExtensionLines, OtherOrigin) as exc:
             return _fail_closed(f"--checkpoint-file is refused: {exc}", as_json, out)
         except ValueError as exc:  # a UnicodeDecodeError too
@@ -2699,6 +2725,16 @@ def _run(argv: Optional[List[str]] = None) -> int:
         "signatures; repeat for the log's and each witness's key (needs recusal[witness])",
     )
     p_check.add_argument(
+        "--witness",
+        metavar="KEYSTRING",
+        action="append",
+        default=[],
+        dest="witnesses",
+        help="the verifier key of a witness you require, obtained yourself: its cosignature "
+        "must verify (witnessed), else exit 2 where it is missing, 1 where it fails; repeat "
+        "for each witness you require (needs recusal[witness])",
+    )
+    p_check.add_argument(
         "--call", metavar="HASH", help="the entry hash of a call: what the checkpoint shows"
     )
     p_check.add_argument(
@@ -2928,6 +2964,7 @@ def _run(argv: Optional[List[str]] = None) -> int:
                 checkpoint=args.checkpoint,
                 checkpoint_file=args.checkpoint_file,
                 keys=args.keys,
+                witnesses=args.witnesses,
                 call=args.call,
                 as_json=args.json,
                 html=args.html,
