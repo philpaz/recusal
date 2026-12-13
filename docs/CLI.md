@@ -117,7 +117,10 @@ lets it fetch nothing, so opening it tells no one. Every value in it is escaped.
 - the result twice as the command gives it: its lines, and its JSON (`audit check --json`), in
   `<pre id="recusal-check">`.
 
-Each status is said in words beside its colour. The page is a view of one run, not evidence:
+Each field the page shows names its place in the JSON (`data-field="calls.0.status"`), and
+each line the command prints is on the page, in order, marked `class="words"`, so a page can be
+read back against the JSON it carries. Each status is said in words beside its colour. The
+page is a view of one run, not evidence:
 the log and your own checkpoint are. [`examples/audit_check_html_demo.py`](../examples/audit_check_html_demo.py)
 writes three pages from a synthetic log.
 

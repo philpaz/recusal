@@ -9,6 +9,9 @@ command prints. The page adds headings, layout and colour, and ends with the res
 the command gives it: its lines, and its JSON, the object ``audit check --json`` prints, in
 ``<pre id="recusal-check">``, so a reader can compare their own run with it.
 
+Each line the command prints is on the page, in order, in an element of class ``words``: the
+history's line, each problem, a C2SP checkpoint's line, and each call's line.
+
 One self-contained file: no script, no font file, no image, no link to anything, and a
 Content-Security-Policy that lets it fetch nothing, so it reads the same anywhere and opening
 it tells no one. Every value is HTML-escaped. Colour is never the only signal: each coloured
@@ -99,7 +102,7 @@ background:var(--surface);margin:.55rem 0}
 details.call>summary{cursor:pointer;padding:.6rem .9rem;display:flex;flex-wrap:wrap;gap:.6rem;
 align-items:center;background:var(--result-bg);border-radius:.3rem}
 details.call>div{padding:.3rem .9rem .7rem}
-p.words{overflow-wrap:anywhere}
+.words{overflow-wrap:anywhere}
 details.raw{margin:.5rem 0}details.raw>summary{cursor:pointer;color:var(--blue-dark)}
 .limits li{margin:.35rem 0}
 footer{max-width:60rem;margin:0 auto;padding:1rem 1.25rem 2.5rem;color:var(--muted);
@@ -131,8 +134,9 @@ def _state(status: str) -> str:
 
 
 def _fields(rows: List[Any]) -> str:
-    """A definition list of ``(label, field name, value)``: each value in a ``dd`` that names
-    its field (``data-field``), so the page can be read back field by field."""
+    """A definition list of ``(label, field, value)``: each value in a ``dd`` that names its
+    field (``data-field``) by its place in the JSON (``anchor.head``, ``calls.0.status``; a
+    shown field ``calls.0.shown.`` and its name), so the page can be read back against it."""
     out = ['<dl class="fields">']
     for label, name, value in rows:
         out.append(f'<dt>{html.escape(label)}</dt><dd data-field="{_e(name)}">{_e(value)}</dd>')
@@ -140,7 +144,7 @@ def _fields(rows: List[Any]) -> str:
     return "".join(out)
 
 
-def _call(i: int, call: "Call", line: str, opened: bool) -> str:
+def _card(i: int, call: "Call", line: str, opened: bool) -> str:
     """One call: a summary of its status, place, decision and tool, then the command's own
     line for it (``line``), then its fields."""
     seq = "no seq" if call.position is None else f"seq {call.position}"
@@ -210,12 +214,12 @@ def render(check: "Check") -> str:
         "<p>Two results, never one: how far the history is verified, and beside it what is "
         "known of the checkpoint it was checked against.</p>",
         f'<div class="verdict" data-state="{_e(_state(history.status))}">'
-        f'<span class="tag">{_e(words.label)}</span><p>{_e(words.headline)}</p></div>',
+        f'<span class="tag">{_e(words.label)}</span><p class="words">{_e(words.headline)}</p></div>',
     ]
     if words.problems:
         out.append('<ul class="problems">')
         out += [
-            f'<li data-field="history.problems.{i}">{_e(problem)}</li>'
+            f'<li class="words" data-field="problems.{i}">{_e(problem)}</li>'
             for i, problem in enumerate(words.problems)
         ]
         out.append("</ul>")
@@ -227,7 +231,7 @@ def render(check: "Check") -> str:
         '<section id="checkpoint"><h2>The checkpoint</h2>',
     ]
     if words.checkpoint is not None:
-        out.append(f'<p class="mono">{_e(words.checkpoint)}</p>')
+        out.append(f'<p class="mono words">{_e(words.checkpoint)}</p>')
     head = "Head: the last entry's hash" if anchor.form == "count_hash" else "Head: its root, hex"
     out += [
         _fields(
@@ -244,9 +248,9 @@ def render(check: "Check") -> str:
         '<section id="history"><h2>The history</h2>',
         _fields(
             [
-                ("Status", "history.status", history.status),
-                ("Entries verified", "history.through", history.through),
-                ("Later entries, unwitnessed", "history.unwitnessed", history.unwitnessed),
+                ("Status", "status", history.status),
+                ("Entries verified", "through", history.through),
+                ("Later entries, unwitnessed", "unwitnessed", history.unwitnessed),
                 ("Entries the log holds", "source.entries", source.entries),
             ]
         ),
@@ -263,7 +267,7 @@ def render(check: "Check") -> str:
             "<code>--call</code> lists every entry the checkpoint covers.</p>"
         )
     opened = count <= OPEN_UP_TO
-    out += [_call(i, c, line, opened) for i, (c, line) in enumerate(zip(check.calls, words.calls))]
+    out += [_card(i, c, line, opened) for i, (c, line) in enumerate(zip(check.calls, words.calls))]
     out += [
         "</section>",
         '<section id="limits"><h2>What this check does not cover</h2><ul class="limits">',

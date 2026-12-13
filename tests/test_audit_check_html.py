@@ -336,7 +336,7 @@ def test_a_history_that_did_not_verify_lists_no_call(tmp_path, given):
     fields = _Page(page).fields
     assert (
         printed["problems"]
-        and [fields[f"history.problems.{i}"] for i in range(len(printed["problems"]))]
+        and [fields[f"problems.{i}"] for i in range(len(printed["problems"]))]
         == printed["problems"]
     )
 
@@ -479,7 +479,7 @@ def test_a_c2sp_checkpoint_shows_its_line_and_what_is_not_checked(tmp_path):
     lines = out.splitlines()  # the history, the checkpoint, then each call
     assert lines[1].startswith("checkpoint: C2SP, origin acme.example/recusal-audit/v1, size 2")
     assert [x.split(":")[0] for x in lines[2:]] == [f"call {e['hash']}" for e in entries]
-    assert f'<p class="mono">{lines[1]}</p>' in page
+    assert f'<p class="mono words">{lines[1]}</p>' in page
     assert "checkpoint as_given" in page and "nothing shows who made it" in page
     code, out, page = _page(
         tmp_path, path, "--checkpoint-file", str(folder / "signed"), name="signed.html"
