@@ -14,14 +14,20 @@ hash) and checked by witness software that already exists. Standard library only
   :class:`Tree`, so one cannot hide the other's mistake.
 - :func:`checkpoint_text` and :func:`parse_checkpoint` write and read the unsigned body of a
   C2SP checkpoint. Signing it is not here: no signature algorithm is in the standard library.
+- :func:`split_note` separates a C2SP signed note's text from its signature lines, checking
+  only their form.
+- :func:`add_checkpoint_body` and :func:`parse_add_checkpoint` write and read the request body
+  of the C2SP ``tlog-witness`` ``add-checkpoint`` call; :func:`size_body` and
+  :func:`parse_size_body` the ``409`` answer that tells a client the witness's own size.
 
-What this does not do: decide who is trusted, sign anything, or talk to a witness."""
+What this does not do: decide who is trusted, sign or verify any signature, or send anything:
+it writes and reads the texts a witness exchange uses."""
 
 import base64
 import binascii
 import hashlib
 import re
-from typing import Any, Iterable, List, Mapping, NamedTuple, Optional, Sequence
+from typing import Any, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 __all__ = [
     "EMPTY_ROOT",
@@ -34,6 +40,15 @@ __all__ = [
     "TreeHead",
     "checkpoint_text",
     "parse_checkpoint",
+    "split_note",
+    "MAX_PROOF_LINES",
+    "SIZE_CONTENT_TYPE",
+    "AddCheckpoint",
+    "add_checkpoint_body",
+    "parse_add_checkpoint",
+    "WitnessAnswer",
+    "size_body",
+    "parse_size_body",
 ]
 
 HASH_SIZE = 32
@@ -243,12 +258,176 @@ def parse_checkpoint(text: str) -> TreeHead:
         raise ValueError("the origin line is empty or has surrounding blanks")
     if not _SIZE.fullmatch(size):
         raise ValueError("the size line is not a decimal number without leading zeros")
+    return TreeHead(origin, int(size), _hash_line(root, "the root line"), tuple(lines[3:]))
+
+
+def _canonical_b64(line: str, what: str) -> bytes:
+    """The bytes of ``line`` in standard base64 with ``=`` padding, refused unless
+    re-encoding them gives the line back. That refuses any character outside the alphabet,
+    the URL-safe alphabet, and padding bits that are not zero. signed-note: "Encoders MUST
+    generate canonical base64 according to RFC 4648, Section 3.5, and decoders MUST reject
+    non-canonical encodings." """
     try:
-        raw = base64.b64decode(root)
+        raw = base64.b64decode(line)
     except (binascii.Error, ValueError):
-        raise ValueError("the root line is not base64") from None
-    # Re-encoding must give the line back: this refuses any character outside the
-    # alphabet, the URL-safe alphabet, and padding bits that are not zero.
-    if len(raw) != HASH_SIZE or base64.b64encode(raw).decode("ascii") != root:
-        raise ValueError(f"the root line is not {HASH_SIZE} bytes in standard base64")
-    return TreeHead(origin, int(size), raw, tuple(lines[3:]))
+        raise ValueError(f"{what} is not base64") from None
+    if base64.b64encode(raw).decode("ascii") != line:
+        raise ValueError(f"{what} is not in canonical standard base64")
+    return raw
+
+
+def _hash_line(line: str, what: str) -> bytes:
+    """One hash written as a line: 32 bytes in canonical standard base64."""
+    raw = _canonical_b64(line, what)
+    if len(raw) != HASH_SIZE:
+        raise ValueError(f"{what} is not {HASH_SIZE} bytes in standard base64")
+    return raw
+
+
+# ---- the signed-note envelope (c2sp.org/signed-note) ---------------------------------------
+
+#: The character a signature line starts with: U+2014, written as an escape here.
+_DASH = "\u2014"
+
+
+def _signature_line(line: str) -> str:
+    """One signature line without its newline, refused unless it has the form signed-note
+    gives: "em dash (U+2014), space (U+0020), key name, space, base64-encoded signature".
+    "Key names MUST be non-empty and MUST NOT contain any Unicode spaces or plus (U+002B)
+    characters." "Signatures are the base64 encoding of 4+n bytes": a 4-byte key ID, then the
+    signature; recusal also refuses n of 0, which signs nothing (ours)."""
+    if not line.startswith(_DASH + " "):
+        raise ValueError("a signature line does not start with U+2014 and a space")
+    name, _, signature = line[2:].partition(" ")
+    if not name or "+" in name or any(c.isspace() for c in name):
+        raise ValueError("a signature line's key name is empty or holds a space or a plus")
+    if len(_canonical_b64(signature, "a signature")) < 5:
+        raise ValueError("a signature is shorter than a key ID and one byte")
+    return line
+
+
+def split_note(note: str) -> Tuple[str, Tuple[str, ...]]:
+    """A C2SP signed note's text (with its final newline) and its signature lines (without
+    theirs). Only the form is checked here; whether any signature verifies is not.
+
+    signed-note: "A signed note consists of a text ending in newline (U+000A), followed by a
+    blank line (only a newline), followed by one or more signature lines"; "Signed notes MUST
+    be valid UTF-8 and MUST NOT contain any ASCII control characters (those below U+0020)
+    other than newline."; "the text is separated from the signatures by the last empty line
+    in the note." Anything else raises ``ValueError``."""
+    if any(c < " " and c != "\n" for c in note):
+        raise ValueError("a note holds a control character other than a newline")
+    blank = note.rfind("\n\n")
+    if blank < 0 or not note.endswith("\n"):
+        raise ValueError("a signed note is a text, an empty line, then signature lines")
+    block = note[blank + 2 : -1]
+    if not block:
+        raise ValueError("a signed note has one or more signature lines")
+    return note[: blank + 1], tuple(_signature_line(s) for s in block.split("\n"))
+
+
+# ---- the add-checkpoint exchange (c2sp.org/tlog-witness) ------------------------------------
+
+#: tlog-witness: "The client MUST NOT send more than 63 consistency proof lines."
+MAX_PROOF_LINES = 63
+
+#: tlog-witness, of a 409 answer: "The response MUST have a `Content-Type` of
+#: `text/x.tlog.size`."
+SIZE_CONTENT_TYPE = "text/x.tlog.size"
+
+_OLD = re.compile(r"old (0|[1-9][0-9]*)")
+
+
+class AddCheckpoint(NamedTuple):
+    """An ``add-checkpoint`` request, read: the claimed ``old_size``, the consistency
+    ``proof``, the submitted ``checkpoint``, the note ``text`` its signatures cover, and the
+    ``signatures`` (lines without their newlines, unverified)."""
+
+    old_size: int
+    proof: Tuple[bytes, ...]
+    checkpoint: TreeHead
+    text: str
+    signatures: Tuple[str, ...]
+
+
+def _whole(n: Any) -> bool:
+    return isinstance(n, int) and not isinstance(n, bool) and n >= 0
+
+
+def add_checkpoint_body(old_size: int, proof: Sequence[bytes], note: str) -> bytes:
+    """The body of an ``add-checkpoint`` request, as tlog-witness sets it out: "The request
+    body MUST be a sequence of an old size line, zero or more consistency proof lines, and an
+    empty line, followed by a checkpoint." "Each line MUST terminate in a newline character
+    (U+000A)." "The old size line MUST consist of the string `old`, a single space (0x20), and
+    the tree size of the previous checkpoint encoded as an ASCII decimal with no leading
+    zeroes"; "Each consistency proof line MUST encode a single hash in base64."
+
+    ``note`` is the checkpoint as a signed note. A request the witness must refuse is not
+    written: more than 63 proof lines, a hash that is not 32 bytes, an old size above the
+    checkpoint's, or a note that is not a signed checkpoint raises ``ValueError``."""
+    if not _whole(old_size):
+        raise ValueError("the old size is a non-negative integer")
+    if len(proof) > MAX_PROOF_LINES or not _sized(proof):
+        raise ValueError(
+            f"a consistency proof is at most {MAX_PROOF_LINES} hashes of {HASH_SIZE} bytes"
+        )
+    text, _ = split_note(note)
+    if old_size > parse_checkpoint(text).size:
+        raise ValueError("the old size is above the checkpoint's size")
+    lines = [f"old {old_size}\n"] + [base64.b64encode(h).decode("ascii") + "\n" for h in proof]
+    return ("".join(lines) + "\n" + note).encode("utf-8")
+
+
+def parse_add_checkpoint(body: bytes) -> AddCheckpoint:
+    """Read an ``add-checkpoint`` request body (see :func:`add_checkpoint_body`). A body that
+    is not one raises ``ValueError``; whether its sizes, proof and signatures hold is the
+    witness's to decide, not this reader's."""
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("the request body is not UTF-8") from None
+    head, blank, note = text.partition("\n\n")
+    if not blank:
+        raise ValueError("no empty line follows the old size and proof lines")
+    lines = head.split("\n")
+    old = _OLD.fullmatch(lines[0])
+    if not old:
+        raise ValueError("the first line is not 'old', a space and a size")
+    if len(lines) - 1 > MAX_PROOF_LINES:
+        raise ValueError(f"more than {MAX_PROOF_LINES} consistency proof lines")
+    proof = tuple(_hash_line(line, "a consistency proof line") for line in lines[1:])
+    signed, signatures = split_note(note)
+    return AddCheckpoint(int(old.group(1)), proof, parse_checkpoint(signed), signed, signatures)
+
+
+class WitnessAnswer(NamedTuple):
+    """A witness's answer to ``add-checkpoint``: the HTTP ``status``, the ``content_type``
+    (``None`` where there is none) and the ``body``."""
+
+    status: int
+    content_type: Optional[str]
+    body: bytes
+
+
+def size_body(size: int) -> bytes:
+    """The body of a ``409`` answer: "The response body MUST consist of the tree size of the
+    latest cosigned checkpoint in decimal, followed by a newline (U+000A)." (tlog-witness)"""
+    if not _whole(size):
+        raise ValueError("a size is a non-negative integer")
+    return f"{size}\n".encode("ascii")
+
+
+def parse_size_body(content_type: Optional[str], body: bytes) -> int:
+    """The witness's size from a ``409`` answer (see :func:`size_body`). The media type is
+    compared without its parameters or case; anything but ``text/x.tlog.size`` and one decimal
+    size ending in a newline raises ``ValueError``."""
+    media = (content_type or "").split(";")[0].strip().lower()
+    if media != SIZE_CONTENT_TYPE:
+        raise ValueError(f"the answer's content type is not {SIZE_CONTENT_TYPE}")
+    try:
+        text = body.decode("ascii")
+    except UnicodeDecodeError:
+        raise ValueError("the answer is not ASCII") from None
+    if not text.endswith("\n") or not _SIZE.fullmatch(text[:-1]):
+        raise ValueError("the answer is not a decimal size and a newline")
+    return int(text[:-1])
