@@ -228,19 +228,22 @@ def test_a_file_the_cleanup_would_take_past_the_byte_limit_is_left_as_it_is(home
 
 
 def test_an_edit_seen_before_the_move_is_kept_and_nothing_is_written(home, monkeypatch):
-    import tempfile
-
     path, _before = _home_file(home, {"version": 1})
     edited = b'{"version": 1, "refuse": [{"program": "npm", "words": ["publish"]}]}'
-    real = tempfile.mkstemp
+    real = os.fsync
+    edits = []
 
-    def edit_then_make(*args, **kwargs):
-        path.write_bytes(edited)  # another writer, between the read and the write
-        return real(*args, **kwargs)
+    def edit_while_written(fd):
+        # another writer, between the read and the move: the new file is written beside the
+        # old (the one atomic write every writer shares), then this edit lands
+        real(fd)
+        path.write_bytes(edited)
+        edits.append(fd)
 
-    monkeypatch.setattr(tempfile, "mkstemp", edit_then_make)
+    monkeypatch.setattr(os, "fsync", edit_while_written)
     with pytest.raises(SettingsError, match="changed while"):
         grant_cleanup(str(home))
+    assert len(edits) == 1  # the edit landed during the write, not before it
     assert path.read_bytes() == edited
     assert sorted(p.name for p in home.iterdir()) == [SETTINGS_NAME]
 

@@ -194,6 +194,30 @@ def test_a_log_it_has_cosigned_nothing_for_is_the_empty_tree(tmp_path):
     assert _witness(tmp_path).refusals(ORIGIN) == []
 
 
+@pytest.mark.parametrize("size", [1, 40, 68])
+def test_a_first_submission_from_old_size_zero_is_cosigned(tmp_path, tree, size):
+    # D-A7 (6): tlog-witness, the old size "matches the size of the latest checkpoint it
+    # cosigned for the checkpoint's origin (or zero if it never cosigned a checkpoint for that
+    # origin)"; the spike, against an unmodified omniwitness: "T1 old 0 -> C40: HTTP 200"
+    witness = _witness(tmp_path / "new")
+    answer = witness.add_checkpoint(_request(0, tree, size))
+    assert (answer.status, answer.content_type) == (200, "text/plain; charset=utf-8")
+    text, signatures = split_note(_checkpoint(tree, size) + "\n" + answer.body.decode())
+    assert text == _checkpoint(tree, size) and len(signatures) == 1
+    assert witness.latest(ORIGIN)[:3] == (ORIGIN, size, tree.root(size))
+    assert witness.refusals(ORIGIN) == []
+
+
+def test_a_request_whose_origin_is_not_a_name_is_400_and_not_kept(tmp_path, tree):
+    # tlog-cosignature: a log's name holds no space, plus or control character (sign-off 4.11)
+    bad = "acme+x.example/log"
+    witness = _witness(tmp_path, **{bad: _trusts()})
+    text = f"{bad}\n40\n{_b64(tree.root(40))}\n"
+    answer = witness.add_checkpoint(b"old 0\n\n" + _note(text).encode())
+    assert answer.status == 400 and b"origin" in answer.body
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_a_first_request_from_a_wrong_old_size_gets_size_zero(tmp_path, tree):
     # the spec's answer; the spike's omniwitness answered HTTP 200 here (its open question 4)
     witness = _witness(tmp_path / "new")

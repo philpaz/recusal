@@ -16,6 +16,7 @@ import base64
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,7 @@ from recusal.checkpoint import (
     RESULT_FORMAT,
     Anchor,
     Checkpoint,
+    ExtensionLines,
     History,
     Source,
     check_log,
@@ -54,7 +56,19 @@ C40_SIGNED = (
     f"{ORIGIN}\n40\n{ROOT_40}\n\n{DASH} {ORIGIN} +4PmKLMOQ5q1xWYt9OPBV+5JLIQM6I3CH5yxCclc8Wc7F4Hj7"
     "2ZkKi8LrfmscmBsxcnWBMpTkm6kw7sXl6NBdBYn6AY=\n"
 )
-AS_GIVEN = "checkpoint as_given (taken as supplied: unsigned, no witness signature checked)"
+AS_GIVEN = (
+    "checkpoint as_given (checked against a checkpoint you supplied; it carries no signature, "
+    "so nothing shows who made it)"
+)
+
+
+def _allowed(first):
+    """The allowed detail for a checkpoint over ``first`` (0.23 sign-off, 4.2)."""
+    return (
+        f"as of the checkpoint ({first}), the gate let it through (Recusal deferred to the "
+        "host), not that it ran, and no refusal inside the checkpoint names it. A correction "
+        "recorded after the checkpoint, or left out of the log handed over, would not appear here"
+    )
 
 
 def _log(tmp_path, decisions, name="audit.jsonl"):
@@ -100,7 +114,6 @@ def test_the_json_carries_every_field_and_keeps_the_existing_keys(tmp_path):
         "unwitnessed",
         "problems",
         "calls",
-        "call",
         "exit_code",
     }
     assert (payload["format"], payload["recusal_version"]) == (1, recusal.__version__)
@@ -125,7 +138,7 @@ def test_the_json_carries_every_field_and_keeps_the_existing_keys(tmp_path):
             "position": 0,
             "recorded": "PASS",
             "status": "allowed",
-            "detail": payload["call"]["detail"],
+            "detail": _allowed("the first entry"),
             "witnessed": True,
             "corrected_by": None,
         }
@@ -148,7 +161,10 @@ def test_calls_are_one_hash_or_several(tmp_path):
 def test_a_checkpoint_as_given_is_named_beside_verified(tmp_path):
     path, entries = _log(tmp_path, [PASS, PASS, PASS])
     lines = check_log(path, _head(entries, 2)).lines()
-    assert lines == [f"VERIFIED through entry 2 of 3; 1 later entries unwitnessed; {AS_GIVEN}"]
+    assert lines == [
+        f"VERIFIED: the first 2 of 3 entries (seq 0 to 1); 1 later entry (seq 2) unwitnessed; "
+        f"{AS_GIVEN}"
+    ]
 
 
 @pytest.mark.parametrize("status", ["short", "conflict", "broken"])
@@ -182,7 +198,8 @@ def test_the_c2sp_checkpoint_at_65_verifies_the_spike_log_through_65():
     assert (payload["anchor"]["origin"], payload["anchor"]["size"]) == (ORIGIN, 65)
     assert payload["anchor"]["head"] == base64.b64decode(ROOT_65).hex()
     assert check.lines() == [
-        f"VERIFIED through entry 65 of 68; 3 later entries unwitnessed; {AS_GIVEN}",
+        "VERIFIED: the first 65 of 68 entries (seq 0 to 64); 3 later entries (seq 65 to 67) "
+        f"unwitnessed; {AS_GIVEN}",
         f"checkpoint: C2SP, origin {ORIGIN}, size 65, root {ROOT_65}",
     ]
     assert check.exit_code == 0
@@ -198,7 +215,10 @@ def test_a_matching_c2sp_checkpoint_is_the_chain_checkpoint_at_its_size(size):
     assert check.history.status == "verified" and check.history.through == size
 
 
-NOT_CHECKED = "checkpoint not_checked (it carries signatures; signatures are not checked yet)"
+NOT_CHECKED = (
+    "checkpoint not_checked (checked against a checkpoint you supplied; its signatures are not "
+    "checked)"
+)
 
 
 def test_a_signed_checkpoint_is_named_not_checked():
@@ -206,7 +226,8 @@ def test_a_signed_checkpoint_is_named_not_checked():
     assert check.anchor.status == "not_checked" and check.anchor.signatures == ()
     assert check.history == History("verified", 40, 28, [])
     assert check.lines()[0] == (
-        f"VERIFIED through entry 40 of 68; 28 later entries unwitnessed; {NOT_CHECKED}"
+        "VERIFIED: the first 40 of 68 entries (seq 0 to 39); 28 later entries (seq 40 to 67) "
+        f"unwitnessed; {NOT_CHECKED}"
     )
     assert check.to_dict()["anchor"]["status"] == "not_checked"
     # the same checkpoint unsigned is as_given; the history is the same
@@ -258,6 +279,24 @@ BODY = f"{ORIGIN}\n65\n{ROOT_65}\n"
 def test_what_is_not_a_c2sp_checkpoint_is_refused(text):
     with pytest.raises(ValueError):
         Anchor.c2sp(text)
+
+
+@pytest.mark.parametrize(
+    "text, lines",
+    [
+        (BODY + "ext\n", ("ext",)),
+        (BODY + "one\ntwo\n", ("one", "two")),
+        (C40_SIGNED.replace(f"{ROOT_40}\n\n", f"{ROOT_40}\nnote: trusted\n\n"), ("note: trusted",)),
+    ],
+)
+def test_a_checkpoint_with_extension_lines_is_refused_and_they_are_named(text, lines):
+    # 0.23 sign-off, 4.12: tlog-checkpoint, "Extension lines are ignored and not covered by the
+    # signature", so nothing read from one may stand under a verified result
+    with pytest.raises(ExtensionLines) as refused:
+        Anchor.c2sp(text)
+    assert refused.value.lines == lines and isinstance(refused.value, ValueError)
+    assert all(repr(line) in str(refused.value) for line in lines)
+    assert "no signature covers" in str(refused.value)
 
 
 def test_a_count_must_be_a_count():
@@ -365,11 +404,7 @@ def test_allowed_names_where_the_checkpoint_ends(tmp_path):
     path, entries = _log(tmp_path, [PASS, PASS, PASS])
     check = check_log(path, _head(entries, 2), calls=entries[0]["hash"])
     detail = check.calls[0].detail
-    assert detail == (
-        "allowed as recorded through entry 2; entries after 2 are not covered, so a correction "
-        "recorded after them would not appear here. The gate let it through (Recusal deferred "
-        "to the host), not that it ran"
-    )
+    assert detail == _allowed("the first 2 entries")
     # the review's case (4.2): the correction cut from the log handed over still reads
     # allowed, so the words carry the boundary the cut hides
     whole = tmp_path / "whole.jsonl"
@@ -381,8 +416,96 @@ def test_allowed_names_where_the_checkpoint_ends(tmp_path):
     head = Anchor.count_hash(1, permit["hash"])
     assert check_log(str(whole), head, calls=permit["hash"]).calls[0].status == "provisional"
     shown = check_log(str(cut), head, calls=permit["hash"]).calls[0]
-    assert shown.status == "allowed" and "entries after 1 are not covered" in shown.detail
+    assert shown.status == "allowed" and shown.detail == _allowed("the first entry")
     assert check.lines()[-1] == f"call {entries[0]['hash']}: allowed - {detail}"
+
+
+def test_refused_and_retry_name_where_the_checkpoint_ends_as_allowed_does(tmp_path):
+    # 0.23 sign-off, 4.2: "the allowed detail (and refused, retry) names the boundary every time"
+    path, entries, calls = _every_call(tmp_path)
+    head = _head(entries, 7)
+    found = {c.status: c.detail for c in check_log(path, head, calls=list(calls.values())).calls}
+    assert found["refused"] == (
+        "as of the checkpoint (the first 7 entries), the gate refused it. What was recorded "
+        "after the checkpoint, or left out of the log handed over, would not appear here"
+    )
+    assert found["retry"] == (
+        "as of the checkpoint (the first 7 entries), the gate asked for a retry. A retry "
+        "recorded after the checkpoint, as a new entry, or left out of the log handed over, "
+        "would not appear here"
+    )
+    assert found["allowed"] == _allowed("the first 7 entries")
+
+
+# ---- one numbering: counts are entries, places are seq (the sign-off's 4.6) ------------------
+
+BARE_ENTRY = re.compile(r"\bentry \d")
+
+
+def test_the_review_s_own_case_reads_as_a_count_then_a_seq(tmp_path):
+    # "five entries, checkpoint at 3, --call hash of the fourth entry": it printed
+    # "VERIFIED through entry 3 of 5" and then "the call is entry 3"
+    path, entries = _log(tmp_path, [PASS] * 5)
+    check = check_log(path, _head(entries, 3), calls=entries[3]["hash"])
+    assert check.lines() == [
+        "VERIFIED: the first 3 of 5 entries (seq 0 to 2); 2 later entries (seq 3 to 4) "
+        f"unwitnessed; {AS_GIVEN}",
+        f"call {entries[3]['hash']}: not_established - the call is seq 3, past the "
+        "checkpoint, which covers seq 0 to 2",
+    ]
+
+
+def test_every_place_in_a_message_is_a_seq(tmp_path):
+    path, entries, calls = _every_call(tmp_path)
+    check = check_log(path, _head(entries, 7), calls=list(calls.values()))
+    found = {c.status: c.detail for c in check.calls}
+    assert found["superseded"] == "seq 4, inside the checkpoint, refuses it and names it"
+    assert found["provisional"] == (
+        "the checkpoint covers this PASS decision; seq 7, past the checkpoint and so "
+        "unwitnessed, refuses it: the final authorization is not established"
+    )
+    assert found["not_established"] == (
+        "the call is seq 8, past the checkpoint, which covers seq 0 to 6"
+    )
+    # the genesis checkpoint covers no entry, and one entry is one seq
+    empty = check_log(path, Anchor.count_hash(0, GENESIS), calls=entries[0]["hash"])
+    assert empty.lines()[0].startswith(
+        "VERIFIED: the first 0 of 9 entries; 9 later entries (seq 0 to 8) unwitnessed; "
+    )
+    assert empty.calls[0].detail == "the call is seq 0, past the checkpoint, which covers no entry"
+    one = check_log(path, _head(entries, 8), calls=entries[8]["hash"])
+    assert one.lines()[0].startswith(
+        "VERIFIED: the first 8 of 9 entries (seq 0 to 7); 1 later entry (seq 8) unwitnessed; "
+    )
+
+
+def test_a_conflict_names_the_seq_it_differs_at_or_before(tmp_path):
+    # 0.23 sign-off, 4.9: two logs that differ only at seq 0; a head shows only that the
+    # difference is at or before the checkpoint's last entry
+    _, real = _log(tmp_path, [PASS, PASS, PASS], "real.jsonl")
+    other, _ = _log(tmp_path, [FAIL, PASS, PASS], "other.jsonl")
+    check = check_log(other, _head(real, 3))
+    assert check.history.problems == [
+        "seq 2 does not carry the checkpoint's hash: the log through seq 2 is not the history "
+        "the checkpoint covers, and it differs at or before seq 2"
+    ]
+
+
+def test_no_line_says_entry_and_a_number(tmp_path):
+    path, entries, calls = _every_call(tmp_path)
+    checks = [
+        check_log(path, head, calls=list(calls.values()))
+        for head in (_head(entries, n) for n in (0, 1, 7, 9))
+    ]
+    checks += [
+        check_log(path, Anchor.count_hash(12, "a" * 64)),  # short
+        check_log(path, Anchor.count_hash(3, "a" * 64)),  # conflict
+        check_log(str(SPIKE_LOG), _c2sp(64, ROOT_65)),  # a Merkle root conflict
+        check_log(str(SPIKE_LOG), _c2sp(65, ROOT_65), calls=load(str(SPIKE_LOG))[66]["hash"]),
+    ]
+    said = [line for check in checks for line in check.lines()]
+    assert len(said) > 30 and [line for line in said if BARE_ENTRY.search(line)] == []
+    assert BARE_ENTRY.search("VERIFIED through entry 3 of 5")  # the lock sees the old words
 
 
 def test_every_history_status_has_a_scenario(tmp_path):
@@ -433,7 +556,8 @@ def test_the_command_reads_a_c2sp_checkpoint_file(tmp_path, capsys):
     assert main(["audit", "check", str(SPIKE_LOG), "--checkpoint-file", str(cp)]) == 0
     out = capsys.readouterr().out
     assert out == (
-        f"VERIFIED through entry 65 of 68; 3 later entries unwitnessed; {AS_GIVEN}\n"
+        "VERIFIED: the first 65 of 68 entries (seq 0 to 64); 3 later entries (seq 65 to 67) "
+        f"unwitnessed; {AS_GIVEN}\n"
         f"checkpoint: C2SP, origin {ORIGIN}, size 65, root {ROOT_65}\n"
     )
     code, text = _cli(str(SPIKE_LOG), {"checkpoint_file": str(cp), "as_json": True})
@@ -447,7 +571,8 @@ def test_a_signed_checkpoint_file_says_its_signatures_are_not_checked(tmp_path):
     cp.write_bytes(C40_SIGNED.encode())
     code, text = _cli(str(SPIKE_LOG), {"checkpoint_file": str(cp)})
     assert code == 0 and text.startswith(
-        f"VERIFIED through entry 40 of 68; 28 later entries unwitnessed; {NOT_CHECKED}\n"
+        "VERIFIED: the first 40 of 68 entries (seq 0 to 39); 28 later entries (seq 40 to 67) "
+        f"unwitnessed; {NOT_CHECKED}\n"
     )
     code, text = _cli(str(SPIKE_LOG), {"checkpoint_file": str(cp), "as_json": True})
     assert json.loads(text)["anchor"]["status"] == "not_checked"
@@ -481,6 +606,18 @@ def test_a_checkpoint_file_that_is_not_one_is_an_error_exit_2(tmp_path, content,
         cp.write_bytes(content)
     code, text = _cli(str(SPIKE_LOG), {"checkpoint_file": str(cp)})
     assert code == 2 and text.startswith("FAIL (failed closed)") and why in text
+
+
+def test_the_command_refuses_a_checkpoint_file_with_an_extension_line(tmp_path):
+    cp = tmp_path / "cp.txt"
+    cp.write_bytes((BODY + "ext\n").encode())
+    code, text = _cli(str(SPIKE_LOG), {"checkpoint_file": str(cp)})
+    assert code == 2 and text == (
+        "FAIL (failed closed) - --checkpoint-file is refused: it carries an extension line "
+        "('ext'), which no signature covers; recusal reads no checkpoint that has one\n"
+    )
+    code, text = _cli(str(SPIKE_LOG), {"checkpoint_file": str(cp), "as_json": True})
+    assert code == 2 and json.loads(text)["failed_closed"] is True
 
 
 def test_one_checkpoint_is_given_exactly(tmp_path, capsys):

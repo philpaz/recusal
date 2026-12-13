@@ -14,6 +14,8 @@ hash) and checked by witness software that already exists. Standard library only
   :class:`Tree`, so one cannot hide the other's mistake.
 - :func:`checkpoint_text` and :func:`parse_checkpoint` write and read the unsigned body of a
   C2SP checkpoint. Signing it is not here: no signature algorithm is in the standard library.
+  The origin must be a name as tlog-cosignature defines one; recusal writes no extension
+  lines, and :func:`parse_checkpoint` returns any it reads, for its caller to report.
 - :func:`split_note` separates a C2SP signed note's text from its signature lines, checking
   only their form.
 - :func:`add_checkpoint_body` and :func:`parse_add_checkpoint` write and read the request body
@@ -232,13 +234,40 @@ class TreeHead(NamedTuple):
 
 _SIZE = re.compile(r"0|[1-9][0-9]*")
 
+#: tlog-cosignature: a name is "at most 255 bytes long".
+_MAX_NAME_BYTES = 255
+
+
+def _origin(origin: Any, what: str) -> str:
+    """``origin``, refused unless it is a log's name as c2sp.org/tlog-cosignature sets one out:
+    "A cosigner name is a non-empty UTF-8 string, at most 255 bytes long and containing no
+    Unicode spaces, plus (U+002B) characters, or control characters (those below U+0020)."
+    "Logs are also identified by strings following the above construction." A plus would also
+    break the verification key text, which is "three parts separated by a plus (U+002B)
+    character" (signed-note)."""
+    if not isinstance(origin, str):
+        raise ValueError(f"{what} is not text")
+    if not origin:
+        raise ValueError(f"{what} is empty")
+    try:
+        size = len(origin.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise ValueError(f"{what} is not UTF-8") from None
+    if size > _MAX_NAME_BYTES:
+        raise ValueError(f"{what} is {size} bytes long; a name is at most {_MAX_NAME_BYTES}")
+    for c in origin:
+        if c < " " or c.isspace() or c == "+":
+            raise ValueError(
+                f"{what} holds {c!r}: a name holds no space, plus or control character"
+            )
+    return origin
+
 
 def checkpoint_text(origin: str, size: int, root: bytes) -> str:
     """The unsigned C2SP ``tlog-checkpoint`` body: origin, decimal size and base64 root,
-    each on its own line. This text is what a log key signs."""
-    if not origin or origin != origin.strip() or "\n" in origin:
-        raise ValueError("the origin must be one non-empty line without surrounding blanks")
-    if not isinstance(size, int) or size < 0:
+    each on its own line, and no extension line. This text is what a log key signs."""
+    _origin(origin, "the origin")
+    if not _whole(size):
         raise ValueError("the size must be a non-negative integer")
     if not _sized([root]):
         raise ValueError(f"the root must be {HASH_SIZE} bytes")
@@ -247,15 +276,14 @@ def checkpoint_text(origin: str, size: int, root: bytes) -> str:
 
 def parse_checkpoint(text: str) -> TreeHead:
     """Read an unsigned C2SP checkpoint body (as :func:`checkpoint_text` writes it, with
-    any extension lines). Anything else raises ``ValueError``; nothing is guessed."""
+    any extension lines, returned in ``extensions`` for the caller to report: no signature
+    covers them). Anything else raises ``ValueError``; nothing is guessed."""
     if not text.endswith("\n") or "\n\n" in text:
         raise ValueError("a checkpoint body is lines each ending in a newline, none empty")
     lines = text[:-1].split("\n")
     if len(lines) < 3:
         raise ValueError("a checkpoint body has an origin, a size and a root")
-    origin, size, root = lines[0], lines[1], lines[2]
-    if not origin or origin != origin.strip():
-        raise ValueError("the origin line is empty or has surrounding blanks")
+    origin, size, root = _origin(lines[0], "the origin line"), lines[1], lines[2]
     if not _SIZE.fullmatch(size):
         raise ValueError("the size line is not a decimal number without leading zeros")
     return TreeHead(origin, int(size), _hash_line(root, "the root line"), tuple(lines[3:]))
@@ -364,7 +392,8 @@ def add_checkpoint_body(old_size: int, proof: Sequence[bytes], note: str) -> byt
 
     ``note`` is the checkpoint as a signed note. A request the witness must refuse is not
     written: more than 63 proof lines, a hash that is not 32 bytes, an old size above the
-    checkpoint's, or a note that is not a signed checkpoint raises ``ValueError``."""
+    checkpoint's, or a note that is not a signed checkpoint raises ``ValueError``. So does a
+    checkpoint with extension lines: recusal writes none (0.23 sign-off, 4.12)."""
     if not _whole(old_size):
         raise ValueError("the old size is a non-negative integer")
     if len(proof) > MAX_PROOF_LINES or not _sized(proof):
@@ -372,7 +401,10 @@ def add_checkpoint_body(old_size: int, proof: Sequence[bytes], note: str) -> byt
             f"a consistency proof is at most {MAX_PROOF_LINES} hashes of {HASH_SIZE} bytes"
         )
     text, _ = split_note(note)
-    if old_size > parse_checkpoint(text).size:
+    head = parse_checkpoint(text)
+    if head.extensions:
+        raise ValueError("the checkpoint carries extension lines, which recusal does not write")
+    if old_size > head.size:
         raise ValueError("the old size is above the checkpoint's size")
     lines = [f"old {old_size}\n"] + [base64.b64encode(h).decode("ascii") + "\n" for h in proof]
     return ("".join(lines) + "\n" + note).encode("utf-8")

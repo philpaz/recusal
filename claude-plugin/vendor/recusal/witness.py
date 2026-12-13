@@ -23,10 +23,10 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
+from ._atomic import atomic_write
 from .audit import GENESIS, _digest
 
 __all__ = ["Witness", "WitnessRefusal", "Signed"]
@@ -176,16 +176,4 @@ class Witness:
 
     def _write(self, path: str, text: str) -> None:
         os.makedirs(self.folder, exist_ok=True)
-        handle, temporary = tempfile.mkstemp(prefix=".witness-", suffix=".tmp", dir=self.folder)
-        try:
-            with os.fdopen(handle, "w", encoding="utf-8") as f:
-                f.write(text)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temporary, path)
-        except BaseException:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
-            raise
+        atomic_write(path, text)

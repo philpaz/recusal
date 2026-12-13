@@ -1598,7 +1598,7 @@ def init(
     it is missing; the log itself is created by the first record. An existing gate that does
     not record to that log is refused, not left looking audited.
     """
-    from .__main__ import _atomic_write
+    from ._atomic import atomic_write as _atomic_write
 
     out = stdout if stdout is not None else sys.stdout
     python = os.path.abspath(python or sys.executable)

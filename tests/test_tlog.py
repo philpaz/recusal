@@ -289,6 +289,59 @@ def test_parse_refuses_anything_but_a_well_formed_body(text):
         parse_checkpoint(text)
 
 
+# c2sp.org/tlog-cosignature: "A cosigner name is a non-empty UTF-8 string, at most 255 bytes
+# long and containing no Unicode spaces, plus (U+002B) characters, or control characters (those
+# below U+0020)." "Logs are also identified by strings following the above construction."
+# (0.23 sign-off, 4.11: each of these was accepted before.)
+NOT_NAMES = [
+    "acme corp/log",  # a space
+    "acme+x/log",  # a plus
+    "acme\tx",  # a tab
+    "acme\rx",  # a carriage return
+    "acme\x1fx",  # the last control character below U+0020
+    "acme\x1bx",  # an escape: a control character that is not a space
+    "acme\x00x",  # a null
+    "acme\u00a0x",  # a no-break space
+    "acme\u2028x",  # a line separator
+    "acme\u3000x",  # an ideographic space
+    "acme\u0085x",  # a next-line character
+    "a" * 256,  # 256 bytes
+    "\u00e9" * 128,  # 128 characters, 256 bytes
+    "acme\ud800x",  # not UTF-8: a lone surrogate
+]
+
+
+@pytest.mark.parametrize("origin", NOT_NAMES)
+def test_an_origin_that_is_not_a_name_is_neither_written_nor_read(origin):
+    root = base64.b64decode(SPIKE_ROOT_65)
+    with pytest.raises(ValueError, match="the origin"):
+        checkpoint_text(origin, 65, root)
+    with pytest.raises(ValueError, match="the origin line"):
+        parse_checkpoint(f"{origin}\n65\n{SPIKE_ROOT_65}\n")
+
+
+@pytest.mark.parametrize("origin", ["a" * 255, "\u00e9" * 127 + "a", "x", "a.example/b-c_d~e!"])
+def test_a_name_up_to_255_bytes_without_spaces_or_plus_is_an_origin(origin):
+    root = base64.b64decode(SPIKE_ROOT_65)
+    text = checkpoint_text(origin, 65, root)
+    assert parse_checkpoint(text) == TreeHead(origin, 65, root, ())
+
+
+def test_a_size_is_a_whole_number_never_a_truth_value():
+    root = base64.b64decode(SPIKE_ROOT_65)
+    for size in (True, False, 1.0, "1", None):
+        with pytest.raises(ValueError, match="the size"):
+            checkpoint_text(SPIKE_ORIGIN, size, root)
+    assert checkpoint_text(SPIKE_ORIGIN, 0, root).split("\n")[1] == "0"
+
+
+def test_what_recusal_writes_has_no_extension_line():
+    # tlog-checkpoint: "Extension lines are ignored and not covered by the signature" (4.12)
+    for size in (0, 1, 65):
+        text = checkpoint_text(SPIKE_ORIGIN, size, base64.b64decode(SPIKE_ROOT_65))
+        assert text.count("\n") == 3 and parse_checkpoint(text).extensions == ()
+
+
 def test_checkpoint_text_refuses_what_parse_would_refuse():
     root = base64.b64decode(SPIKE_ROOT_65)
     for origin in ("", " a", "a\nb"):

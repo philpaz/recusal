@@ -54,6 +54,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
+from ._atomic import atomic_write
 from .tlog import (
     EMPTY_ROOT,
     SIZE_CONTENT_TYPE,
@@ -209,7 +210,5 @@ class TreeWitness:
         return os.path.join(self.folder, name + suffix)
 
     def _write(self, path: str, text: str) -> None:
-        from .__main__ import _atomic_write  # the CLI's atomic replace, as codex.py uses it
-
         os.makedirs(self.folder, exist_ok=True)
-        _atomic_write(path, text)
+        atomic_write(path, text)

@@ -57,6 +57,7 @@ from datetime import datetime, timezone
 from typing import Any, BinaryIO, Dict, List, NamedTuple, Optional, TextIO, Tuple
 
 from . import __version__
+from ._atomic import atomic_write as _atomic_write
 from ._demo import SCENARIO_NAMES, list_scenarios, run_demo
 from .audit import (
     _interprocess_lock,
@@ -1031,7 +1032,7 @@ def audit_check_command(
     them, what is known of the checkpoint (taken as given, or its signatures not checked).
     This renders :func:`recusal.checkpoint.check_log`, which reads the log once, strictly,
     as ``audit verify`` reads it, and decides everything, the exit code included."""
-    from .checkpoint import Anchor, check_log
+    from .checkpoint import Anchor, ExtensionLines, check_log
 
     out = stdout if stdout is not None else sys.stdout
     if checkpoint is not None and checkpoint_file is None:
@@ -1050,6 +1051,8 @@ def audit_check_command(
             return _fail_closed(why, as_json, out)
         try:
             anchor = Anchor.c2sp(raw.decode("utf-8"))
+        except ExtensionLines as exc:
+            return _fail_closed(f"--checkpoint-file is refused: {exc}", as_json, out)
         except ValueError as exc:  # a UnicodeDecodeError too
             return _fail_closed(f"--checkpoint-file is not a C2SP checkpoint: {exc}", as_json, out)
     else:
@@ -1598,38 +1601,6 @@ class Observation(NamedTuple):
     sources: Dict[str, Dict[str, Any]]
     instructions: Dict[str, Dict[str, Any]]
     resolved: Dict[str, Optional[Dict[str, str]]]
-
-
-def _atomic_write(path: str, text: str, expected: Optional[str] = None) -> None:
-    """Write ``text`` to ``path`` atomically: a crash or a full disk mid-write never leaves a
-    truncated manifest, gate or ``settings.json``. Same-directory temp so the ``os.replace``
-    is atomic on one filesystem. A link is written through, and an existing file keeps its
-    mode. Where ``text`` was made from what the file held, ``expected`` is that (empty for no
-    file): an edit saved since is kept, and the write refused."""
-    path = os.path.realpath(path)
-    if os.path.exists(path) and not os.access(path, os.W_OK):
-        raise PermissionError(f"{path} is read-only")
-    # named for the process, and never opened where something is already there under that name
-    tmp = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.{os.getpid()}.tmp")
-    try:
-        with open(tmp, "x", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        if os.path.exists(path):
-            shutil.copymode(path, tmp)
-        if expected is not None:
-            held = ""
-            if os.path.exists(path):
-                with open(path, encoding="utf-8") as fh:
-                    held = fh.read()
-            if held != expected:
-                raise OSError(f"{path} changed while it was being updated; run this again")
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
 
 
 def _collect_catalog(

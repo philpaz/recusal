@@ -43,7 +43,7 @@ def test_verified_exactly_exits_0_and_says_how_far(tmp_path):
     path, entries = _log(tmp_path, [PASS, FAIL, PASS])
     code, out = _check(path, f"3:{entries[2]['hash']}")
     assert code == 0
-    assert out.startswith("VERIFIED through entry 3 of 3")
+    assert out.startswith("VERIFIED: the first 3 of 3 entries (seq 0 to 2); checkpoint as_given")
     assert "unwitnessed" not in out
 
 
@@ -51,7 +51,9 @@ def test_later_entries_are_named_unwitnessed_never_verified(tmp_path):
     path, entries = _log(tmp_path, [PASS] * 5)
     code, out = _check(path, f"3:{entries[2]['hash']}")
     assert code == 0
-    assert "VERIFIED through entry 3 of 5" in out and "2 later entries unwitnessed" in out
+    assert out.startswith(
+        "VERIFIED: the first 3 of 5 entries (seq 0 to 2); 2 later entries (seq 3 to 4) unwitnessed;"
+    )
 
 
 def test_a_rolled_back_log_is_short_and_exits_1(tmp_path):
@@ -110,21 +112,32 @@ def test_json_carries_both_results(tmp_path):
     assert code == 0 and payload["exit_code"] == 0
     assert (payload["status"], payload["through"], payload["entries"]) == ("verified", 2, 3)
     assert payload["unwitnessed"] == 1 and payload["problems"] == []
-    # allowed names where the checkpoint ends (0.23 sign-off, 4.2)
-    assert payload["call"] == {
-        "hash": entries[0]["hash"],
-        "status": "allowed",
-        "detail": "allowed as recorded through entry 2; entries after 2 are not covered, so a "
-        "correction recorded after them would not appear here. The gate let it through "
-        "(Recusal deferred to the host), not that it ran",
-    }
+    # allowed names where the checkpoint ends (0.23 sign-off, 4.2); the calls are a list, one
+    # element for one call (D-A7: no separate "call" key)
+    assert "call" not in payload
+    assert payload["calls"] == [
+        {
+            "hash": entries[0]["hash"],
+            "position": 0,
+            "recorded": "PASS",
+            "status": "allowed",
+            "detail": "as of the checkpoint (the first 2 entries), the gate let it through "
+            "(Recusal deferred to the host), not that it ran, and no refusal inside the "
+            "checkpoint names it. A correction recorded after the checkpoint, or left out of "
+            "the log handed over, would not appear here",
+            "witnessed": True,
+            "corrected_by": None,
+        }
+    ]
 
 
 def test_the_command_line_reaches_it(tmp_path, capsys):
     path, entries = _log(tmp_path, [PASS] * 2)
     code = main(["audit", "check", path, "--checkpoint", f"1:{entries[0]['hash']}"])
     assert code == 0
-    assert "VERIFIED through entry 1 of 2; 1 later entries unwitnessed" in capsys.readouterr().out
+    assert capsys.readouterr().out.startswith(
+        "VERIFIED: the first 1 of 2 entries (seq 0); 1 later entry (seq 1) unwitnessed;"
+    )
 
 
 def test_audit_verify_is_unchanged_by_it(tmp_path, capsys):

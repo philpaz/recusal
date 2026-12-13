@@ -252,6 +252,16 @@ def test_the_writer_refuses_a_request_the_witness_must_refuse():
     assert parse_add_checkpoint(add_checkpoint_body(20852163, [], SPEC_NOTE)).old_size == 20852163
 
 
+def test_the_writer_refuses_a_checkpoint_with_extension_lines():
+    # recusal writes no extension line (0.23 sign-off, 4.12); the reader still reads one, so a
+    # witness can answer a log that sends one
+    note = SPEC_TEXT + "ext\n\n" + "".join(s + "\n" for s in SPEC_SIGNATURES)
+    with pytest.raises(ValueError, match="extension lines"):
+        add_checkpoint_body(20852163, [], note)
+    body = f"old 20852163\n\n{note}".encode()
+    assert parse_add_checkpoint(body).checkpoint.extensions == ("ext",)
+
+
 # ---- the 409 size answer --------------------------------------------------------------------
 
 

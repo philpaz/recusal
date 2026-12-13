@@ -403,7 +403,7 @@ def grant_cleanup(home: Optional[str] = None) -> Tuple[str, List[str]]:
     and where it is no longer the bytes that were read nothing is written. That check is
     best effort: an edit that lands between it and the move is replaced. Nothing here
     serializes two writers; run one ``init`` at a time."""
-    import tempfile
+    from ._atomic import Changed, atomic_write
 
     folder = home if home is not None else os.path.expanduser("~")
     path = os.path.join(folder, SETTINGS_NAME)
@@ -426,23 +426,12 @@ def grant_cleanup(home: Optional[str] = None) -> Tuple[str, List[str]]:
         raise SettingsError(
             f"nothing written: the file with the cleanup added would be refused ({e})"
         ) from None
-    handle, temporary = tempfile.mkstemp(prefix=".recusal-", suffix=".tmp", dir=folder)
     try:
-        with os.fdopen(handle, "wb") as f:
-            f.write(proposed)
-            f.flush()
-            os.fsync(f.fileno())
-        if _read(path) != data:
-            raise SettingsError(
-                f"{path}: changed while the cleanup was being added; nothing written"
-            )
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
+        atomic_write(path, proposed, expected=data if data is not None else b"")
+    except Changed:
+        raise SettingsError(
+            f"{path}: changed while the cleanup was being added; nothing written"
+        ) from None
     return path, missing
 
 

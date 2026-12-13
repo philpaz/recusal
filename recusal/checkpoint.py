@@ -11,12 +11,16 @@ separate questions.
   nothing is verified); ``conflict`` where an entry at or below the checkpoint is not the one
   it covers; ``broken`` where the chain itself does not verify.
 - **Disposition** (:func:`disposition`): what the verified prefix establishes for one call.
-  ``allowed`` (the gate let it through: Recusal deferred to the host, not that it ran; as
-  recorded through entry N, and entries after N are not covered), ``refused``, ``retry``,
+  ``allowed`` (the gate let it through: Recusal deferred to the host, not that it ran),
+  ``refused`` and ``retry``, each as of the checkpoint: the words name the entries it covers,
+  since nothing recorded after it, or left out of the log handed over, can appear here;
   ``superseded`` (a later refusal inside the prefix names it), ``provisional`` (that refusal
   lies past the checkpoint: unwitnessed, so the final authorization is not established),
   ``not_established`` (the call lies past the checkpoint, is not in the log, or the history
   did not verify).
+
+One numbering in every message (0.23 sign-off, 4.6): a count is "N entries", a place in the
+log is "seq K", the entry's own zero-based ``seq``; no message says "entry K".
 
 :func:`check_log` is the one place both are computed for a log file: it reads the file once,
 strictly, and returns one :class:`Check`, which the CLI renders as words
@@ -32,7 +36,7 @@ import base64
 import hashlib
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
-from .audit import GENESIS, _read_strict, _unreadable, load, verify, verify_file
+from .audit import GENESIS, _read_strict, _unreadable, verify
 from .tlog import Tree, entry_leaves, parse_checkpoint, split_note
 
 __all__ = [
@@ -40,13 +44,13 @@ __all__ = [
     "History",
     "Disposition",
     "verify_through",
-    "check_file",
     "disposition",
     "RESULT_FORMAT",
     "HISTORY_STATUSES",
     "CALL_STATUSES",
     "ANCHOR_FORMS",
     "ANCHOR_STATUSES",
+    "ExtensionLines",
     "Anchor",
     "Source",
     "Call",
@@ -123,24 +127,29 @@ def _covered(entries: List[Dict[str, Any]], checkpoint: Checkpoint) -> History:
         return History("verified", 0, held, [])
     entry = entries[count - 1]
     if entry.get("hash") != last_hash:
+        last = count - 1
         return History(
             "conflict",
             0,
             0,
-            [f"entry {count - 1} is not the entry the checkpoint covers (its hash differs)"],
+            [
+                f"seq {last} does not carry the checkpoint's hash: the log through seq {last} "
+                f"is not the history the checkpoint covers, and it differs at or before seq {last}"
+            ],
         )
     return History("verified", count, held - count, [])
 
 
-def check_file(path: str, checkpoint: Checkpoint) -> History:
-    """:func:`verify_through` for the log at ``path``, read **strictly** first, as
-    ``recusal audit verify`` reads it: a missing file or a nonblank line that does not
-    parse is ``broken``, never skipped. The entries are then read for the comparison, and
-    the chain is checked again on what was read. :func:`check_log` reads the file once."""
-    intact, problems = verify_file(path)
-    if not intact:
-        return History("broken", 0, 0, list(problems))
-    return verify_through(load(path), checkpoint)
+def _first(count: int) -> str:
+    """The first ``count`` entries, in words."""
+    return "the first entry" if count == 1 else f"the first {count} entries"
+
+
+def _span(lo: int, hi: int) -> str:
+    """The places ``lo`` up to (not including) ``hi``, as seq numbers."""
+    if hi <= lo:
+        return "no entry"
+    return f"seq {lo}" if hi - lo == 1 else f"seq {lo} to {hi - 1}"
 
 
 def disposition(
@@ -153,8 +162,9 @@ def disposition(
     A refusal that names an entry (``action.supersedes_hash``, as the hooks write after a
     permit whose record could not be completed) supersedes it: inside the verified prefix
     that is ``superseded``; past it, ``provisional``, since the correction is unwitnessed.
-    ``allowed`` names where the checkpoint ends: a correction recorded after it, or held
-    back from the log handed over, would not appear here."""
+    ``allowed``, ``refused`` and ``retry`` name where the checkpoint ends (0.23 sign-off,
+    4.2): a correction recorded after it, or held back from the log handed over, would not
+    appear here."""
     if isinstance(through, History):
         if through.status != "verified":
             return Disposition("not_established", "the history did not verify")
@@ -167,33 +177,42 @@ def disposition(
     if position >= count:
         return Disposition(
             "not_established",
-            f"the call is entry {position}, past the {count} entries the checkpoint covers",
+            f"the call is seq {position}, past the checkpoint, which covers {_span(0, count)}",
         )
     correction = _correction(entries, entry_hash, position)
     if correction is not None and correction < count:
         return Disposition(
             "superseded",
-            f"entry {correction}, inside the checkpoint, refuses it and names it",
+            f"seq {correction}, inside the checkpoint, refuses it and names it",
         )
     decision = entries[position].get("decision")
     if correction is not None:
         return Disposition(
             "provisional",
-            f"the checkpoint covers this {decision} decision; entry {correction}, past the "
+            f"the checkpoint covers this {decision} decision; seq {correction}, past the "
             "checkpoint and so unwitnessed, refuses it: the final authorization is not "
             "established",
         )
+    covered = f"as of the checkpoint ({_first(count)})"
     if decision == "PASS":
         return Disposition(
             "allowed",
-            f"allowed as recorded through entry {count}; entries after {count} are not "
-            "covered, so a correction recorded after them would not appear here. The gate let "
-            "it through (Recusal deferred to the host), not that it ran",
+            f"{covered}, the gate let it through (Recusal deferred to the host), not that it "
+            "ran, and no refusal inside the checkpoint names it. A correction recorded after "
+            "the checkpoint, or left out of the log handed over, would not appear here",
         )
     if decision == "FAIL":
-        return Disposition("refused", "the gate refused it")
+        return Disposition(
+            "refused",
+            f"{covered}, the gate refused it. What was recorded after the checkpoint, or left "
+            "out of the log handed over, would not appear here",
+        )
     if decision == "RETRY":
-        return Disposition("retry", "the gate asked for a retry")
+        return Disposition(
+            "retry",
+            f"{covered}, the gate asked for a retry. A retry recorded after the checkpoint, "
+            "as a new entry, or left out of the log handed over, would not appear here",
+        )
     return Disposition("not_established", f"the entry records no known decision ({decision!r})")
 
 
@@ -219,6 +238,21 @@ def _correction(entries: List[Dict[str, Any]], entry_hash: str, after: int) -> O
 
 
 # ---- one result, computed once ---------------------------------------------------------------
+
+
+class ExtensionLines(ValueError):
+    """A C2SP checkpoint that carries extension lines, which recusal does not read: no
+    signature covers them. ``lines`` are those lines, as read."""
+
+    def __init__(self, lines: Tuple[str, ...]) -> None:
+        self.lines = tuple(lines)
+        shown = ", ".join(repr(line[:80]) for line in self.lines[:3])
+        more = f" and {len(self.lines) - 3} more" if len(self.lines) > 3 else ""
+        noun = "an extension line" if len(self.lines) == 1 else f"{len(self.lines)} extension lines"
+        super().__init__(
+            f"it carries {noun} ({shown}{more}), which no signature covers; recusal reads no "
+            "checkpoint that has one"
+        )
 
 
 class Anchor(NamedTuple):
@@ -249,7 +283,12 @@ class Anchor(NamedTuple):
         note (the body, an empty line, then signature lines in the form signed-note sets).
         Signatures are not checked yet: a note that carries them is ``not_checked``. Anything
         else raises ``ValueError``, including a byte order mark or a control character other
-        than a newline (a carriage return, say), which signed-note forbids."""
+        than a newline (a carriage return, say), which signed-note forbids.
+
+        A checkpoint with extension lines is refused with :class:`ExtensionLines`, which names
+        them (0.23 sign-off, 4.12): tlog-checkpoint, "Extension lines are ignored and not
+        covered by the signature", so nothing read from one could be shown as checked, and
+        recusal writes none."""
         if text.startswith(chr(0xFEFF)):
             raise ValueError("the text starts with a byte order mark")
         if any(c < " " and c != "\n" for c in text):
@@ -258,6 +297,8 @@ class Anchor(NamedTuple):
             )
         body, signatures = split_note(text) if "\n\n" in text else (text, ())
         head = parse_checkpoint(body)
+        if head.extensions:
+            raise ExtensionLines(head.extensions)
         status = "not_checked" if signatures else "as_given"
         return cls("c2sp", head.size, head.root.hex(), head.origin, status, ())
 
@@ -296,8 +337,9 @@ _LABELS = {
     "broken": "BROKEN",
 }
 _ANCHOR_WORDS = {
-    "as_given": "checkpoint as_given (taken as supplied: unsigned, no witness signature checked)",
-    "not_checked": "checkpoint not_checked (it carries signatures; signatures are not checked yet)",
+    "as_given": "checked against a checkpoint you supplied; it carries no signature, so nothing "
+    "shows who made it",
+    "not_checked": "checked against a checkpoint you supplied; its signatures are not checked",
 }
 
 
@@ -314,9 +356,9 @@ class Check(NamedTuple):
     exit_code: int
 
     def to_dict(self) -> Dict[str, Any]:
-        """The JSON. ``call`` repeats a single call's hash, status and detail."""
+        """The JSON: every field, the calls as a list (one element for one call)."""
         history, anchor = self.history, self.anchor
-        result: Dict[str, Any] = {
+        return {
             "format": self.format,
             "recusal_version": self.recusal_version,
             "source": dict(self.source._asdict()),
@@ -336,23 +378,23 @@ class Check(NamedTuple):
             "calls": [dict(call._asdict()) for call in self.calls],
             "exit_code": self.exit_code,
         }
-        if len(self.calls) == 1:
-            call = self.calls[0]
-            result["call"] = {"hash": call.hash, "status": call.status, "detail": call.detail}
-        return result
 
     def lines(self) -> List[str]:
         """The words, one line each: the history beside the checkpoint's status, each
         problem, a C2SP checkpoint's origin, size and root, then each call."""
         history, anchor = self.history, self.anchor
         if history.status == "verified":
-            held = history.through + history.unwitnessed
-            first = f"VERIFIED through entry {history.through} of {held}"
-            if history.unwitnessed:
-                first += f"; {history.unwitnessed} later entries unwitnessed"
+            n, later = history.through, history.unwitnessed
+            total = n + later
+            first = f"VERIFIED: the first {n} of {total} {'entry' if total == 1 else 'entries'}"
+            if n:
+                first += f" ({_span(0, n)})"
+            if later:
+                noun = "entry" if later == 1 else "entries"
+                first += f"; {later} later {noun} ({_span(n, n + later)}) unwitnessed"
         else:
             first = f"{_LABELS[history.status]} - nothing verified"
-        out = [f"{first}; {_ANCHOR_WORDS[anchor.status]}"]
+        out = [f"{first}; checkpoint {anchor.status} ({_ANCHOR_WORDS[anchor.status]})"]
         out += [f"  {problem}" for problem in history.problems]
         if anchor.form == "c2sp":
             root = base64.b64encode(bytes.fromhex(anchor.head)).decode("ascii")

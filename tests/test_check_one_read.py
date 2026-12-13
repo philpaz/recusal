@@ -11,6 +11,8 @@ import io
 import json
 import re
 
+import pytest
+
 from recusal import audit
 from recusal.__main__ import audit_check_command
 from recusal.audit import AuditLog
@@ -20,10 +22,12 @@ PASS = compute_verdict([Finding.ok("ok")])
 FAIL = compute_verdict([Finding.fail("rm_rf", severity="CRITICAL", message="refused")])
 
 
-def test_a_log_that_grows_while_it_is_checked_is_judged_on_one_read(tmp_path, monkeypatch):
+@pytest.mark.parametrize("at_once", [False, True], ids=["a line per read", "the rest at once"])
+def test_a_log_that_grows_while_it_is_checked_is_judged_on_one_read(tmp_path, monkeypatch, at_once):
     # three lines written in advance: a permit, a plain entry, then the hook's refusal that
     # corrects the permit. The log holds only the permit when the check starts; each time
-    # any reader finishes reading the log, the next line is appended, as a gate would.
+    # any reader finishes reading the log, the next line is appended, as a gate would (or,
+    # at_once, every line left, so that any second read at all sees the correction).
     scratch = tmp_path / "scratch.jsonl"
     log = AuditLog(str(scratch))
     permit = log.append(PASS, action={"call": "deploy"})
@@ -37,9 +41,11 @@ def test_a_log_that_grows_while_it_is_checked_is_judged_on_one_read(tmp_path, mo
 
     def then_it_grows(fh):
         yield from real(fh)
-        if pending:
+        while pending:
             with open(path, "ab") as f:
                 f.write(pending.pop(0))
+            if not at_once:
+                break
 
     monkeypatch.setattr(audit, "_lines", then_it_grows)
     out = io.StringIO()
@@ -49,9 +55,9 @@ def test_a_log_that_grows_while_it_is_checked_is_judged_on_one_read(tmp_path, mo
     payload = json.loads(out.getvalue())
     # one length throughout: the counts add up, and no entry the call cites lies past them
     assert payload["entries"] == payload["through"] + payload["unwitnessed"]
-    cited = [int(n) for n in re.findall(r"entry (\d+), past the checkpoint", str(payload))]
+    cited = [int(n) for n in re.findall(r"seq (\d+), past the checkpoint", str(payload))]
     assert all(n < payload["entries"] for n in cited), (cited, payload["entries"])
     # and that length is the log's when the check began: the permit alone
     assert (payload["status"], payload["entries"], payload["through"]) == ("verified", 1, 1)
-    assert payload["call"]["status"] == "allowed" and code == 0
+    assert [call["status"] for call in payload["calls"]] == ["allowed"] and code == 0
     assert len(path.read_bytes().splitlines()) > 1  # the log did grow during the check
