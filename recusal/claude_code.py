@@ -89,6 +89,7 @@ from ._adjudicate import (  # noqa: F401, re-exported: the public path is this m
 from ._adjudicate import decide as _decide_impl
 from .codex import patch_files
 from .evidence import Finding, compute_verdict
+from .settings import call_folder
 
 if TYPE_CHECKING:  # runtime never needs the import; the hook only calls audit.append
     from .audit import AuditLog
@@ -154,6 +155,21 @@ def _runtime_context(event: dict) -> Dict[str, str]:
     return out
 
 
+#: A Windows long-path or device prefix: `\\?\`, `\\.\`, `\??\`.
+_FOLDER_PREFIX = re.compile(r"^[\\/](?:[\\/][?.]|\?\?)[\\/]")
+
+
+def _event_folder(cwd: str) -> str:
+    """The event's ``cwd`` as the settings compare it with the project root: on Windows
+    without a long-path or device prefix (:data:`_FOLDER_PREFIX`), a long UNC path read as
+    the UNC path it names. Elsewhere, as sent."""
+    if os.name == "nt" and _FOLDER_PREFIX.match(cwd):
+        cwd = cwd[4:]
+        if cwd[:4].lower() in ("unc\\", "unc/"):
+            cwd = "\\\\" + cwd[4:]
+    return cwd
+
+
 def run_pretooluse_hook(
     policy: Policy,
     *,
@@ -198,41 +214,15 @@ def run_pretooluse_hook(
     the exception's class name stand in for it (``RECUSAL_MALFORMED_EVENT`` for an
     envelope that cannot be read, and :func:`decide`'s codes for the rest).
 
-    The call is judged in the folder it runs in: the event's ``cwd``, which Claude Code
-    sends with every event, as the Codex hook reads it. A relative path in the call is a
-    path under that folder, whatever folder the hook process was started in. An event whose
-    ``cwd`` is not an existing absolute directory is malformed; an event without one is
-    judged in the process's folder. A caller in the same process gets its own folder back.
+    The settings' protect entries and cleanup grant
+    (:func:`recusal.settings.settings_policy`) judge the call in the folder it runs in: the
+    event's ``cwd``, which Claude Code sends with every event. A relative path the call
+    names is read from there for them, whatever folder the hook process started in. The
+    hook does not move into that folder: the process's folder, and the paths read from it
+    (a relative audit log, a relative manifest, the deny-list's own controls), stay where
+    the process started, as in 0.22.0. An event whose ``cwd`` is not an existing absolute
+    directory is malformed; an event without one is judged in the process's folder.
     """
-    try:
-        caller_cwd: Optional[str] = os.getcwd()
-    except OSError:  # a directory since removed
-        caller_cwd = None
-    try:
-        return _run_hook(
-            policy, allow_on_pass, fail_closed, audit, actor, control, stdin, stdout, safe_errors
-        )
-    finally:
-        # the hook moved into the event's cwd to read its relative paths; a caller in the
-        # same process (a test, a library) gets its own directory back
-        if caller_cwd is not None:
-            try:
-                os.chdir(caller_cwd)
-            except OSError:
-                pass
-
-
-def _run_hook(
-    policy: Policy,
-    allow_on_pass: bool,
-    fail_closed: bool,
-    audit: Optional["AuditLog"],
-    actor: Optional[str],
-    control: Optional[Dict[str, Any]],
-    stdin: Any,
-    stdout: Any,
-    safe_errors: bool,
-) -> Optional[dict]:
     own_stdin = stdin is None
     stdin = stdin if stdin is not None else sys.stdin
     stdout = stdout if stdout is not None else sys.stdout
@@ -264,12 +254,15 @@ def _run_hook(
         tool_input = event.get("tool_input", {})
         if not isinstance(tool_input, dict):
             raise ValueError("PreToolUse 'tool_input' is not an object")
+        folder: Optional[str] = None
         if "cwd" in event:
             # where the call runs: a relative path in it means a path under this directory
             cwd = event["cwd"]
-            if not isinstance(cwd, str) or not os.path.isabs(cwd) or not os.path.isdir(cwd):
+            if not isinstance(cwd, str):
                 raise ValueError(f"PreToolUse 'cwd' is not an existing absolute directory: {cwd!r}")
-            os.chdir(cwd)
+            folder = _event_folder(cwd)
+            if not os.path.isabs(folder) or not os.path.isdir(folder):
+                raise ValueError(f"PreToolUse 'cwd' is not an existing absolute directory: {cwd!r}")
         tool_name = event["tool_name"]
         # transcript linkage for the audit record: prompt_id is in the documented event
         # shape; tool_use_id is recorded defensively should the event ever carry one.
@@ -293,14 +286,15 @@ def _run_hook(
         if refused is not None:
             decision, reason, verdict = refused
         else:
-            decision, reason, verdict = _adjudicate(
-                event["tool_name"],
-                tool_input,
-                policy,
-                allow_on_pass=allow_on_pass,
-                fail_closed=fail_closed,
-                safe_errors=safe_errors,
-            )
+            with call_folder(folder):
+                decision, reason, verdict = _adjudicate(
+                    event["tool_name"],
+                    tool_input,
+                    policy,
+                    allow_on_pass=allow_on_pass,
+                    fail_closed=fail_closed,
+                    safe_errors=safe_errors,
+                )
     except Exception as exc:  # noqa: BLE001 - a malformed event must not silently disable the gate
         detail = _error_detail(exc, code=_MALFORMED_EVENT, safe_errors=safe_errors)
         if not fail_closed:

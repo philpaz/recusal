@@ -653,6 +653,24 @@ def test_git_clean_is_refused_with_no_root_outside_it_or_over_a_protected_folder
     assert settings_policy(str(project))("Bash", {"command": "git clean -fdx"}) == []
 
 
+def test_git_clean_is_judged_in_the_folder_the_host_names_for_the_call(place):
+    """The Claude Code hook names the event's cwd for the call (round two of fix-0.22.1):
+    `git clean` is judged there, not in the process's folder."""
+    from recusal.settings import call_folder
+
+    home, project, _other = place
+    _write(home, GIT_CLEAN)
+    _write(project, {"version": 1, "protect": ["src/generated"]})
+    policy = settings_policy(str(project))
+    os.chdir(project)  # the process over the protected folder, the call in build
+    with call_folder(str(project / "build")):
+        assert policy("Bash", {"command": "git clean -fdx"}) == []
+    os.chdir(project / "build")  # the process in build, the call at the root
+    with call_folder(str(project)):
+        found = policy("Bash", {"command": "git clean -fdx"})
+    assert "settings_protect" in [f.check for f in found]
+
+
 PROTECT = {"version": 1, "protect": ["infra/", ".github/workflows/"]}
 PATCH = "\n".join(
     ["*** Begin Patch", "*** Update File: infra/a.tf", "@@", "-a", "+b", "*** End Patch"]

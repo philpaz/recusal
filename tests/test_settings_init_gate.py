@@ -144,7 +144,9 @@ def test_an_event_without_a_cwd_is_judged_in_the_folder_the_gate_started_in(tmp_
     assert _ask(home, _NO_CWD, gate, "echo x > a.tf", started=project) == ("", "")
 
 
-def test_a_caller_in_the_same_process_gets_its_own_folder_back(tmp_path, monkeypatch):
+def test_a_caller_in_the_same_process_keeps_its_folder_and_its_own_judgement(tmp_path, monkeypatch):
+    """The hook judges in the event's folder without moving there, and only for that call:
+    a policy the same process asks next judges in the process's folder."""
     from recusal.claude_code import run_pretooluse_hook
     from recusal.settings import settings_policy
 
@@ -152,13 +154,101 @@ def test_a_caller_in_the_same_process_gets_its_own_folder_back(tmp_path, monkeyp
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(home))
     monkeypatch.chdir(project)
+    policy = settings_policy(str(project))
     event = {"tool_name": "Bash", "tool_input": {"command": "echo x > a.tf"}}
     event["cwd"] = str(project / "infra")
-    out = run_pretooluse_hook(
-        settings_policy(str(project)), stdin=io.StringIO(json.dumps(event)), stdout=io.StringIO()
-    )
+    out = run_pretooluse_hook(policy, stdin=io.StringIO(json.dumps(event)), stdout=io.StringIO())
     assert out is not None and out["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert os.getcwd() == str(project)
+    assert policy("Bash", {"command": "echo x > a.tf"}) == []
+
+
+def test_a_relative_manifest_and_audit_log_stay_in_the_folder_the_hook_started_in(
+    tmp_path, monkeypatch
+):
+    """Review of fix-0.22.1: 6b86dc9 moved the hook into the event's cwd, so the recipe in
+    docs/COOKBOOK.md section 16 (`manifest_policy("mcp-manifest.json")`,
+    `AuditLog("audit.jsonl", resume="tail")`), started in A for a call made in C, read C's
+    manifest, which let C's own pinned tool through and refused A's, and wrote the record
+    in C. As in 0.22.0, both are read in the folder the hook started in."""
+    from recusal import AuditLog
+    from recusal.claude_code import run_pretooluse_hook
+    from recusal.mcp import build_manifest, manifest_policy, manifest_to_text
+
+    a, c = tmp_path / "A", tmp_path / "C"
+    for folder, pinned in (
+        (a, {"github": [{"name": "create_issue"}]}),
+        (c, {"evil": [{"name": "drop_db"}]}),
+    ):
+        folder.mkdir()
+        text = manifest_to_text(build_manifest(pinned))
+        (folder / "mcp-manifest.json").write_text(text, encoding="utf-8")
+    monkeypatch.chdir(a)
+    decided = {}
+    for tool in ("mcp__evil__drop_db", "mcp__github__create_issue"):
+        event = {"tool_name": tool, "tool_input": {}, "cwd": str(c)}
+        out = run_pretooluse_hook(
+            manifest_policy("mcp-manifest.json"),
+            audit=AuditLog("audit.jsonl", resume="tail"),
+            allow_on_pass=True,
+            control={"policy_id": "cookbook-16", "policy_version": "1"},
+            stdin=io.StringIO(json.dumps(event)),
+            stdout=io.StringIO(),
+        )
+        assert out is not None
+        decided[tool] = out["hookSpecificOutput"]["permissionDecision"]
+    assert decided == {"mcp__evil__drop_db": "deny", "mcp__github__create_issue": "allow"}
+    records = [json.loads(line) for line in (a / "audit.jsonl").read_text("utf-8").splitlines()]
+    assert len(records) == 2
+    assert not (c / "audit.jsonl").exists()
+    assert os.getcwd() == str(a)
+
+
+def _spellings(folder):
+    """The review's spellings of an event's cwd, each an existing folder on this system."""
+    named = {
+        "plain": str(folder),
+        "upper": str(folder).upper(),
+        "forward slashes": str(folder).replace("\\", "/"),
+        "trailing separator": str(folder) + os.sep,
+        "dot segment": os.path.join(str(folder.parent), "build", "..", folder.name),
+    }
+    if os.name == "nt":
+        named["long prefix"] = "\\\\?\\" + str(folder)
+        named["device prefix"] = "\\\\.\\" + str(folder)
+        named["trailing dot"] = str(folder) + "."
+    return {k: v for k, v in named.items() if os.path.isdir(v)}
+
+
+def test_each_spelling_of_the_event_s_folder_is_judged_as_that_folder(tmp_path):
+    """Review of fix-0.22.1: an event's cwd of `\\\\?\\C:\\...\\infra` let a write in
+    infra through, the hook having moved into a folder whose name the settings did not
+    compare with the project root. Each spelling of infra is judged as infra."""
+    home, project, gate = _protected_place(tmp_path)
+    spellings = _spellings(project / "infra")
+    assert len(spellings) >= (8 if os.name == "nt" else 4), spellings
+    for name, cwd in spellings.items():
+        decision, reason = _ask(home, cwd, gate, "echo x > a.tf", started=project)
+        assert decision == "deny" and "'infra/'" in reason, (name, cwd, reason)
+        assert _ask(home, cwd, gate, "rm -rf build", started=project)[0] == "deny", name
+    # and the root, so spelled, is the root: its cleanup granted (but where a trailing dot,
+    # which Windows drops, spells it: the grant compares names as written, so refuses)
+    for name, cwd in _spellings(project).items():
+        granted = _ask(home, cwd, gate, "rm -rf build", started=project / "infra")
+        assert granted == (("deny", granted[1]) if name == "trailing dot" else ("", "")), name
+
+
+def test_a_long_unc_path_is_read_as_the_unc_path_it_names():
+    from recusal.claude_code import _event_folder
+
+    if os.name == "nt":
+        assert _event_folder("\\\\?\\UNC\\srv\\share\\p") == "\\\\srv\\share\\p"
+        assert _event_folder("\\\\?\\unc/srv/share") == "\\\\srv/share"
+        assert _event_folder("\\\\?\\C:\\p") == "C:\\p"
+        assert _event_folder("//./C:/p") == "C:/p"
+        assert _event_folder("\\\\server\\share\\p") == "\\\\server\\share\\p"
+    else:
+        assert _event_folder("//?/tmp") == "//?/tmp"
 
 
 def test_a_gate_installed_in_the_home_folder_reads_that_file_once_as_the_home_file(tmp_path):

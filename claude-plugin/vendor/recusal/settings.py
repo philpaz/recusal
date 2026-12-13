@@ -85,13 +85,24 @@ project file to read and no project-relative exception.
 """
 
 import ast
+import contextlib
 import contextvars
 import hashlib
 import json
 import os
 import re
 import shlex
-from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from .evidence import Finding, compute_verdict
 
@@ -261,6 +272,33 @@ def _cleanup_of(path: str, entries: Any) -> Tuple[List[str], bool]:
                 )
             folders.append(name)
     return folders, git_clean
+
+
+#: The folder a call runs in where its host names one (the ``cwd`` of a Claude Code event:
+#: :func:`recusal.claude_code.run_pretooluse_hook`); unset, the process's folder.
+_CALL_FOLDER: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "recusal_call_folder", default=None
+)
+
+
+@contextlib.contextmanager
+def call_folder(folder: Optional[str]) -> Iterator[None]:
+    """Judge the calls made in this block as made in ``folder``, an absolute path (None: the
+    process's folder): the relative paths a call names are read from there by the protect
+    entries and the cleanup grant. Nothing moves: the process's folder, and every path read
+    from it (a relative audit log or manifest, the deny-list's own controls), stay as they
+    are."""
+    token = _CALL_FOLDER.set(folder)
+    try:
+        yield
+    finally:
+        _CALL_FOLDER.reset(token)
+
+
+def _here() -> str:
+    """The folder the call runs in: :func:`call_folder`'s, else the process's."""
+    folder = _CALL_FOLDER.get()
+    return os.getcwd() if folder is None else folder
 
 
 def _parts(text: str) -> Tuple[str, ...]:
@@ -681,7 +719,7 @@ def _protected_change(
         _tool_readings,
     )
 
-    here = os.getcwd()
+    here = _here()
     lowered = [(written, tuple(_name(p) for p in parts)) for written, parts in protect]
     named: List[Tuple[str, bool]] = []  # each path and whether a move or removal names it
     if tool_name in _WRITE_TOOLS:
@@ -1145,7 +1183,7 @@ def settings_policy(
         targets = _rm_targets(command) if isinstance(command, str) else None
         if targets is None or root is None:
             return findings
-        here = os.getcwd()
+        here = _here()
         named = []
         for target in targets:
             # `..` is resolved by the system through whatever the folder before it is (a link
@@ -1189,7 +1227,7 @@ def settings_policy(
         home file's own ``git`` entry, inside the project, where no project ``protect`` entry
         is in that folder or holds it."""
         assert settings is not None and root is not None
-        here = _relative(os.getcwd(), root)
+        here = _relative(_here(), root)
         if here is None:
             return findings
         held = [
