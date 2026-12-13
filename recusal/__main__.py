@@ -1023,16 +1023,21 @@ def audit_check_command(
     call: Optional[str] = None,
     as_json: bool = False,
     html: Optional[str] = None,
+    max_age: Optional[str] = None,
+    origin: Optional[str] = None,
+    now: Optional[float] = None,
     stdout: Optional[TextIO] = None,
 ) -> int:
     """Check an audit log against a checkpoint the customer fetched from their own witness:
     ``checkpoint`` as ``COUNT:HASH``, or ``checkpoint_file``, a C2SP checkpoint whose
     signatures are checked against ``keys`` (verifier key strings, ``--key``). Exit: 0
     verified (later entries, if any, named as unwitnessed), 1 short, conflict or broken, or a
-    signature by a key given failed, 2 no checkpoint it can read (or one it refuses), a signed
-    checkpoint whose log signature was not checked against a key given, keys it cannot use,
-    or an ``html`` file it cannot write, 3 verified but a call is provisional or not
-    established.
+    signature by a key given failed, 2 no checkpoint it can read (or one it refuses, one of
+    another origin than ``origin`` among them), a signed checkpoint whose log signature was not
+    checked against a key given, one past ``max_age`` (a limit the caller sets, digits and a
+    unit: freshness not established), keys it cannot use, or an ``html`` file it cannot write,
+    3 verified but a call is provisional or not established. ``now`` (POSIX seconds) is the
+    time the age is read against; without it, this computer's clock.
 
     Two results, never one green "verified": how far the history is verified, and, with
     ``call``, what that verified prefix establishes for the entry with that hash; beside
@@ -1047,16 +1052,40 @@ def audit_check_command(
     :data:`HTML_CALLS` of them; past that it writes nothing and exits 2, as it does when the
     file cannot be written."""
     from ._signing import SigningUnavailable, read_keys
-    from .checkpoint import Anchor, ExtensionLines, NoSignature, check_log
+    from .checkpoint import Anchor, ExtensionLines, NoSignature, OtherOrigin, check_log
+    from .tlog import _origin
 
     out = stdout if stdout is not None else sys.stdout
     try:
         read_keys(keys)
     except ValueError as exc:
         return _fail_closed(f"--key is not a verifier key you can use: {exc}", as_json, out)
+    limit = None
+    if max_age is not None:
+        try:
+            limit = _parse_duration(max_age)
+        except ValueError:
+            why = (
+                "--max-age is a whole number above 0 and a unit, s, m, h or d (written as 90m, say), "
+                f"got {max_age!r}"
+            )
+            return _fail_closed(why, as_json, out)
+    if origin is not None:
+        try:
+            _origin(origin, "--origin")
+        except ValueError as exc:
+            return _fail_closed(f"--origin is not a log's origin: {exc}", as_json, out)
     if checkpoint is not None and checkpoint_file is None:
         if keys:
             why = "--key checks a signed C2SP checkpoint (--checkpoint-file); COUNT:HASH has none"
+            return _fail_closed(why, as_json, out)
+        if limit is not None:
+            why = "--max-age judges a C2SP checkpoint's signed time; COUNT:HASH has none"
+            return _fail_closed(why, as_json, out)
+        if origin is not None:
+            why = (
+                "--origin pins a C2SP checkpoint's origin (--checkpoint-file); COUNT:HASH has none"
+            )
             return _fail_closed(why, as_json, out)
         try:
             anchor = Anchor.count_hash(*_parse_expect_head(checkpoint))
@@ -1072,12 +1101,12 @@ def audit_check_command(
             why = f"cannot read --checkpoint-file {_file_name(checkpoint_file)}: {_why(exc)}"
             return _fail_closed(why, as_json, out)
         try:
-            anchor = Anchor.c2sp(raw.decode("utf-8"), keys)
+            anchor = Anchor.c2sp(raw.decode("utf-8"), keys, origin=origin)
         except SigningUnavailable as exc:
             return _fail_closed(f"--key cannot be checked here: {exc}", as_json, out)
         except NoSignature as exc:
             return _fail_closed(f"--key checks nothing: --checkpoint-file {exc}", as_json, out)
-        except ExtensionLines as exc:
+        except (ExtensionLines, OtherOrigin) as exc:
             return _fail_closed(f"--checkpoint-file is refused: {exc}", as_json, out)
         except ValueError as exc:  # a UnicodeDecodeError too
             return _fail_closed(f"--checkpoint-file is not a C2SP checkpoint: {exc}", as_json, out)
@@ -1085,7 +1114,7 @@ def audit_check_command(
         why = "give one checkpoint: --checkpoint COUNT:HASH or --checkpoint-file FILE"
         return _fail_closed(why, as_json, out)
     if html is None:
-        check = check_log(log_path, anchor, calls=call)
+        check = check_log(log_path, anchor, calls=call, max_age=limit, now=now)
     else:
         from ._audit_html import render
 
@@ -1098,7 +1127,9 @@ def audit_check_command(
         written = False
         try:
             with page:
-                check = check_log(log_path, anchor, calls=call, covered=call is None)
+                check = check_log(
+                    log_path, anchor, calls=call, covered=call is None, max_age=limit, now=now
+                )
                 listed = len(check.calls) <= HTML_CALLS
                 if listed:
                     page.write(render(check))
@@ -1121,6 +1152,20 @@ def audit_check_command(
     else:
         out.write("".join(line + "\n" for line in check.lines()))
     return check.exit_code
+
+
+_DURATION = re.compile(r"([0-9]+)([smhd])")
+_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def _parse_duration(text: str) -> int:
+    """``--max-age``'s duration in seconds: ASCII digits, above 0, and one unit (``s``, ``m``,
+    ``h`` or ``d``), else ``ValueError``. No unit is assumed, and no digit but 0 to 9 is read
+    (a mistyped limit must not pass as another: 0.23 sign-off, 4.7)."""
+    found = _DURATION.fullmatch(text)
+    if found is None or int(found.group(1)) == 0:
+        raise ValueError(f"not a duration: {text!r}")
+    return int(found.group(1)) * _UNIT_SECONDS[found.group(2)]
 
 
 def _file_name(path: str) -> str:
@@ -2627,8 +2672,9 @@ def _run(argv: Optional[List[str]] = None) -> int:
     p_check = audit_sub.add_parser(
         "check",
         help="check a log against a checkpoint from your own witness: how far it is "
-        "verified, and what that shows for a call (exit 0 verified, 1 not, 2 error or a "
-        "signed checkpoint not checked, 3 a call provisional or not established)",
+        "verified, and what that shows for a call (exit 0 verified, 1 not, 2 error, a "
+        "signed checkpoint not checked, or one overdue under --max-age, 3 a call provisional "
+        "or not established)",
     )
     p_check.add_argument("log", help="path to the JSONL audit log")
     p_check_anchor = p_check.add_mutually_exclusive_group(required=True)
@@ -2663,6 +2709,19 @@ def _run(argv: Optional[List[str]] = None) -> int:
         metavar="FILE",
         help="also write the result as one offline HTML page, a new file; without --call it "
         "lists every entry the checkpoint covers, up to 5000",
+    )
+    p_check.add_argument(
+        "--max-age",
+        metavar="DURATION",
+        help="a freshness limit you set, digits and a unit, s, m, h or d; none by default. "
+        "Past it by this computer's clock, or with no signed time that verifies, the "
+        "checkpoint is overdue: exit 2, freshness not established",
+    )
+    p_check.add_argument(
+        "--origin",
+        metavar="ORIGIN",
+        help="the log origin you expect (NAME/recusal-audit/v1/DEPLOYMENT): a checkpoint of "
+        "any other is refused, exit 2",
     )
     p_repair = audit_sub.add_parser(
         "repair", help="back up and remove an incomplete final record, then verify"
@@ -2872,6 +2931,8 @@ def _run(argv: Optional[List[str]] = None) -> int:
                 call=args.call,
                 as_json=args.json,
                 html=args.html,
+                max_age=args.max_age,
+                origin=args.origin,
             )
         if args.audit_command == "repair":
             return audit_repair_command(args.log, as_json=args.json)

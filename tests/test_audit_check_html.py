@@ -403,6 +403,9 @@ def test_the_colours_are_the_sites_verdict_colours():
         "signature_failed": "refused",
         "failed": "refused",
         "unknown_key": "pending",
+        "no_limit": "pending",
+        "fresh": "pass",
+        "overdue": "retry",
     }
 
 
@@ -464,6 +467,17 @@ def test_the_history_is_green_only_beside_an_authenticated_checkpoint():
             "refused",
         ]
     assert _audit_html.AUTHENTICATED == "authenticated"
+
+
+def test_an_overdue_checkpoint_is_never_green():
+    state = _audit_html._history_state
+    assert state("verified", "authenticated", "fresh") == "pass"
+    assert state("verified", "authenticated", "no_limit") == "pass"
+    assert state("verified", "authenticated", "overdue") == "pending"
+    # the age box itself: green within the limit beside an authenticated checkpoint only
+    assert state("fresh", "authenticated") == "pass"
+    assert state("fresh", "not_checked") == "pending"
+    assert state("overdue", "authenticated") == "retry"
 
 
 # ---- signatures checked against a key given (recusal[witness]) --------------------------------
@@ -585,9 +599,20 @@ def test_a_c2sp_checkpoint_shows_its_line_and_what_is_not_checked(tmp_path):
     (folder / "signed").write_bytes(signed.encode("utf-8"))
     code, out, page = _page(tmp_path, path, "--checkpoint-file", str(folder / "plain"))
     assert code == 0
-    lines = out.splitlines()  # the history, the checkpoint, then each call
+    lines = out.splitlines()  # the history, the checkpoint, its age, then each call
     assert lines[1].startswith("checkpoint: C2SP, origin acme.example/recusal-audit/v1, size 2")
-    assert [x.split(":")[0] for x in lines[2:]] == [f"call {e['hash']}" for e in entries]
+    # an origin not in recusal's form names no deployment, and says so
+    assert lines[1].endswith(
+        ", no deployment (the origin is not in the form NAME/recusal-audit/v1/DEPLOYMENT)"
+    )
+    assert lines[2] == (
+        "age: no signed time dates the first 2 entries (seq 0 to 1): no log signature with a "
+        "time verifies under a key you gave; no freshness limit configured"
+    )
+    assert f'<p class="words">{lines[2]}</p>' in page and ["pending", "age no_limit"] in (
+        _Page(page).states
+    )
+    assert [x.split(":")[0] for x in lines[3:]] == [f"call {e['hash']}" for e in entries]
     assert f'<p class="mono words">{lines[1]}</p>' in page
     assert "checkpoint as_given" in page and "nothing shows who made it" in page
     code, out, page = _page(

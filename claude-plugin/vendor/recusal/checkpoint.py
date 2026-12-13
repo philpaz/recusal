@@ -37,13 +37,27 @@ fails), or ``signature_failed`` (a signature by a key given does not verify: the
 refused whole, and the history is ``signature_failed`` too, verifying nothing). Each signature
 line is named, with its algorithm, role and status (:mod:`recusal._signing`). A key proves
 who signed only if the reader obtained its full key string themselves. The exact-head
-``verify(..., expected_head=...)`` in :mod:`recusal.audit` is unchanged."""
+``verify(..., expected_head=...)`` in :mod:`recusal.audit` is unchanged.
+
+How old a C2SP checkpoint is (:class:`Age`; 0.23 sign-off, blocker 4.4, and ruling D-F1) is
+read from a signed time that verifies under a key the reader gave, against a clock that is
+named (this computer's, or a time the caller gave), and the words say whose time it is. Here
+that is the log's own signature, which the words call the operator's claim (sign-off, ruling
+1: "The log's own ``0x06`` signature carries a timestamp from the operator's clock. It is the
+operator's claim."). A freshness limit is the reader's to set (``--max-age``); none is set by
+default ("no freshness limit configured"). With one, a checkpoint is ``fresh`` or
+``overdue``; overdue still verifies the history, and freshness is not established (exit 2).
+The deployment is the last part of an origin in the form recusal writes (D-S1,
+``<domain>/recusal-audit/v1/<deployment>``); a checkpoint for another origin than the one
+pinned is refused (:class:`OtherOrigin`)."""
 
 import base64
 import bisect
 import hashlib
 import json
 import os
+import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
@@ -62,9 +76,15 @@ __all__ = [
     "CALL_STATUSES",
     "ANCHOR_FORMS",
     "ANCHOR_STATUSES",
+    "AGE_STATUSES",
+    "AGE_SOURCES",
+    "CLOCKS",
     "ExtensionLines",
     "NoSignature",
+    "OtherOrigin",
     "Anchor",
+    "Age",
+    "NO_AGE",
     "Source",
     "Call",
     "SHOWN_FIELDS",
@@ -79,6 +99,32 @@ HISTORY_STATUSES = ("verified", "short", "conflict", "broken", "signature_failed
 CALL_STATUSES = ("allowed", "refused", "retry", "superseded", "provisional", "not_established")
 ANCHOR_FORMS = ("count_hash", "c2sp")
 ANCHOR_STATUSES = ("as_given", "not_checked", "authenticated", "signature_failed")
+#: How a checkpoint's age stands against a limit the reader set: none set, within it, or past
+#: it (or no verified time shows it within it).
+AGE_STATUSES = ("no_limit", "fresh", "overdue")
+#: Whose signed time dates a checkpoint: the log's own signature (its operator's claim).
+AGE_SOURCES = ("log",)
+#: The clock an age is read against: this computer's (``system``), or a time the caller gave.
+CLOCKS = ("system", "given")
+
+#: The origin recusal writes (0.23 ruling D-S1): ``<domain>/recusal-audit/v1/<deployment>``.
+_DEPLOYMENT = re.compile(r".+/recusal-audit/v1/([^/]+)")
+_ORIGIN_FORM = "NAME/recusal-audit/v1/DEPLOYMENT"
+
+
+def _deployment(origin: Optional[str]) -> Optional[str]:
+    """The deployment ``origin`` names: its last part, where it has the form recusal writes;
+    ``None`` for another origin, or none."""
+    found = _DEPLOYMENT.fullmatch(origin) if origin is not None else None
+    return found.group(1) if found else None
+
+
+def _naming(origin: str) -> str:
+    """An origin and the deployment it names, in words."""
+    found = _deployment(origin)
+    if found is None:
+        return f"origin {origin} (no deployment: it is not in the form {_ORIGIN_FORM})"
+    return f"origin {origin} (deployment {found})"
 
 
 class Checkpoint(NamedTuple):
@@ -312,6 +358,21 @@ class NoSignature(ValueError):
     checked, so nothing is shown as if it were."""
 
 
+class OtherOrigin(ValueError):
+    """A C2SP checkpoint of another log than the origin pinned: it says nothing of the
+    deployment asked about, so it is refused before anything is compared with it (0.23
+    sign-off, section 6, item 8: "Present another deployment's log. Closed only if the
+    verifier pins the origin"). ``origin`` is the checkpoint's, ``pinned`` the one given."""
+
+    def __init__(self, origin: str, pinned: str) -> None:
+        self.origin = origin
+        self.pinned = pinned
+        super().__init__(
+            f"it is the checkpoint of {_naming(origin)}, not of {_naming(pinned)}, the origin "
+            "you pinned: a checkpoint of another deployment verifies nothing here"
+        )
+
+
 class Anchor(NamedTuple):
     """The checkpoint a log is checked against, as supplied. ``form`` is ``count_hash``
     (``COUNT:HASH``: ``head`` is the last entry's hash) or ``c2sp`` (a C2SP checkpoint:
@@ -327,6 +388,14 @@ class Anchor(NamedTuple):
     status: str
     signatures: Tuple[Signature, ...]
 
+    @property
+    def deployment(self) -> Optional[str]:
+        """The deployment the origin names: its last part, where the origin has the form
+        recusal writes (``<domain>/recusal-audit/v1/<deployment>``, 0.23 ruling D-S1);
+        ``None`` for another origin, or none. Read from ``origin`` alone, so the two cannot
+        disagree."""
+        return _deployment(self.origin)
+
     @classmethod
     def count_hash(cls, size: int, head: str) -> "Anchor":
         """A ``COUNT:HASH`` checkpoint, taken as given."""
@@ -335,7 +404,7 @@ class Anchor(NamedTuple):
         return cls("count_hash", size, head, None, "as_given", ())
 
     @classmethod
-    def c2sp(cls, text: str, keys: Sequence[str] = ()) -> "Anchor":
+    def c2sp(cls, text: str, keys: Sequence[str] = (), *, origin: Optional[str] = None) -> "Anchor":
         """A C2SP checkpoint (c2sp.org/tlog-checkpoint) as text: its body alone, or the signed
         note (the body, an empty line, then signature lines in the form signed-note sets),
         its signatures checked against ``keys``, verifier key strings
@@ -349,7 +418,8 @@ class Anchor(NamedTuple):
         A checkpoint with extension lines is refused with :class:`ExtensionLines`, which names
         them (0.23 sign-off, 4.12): tlog-checkpoint, "Extension lines are ignored and not
         covered by the signature", so nothing read from one could be shown as checked, and
-        recusal writes none."""
+        recusal writes none. ``origin``, where given, pins the log: a checkpoint of any other
+        origin is refused with :class:`OtherOrigin`, before a signature is checked."""
         if text.startswith(chr(0xFEFF)):
             raise ValueError("the text starts with a byte order mark")
         if any(c < " " and c != "\n" for c in text):
@@ -360,6 +430,8 @@ class Anchor(NamedTuple):
         head = parse_checkpoint(body)
         if head.extensions:
             raise ExtensionLines(head.extensions)
+        if origin is not None and head.origin != origin:
+            raise OtherOrigin(head.origin, origin)
         if keys and not lines:
             raise NoSignature("carries no signature, so no key given can check it")
         found = check_note(body, lines, keys)
@@ -377,6 +449,56 @@ def _anchor_status(signatures: Tuple[Signature, ...]) -> str:
     if any(s.role == "log" and s.status == "verified" for s in signatures):
         return "authenticated"
     return "not_checked"
+
+
+class Age(NamedTuple):
+    """How old a checkpoint is, and how that stands against the limit the reader set (0.23
+    sign-off, 4.4; ruling D-F1). ``status`` is one of :data:`AGE_STATUSES`; ``source`` says
+    whose signed time dates it (one of :data:`AGE_SOURCES`; ``None`` where no signed time
+    verified under a key given), ``signer`` the key name that signed that time and ``signed``
+    the time (POSIX seconds); ``limit`` is the limit in seconds (``None``: "no freshness limit
+    configured"); ``clock`` (one of :data:`CLOCKS`) and ``now`` name the clock and its
+    reading, read only where a signed time verified; ``seconds`` is the age, ``now`` less
+    ``signed`` (below 0 where the signed time is ahead of the clock)."""
+
+    status: str
+    source: Optional[str]
+    signer: Optional[str]
+    signed: Optional[int]
+    limit: Optional[int]
+    clock: Optional[str]
+    now: Optional[int]
+    seconds: Optional[int]
+
+
+#: The age of a checkpoint that carries no time and was given no limit (a ``COUNT:HASH``).
+NO_AGE = Age("no_limit", None, None, None, None, None, None, None)
+
+
+def _age(anchor: "Anchor", limit: Optional[int], now: Optional[float]) -> Age:
+    """How old ``anchor`` is, against ``limit`` (seconds) and the clock (``now``, or this
+    computer's where it is ``None``), as :class:`Age` describes: dated by the newest time a
+    verified log signature carries (an ML-DSA-44 line; an Ed25519 log line carries none). A
+    checkpoint refused whole (``signature_failed``) gives no time; with a limit, a checkpoint
+    no verified time dates is ``overdue``: nothing shows it within the limit."""
+    usable = anchor.status != "signature_failed"
+    dated = [
+        s
+        for s in anchor.signatures
+        if usable and s.role == "log" and s.status == "verified" and s.time is not None
+    ]
+    if not dated:
+        status = "no_limit" if limit is None else "overdue"
+        return Age(status, None, None, None, limit, None, None, None)
+    newest = max(dated, key=lambda s: s.time or 0)
+    assert newest.time is not None
+    clock, read = ("system", int(time.time())) if now is None else ("given", int(now))
+    seconds = read - newest.time
+    if limit is None:
+        status = "no_limit"
+    else:
+        status = "fresh" if seconds <= limit else "overdue"
+    return Age(status, "log", newest.name, newest.time, limit, clock, read, seconds)
 
 
 class Source(NamedTuple):
@@ -463,7 +585,8 @@ _EXIT_WORDS = {
     1: "the history did not verify: short of the checkpoint, in conflict with it, or broken, "
     "or a signature on the checkpoint by a key you gave failed",
     2: "no checkpoint the command can read, or one it refuses, or a signed checkpoint whose "
-    "log signature was not checked against a key you gave",
+    "log signature was not checked against a key you gave, or one past the limit you set "
+    "(--max-age): freshness not established",
     3: "the history verified, and a call listed is provisional or not established",
 }
 #: What a check does not cover, said beside every result a page shows.
@@ -477,8 +600,10 @@ _LIMITS = (
     "Who made the checkpoint, unless its log's signature verifies under a key you gave "
     "(--key): a checkpoint shows only what its source says. A key shows who signed only if "
     "you obtained its full key string yourself.",
-    "How old the checkpoint is: a signature's time is shown as its signer wrote it; this "
-    "release compares it with no clock and sets no age limit.",
+    "How old the checkpoint is, beyond the signed time its age is measured from, which the "
+    "words name: the log's own signature is its operator's claim. A recent time does not show "
+    "that no newer checkpoint exists: that needs a source for the witness's latest state "
+    "other than the checkpoint handed over.",
     "A call's arguments: beside each call only its tool, the entry a refusal names, and what "
     "decided it (the recusal version and the policy digests recorded with the decision) are "
     "carried.",
@@ -514,6 +639,63 @@ def _signature_words(s: Signature) -> str:
     return line if s.time is None else f"{line}, {_when(s.time)}"
 
 
+def _plural(n: int, unit: str) -> str:
+    return f"{n} {unit}" if n == 1 else f"{n} {unit}s"
+
+
+def _duration(n: int) -> str:
+    """``n`` seconds (0 or more) in words: seconds below a minute; minutes (and seconds) below
+    two hours; days, hours, minutes and seconds past that, each with the exact seconds."""
+    if n < 60:
+        return _plural(n, "second")
+    if n < 7200:
+        parts = [_plural(n // 60, "minute")] + ([_plural(n % 60, "second")] if n % 60 else [])
+    else:
+        sizes = (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1))
+        parts, rest = [], n
+        for unit, size in sizes:
+            count, rest = divmod(rest, size)
+            if count:
+                parts.append(_plural(count, unit))
+    return f"{' '.join(parts)} ({n} seconds)"
+
+
+_CLOCK_WORDS = {"system": "this computer's clock", "given": "the time given"}
+#: Whose signed time dates a checkpoint, in words (:data:`AGE_SOURCES`).
+_SOURCE_WORDS = {"log": "in the log's own signature, its operator's claim"}
+
+
+def _age_words(age: Age, anchor: "Anchor") -> Optional[str]:
+    """The age of a C2SP checkpoint, in words (0.23 sign-off, 4.4; ruling D-F1): whose signed
+    time dates the entries it covers, that time, the age by the clock named, and the limit
+    the reader set and whether the checkpoint is fresh or overdue, or "no freshness limit
+    configured". ``None`` for a ``COUNT:HASH``, which carries no time."""
+    if anchor.form != "c2sp":
+        return None
+    entries = f"{_first(anchor.size)} ({_span(0, anchor.size)})"
+    if age.limit is None:
+        limit = "no freshness limit configured"
+    else:
+        verdict = "fresh" if age.status == "fresh" else "OVERDUE, freshness not established"
+        limit = f"the limit you set (--max-age), {_duration(age.limit)}: {verdict}"
+    if age.source is None or age.signed is None or age.now is None or age.seconds is None:
+        why = (
+            "the checkpoint is refused whole"
+            if anchor.status == "signature_failed"
+            else "no log signature with a time verifies under a key you gave"
+        )
+        return f"age: no signed time dates {entries}: {why}; {limit}"
+    clock = _CLOCK_WORDS.get(age.clock or "", "the clock")
+    if age.seconds >= 0:
+        old = f"{_duration(age.seconds)} old by {clock}"
+    else:
+        old = f"{_duration(-age.seconds)} ahead of {clock}"
+    return (
+        f"age: {age.signer} signed {entries} at {_when(age.signed)}, "
+        f"{_SOURCE_WORDS[age.source]}: {old}, which read {_when(age.now)}; {limit}"
+    )
+
+
 def _failed(signatures: Tuple[Signature, ...]) -> List[str]:
     """Why a checkpoint whose signature failed verifies nothing: each failed line, named."""
     return [
@@ -528,10 +710,10 @@ def _failed(signatures: Tuple[Signature, ...]) -> List[str]:
 class Words(NamedTuple):
     """What a check says, in its parts: :meth:`Check.lines` is ``headline``, each problem
     (indented), ``checkpoint``, ``signatures`` (one line for each signature line of the
-    checkpoint) and ``calls``, in that order, and the command prints those lines. ``label``
-    names the history, ``anchor`` what is known of the checkpoint, ``exit`` what the exit
-    code means, and ``limits`` what a check does not cover; a page shows each part in its
-    place."""
+    checkpoint), ``age`` and ``calls``, in that order, and the command prints those lines.
+    ``label`` names the history, ``anchor`` what is known of the checkpoint, ``exit`` what
+    the exit code means, and ``limits`` what a check does not cover; a page shows each part
+    in its place."""
 
     label: str
     headline: str
@@ -539,6 +721,7 @@ class Words(NamedTuple):
     problems: Tuple[str, ...]
     checkpoint: Optional[str]
     signatures: Tuple[str, ...]
+    age: Optional[str]
     calls: Tuple[str, ...]
     exit: str
     limits: Tuple[str, ...]
@@ -555,6 +738,7 @@ class Check(NamedTuple):
     history: History
     calls: Tuple[Call, ...]
     exit_code: int
+    age: Age = NO_AGE
 
     def to_dict(self) -> Dict[str, Any]:
         """The JSON: every field, the calls as a list (one element for one call)."""
@@ -568,9 +752,11 @@ class Check(NamedTuple):
                 "size": anchor.size,
                 "head": anchor.head,
                 "origin": anchor.origin,
+                "deployment": anchor.deployment,
                 "status": anchor.status,
                 "signatures": [dict(s._asdict()) for s in anchor.signatures],
             },
+            "age": dict(self.age._asdict()),
             "status": history.status,
             "through": history.through,
             "entries": self.source.entries,
@@ -588,13 +774,16 @@ class Check(NamedTuple):
 
     def lines(self) -> List[str]:
         """The words, one line each: the history beside the checkpoint's status, each
-        problem, a C2SP checkpoint's origin, size and root, each of its signatures, then each
-        call."""
+        problem, a C2SP checkpoint's origin, size, root and deployment, each of its
+        signatures, its age, then each call."""
         words = self.words()
         out = [words.headline] + [f"  {problem}" for problem in words.problems]
         if words.checkpoint is not None:
             out.append(words.checkpoint)
-        return out + list(words.signatures) + list(words.calls)
+        out += list(words.signatures)
+        if words.age is not None:
+            out.append(words.age)
+        return out + list(words.calls)
 
     def words(self) -> Words:
         """Every word of this result, in its parts (:class:`Words`)."""
@@ -613,8 +802,15 @@ class Check(NamedTuple):
         checkpoint = None
         if anchor.form == "c2sp":
             root = base64.b64encode(bytes.fromhex(anchor.head)).decode("ascii")
+            deployment = anchor.deployment
+            named = (
+                f"deployment {deployment}"
+                if deployment is not None
+                else f"no deployment (the origin is not in the form {_ORIGIN_FORM})"
+            )
             checkpoint = (
-                f"checkpoint: C2SP, origin {anchor.origin}, size {anchor.size}, root {root}"
+                f"checkpoint: C2SP, origin {anchor.origin}, size {anchor.size}, root {root}, "
+                f"{named}"
             )
         said = _anchor_words(anchor)
         return Words(
@@ -624,6 +820,7 @@ class Check(NamedTuple):
             tuple(history.problems),
             checkpoint,
             tuple(_signature_words(s) for s in anchor.signatures),
+            _age_words(self.age, anchor),
             tuple(f"call {c.hash}: {c.status}: {c.detail}" for c in self.calls),
             _EXIT_WORDS.get(self.exit_code, "not an exit code recusal audit check gives"),
             _LIMITS,
@@ -690,15 +887,17 @@ def _unreadable(name: str, exc: BaseException) -> str:
 _UNSETTLED = ("provisional", "not_established")
 
 
-def _exit_code(history: History, anchor: Anchor, calls: Tuple[Call, ...]) -> int:
+def _exit_code(history: History, anchor: Anchor, age: Age, calls: Tuple[Call, ...]) -> int:
     """1 short, conflict, broken or signature_failed; else 2 where the checkpoint is
     ``not_checked`` (signed, but its log's signature was not checked against a key given:
-    0.23 ruling D-A7, item 1); else 3 where a call is provisional or not established; else 0.
-    (The command also exits 2 for a checkpoint it cannot read.) An ``as_given`` checkpoint
-    exits as an authenticated one does; its status is named beside the result."""
+    0.23 ruling D-A7, item 1) or ``overdue`` (ruling D-F1: "overdue still authenticates the
+    prefix, and exits 2 (freshness not established)"); else 3 where a call is provisional or
+    not established; else 0. (The command also exits 2 for a checkpoint it cannot read.) An
+    ``as_given`` checkpoint exits as an authenticated one does; its status is named beside the
+    result."""
     if history.status != "verified":
         return 1
-    if anchor.status == "not_checked":
+    if anchor.status == "not_checked" or age.status == "overdue":
         return 2
     if any(call.status in _UNSETTLED for call in calls):
         return 3
@@ -711,6 +910,8 @@ def check_log(
     *,
     calls: Union[None, str, Sequence[str]] = None,
     covered: bool = False,
+    max_age: Optional[int] = None,
+    now: Optional[float] = None,
 ) -> Check:
     """Check the log at ``path`` against ``anchor`` and, for each hash in ``calls`` (one
     hash, or several), what that establishes for the call; ``covered`` asks it instead of
@@ -718,11 +919,26 @@ def check_log(
     file is read once, strictly, as ``recusal audit verify`` reads it; every result comes
     from the entries of that one read, in one pass however many calls are asked. A file that
     cannot be read is ``broken``. The result names the log by its file name and SHA-256 only
-    (:class:`Source`), and no word of it carries the path."""
+    (:class:`Source`), and no word of it carries the path.
+
+    ``max_age`` (seconds, above 0) is the freshness limit for a C2SP checkpoint (:class:`Age`);
+    a ``COUNT:HASH`` carries no time, so a limit for one raises ``ValueError``. ``now`` (POSIX
+    seconds) is the time to read the age against, named ``given``; without it this
+    computer's clock is read, named ``system``, and only where a signed time verified."""
     from . import __version__
 
     if covered and calls is not None:
         raise ValueError("give calls or covered, not both")
+    if max_age is not None:
+        if not isinstance(max_age, int) or isinstance(max_age, bool) or max_age <= 0:
+            raise ValueError(
+                f"a freshness limit is a whole number of seconds above 0, not {max_age!r}"
+            )
+        if anchor.form != "c2sp":
+            raise ValueError(
+                "a COUNT:HASH checkpoint carries no time, so no age limit applies to it"
+            )
+    age = _age(anchor, max_age, now) if anchor.form == "c2sp" else NO_AGE
     entries: List[Dict[str, Any]] = []
     name = os.path.basename(os.path.normpath(path))
     try:
@@ -752,5 +968,6 @@ def check_log(
         anchor,
         history,
         found,
-        _exit_code(history, anchor, found),
+        _exit_code(history, anchor, age, found),
+        age,
     )

@@ -35,10 +35,12 @@ import pytest
 import recusal
 import recusal.checkpoint as checkpoint
 from recusal import _audit_html, _signing
-from recusal.__main__ import main
+from recusal.__main__ import audit_check_command, main
 from recusal._signing import SIGNATURE_STATUSES
 from recusal.audit import AuditLog, load
 from recusal.checkpoint import (
+    AGE_SOURCES,
+    AGE_STATUSES,
     ANCHOR_STATUSES,
     CALL_STATUSES,
     HISTORY_STATUSES,
@@ -126,7 +128,7 @@ def _json_fields(result):
     by index, and each shown field under ``calls.N.shown.`` with its JSON text."""
     out = {}
     for key, value in result.items():
-        if key in ("source", "anchor"):
+        if key in ("source", "anchor", "age"):
             for k, v in value.items():
                 if k == "signatures" and v:  # each line's fields, by index
                     out.update(
@@ -214,6 +216,13 @@ def _cases(tmp_path):
         # verified at 7, so both corrections are inside: every call settled, exit 0
         ("a C2SP checkpoint", mixed, ["--checkpoint-file", str(plain)], []),
         ("a signed C2SP checkpoint", mixed, ["--checkpoint-file", str(signed)], []),
+        # a limit, and no witness cosignature verified: overdue, exit 4, no clock read
+        (
+            "overdue",
+            mixed,
+            ["--checkpoint-file", str(plain), "--max-age", "24h", "--origin", ORIGIN],
+            [],
+        ),
     ]
 
 
@@ -224,6 +233,7 @@ KEYED = {
     "history": {"signature_failed"},
     "anchor": {"authenticated", "signature_failed"},
     "signature": {"verified", "failed", "unknown_key"},
+    "age": {"fresh"},
 }
 
 
@@ -251,12 +261,28 @@ def _signed_cases(tmp_path):
     ]
 
 
-def _cli(home, *args):
-    """``python -m recusal audit check ...`` as its own process: its output and exit code."""
+#: The cases whose checkpoint carries a signed time that verifies: their two processes read
+#: the age against one clock held still (two processes a second apart would read two ages).
+HELD = {"authenticated"}
+#: ``recusal audit check ...`` as ``python -m recusal`` runs it, with the clock it reads held
+#: at a time given (ruling D-F1: "The clock must be injectable for tests").
+_HELD_CLOCK = (
+    "import sys, types\n"
+    "import recusal.checkpoint\n"
+    "recusal.checkpoint.time = types.SimpleNamespace(time=lambda: {now})\n"
+    "from recusal.__main__ import main\n"
+    "sys.exit(main())\n"
+)
+
+
+def _cli(home, *args, now=None):
+    """``python -m recusal audit check ...`` as its own process: its output and exit code;
+    with ``now``, the clock it reads held there."""
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(home))
     env["PYTHONPATH"] = str(ROOT)
+    run = ["-m", "recusal"] if now is None else ["-c", _HELD_CLOCK.format(now=now)]
     done = subprocess.run(
-        [sys.executable, "-m", "recusal", "audit", "check", *args],
+        [sys.executable, *run, "audit", "check", *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -279,8 +305,10 @@ def runs(tmp_path_factory):
     cases += [(case, True) for case in (_signed_cases(tmp_path) if SIGNING else [])]
     for i, ((name, log, anchor, call), keyed) in enumerate(cases):
         as_json, as_words = tmp_path / f"{i}-json.html", tmp_path / f"{i}-words.html"
-        code, printed = _cli(home, str(log), *anchor, *call, "--json", "--html", str(as_json))
-        words_code, words = _cli(home, str(log), *anchor, *call, "--html", str(as_words))
+        now = C31_TIME + 600.5 if name in HELD else None
+        given = (str(log), *anchor, *call)
+        code, printed = _cli(home, *given, "--json", "--html", str(as_json), now=now)
+        words_code, words = _cli(home, *given, "--html", str(as_words), now=now)
         out.append(
             {
                 "name": name,
@@ -335,6 +363,7 @@ def _reached(runs):
         "calls": {call["status"] for run in runs for call in run["json"]["calls"]},
         "anchor": {run["json"]["anchor"]["status"] for run in runs},
         "signature": {s["status"] for run in runs for s in run["json"]["anchor"]["signatures"]},
+        "age": {run["json"]["age"]["status"] for run in runs},
         "exits": {run["code"] for run in runs},
     }
 
@@ -347,23 +376,147 @@ def test_the_runs_reach_every_status_and_the_tables_name_exactly_those(runs):
     assert reached["calls"] == set(CALL_STATUSES)
     assert reached["anchor"] == set(ANCHOR_STATUSES) - KEYED["anchor"]
     assert reached["signature"] == set(SIGNATURE_STATUSES) - KEYED["signature"]
+    assert reached["age"] == set(AGE_STATUSES) - KEYED["age"]
     assert reached["exits"] == {0, 1, 2, 3}
     assert set(_audit_html.STATES) == set(
-        HISTORY_STATUSES + CALL_STATUSES + ANCHOR_STATUSES + SIGNATURE_STATUSES
+        HISTORY_STATUSES + CALL_STATUSES + ANCHOR_STATUSES + SIGNATURE_STATUSES + AGE_STATUSES
     )
     assert set(checkpoint._LABELS) == set(HISTORY_STATUSES)
     assert set(checkpoint._ANCHOR_WORDS) == set(ANCHOR_STATUSES)
     assert set(checkpoint._EXIT_WORDS) == {0, 1, 2, 3}
+    assert set(checkpoint._SOURCE_WORDS) == set(AGE_SOURCES)
 
 
 @pytest.mark.skipif(not SIGNING, reason=f"needs {_signing.INSTALL}")
-def test_with_keys_the_runs_reach_every_status(runs):
-    reached = _reached(runs)
+def test_with_keys_the_runs_reach_every_status(runs, frozen_runs):
+    reached = _reached(runs + frozen_runs)
     assert reached["history"] == set(HISTORY_STATUSES)
     assert reached["calls"] == set(CALL_STATUSES)
     assert reached["anchor"] == set(ANCHOR_STATUSES)
     assert reached["signature"] == set(SIGNATURE_STATUSES)
+    assert reached["age"] == set(AGE_STATUSES)
+    assert {run["json"]["age"]["source"] for run in runs + frozen_runs} == {None, *AGE_SOURCES}
     assert reached["exits"] == {0, 1, 2, 3}
+    # the process run with the log's key: dated by the log's own time, its clock held still
+    held = next(run for run in runs if run["name"] == "authenticated")
+    assert held["json"]["age"] == {
+        "status": "no_limit",
+        "source": "log",
+        "signer": "acme.example/recusal-audit/v1/agents-pq",
+        "signed": C31_TIME,
+        "limit": None,
+        "clock": "system",
+        "now": C31_TIME + 600,
+        "seconds": 600,
+    }
+
+
+# ---- the age, read against a clock given -----------------------------------------------------
+
+#: The time the 0.23 spike's witness and log signed C31 (both ML-DSA-44 lines carry it).
+C31_TIME = 1797121126
+
+
+@pytest.fixture(scope="module")
+def frozen_runs(tmp_path_factory):
+    """The ages a key reaches, from the command with its clock given (ruling D-F1: "The clock
+    must be injectable for tests"): ten minutes after C31 was signed, so two runs a second
+    apart read one age. The log's key: within a limit, past one, and with none. Each run
+    twice, as :func:`runs` does: ``--json --html`` and words ``--html``."""
+    if not SIGNING:
+        return []
+    tmp_path = tmp_path_factory.mktemp("frozen")
+    keys = json.loads((FIXTURES / "tlog_spike_keys.json").read_text(encoding="utf-8"))
+    log = str(FIXTURES / "tlog_spike_pq_audit.jsonl")
+    given = {"checkpoint_file": str(FIXTURES / "tlog_spike_pq_C31.cosigned")}
+    given["keys"] = [keys["log_pq"]]
+    cases = [("within", "1h"), ("past", "5m"), ("none", None)]
+    out = []
+    for i, (name, limit) in enumerate(cases):
+        runs = []
+        for as_json in (True, False):
+            page = tmp_path / f"{i}-{as_json}.html"
+            printed = io.StringIO()
+            code = audit_check_command(log, **given, max_age=limit, as_json=as_json,
+                                       html=str(page), now=C31_TIME + 600, stdout=printed)  # fmt: skip
+            runs.append((code, printed.getvalue(), page.read_text(encoding="utf-8")))
+        (code, printed, page), (words_code, words, words_page) = runs
+        out.append(
+            {
+                "name": name,
+                "keyed": True,
+                "code": code,
+                "json": json.loads(printed),
+                "words_code": words_code,
+                "words": words.splitlines(),
+                "page": page,
+                "words_page": words_page,
+            }
+        )
+    return out
+
+
+@pytest.mark.skipif(not SIGNING, reason=f"needs {_signing.INSTALL}")
+def test_the_age_runs_agree_as_every_other_run_does(frozen_runs):
+    for run in frozen_runs:
+        page = _Text(run["page"])
+        embedded = json.loads(page.copies["recusal-check"])
+        assert embedded == run["json"], run["name"]
+        assert run["code"] == run["json"]["exit_code"] == run["words_code"], run["name"]
+        assert run["words_page"] == run["page"], run["name"]
+        _assert_fields_read_back(run["page"], run["json"])
+        assert page.copies["recusal-words"] == "\n".join(run["words"]), run["name"]
+        assert page.words == [line.strip() for line in run["words"]], run["name"]
+    ages = [run["json"]["age"] for run in frozen_runs]
+    # overdue still verifies the history, and exits 2: freshness not established (D-F1)
+    assert [(a["status"], a["limit"], run["code"]) for a, run in zip(ages, frozen_runs)] == [
+        ("fresh", 3600, 0),
+        ("overdue", 300, 2),
+        ("no_limit", None, 0),
+    ]
+    assert {run["json"]["status"] for run in frozen_runs} == {"verified"}
+    for age in ages:
+        assert (age["clock"], age["now"], age["seconds"]) == ("given", C31_TIME + 600, 600)
+        assert (age["source"], age["signer"], age["signed"]) == (
+            "log",
+            "acme.example/recusal-audit/v1/agents-pq",
+            C31_TIME,
+        )
+    said = [next(w for w in run["words"] if w.startswith("age: ")) for run in frozen_runs]
+    for line in said:
+        assert line.startswith(
+            "age: acme.example/recusal-audit/v1/agents-pq signed the first 31 entries (seq 0 to "
+            "30) at time 1797121126 (2026-12-13T00:18:46Z), in the log's own signature, its "
+            "operator's claim: 10 minutes (600 seconds) old by the time given, which read time "
+            "1797121726 (2026-12-13T00:28:46Z); "
+        )
+    assert said[0].endswith("; the limit you set (--max-age), 60 minutes (3600 seconds): fresh")
+    assert said[1].endswith(
+        "; the limit you set (--max-age), 5 minutes (300 seconds): OVERDUE, freshness not "
+        "established"
+    )
+    assert said[2].endswith("; no freshness limit configured")
+
+
+def test_the_overdue_run_reads_no_clock_and_names_the_deployment(runs):
+    run = next(run for run in runs if run["name"] == "overdue")
+    assert run["code"] == 2 and run["json"]["status"] == "verified"
+    assert run["json"]["age"] == {
+        "status": "overdue",
+        "source": None,
+        "signer": None,
+        "signed": None,
+        "limit": 86400,
+        "clock": None,
+        "now": None,
+        "seconds": None,
+    }
+    assert run["json"]["anchor"]["deployment"] is None  # ORIGIN is not in recusal's form
+    assert run["words"][2] == (
+        "age: no signed time dates the first 7 entries (seq 0 to 6): no log signature with a "
+        "time verifies under a key you gave; the limit you set (--max-age), 1 day (86400 "
+        "seconds): OVERDUE, freshness not established"
+    )
 
 
 # ---- a check no log can give, rendered verbatim -----------------------------------------------
@@ -428,7 +581,7 @@ def test_a_check_no_log_can_give_renders_verbatim_in_both(tmp_path, monkeypatch,
 JUDGES = {
     "disposition", "verify_through", "check_file", "check_log", "open", "load", "verify",
     "verify_file", "_read_strict", "_against", "_covered", "_book", "_dispose", "_call",
-    "_exit_code", "Tree", "entry_leaves", "parse_checkpoint",
+    "_exit_code", "Tree", "entry_leaves", "parse_checkpoint", "_age", "_deployment",
 }  # fmt: skip
 
 
