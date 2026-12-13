@@ -2021,6 +2021,10 @@ own version.
   process's folder, as before. The gates `recusal init` writes for Claude Code and the
   plugin call this hook. **Not changed:** a policy an application embeds, called with a
   tool input that names its own folder, judges from the process's folder.
+  The Claude Code gate judges its own control paths as the call names them, not from the
+  event's folder, so a call made from inside `.claude` or `.git` that names a bare file
+  (`echo x > settings.json` with the event's `cwd` in `.claude`) is not refused; the Codex
+  gate refuses a writing call made inside those folders.
 - **A grant is on the record only where it let the call through.** With a home file granting
   `build` and a project `refuse` entry for `rm build`, 0.22.0 denied `rm -rf build` and its
   record's `settings_entries` named both entries, as though the grant had changed the
