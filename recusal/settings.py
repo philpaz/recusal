@@ -26,15 +26,32 @@ refused as before, and a project's ``protect`` entry that covers the folder wins
 
 ``protect`` names folders of the project, by their path from its root. A protected folder
 and everything below it is matched by whole path components (``build/`` is not
-``rebuild/``), compared without case. A call that changes it is refused, naming the project
-entry: a file tool writing a file in it, an ``apply_patch`` naming one, or a shell line that
+``rebuild/``), compared without case. An entry is matched as written, so one holding a
+wildcard or a brace list, a variable (``$PWD``, ``%TEMP%``) or a control character, or a
+name with a blank at either end, is an error: it would protect no folder. On Windows, so
+is a name no folder there can have or that is not a folder's own name: a device name
+(``CON``, ``nul``), a name of dots only, ``<>"|``, a short name (``INFRA~1``). A call
+that changes it is refused, naming the project entry: a file tool writing a file in it, an ``apply_patch`` naming one, or a shell line that
 writes, moves or removes anything and names a path in it (read from the folder the call runs
 in and from each folder the line ``cd``s into); a line that moves or removes is also refused
 where it names a folder holding a protected one. As the deny-list judges its own controls, a
 line that writes anywhere and names a protected path is refused even where the protected
 path is only read (``cp infra/a.tf src/``): a known over-refusal. A quoted or escaped name
 holding a blank (``"my infra/"``) is read whole. A line that only creates (``touch``,
-``mkdir``, ``md``, ``mkfifo``, ``mknod``) changes a protected folder too.
+``mkdir``, ``md``, ``mkfifo``, ``mknod``) changes a protected folder too. A path is read
+as the deny-list reads its own controls: the call's folder named as ``$PWD``, ``$(pwd)``
+and the other names a shell gives it (:data:`_HERE_NAMED`: ``$( pwd -P )``, ``~+``,
+``${PWD%/}``, ``%CD%``, ``$(Get-Location)``), the home folder's names, a bare ``cd``
+moving there, a Git Bash or WSL drive (``/c/``), a long-path prefix (``\\\\?\\``),
+PowerShell's ``FileSystem::`` and an option's value after a colon (``-Path:infra\\a.tf``),
+a trailing dot or blank on a name, which Windows drops, and an NTFS stream after a name
+(``infra::$INDEX_ALLOCATION``); and each folder a line ``cd``s into is read from the
+folders it moved into before it. A call whose lines move into more than 64 folders, or
+join more words with them than the deny-list joins, is refused, never read in part. A path
+is not read through a wildcard, a brace list, a variable or a command's output other than
+those (``${PWD%/*}``, ``$(git rev-parse --show-toplevel)``), a Windows short name
+(``INFRA~1``), a value glued to a one-letter option (``curl -sSoinfra/a.tf``), or a
+program's own folder option (``git -C``, ``make -C``, ``tar -C``, ``unzip -d``).
 
 ``refuse`` names commands the default deny-list lets through that a person wants refused,
 in either file (it only tightens): a ``program`` and the ``words`` that, with it, make the
@@ -75,15 +92,26 @@ project file to read and no project-relative exception.
 """
 
 import ast
+import contextlib
 import contextvars
 import hashlib
 import json
 import os
 import re
 import shlex
-from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
-from .evidence import Finding
+from .evidence import Finding, compute_verdict
 
 #: The name of the settings file, in the home folder and at a project's root.
 SETTINGS_NAME = ".recusal.json"
@@ -253,6 +281,33 @@ def _cleanup_of(path: str, entries: Any) -> Tuple[List[str], bool]:
     return folders, git_clean
 
 
+#: The folder a call runs in where its host names one (the ``cwd`` of a Claude Code event:
+#: :func:`recusal.claude_code.run_pretooluse_hook`); unset, the process's folder.
+_CALL_FOLDER: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "recusal_call_folder", default=None
+)
+
+
+@contextlib.contextmanager
+def call_folder(folder: Optional[str]) -> Iterator[None]:
+    """Judge the calls made in this block as made in ``folder``, an absolute path (None: the
+    process's folder): the relative paths a call names are read from there by the protect
+    entries and the cleanup grant. Nothing moves: the process's folder, and every path read
+    from it (a relative audit log or manifest, the deny-list's own controls), stay as they
+    are."""
+    token = _CALL_FOLDER.set(folder)
+    try:
+        yield
+    finally:
+        _CALL_FOLDER.reset(token)
+
+
+def _here() -> str:
+    """The folder the call runs in: :func:`call_folder`'s, else the process's."""
+    folder = _CALL_FOLDER.get()
+    return os.getcwd() if folder is None else folder
+
+
 def _parts(text: str) -> Tuple[str, ...]:
     return tuple(p for p in text.replace("\\", "/").split("/") if p not in ("", "."))
 
@@ -271,8 +326,38 @@ def _protect_of(path: str, entries: Any) -> List[Tuple[str, Tuple[str, ...]]]:
         parts = _parts(entry)
         if not parts or ".." in parts:
             raise SettingsError(f"{where}: a folder inside the project")
+        # an entry is matched as written, name by name: a pattern or a stray blank would
+        # protect no folder, and a file that names one is refused, never read as protecting
+        if _PATTERN_CHARACTERS.search(entry):
+            raise SettingsError(f"{where}: a folder name as written, with no wildcard or brace")
+        if any(p != p.strip() for p in parts):
+            raise SettingsError(f"{where}: a folder name with no blank at either end")
+        if _CONTROL_OR_VARIABLE.search(entry):
+            raise SettingsError(f"{where}: a folder name as written, with no variable or control")
+        if os.name == "nt" and (
+            _NOT_WINDOWS.search(entry)
+            or any(_DEVICE_NAME.fullmatch(p) or not p.strip(".") for p in parts)
+        ):
+            raise SettingsError(
+                f"{where}: a folder name Windows can hold, and by that name only (no device "
+                'name, short name, name of dots or <>"| in it)'
+            )
         out.append((entry, parts))
     return out
+
+
+#: What a shell or a glob reads as a pattern: in a protect entry, which is matched as
+#: written, each would make it match no folder.
+_PATTERN_CHARACTERS = re.compile(r"[*?\[\]{}]")
+#: A control character (a NUL, a new line), which no folder name the gate reads holds, or a
+#: variable a shell would put in its place (`$PWD`, `%TEMP%`): matched as written, either
+#: makes an entry protect no folder.
+_CONTROL_OR_VARIABLE = re.compile(r"[\x00-\x1f\x7f$]|%[^%]*%")
+#: What a Windows folder name cannot hold (`<>"|`), and a short name (`INFRA~1`), which names
+#: a folder that has a long name of its own, the one a call writes.
+_NOT_WINDOWS = re.compile(r'[<>"|]|~\d')
+#: A Windows device name, alone or with an extension: no folder can have it.
+_DEVICE_NAME = re.compile(r"(?:con|prn|aux|nul|(?:com|lpt)[0-9\u00b9\u00b2\u00b3])(?:\..*)?", re.I)
 
 
 class _Refuse(NamedTuple):
@@ -557,13 +642,47 @@ _HOLDING_VERB = re.compile(
 _PATH_SPLIT = re.compile(r"[\s;&|()<>`'\",=]+")
 
 
+def _name(part: str) -> str:
+    """One path component as it is compared: lowercased, with trailing dots and blanks
+    dropped, which Windows drops from a name (`infra./a.tf` is written into `infra`), and
+    with what follows a colon dropped, an NTFS stream of the name (`infra::$INDEX_ALLOCATION`
+    is the folder `infra`, `infra:a.tf` a stream of it); as the deny-list's ``_norm_path``
+    reads its own controls, this can only refuse more."""
+    head = part.split(":", 1)[0] or part
+    return (head.rstrip(" .") or head).lower()
+
+
 def _relative_ci(target: str, root: str) -> Optional[Tuple[str, ...]]:
-    """The lowercased components of ``target`` below ``root``, or None. Compared without
-    case everywhere, so a reading the deny-list lowercased still finds its folder (on a
-    system that tells case apart, this can only refuse more)."""
-    t = tuple(p.lower() for p in _parts(os.path.normpath(target)))
-    r = tuple(p.lower() for p in _parts(os.path.normpath(root)))
+    """The compared components (:func:`_name`) of ``target`` below ``root``, or None.
+    Compared without case everywhere, so a reading the deny-list lowercased still finds its
+    folder (on a system that tells case apart, this can only refuse more)."""
+    t = tuple(_name(p) for p in _parts(os.path.normpath(target)))
+    r = tuple(_name(p) for p in _parts(os.path.normpath(root)))
     return t[len(r) :] if t[: len(r)] == r else None
+
+
+#: The folder the call runs in as a shell names it (lowercased in the deny-list's
+#: readings), read as `.`, which is that folder: `$PWD`, `${PWD}`, `${PWD%/}`, `${PWD:-.}`,
+#: `$(pwd)`, `$( pwd -P )`, `` `pwd -L` ``, `$(realpath .)`, `$(cd . && pwd)`, `~+`, cmd's
+#: `%CD%`, PowerShell's `$PWD.Path`, `$($PWD.Path)` and `$(Get-Location)`.
+_HERE_NAMED = re.compile(
+    r"(?:\$pwd(?:\.path)?|\$\{pwd(?:%/+|:?[-=][^}]*)?\}|~\+|%cd%"
+    r"|\$\(\s*(?:pwd(?:\s+-[lp])?|realpath\s+\.|cd\s+\.\s*&&\s*pwd|get-location"
+    r"|\$pwd(?:\.path)?)\s*\)|`\s*pwd(?:\s+-[lp])?\s*`)(?=[\\/\"'\s;&|)]|$)",
+    re.I,
+)
+#: PowerShell's provider name before a path: `FileSystem::infra\a.tf` is `infra\a.tf`.
+_PROVIDER = re.compile(r"^(?:microsoft\.powershell\.core\\)?filesystem::", re.I)
+
+
+def _spelled(path: str) -> str:
+    """``path`` as the system opens it: the call's folder for `$PWD` and `$(pwd)`, the home
+    folder's names and a Git Bash or WSL drive (`/c/`) as Windows writes it (the deny-list's
+    ``_native``), and no long-path prefix (`\\\\?\\`, `\\\\.\\`)."""
+    from .deny_list import _LONG_PREFIX, _native
+
+    path = _native(_HERE_NAMED.sub(".", _PROVIDER.sub("", path)))
+    return path[4:] if _LONG_PREFIX.match(path) else path
 
 
 def _path_words(text: str) -> List[str]:
@@ -584,15 +703,36 @@ def _path_words(text: str) -> List[str]:
     return words
 
 
+def _option_values(words: List[str]) -> List[str]:
+    """``words`` with the value of each option written with a colon added after it:
+    PowerShell's `-Path:infra\a.tf` names `infra\a.tf`."""
+    out: List[str] = []
+    for word in words:
+        out.append(word)
+        if word.startswith("-") and ":" in word:
+            out.append(word.split(":", 1)[1])
+    return out
+
+
 def _covers(
     rel: Tuple[str, ...], protect: Sequence[Tuple[str, Tuple[str, ...]]], holding: bool
 ) -> Optional[str]:
-    """The protect entry ``rel`` is, or is in; with ``holding``, also one it holds."""
-    for written, parts in protect:
-        low = tuple(p.lower() for p in parts)
+    """The protect entry ``rel`` is, or is in; with ``holding``, also one it holds.
+    ``protect``: each entry as written and its components, lowercased."""
+    for written, low in protect:
         if rel[: len(low)] == low or (holding and low[: len(rel)] == rel):
             return written
     return None
+
+
+class _TooManyPaths(Exception):
+    """A call holds more than the protect check reads: it is refused, never read in part.
+    The message says what it holds."""
+
+
+#: The most folders one call's lines may move into (`cd`, `pushd`) for the protect check:
+#: each is read with every folder moved into before it, so past this the call is refused.
+_MAX_FOLDERS = 64
 
 
 def _protected_change(
@@ -607,10 +747,18 @@ def _protected_change(
     a write to a protected control) changes each path among its words, read from the folder
     the call runs in and from each folder it ``cd``s into; a line that moves or removes also
     changes a folder that holds a protected one. Words are read in every reading the
-    deny-list reads, with assigned names read in."""
+    deny-list reads, with assigned names read in.
+
+    Raises :class:`_TooManyPaths` for a line longer than the deny-list reads
+    (``_MAX_CMD_LEN``), for lines that move into more than ``_MAX_FOLDERS`` folders, or
+    where the words a call's lines join with their folders number more than the deny-list
+    joins (``_MAX_JOINED``, its ``too_many_names``): each is read against every entry, so
+    the time to judge a call stays bounded."""
     from .codex import patch_files
     from .deny_list import (
         _CREATE_VERB,
+        _MAX_CMD_LEN,
+        _MAX_JOINED,
         _SELF_PROTECT_VERB,
         _WRITE_TOOLS,
         DEFAULT_COMMAND_KEYS,
@@ -620,35 +768,67 @@ def _protected_change(
         _tool_readings,
     )
 
-    here = os.getcwd()
+    here = _here()
+    lowered = [(written, tuple(_name(p) for p in parts)) for written, parts in protect]
     named: List[Tuple[str, bool]] = []  # each path and whether a move or removal names it
     if tool_name in _WRITE_TOOLS:
         for key in ("file_path", "notebook_path"):
             value = tool_input.get(key)
             if isinstance(value, str) and value:
-                named.append((value, False))
+                named.append((_spelled(value), False))
     elif tool_name == "apply_patch":
         try:
-            named += [(path, False) for _op, path in patch_files(tool_input.get("command"))]
+            named += [
+                (_spelled(path), False) for _op, path in patch_files(tool_input.get("command"))
+            ]
         except ValueError:
             return None  # the deny-list refuses a patch it cannot read
+    joined = folders = 0
     for line in _iter_command_values(tool_input, DEFAULT_COMMAND_KEYS):
+        if len(line) > _MAX_CMD_LEN:
+            raise _TooManyPaths(f"is longer than {_MAX_CMD_LEN} characters")
         readings = _tool_readings(line, _command_readings(line)).texts
         if not any(
             _SELF_PROTECT_VERB.search(text) or _CREATE_VERB.search(text) for text in readings
         ):
             continue
         holding = any(_HOLDING_VERB.search(text) for text in readings)
-        bases = [here] + [os.path.join(here, os.path.expanduser(d)) for d in _cd_targets(line)]
-        for text in readings:
-            for word in _path_words(text):
-                if word and not word.startswith("-"):
-                    named += [(os.path.join(base, word), holding) for base in bases]
+        # each folder the line moves into, read from the call's folder and, as the
+        # deny-list reads its own, from the folders the line moved into before it
+        # (`cd a && cd b` is in a/b)
+        targets = _cd_targets(line)
+        half = len(targets) // 2
+        if half and targets[:half] == targets[half:]:
+            targets = targets[:half]  # its two readings of the line agree: each `cd` once
+        folders += len(targets)
+        if folders > _MAX_FOLDERS:
+            raise _TooManyPaths(f"moves into more than {_MAX_FOLDERS} folders")
+        bases = [here]
+        running = ""
+        for target in targets:
+            folder = os.path.expanduser(_spelled(target))
+            running = folder if not running or os.path.isabs(folder) else running + "/" + folder
+            bases += [os.path.join(here, folder), os.path.join(here, running)]
+        bases = list(dict.fromkeys(os.path.normpath(base) for base in bases))
+        words = list(
+            dict.fromkeys(
+                _spelled(word)
+                for text in readings
+                for word in _option_values(_path_words(_HERE_NAMED.sub(".", text)))
+                if word and not word.startswith("-")
+            )
+        )
+        joined += len(bases) * len(words)
+        if joined > _MAX_JOINED:
+            raise _TooManyPaths(
+                f"joins more than {_MAX_JOINED} words with the folders it moves into"
+            )
+        named += [(os.path.join(base, word), holding) for word in words for base in bases]
     for path, holding in named:
         rel = _relative_ci(os.path.join(here, os.path.expanduser(path)), root)
         if rel is None:
             continue
-        written = _covers(rel, protect, holding)
+        written = _covers(rel, lowered, holding)
         if written is not None:
             return os.path.relpath(path, here) if os.path.isabs(path) else path, written
     return None
@@ -1013,7 +1193,22 @@ def settings_policy(
                         )
                     )
         if settings.protect and root is not None and isinstance(tool_input, dict):
-            hit = _protected_change(tool_name, tool_input, root, settings.protect)
+            try:
+                hit = _protected_change(tool_name, tool_input, root, settings.protect)
+            except _TooManyPaths as e:
+                source = os.path.join(root, SETTINGS_NAME)
+                for written, _components in settings.protect:
+                    call.entries.append(f"protect {written!r} ({source})")
+                findings.append(
+                    Finding.fail(
+                        "settings_protect",
+                        severity="CRITICAL",
+                        message=f"refusing a command that {e}: the gate reads each word "
+                        f"against the folders the project protects ({source}) before it "
+                        "judges a call",
+                    )
+                )
+                return findings
             if hit is not None:
                 word, written = hit
                 source = os.path.join(root, SETTINGS_NAME)
@@ -1037,7 +1232,7 @@ def settings_policy(
         targets = _rm_targets(command) if isinstance(command, str) else None
         if targets is None or root is None:
             return findings
-        here = os.getcwd()
+        here = _here()
         named = []
         for target in targets:
             # `..` is resolved by the system through whatever the folder before it is (a link
@@ -1059,17 +1254,29 @@ def settings_policy(
         rm = [f for f in findings if f.check == "destructive_command"]
         if len(rm) != 1 or rm[0].context.get("operations") != ["rm -r"]:
             return findings
-        call.entries.append(
-            "allow remove " + ", ".join(rel[0] for _t, rel in named) + f" ({settings.sources[0]})"
+        return granted(
+            findings,
+            rm[0],
+            call,
+            "allow remove " + ", ".join(rel[0] for _t, rel in named) + f" ({settings.sources[0]})",
         )
-        return [f for f in findings if f is not rm[0]]
+
+    def granted(findings: List[Any], waived: Any, call: _Call, entry: str) -> List[Any]:
+        """The findings with ``waived`` taken out, and ``entry`` on the call's record, where
+        that lets the call through; where anything else still refuses it, the findings as
+        they are: an entry that changed no decision is not recorded as one that did."""
+        left = [f for f in findings if f is not waived]
+        if not compute_verdict(left).passed:
+            return findings
+        call.entries.append(entry)
+        return left
 
     def git_clean(findings: List[Any], call: _Call, flags: str) -> List[Any]:
         """``git clean`` deletes untracked files below the folder it runs in: allowed by the
         home file's own ``git`` entry, inside the project, where no project ``protect`` entry
         is in that folder or holds it."""
         assert settings is not None and root is not None
-        here = _relative(os.getcwd(), root)
+        here = _relative(_here(), root)
         if here is None:
             return findings
         held = [
@@ -1096,10 +1303,12 @@ def settings_policy(
         if len(found) != 1 or found[0].context.get("operations") != ["git clean"]:
             return findings
         # the grant is a ceiling: the record keeps it and the invocation judged apart
-        call.entries.append(
-            f"allow git clean up to -fdx ({settings.sources[0]}); judged git clean -{flags}"
+        return granted(
+            findings,
+            found[0],
+            call,
+            f"allow git clean up to -fdx ({settings.sources[0]}); judged git clean -{flags}",
         )
-        return [f for f in findings if f is not found[0]]
 
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
         call = _Call()
