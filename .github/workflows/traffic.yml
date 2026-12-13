@@ -12,6 +12,11 @@ name: Traffic record
 # access token limited to this repository, with Administration read-only (to read the
 # traffic) and Contents read and write (to write the data branch). Without it the job
 # stops at its first step and says what is missing.
+#
+# The second job does the same for PyPI downloads: pypistats.org keeps 180 days of
+# per-day counts, and tools/pypi_record.py merges that window, one row per package per
+# day, into pypi.csv on the same branch. pypistats needs no token; TRAFFIC_TOKEN is used
+# only to write the data branch. The jobs are independent: one failing leaves the other.
 
 on:
   schedule:
@@ -46,3 +51,33 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.TRAFFIC_TOKEN }}
           REPO: ${{ github.repository }}
         run: python tools/traffic_record.py --repo "$REPO" --branch traffic
+
+  pypi:
+    name: Capture the 180-day PyPI download window
+    # After the traffic job, so the two never write the branch at once (a contents-API
+    # write against a branch that moved under it is refused); runs whether that job passed.
+    needs: capture
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # only the checkout; the write goes through TRAFFIC_TOKEN
+    steps:
+      - name: The traffic token is set
+        env:
+          TRAFFIC_TOKEN: ${{ secrets.TRAFFIC_TOKEN }}
+        run: |
+          if [ -z "$TRAFFIC_TOKEN" ]; then
+            echo "::error::Set the repository secret TRAFFIC_TOKEN: a fine-grained token for this repository with Contents read and write, to write the traffic branch."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # no job here pushes; the default keeps a live token in .git
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Merge the window into the traffic branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.TRAFFIC_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: python tools/pypi_record.py --repo "$REPO" --branch traffic
