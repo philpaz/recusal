@@ -3799,6 +3799,8 @@ def _cd_targets(command: str) -> List[str]:
             words = shlex.split(part, posix=True)
         except ValueError:
             continue
+        if len(words) == 1 and words[0].lower() == "cd":
+            found.append("~")  # a bare `cd` moves into the home folder (bash, zsh, pwsh)
         if len(words) >= 2 and words[0].lower() in _CD_WORDS:
             # every word that is not an option, and an option's own value: an option that
             # takes a value (`-StackName s x`) leaves the folder later in the line

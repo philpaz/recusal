@@ -27,9 +27,11 @@ refused as before, and a project's ``protect`` entry that covers the folder wins
 ``protect`` names folders of the project, by their path from its root. A protected folder
 and everything below it is matched by whole path components (``build/`` is not
 ``rebuild/``), compared without case. An entry is matched as written, so one holding a
-wildcard or a brace list, or a name with a blank at either end, is an error: it would
-protect no folder. A call that changes it is refused, naming the project
-entry: a file tool writing a file in it, an ``apply_patch`` naming one, or a shell line that
+wildcard or a brace list, a variable (``$PWD``, ``%TEMP%``) or a control character, or a
+name with a blank at either end, is an error: it would protect no folder. On Windows, so
+is a name no folder there can have or that is not a folder's own name: a device name
+(``CON``, ``nul``), a name of dots only, ``<>"|``, a short name (``INFRA~1``). A call
+that changes it is refused, naming the project entry: a file tool writing a file in it, an ``apply_patch`` naming one, or a shell line that
 writes, moves or removes anything and names a path in it (read from the folder the call runs
 in and from each folder the line ``cd``s into); a line that moves or removes is also refused
 where it names a folder holding a protected one. As the deny-list judges its own controls, a
@@ -37,14 +39,19 @@ line that writes anywhere and names a protected path is refused even where the p
 path is only read (``cp infra/a.tf src/``): a known over-refusal. A quoted or escaped name
 holding a blank (``"my infra/"``) is read whole. A line that only creates (``touch``,
 ``mkdir``, ``md``, ``mkfifo``, ``mknod``) changes a protected folder too. A path is read
-as the deny-list reads its own controls: the call's folder named as ``$PWD`` or
-``$(pwd)``, the home folder's names, a Git Bash or WSL drive (``/c/``), a long-path prefix
-(``\\\\?\\``) and a trailing dot or blank on a name, which Windows drops; and each folder a
-line ``cd``s into is read from the folders it moved into before it. A call whose lines move
-into more than 64 folders, or join more words with them than the deny-list joins, is
-refused, never read in part. A path is not read through a wildcard, a brace list, a
-variable other than those, a Windows short name (``INFRA~1``), or a program's own folder
-option (``git -C``, ``make -C``).
+as the deny-list reads its own controls: the call's folder named as ``$PWD``, ``$(pwd)``
+and the other names a shell gives it (:data:`_HERE_NAMED`: ``$( pwd -P )``, ``~+``,
+``${PWD%/}``, ``%CD%``, ``$(Get-Location)``), the home folder's names, a bare ``cd``
+moving there, a Git Bash or WSL drive (``/c/``), a long-path prefix (``\\\\?\\``),
+PowerShell's ``FileSystem::`` and an option's value after a colon (``-Path:infra\\a.tf``),
+a trailing dot or blank on a name, which Windows drops, and an NTFS stream after a name
+(``infra::$INDEX_ALLOCATION``); and each folder a line ``cd``s into is read from the
+folders it moved into before it. A call whose lines move into more than 64 folders, or
+join more words with them than the deny-list joins, is refused, never read in part. A path
+is not read through a wildcard, a brace list, a variable or a command's output other than
+those (``${PWD%/*}``, ``$(git rev-parse --show-toplevel)``), a Windows short name
+(``INFRA~1``), a value glued to a one-letter option (``curl -sSoinfra/a.tf``), or a
+program's own folder option (``git -C``, ``make -C``, ``tar -C``, ``unzip -d``).
 
 ``refuse`` names commands the default deny-list lets through that a person wants refused,
 in either file (it only tightens): a ``program`` and the ``words`` that, with it, make the
@@ -325,6 +332,16 @@ def _protect_of(path: str, entries: Any) -> List[Tuple[str, Tuple[str, ...]]]:
             raise SettingsError(f"{where}: a folder name as written, with no wildcard or brace")
         if any(p != p.strip() for p in parts):
             raise SettingsError(f"{where}: a folder name with no blank at either end")
+        if _CONTROL_OR_VARIABLE.search(entry):
+            raise SettingsError(f"{where}: a folder name as written, with no variable or control")
+        if os.name == "nt" and (
+            _NOT_WINDOWS.search(entry)
+            or any(_DEVICE_NAME.fullmatch(p) or not p.strip(".") for p in parts)
+        ):
+            raise SettingsError(
+                f"{where}: a folder name Windows can hold, and by that name only (no device "
+                'name, short name, name of dots or <>"| in it)'
+            )
         out.append((entry, parts))
     return out
 
@@ -332,6 +349,15 @@ def _protect_of(path: str, entries: Any) -> List[Tuple[str, Tuple[str, ...]]]:
 #: What a shell or a glob reads as a pattern: in a protect entry, which is matched as
 #: written, each would make it match no folder.
 _PATTERN_CHARACTERS = re.compile(r"[*?\[\]{}]")
+#: A control character (a NUL, a new line), which no folder name the gate reads holds, or a
+#: variable a shell would put in its place (`$PWD`, `%TEMP%`): matched as written, either
+#: makes an entry protect no folder.
+_CONTROL_OR_VARIABLE = re.compile(r"[\x00-\x1f\x7f$]|%[^%]*%")
+#: What a Windows folder name cannot hold (`<>"|`), and a short name (`INFRA~1`), which names
+#: a folder that has a long name of its own, the one a call writes.
+_NOT_WINDOWS = re.compile(r'[<>"|]|~\d')
+#: A Windows device name, alone or with an extension: no folder can have it.
+_DEVICE_NAME = re.compile(r"(?:con|prn|aux|nul|(?:com|lpt)[0-9\u00b9\u00b2\u00b3])(?:\..*)?", re.I)
 
 
 class _Refuse(NamedTuple):
@@ -618,9 +644,12 @@ _PATH_SPLIT = re.compile(r"[\s;&|()<>`'\",=]+")
 
 def _name(part: str) -> str:
     """One path component as it is compared: lowercased, with trailing dots and blanks
-    dropped, which Windows drops from a name (`infra./a.tf` is written into `infra`); as
-    the deny-list's ``_norm_path`` reads its own controls, this can only refuse more."""
-    return (part.rstrip(" .") or part).lower()
+    dropped, which Windows drops from a name (`infra./a.tf` is written into `infra`), and
+    with what follows a colon dropped, an NTFS stream of the name (`infra::$INDEX_ALLOCATION`
+    is the folder `infra`, `infra:a.tf` a stream of it); as the deny-list's ``_norm_path``
+    reads its own controls, this can only refuse more."""
+    head = part.split(":", 1)[0] or part
+    return (head.rstrip(" .") or head).lower()
 
 
 def _relative_ci(target: str, root: str) -> Optional[Tuple[str, ...]]:
@@ -632,9 +661,18 @@ def _relative_ci(target: str, root: str) -> Optional[Tuple[str, ...]]:
     return t[len(r) :] if t[: len(r)] == r else None
 
 
-#: The folder the call runs in as a shell names it: `$PWD`, `${PWD}`, `$(pwd)`, `` `pwd` ``
-#: (lowercased in the deny-list's readings), read as `.`, which is that folder.
-_HERE_NAMED = re.compile(r"(?:\$pwd|\$\{pwd\}|\$\(pwd\)|`pwd`)(?=[\\/\"'\s;&|)]|$)", re.I)
+#: The folder the call runs in as a shell names it (lowercased in the deny-list's
+#: readings), read as `.`, which is that folder: `$PWD`, `${PWD}`, `${PWD%/}`, `${PWD:-.}`,
+#: `$(pwd)`, `$( pwd -P )`, `` `pwd -L` ``, `$(realpath .)`, `$(cd . && pwd)`, `~+`, cmd's
+#: `%CD%`, PowerShell's `$PWD.Path`, `$($PWD.Path)` and `$(Get-Location)`.
+_HERE_NAMED = re.compile(
+    r"(?:\$pwd(?:\.path)?|\$\{pwd(?:%/+|:?[-=][^}]*)?\}|~\+|%cd%"
+    r"|\$\(\s*(?:pwd(?:\s+-[lp])?|realpath\s+\.|cd\s+\.\s*&&\s*pwd|get-location"
+    r"|\$pwd(?:\.path)?)\s*\)|`\s*pwd(?:\s+-[lp])?\s*`)(?=[\\/\"'\s;&|)]|$)",
+    re.I,
+)
+#: PowerShell's provider name before a path: `FileSystem::infra\a.tf` is `infra\a.tf`.
+_PROVIDER = re.compile(r"^(?:microsoft\.powershell\.core\\)?filesystem::", re.I)
 
 
 def _spelled(path: str) -> str:
@@ -643,7 +681,7 @@ def _spelled(path: str) -> str:
     ``_native``), and no long-path prefix (`\\\\?\\`, `\\\\.\\`)."""
     from .deny_list import _LONG_PREFIX, _native
 
-    path = _native(_HERE_NAMED.sub(".", path))
+    path = _native(_HERE_NAMED.sub(".", _PROVIDER.sub("", path)))
     return path[4:] if _LONG_PREFIX.match(path) else path
 
 
@@ -663,6 +701,17 @@ def _path_words(text: str) -> List[str]:
         except ValueError:
             continue
     return words
+
+
+def _option_values(words: List[str]) -> List[str]:
+    """``words`` with the value of each option written with a colon added after it:
+    PowerShell's `-Path:infra\a.tf` names `infra\a.tf`."""
+    out: List[str] = []
+    for word in words:
+        out.append(word)
+        if word.startswith("-") and ":" in word:
+            out.append(word.split(":", 1)[1])
+    return out
 
 
 def _covers(
@@ -765,7 +814,7 @@ def _protected_change(
             dict.fromkeys(
                 _spelled(word)
                 for text in readings
-                for word in _path_words(_HERE_NAMED.sub(".", text))
+                for word in _option_values(_path_words(_HERE_NAMED.sub(".", text)))
                 if word and not word.startswith("-")
             )
         )

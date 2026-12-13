@@ -530,6 +530,68 @@ def test_a_protect_entry_that_would_protect_nothing_refuses_every_call(place, en
     assert f"{path}: protect[1]" in found[0].message and says in found[0].message
 
 
+@pytest.mark.parametrize(
+    "entry",
+    ["$PWD/infra", "infra/$X", "%TEMP%/x", "infra\u0000", "in\nfra", "infra/\x7f"],
+    ids=repr,
+)
+def test_a_protect_entry_with_a_variable_or_a_control_character_refuses_every_call(place, entry):
+    """Review of fix-0.22.1: these loaded and protected no folder, a variable being matched
+    as written and no folder name the gate reads holding a control character."""
+    _home, project, _other = place
+    path = _write(project, {"version": 1, "protect": ["ok/", entry]})
+    found = settings_policy(str(project))("Bash", {"command": "ls"})
+    assert [f.check for f in found] == ["settings_error"]
+    assert f"{path}: protect[1]" in found[0].message and "no variable" in found[0].message
+
+
+#: Entries no Windows folder can have, or that name one by a name not its own: they loaded
+#: and protected nothing there (review of fix-0.22.1). Elsewhere each is a folder's name.
+NOT_ON_WINDOWS = [
+    "CON",
+    "nul/",
+    "aux.d/x",
+    "COM1.txt",
+    "lpt\u00b9",
+    "...",
+    "infra/../",
+    "in|fra/",
+    'in"fra/',
+    "infra</",
+    "infra>/",
+    "INFRA~1",
+    "src/INFRA~12/",
+]
+
+
+@pytest.mark.parametrize("entry", NOT_ON_WINDOWS, ids=repr)
+def test_an_entry_no_windows_folder_can_have_refuses_every_call_there(place, entry):
+    _home, project, _other = place
+    path = _write(project, {"version": 1, "protect": [entry]})
+    found = settings_policy(str(project))("Bash", {"command": "ls"})
+    if os.name == "nt" or entry == "infra/../":
+        assert [f.check for f in found] == ["settings_error"], entry
+        assert f"{path}: protect[0]" in found[0].message
+    else:
+        assert found == [], entry
+
+
+@pytest.mark.parametrize("system", ["nt", "posix"])
+def test_the_windows_names_are_errors_on_windows_only(monkeypatch, system):
+    from recusal import settings
+
+    monkeypatch.setattr(settings.os, "name", system)
+    for entry in [e for e in NOT_ON_WINDOWS if e != "infra/../"]:
+        if system == "nt":
+            with pytest.raises(SettingsError, match="Windows can hold"):
+                settings._protect_of("f", [entry])
+        else:
+            assert settings._protect_of("f", [entry])[0][0] == entry
+    # names Windows can hold load on both
+    for entry in ["infra", "a.b/c d/", ".github/workflows/", "console/", "nul1", "comx"]:
+        assert settings._protect_of("f", [entry])[0][0] == entry
+
+
 def test_a_protect_entry_with_a_blank_or_dot_inside_a_name_is_read(place):
     _home, project, _other = place
     _write(project, {"version": 1, "protect": ["my infra/", ".github/", "a.b/c d/"]})
@@ -824,6 +886,27 @@ def test_a_write_after_a_cd_is_read_from_the_folder_it_cds_into(place):
         ("Write", {"file_path": "infra./a.tf", "content": "x"}),
         ("Bash", {"command": "echo x > 'infra '/a.tf"}),
         ("Bash", {"command": "cd infra. && touch a"}),
+        # found by a review of fix-0.22.1 (2026-12-13)
+        ("Bash", {"command": "echo x > $( pwd )/infra/a.tf"}),
+        ("Bash", {"command": "echo x > $(pwd -P)/infra/a.tf"}),
+        ("Bash", {"command": "echo x > $(pwd -L)/infra/a.tf"}),
+        ("Bash", {"command": "echo x > `pwd -P`/infra/a.tf"}),
+        ("Bash", {"command": "echo x > ~+/infra/a.tf"}),
+        ("Bash", {"command": "echo x > ${PWD%/}/infra/a.tf"}),
+        ("Bash", {"command": "echo x > ${PWD:-.}/infra/a.tf"}),
+        ("Bash", {"command": "echo x > $(realpath .)/infra/a.tf"}),
+        ("Bash", {"command": "echo x > $(cd . && pwd)/infra/a.tf"}),
+        ("Bash", {"command": 'Set-Content "$(Get-Location)\\infra\\a.tf" x'}),
+        ("Bash", {"command": 'Set-Content "$($PWD.Path)\\infra\\a.tf" x'}),
+        ("Bash", {"command": "Set-Content -Path:infra\\a.tf -Value x"}),
+        ("Bash", {"command": "Set-Content -LiteralPath:infra\\a.tf x"}),
+        ("Bash", {"command": "Out-File -FilePath:infra\\a.tf"}),
+        ("Bash", {"command": 'cmd /c "echo x > %CD%\\infra\\a.tf"'}),
+        ("Bash", {"command": "Set-Content Microsoft.PowerShell.Core\\FileSystem::infra\\a.tf x"}),
+        ("Bash", {"command": "Set-Content FileSystem::infra\\a.tf x"}),
+        ("Bash", {"command": "echo x > infra::$INDEX_ALLOCATION/a.tf"}),
+        ("Bash", {"command": "echo x > infra:$i30:$INDEX_ALLOCATION/a.tf"}),
+        ("Bash", {"command": "touch infra:a.tf"}),
     ],
 )
 def test_other_spellings_of_a_protected_path_are_read_as_it(place, tool, tool_input):
@@ -836,6 +919,25 @@ def test_other_spellings_of_a_protected_path_are_read_as_it(place, tool, tool_in
     _write(project, PROTECT)
     found = settings_policy(str(project))(tool, tool_input)
     assert "settings_protect" in [f.check for f in found], (tool, tool_input)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cd; cd one/infra && touch a.tf", "cd\ncd one/infra\ntouch a.tf", "CD; cd one/infra; touch a"],
+)
+def test_a_bare_cd_moves_into_the_home_folder(place, monkeypatch, command):
+    """Review of fix-0.22.1: a bare `cd` moves into the home folder (bash, zsh, PowerShell 7),
+    and the folder a line moved into after it was read from the call's folder instead."""
+    _home, project, _other = place
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(project.parent))  # the project is home/one
+    (project / "infra").mkdir()
+    _write(project, PROTECT)
+    policy = settings_policy(str(project))
+    assert "settings_protect" in [f.check for f in policy("Bash", {"command": command})]
+    # without the bare cd, the same words name one/one/infra, which is not protected
+    without = command.split(";", 1)[1] if ";" in command.split("\n")[0] else command[3:]
+    assert policy("Bash", {"command": without}) == [], without
 
 
 @pytest.mark.skipif(os.name != "nt", reason="drive letters and long paths are Windows names")
@@ -882,6 +984,17 @@ def test_a_folder_moved_into_by_another_spelling_is_read_where_it_is(place, fold
         "cd $PWD && touch src/a.py",
         "echo x > src/infra./a",
         "echo x > $HOME/notes.txt",
+        "cd; ls",
+        "cd; echo x > notes.txt",
+        "cd; cd ../one/src && touch a.py",
+        "echo x > ~+/src/a.py",
+        "echo x > ${PWD%/}/src/a.py",
+        "echo x > $( pwd )/src/a.py",
+        "Set-Content -Path:src\\a.py x",
+        "Set-Content FileSystem::src\\a.py x",
+        "echo x > src::$INDEX_ALLOCATION/a.py",
+        "echo x > $(mktemp -d)/infra/a.tf",
+        'cmd /c "echo x > %CD%\\src\\a.py"',
     ],
 )
 def test_the_same_spellings_beside_a_protected_folder_are_not_refused(place, command):
