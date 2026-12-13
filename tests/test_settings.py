@@ -442,6 +442,42 @@ def test_a_refuse_entry_that_cannot_be_read_refuses_every_call(place, entry, say
     assert str(path) in found[0].message and says in found[0].message
 
 
+@pytest.mark.parametrize(
+    "entry, says",
+    [
+        ("inf*", "no wildcard or brace"),
+        ("*", "no wildcard or brace"),
+        ("infra/*.tf", "no wildcard or brace"),
+        ("in?ra/", "no wildcard or brace"),
+        ("[i]nfra/", "no wildcard or brace"),
+        ("{infra,ops}/", "no wildcard or brace"),
+        (" infra", "no blank at either end"),
+        ("infra ", "no blank at either end"),
+        ("infra /live", "no blank at either end"),
+        ("infra/\tlive", "no blank at either end"),
+    ],
+)
+def test_a_protect_entry_that_would_protect_nothing_refuses_every_call(place, entry, says):
+    """Review of the shipped 0.22.0, finding 8: an entry is matched as written, name by
+    name, so a wildcard, a brace list or a stray blank protected no folder, and the file
+    was taken as protecting one (`touch infra/x` passed under `inf*`). The file is refused,
+    naming the entry's place, as any entry that cannot be read is."""
+    _home, project, _other = place
+    (project / "infra").mkdir()
+    path = _write(project, {"version": 1, "protect": ["ok/", entry]})
+    found = settings_policy(str(project))("Bash", {"command": "touch infra/x"})
+    assert [f.check for f in found] == ["settings_error"]
+    assert f"{path}: protect[1]" in found[0].message and says in found[0].message
+
+
+def test_a_protect_entry_with_a_blank_or_dot_inside_a_name_is_read(place):
+    _home, project, _other = place
+    _write(project, {"version": 1, "protect": ["my infra/", ".github/", "a.b/c d/"]})
+    policy = settings_policy(str(project))
+    assert policy("Bash", {"command": "ls"}) == []
+    assert "settings_protect" in [f.check for f in policy("Bash", {"command": "touch a.b/c\\ d/x"})]
+
+
 GIT_CLEAN = {"version": 1, "allow": [{"rule": "destructive_command", "git": ["clean -fdx"]}]}
 
 

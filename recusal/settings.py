@@ -26,7 +26,9 @@ refused as before, and a project's ``protect`` entry that covers the folder wins
 
 ``protect`` names folders of the project, by their path from its root. A protected folder
 and everything below it is matched by whole path components (``build/`` is not
-``rebuild/``), compared without case. A call that changes it is refused, naming the project
+``rebuild/``), compared without case. An entry is matched as written, so one holding a
+wildcard or a brace list, or a name with a blank at either end, is an error: it would
+protect no folder. A call that changes it is refused, naming the project
 entry: a file tool writing a file in it, an ``apply_patch`` naming one, or a shell line that
 writes, moves or removes anything and names a path in it (read from the folder the call runs
 in and from each folder the line ``cd``s into); a line that moves or removes is also refused
@@ -271,8 +273,19 @@ def _protect_of(path: str, entries: Any) -> List[Tuple[str, Tuple[str, ...]]]:
         parts = _parts(entry)
         if not parts or ".." in parts:
             raise SettingsError(f"{where}: a folder inside the project")
+        # an entry is matched as written, name by name: a pattern or a stray blank would
+        # protect no folder, and a file that names one is refused, never read as protecting
+        if _PATTERN_CHARACTERS.search(entry):
+            raise SettingsError(f"{where}: a folder name as written, with no wildcard or brace")
+        if any(p != p.strip() for p in parts):
+            raise SettingsError(f"{where}: a folder name with no blank at either end")
         out.append((entry, parts))
     return out
+
+
+#: What a shell or a glob reads as a pattern: in a protect entry, which is matched as
+#: written, each would make it match no folder.
+_PATTERN_CHARACTERS = re.compile(r"[*?\[\]{}]")
 
 
 class _Refuse(NamedTuple):
