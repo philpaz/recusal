@@ -11,6 +11,8 @@ Subcommands:
   adjudicates them, and a nonzero exit blocks the merge;
 - ``audit verify`` / ``audit repair``: verify a hash-chained log or back up and remove
   an incomplete final record before strict verification (``recusal.audit``);
+- ``key generate``: make a log's or a witness's signing key in a new file and print its
+  verifier key (``recusal._signing``, the ``witness`` extra);
 - ``doctor``: health-check a scaffolded gate, so "the gate silently isn't installed"
   is caught by CI instead of discovered during an incident;
 - ``mcp pin`` / ``mcp verify``: pin an MCP server tool catalog to a deterministic
@@ -1404,6 +1406,65 @@ def audit_repair_command(
     )
 
 
+def key_generate_command(
+    name: str,
+    out_path: str,
+    *,
+    algorithm: str = "ML-DSA-44",
+    as_json: bool = False,
+    stdout: Optional[TextIO] = None,
+) -> int:
+    """``recusal key generate``: make a new private key named ``name`` in a new file at
+    ``out_path`` (:func:`recusal._signing.generate_key`) and print its verifier key, the
+    public half, for whoever checks its signatures. Exit 0 made; 2 refused, with nothing
+    written: no ``witness`` extra, a file already at ``out_path`` (never written over), a
+    folder that cannot take it, or a name no log or witness may have. The private key is
+    never printed."""
+    out = sys.stdout if stdout is None else stdout
+    from ._signing import SigningUnavailable, generate_key, parse_key
+
+    try:
+        vkey = generate_key(name, out_path, algorithm=algorithm)
+    except SigningUnavailable as exc:
+        return _fail_closed(f"no key was made: {exc}", as_json, out)
+    except FileExistsError:
+        why = f"no key was made: {out_path} exists, and a key file is never written over"
+        return _fail_closed(why, as_json, out)
+    except OSError as exc:
+        return _fail_closed(f"no key was made: cannot create {out_path}: {_why(exc)}", as_json, out)
+    except ValueError as exc:
+        return _fail_closed(f"no key was made: {exc}", as_json, out)
+    key_id = parse_key(vkey).key_id.hex()
+    if os.name == "nt":
+        access = (
+            "made with mode 0600, which Windows does not enforce: the file takes its folder's "
+            "access list, which recusal neither sets nor checks, so keep it in a folder only "
+            "its owner can open"
+        )
+    else:
+        access = "owner-only (mode 0600)"
+    if as_json:
+        payload = {
+            "name": name,
+            "algorithm": algorithm,
+            "key_id": key_id,
+            "key_file": out_path,
+            "key_file_access": access,
+            "verifier_key": vkey,
+            "exit_code": 0,
+        }
+        out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        return 0
+    out.write(
+        f"made a new {algorithm} key named {name}, key ID {key_id}\n"
+        f"private key: in {out_path}, a new file, {access}; it signs, so give it to no one\n"
+        "verifier key (public: give it to whoever checks this key's signatures, with "
+        "audit check --key, or --witness for a witness's key):\n"
+        f"{vkey}\n"
+    )
+    return 0
+
+
 def _launcher_platform_findings(gate_hooks: List[dict]) -> List[Finding]:
     """Validate the registered launchers' SHELL strategy for the host, not just their text.
 
@@ -2767,6 +2828,35 @@ def _run(argv: Optional[List[str]] = None) -> int:
         "--json", action="store_true", help="emit the result as JSON instead of text"
     )
 
+    p_key = sub.add_parser("key", help="make a signing key (needs recusal[witness])")
+    key_sub = p_key.add_subparsers(dest="key_command")
+    p_generate = key_sub.add_parser(
+        "generate",
+        help="make a new private key in a new file and print its verifier key (exit 0 made, "
+        "2 refused, nothing written)",
+    )
+    p_generate.add_argument(
+        "name",
+        help="the key's name: a log's key is named after its origin "
+        "(NAME/recusal-audit/v1/DEPLOYMENT), a witness's after the witness",
+    )
+    p_generate.add_argument(
+        "--out",
+        required=True,
+        metavar="FILE",
+        help="the new key file; an existing file is never written over",
+    )
+    p_generate.add_argument(
+        "--algorithm",
+        choices=("ML-DSA-44", "Ed25519"),
+        default="ML-DSA-44",
+        help="ML-DSA-44 (the default), or Ed25519 for a log's opt-in second signature line, "
+        "a key of its own that signs only the log's own checkpoints",
+    )
+    p_generate.add_argument(
+        "--json", action="store_true", help="emit the result as JSON instead of text"
+    )
+
     p_mcp = sub.add_parser(
         "mcp",
         help="pin MCP source templates, server instructions, and tool declarations; "
@@ -2974,6 +3064,13 @@ def _run(argv: Optional[List[str]] = None) -> int:
         if args.audit_command == "repair":
             return audit_repair_command(args.log, as_json=args.json)
         p_audit.print_help()
+        return 2
+    if args.command == "key":
+        if args.key_command == "generate":
+            return key_generate_command(
+                args.name, args.out, algorithm=args.algorithm, as_json=args.json
+            )
+        p_key.print_help()
         return 2
     if args.command == "mcp":
         if args.mcp_command == "pin":

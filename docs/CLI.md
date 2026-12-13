@@ -5,7 +5,7 @@ Every command and flag of `python -m recusal` (also installed as `recusal`), as
 flag is missing here, so this page cannot fall behind the code.
 
 ```text
-python -m recusal [--version] {init,verdict,audit,mcp,doctor,demo} ...
+python -m recusal [--version] {init,verdict,audit,key,mcp,doctor,demo} ...
 ```
 
 | Flag | What it does |
@@ -178,6 +178,33 @@ the same for a log that is written under two names.
 | Flag | What it does |
 |---|---|
 | `--json` | Writes the offset, backup path, repair status and verification result as JSON. |
+
+## `key generate`
+
+`recusal key generate NAME --out FILE` makes a new private key named NAME in a new file and
+prints its verifier key, the public half, on the last line. A log's key is named after the
+log's origin (`<domain>/recusal-audit/v1/<deployment>`); a witness's key after the witness.
+Give the verifier key to whoever checks the signatures (`audit check --key`, or `--witness`
+for a witness's key); give the key file to no one, and the private key is never printed. Exit
+0 made; exit 2 refused, with nothing written: without `pip install "recusal[witness]"`, where
+FILE exists (a key file is never written over), where its folder cannot take it, or for a
+name a log or witness may not have (empty, over 255 bytes, or holding a space, a plus or a
+control character).
+
+The file is one line, `PRIVATE+KEY+<name>+<key ID>+base64(type || seed)`, with a 32-byte
+seed: the layout in which Go's note package (`golang.org/x/mod/sumdb/note`) writes a signer
+key, for Ed25519 (type 1) and ML-DSA-44 (type 6). `tests/test_signing.py` reads that
+package's documented example key and gets its documented verifier key, and checks that a key
+file recusal writes is the line Go's code builds from the same seed. On POSIX the file is
+made owner-only (mode 0600). On Windows the mode is not enforced: the file takes its folder's
+access list, which recusal neither sets nor checks, so keep it in a folder only its owner can
+open; the command says so when it runs there.
+
+| Flag | What it does |
+|---|---|
+| `--out FILE` | The new key file. Required. An existing file is never written over. |
+| `--algorithm {ML-DSA-44,Ed25519}` | ML-DSA-44, the default, for a log or a witness. Ed25519 makes a log's opt-in second signature line: a key of its own beside the ML-DSA-44 one, which signs only the log's own checkpoints. |
+| `--json` | Writes the name, algorithm, key ID, key file, its access and the verifier key as JSON. |
 
 ## `mcp pin` and `mcp verify`
 

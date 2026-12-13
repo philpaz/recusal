@@ -32,8 +32,11 @@ What is here, each in the form the C2SP text sets out (c2sp.org, read 2026-12-13
   serves a witness, whose ML-DSA-44 key cosigns the checkpoints of the logs it is given.
 - **Key files.** :func:`generate_key` writes the private key (its 32-byte seed) to a new file
   as one UTF-8 line (a name may be any UTF-8 name a log may have),
-  ``PRIVATE+KEY+<name>+<key ID>+base64(type || seed)``, created exclusively (an
-  existing file is never overwritten) with mode 0600 (:func:`recusal._atomic.create_new`, the
+  ``PRIVATE+KEY+<name>+<key ID>+base64(type || seed)``, the layout of Go's note package
+  (golang.org/x/mod/sumdb/note: ``skey = fmt.Sprintf("PRIVATE+KEY+%s+%08x+%s", name, h,
+  base64.StdEncoding.EncodeToString(privkey))``, ``privkey`` the type byte and the seed, for
+  Ed25519 and ML-DSA-44 alike; tests/test_signing.py reads its documented example key), created
+  exclusively (an existing file is never overwritten) with mode 0600 (:func:`recusal._atomic.create_new`, the
   package's one way to make a new private file). On POSIX that makes it owner-only, and
   :func:`load_key` refuses a key file that grants its group or others any access. On Windows
   the mode is not enforced: the file takes its folder's access list, recusal sets none and
