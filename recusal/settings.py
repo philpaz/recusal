@@ -587,12 +587,17 @@ def _path_words(text: str) -> List[str]:
 def _covers(
     rel: Tuple[str, ...], protect: Sequence[Tuple[str, Tuple[str, ...]]], holding: bool
 ) -> Optional[str]:
-    """The protect entry ``rel`` is, or is in; with ``holding``, also one it holds."""
-    for written, parts in protect:
-        low = tuple(p.lower() for p in parts)
+    """The protect entry ``rel`` is, or is in; with ``holding``, also one it holds.
+    ``protect``: each entry as written and its components, lowercased."""
+    for written, low in protect:
         if rel[: len(low)] == low or (holding and low[: len(rel)] == rel):
             return written
     return None
+
+
+class _TooManyPaths(Exception):
+    """A call holds more than the protect check reads: it is refused, never read in part.
+    The message says what it holds."""
 
 
 def _protected_change(
@@ -607,10 +612,17 @@ def _protected_change(
     a write to a protected control) changes each path among its words, read from the folder
     the call runs in and from each folder it ``cd``s into; a line that moves or removes also
     changes a folder that holds a protected one. Words are read in every reading the
-    deny-list reads, with assigned names read in."""
+    deny-list reads, with assigned names read in.
+
+    Raises :class:`_TooManyPaths` for a line longer than the deny-list reads
+    (``_MAX_CMD_LEN``), or where the words a call's lines join with their folders number
+    more than the deny-list joins (``_MAX_JOINED``, its ``too_many_names``): each is read
+    against every entry, so the time to judge a call stays bounded."""
     from .codex import patch_files
     from .deny_list import (
         _CREATE_VERB,
+        _MAX_CMD_LEN,
+        _MAX_JOINED,
         _SELF_PROTECT_VERB,
         _WRITE_TOOLS,
         DEFAULT_COMMAND_KEYS,
@@ -621,6 +633,7 @@ def _protected_change(
     )
 
     here = os.getcwd()
+    lowered = [(written, tuple(p.lower() for p in parts)) for written, parts in protect]
     named: List[Tuple[str, bool]] = []  # each path and whether a move or removal names it
     if tool_name in _WRITE_TOOLS:
         for key in ("file_path", "notebook_path"):
@@ -632,23 +645,40 @@ def _protected_change(
             named += [(path, False) for _op, path in patch_files(tool_input.get("command"))]
         except ValueError:
             return None  # the deny-list refuses a patch it cannot read
+    joined = 0
     for line in _iter_command_values(tool_input, DEFAULT_COMMAND_KEYS):
+        if len(line) > _MAX_CMD_LEN:
+            raise _TooManyPaths(f"is longer than {_MAX_CMD_LEN} characters")
         readings = _tool_readings(line, _command_readings(line)).texts
         if not any(
             _SELF_PROTECT_VERB.search(text) or _CREATE_VERB.search(text) for text in readings
         ):
             continue
         holding = any(_HOLDING_VERB.search(text) for text in readings)
-        bases = [here] + [os.path.join(here, os.path.expanduser(d)) for d in _cd_targets(line)]
-        for text in readings:
-            for word in _path_words(text):
-                if word and not word.startswith("-"):
-                    named += [(os.path.join(base, word), holding) for base in bases]
+        bases = list(
+            dict.fromkeys(
+                [here] + [os.path.join(here, os.path.expanduser(d)) for d in _cd_targets(line)]
+            )
+        )
+        words = list(
+            dict.fromkeys(
+                word
+                for text in readings
+                for word in _path_words(text)
+                if word and not word.startswith("-")
+            )
+        )
+        joined += len(bases) * len(words)
+        if joined > _MAX_JOINED:
+            raise _TooManyPaths(
+                f"joins more than {_MAX_JOINED} words with the folders it moves into"
+            )
+        named += [(os.path.join(base, word), holding) for word in words for base in bases]
     for path, holding in named:
         rel = _relative_ci(os.path.join(here, os.path.expanduser(path)), root)
         if rel is None:
             continue
-        written = _covers(rel, protect, holding)
+        written = _covers(rel, lowered, holding)
         if written is not None:
             return os.path.relpath(path, here) if os.path.isabs(path) else path, written
     return None
@@ -1013,7 +1043,22 @@ def settings_policy(
                         )
                     )
         if settings.protect and root is not None and isinstance(tool_input, dict):
-            hit = _protected_change(tool_name, tool_input, root, settings.protect)
+            try:
+                hit = _protected_change(tool_name, tool_input, root, settings.protect)
+            except _TooManyPaths as e:
+                source = os.path.join(root, SETTINGS_NAME)
+                for written, _components in settings.protect:
+                    call.entries.append(f"protect {written!r} ({source})")
+                findings.append(
+                    Finding.fail(
+                        "settings_protect",
+                        severity="CRITICAL",
+                        message=f"refusing a command that {e}: the gate reads each word "
+                        f"against the folders the project protects ({source}) before it "
+                        "judges a call",
+                    )
+                )
+                return findings
             if hit is not None:
                 word, written = hit
                 source = os.path.join(root, SETTINGS_NAME)

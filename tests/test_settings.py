@@ -661,6 +661,96 @@ def test_a_write_after_a_cd_is_read_from_the_folder_it_cds_into(place):
     assert policy("Bash", {"command": "cd infra && echo x > test/a.tf"}) == []
 
 
+def test_an_entry_written_with_capitals_protects_the_folder_however_it_is_spelled(place):
+    _home, project, _other = place
+    _write(project, {"version": 1, "protect": ["Infra/"]})
+    policy = settings_policy(str(project))
+    for command in ("echo x > infra/a.tf", "echo x > INFRA/a.tf", "cd Infra && touch a"):
+        assert "settings_protect" in [f.check for f in policy("Bash", {"command": command})]
+
+
+#: 64 protect entries, as a project file a cloned repository ships may hold
+MANY = {"version": 1, "protect": [f"p{i}/" for i in range(63)] + ["infra/"]}
+
+
+@pytest.mark.parametrize(
+    "doc, command",
+    [
+        # the review's two lines: 14 s and 176 s on 0.22.0
+        (PROTECT, "cd a && " * 500 + "echo x > y"),
+        (MANY, "cd a;" * 816 + "rm -rf ~"),
+        # one folder moved into 600 times, with 60 words: read once per folder
+        (PROTECT, "cd a;" * 600 + "touch " + " ".join(f"w{i}" for i in range(60))),
+        # ten folders, each moved into 40 times: each word read once, in all readings
+        (PROTECT, "".join(f"cd a{i};" for i in range(10)) * 40 + "touch x"),
+    ],
+)
+def test_a_long_line_is_judged_reading_a_bounded_number_of_paths(place, monkeypatch, doc, command):
+    """Review of the shipped 0.22.0, finding 4: the protect check joined every word of every
+    reading with every folder a line moves into and read each against every entry, so one
+    4,000-character line took 14 s with one entry and 176 s with 64; a host that lets a
+    timed-out hook's call through would have let it through. The bound is counted, not
+    timed: each path read is one normalisation and one compare per entry, and a count does
+    not move with the machine, so this cannot flake. On 0.22.0 the count passes the bound
+    within the first line, and the check stops there. None of these lines names a protected
+    path, so the check passes each."""
+    from recusal import settings
+    from recusal.deny_list import _MAX_JOINED
+
+    _home, project, _other = place
+    _write(project, doc)
+    real = settings._relative_ci
+    read = []
+
+    def counted(target, root):
+        read.append(target)
+        if len(read) > _MAX_JOINED:
+            raise AssertionError(f"the protect check read more than {_MAX_JOINED} paths")
+        return real(target, root)
+
+    monkeypatch.setattr(settings, "_relative_ci", counted)
+    found = settings_policy(str(project))("Bash", {"command": command})
+    assert "settings_protect" not in [f.check for f in found]
+    assert len(read) <= _MAX_JOINED
+
+
+def test_a_line_past_the_bound_is_refused_naming_it_with_the_entries_on_the_record(place, tmp_path):
+    from recusal.deny_list import _MAX_JOINED
+
+    _home, project, _other = place
+    path = _write(project, PROTECT)
+    words = " ".join(f"w{i}" for i in range(300))
+    # 121 folders and over 400 words: more joins than the bound, and no protected path
+    over = "".join(f"cd e{i};" for i in range(120)) + "touch " + words
+    # 81 folders and the same words: under the bound, and passed
+    under = "".join(f"cd e{i};" for i in range(80)) + "touch " + words
+    policy = settings_policy(str(project))
+    assert policy("Bash", {"command": under}) == []
+    # the bound is the call's: two lines under it, together over it
+    twice = {"steps": [{"command": under}, {"command": under.replace("cd e", "cd f")}]}
+    assert [f.check for f in policy("mcp__shell__run", twice)] == ["settings_protect"]
+    found = policy("Bash", {"command": over})
+    assert [f.check for f in found] == ["settings_protect"]
+    assert f"joins more than {_MAX_JOINED} words" in found[0].message
+    assert str(path) in found[0].message
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    decision, ran, entry = _run(settings_policy(str(project)), over, log)
+    assert decision == "deny" and ran == []
+    assert entry["action"]["control"]["settings_entries"] == [
+        f"protect 'infra/' ({path})",
+        f"protect '.github/workflows/' ({path})",
+    ]
+
+
+def test_a_line_longer_than_the_deny_list_reads_is_refused_by_the_protect_check_too(place):
+    _home, project, _other = place
+    path = _write(project, PROTECT)
+    found = settings_policy(str(project))("Bash", {"command": "echo " + "x " * 2100 + "> y"})
+    protect = [f for f in found if f.check == "settings_protect"]
+    assert len(protect) == 1 and "longer than 4096 characters" in protect[0].message
+    assert str(path) in protect[0].message
+
+
 @pytest.mark.parametrize(
     "tool, key",
     [("Write", "file_path"), ("Edit", "file_path"), ("Bash", "command")],
