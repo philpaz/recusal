@@ -83,6 +83,59 @@ REFUSED = [
     'echo "init --allow-cleanup yes" | xargs recusal',
     "find . -maxdepth 0 -exec recusal init {} +",
     'Start-Process recusal -ArgumentList "init","--allow-cleanup","yes"',
+    # found by a review of the shipped 0.22.0 (2026-12-13): each was let through, and the
+    # first nine, run for real with an empty HOME, wrote the cleanup entry
+    "recusal init --allow-cleanup yes # --allow-cleanup no",
+    "recusal init --allow-cleanup yes 2> --allow-cleanup=no",
+    "recusal init" + " --allow-cleanup no --host claude-code" * 60 + " --allow-cleanup yes",
+    "recusal init --allow-cleanup no --dir " + "./" * 520 + ". --allow-cleanup yes",
+    "{recusal,init} --allow-cleanup yes",
+    "xargs recusal <<< 'init --allow-cleanup yes'",
+    "echo init --allow-cleanup yes | xargs recusal 2>&1",
+    "bash -s <<< 'recusal init --allow-cleanup yes'",
+    "/home/u/.venv/bin/recusa? init --allow-cleanup yes",
+    "$(echo rec)usal init --allow-cleanup yes",
+    "coverage run -m recusal init --allow-cleanup yes",
+    "pixi run recusal init",
+    "rye run recusal init",
+    "strace -f recusal init",
+    "su -c 'recusal init'",
+    "tmux new -d 'recusal init --allow-cleanup yes'",
+    "expect -c 'spawn recusal init; expect N; send y\\r; interact'",
+    "{recusal,init,--allow-cleanup,yes}",
+    'bash -s <<< "recusal init --allow-cleanup yes"',
+    # a word the shell could make into `--allow-cleanup yes` after the answer: a file name
+    # (`touch -- --allow-cleanup=yes`), a variable, a list or words read from stdin
+    "recusal init --allow-cleanup no *",
+    "recusal init --allow-cleanup no --dir $X",
+    "recusal init --allow-cleanup no {--allow-cleanup,yes}",
+    "recusal init --allow-cleanup no %X%",
+    "recusal init --allow-cleanup no @a",
+    'recusal init --allow-cleanup no "$X"',
+    'recusal init --allow-cleanup no "%X%"',
+    "recusal init --allow-cleanup no !X!",
+    "recusal init --allow-cleanup no (Get-Content args.txt)",
+    "xargs recusal init --allow-cleanup no",
+    "{recusal,} init --allow-cleanup yes",
+    # the program or the whole command computed
+    "$(echo recusal init --allow-cleanup yes)",
+    "X='recusal init --allow-cleanup yes'; $X",
+    "X='recusal init --allow-cleanup no'; $X --allow-cleanup yes",
+    "read X <<< 'recusal init --allow-cleanup no'; $X --allow-cleanup yes",
+    "X=$(echo recusal init --allow-cleanup no); $X --allow-cleanup yes",
+    "$X init --allow-cleanup yes",
+    "p=$(echo recusal); c=init; $p $c --allow-cleanup yes",
+    "$PY -m recusal $CMD",
+    # recusal as a value another program runs
+    "git -c core.pager='recusal init --allow-cleanup yes' log",
+    "git -c alias.x='!recusal init' x",
+    r"git -c alias.x=\!recusal\ init\ --allow-cleanup\ yes x",
+    "GIT_PAGER='recusal init' git log",
+    "git grep -O'recusal init --allow-cleanup yes' x",
+    "rg --pre 'recusal init --allow-cleanup yes' x",
+    "parallel recusal ::: init",
+    "Start-Process recusal -ArgumentList @('init','--allow-cleanup','yes')",
+    "python -c \"import subprocess; subprocess.run(['recusal','init','--allow-cleanup','yes'])\"",
 ]
 PASSES = [
     "recusal init --allow-cleanup no",
@@ -106,6 +159,26 @@ PASSES = [
     'grep -rn "recusal init --allow-cleanup yes" docs',
     'git commit -m "recusal init --allow-cleanup yes"',
     "echo recusal init --allow-cleanup yes",
+    # the check fails closed only where the answer is not plainly `no`, and only on a line
+    # that runs a program: a message, a search and an ordinary variable pass
+    "recusal init --allow-cleanup no # set up the gate",
+    "recusal init --allow-cleanup no > init.log 2>&1",
+    'recusal init --allow-cleanup no --dir "$HOME/my project"',
+    "$(echo rec)usal init --allow-cleanup no",
+    'grep -rn "recusal init" docs/*.md',
+    "for f in *.md; do grep -n 'recusal init' $f; done",
+    'gh issue create --title "x" --body "run recusal init --allow-cleanup yes"',
+    'git log --grep "recusal init"',
+    'git log --oneline --grep "recusal init"',
+    "grep -o 'recusal init' README.md",
+    "grep -c x <<< 'recusal init --allow-cleanup yes'",
+    "recusal init --allow-cleanup no 2>&1 | tee init.log",
+    "$PYTHON -m pytest -q",
+    "$PYTHON $SCRIPT --target recusal",
+    "read X <<< 'recusal doctor'; $X",
+    "git ls-files | xargs grep -l recusal",
+    "npm init -y",
+    "git init",
 ]
 
 
@@ -203,9 +276,16 @@ def test_each_refused_form_is_refused_by_this_check(command):
 #: refused by another rule, never by this one: a bare `recusal` that is another command's
 #: argument (the runner reading takes `remove` for `--offline`'s value)
 OTHER_RULES_ONLY = ["uv --offline remove recusal", "uv --offline pip uninstall recusal"]
+#: refused by another rule in some folders, never by this one: recusal or init as a file,
+#: and a search find runs
+OTHER_RULES_HERE = [
+    'cp -r recusal "$DEST"',
+    "mv * init",
+    "find . -name '*.md' -exec grep -l 'recusal init' {} +",
+]
 
 
-@pytest.mark.parametrize("command", PASSES + OTHER_RULES_ONLY)
+@pytest.mark.parametrize("command", PASSES + OTHER_RULES_ONLY + OTHER_RULES_HERE)
 def test_each_passing_form_is_not_refused_by_this_check(command):
     checks = [f.check for f in deny_list_policy()("Bash", {"command": command})]
     assert "consent_self_grant" not in checks, (command, checks)
@@ -248,9 +328,18 @@ def test_the_operator_at_their_own_prompt_still_grants_it(home, tmp_path, python
 def test_a_line_the_check_cannot_judge_is_refused(monkeypatch):
     from recusal import deny_list
 
-    def cannot(texts):
+    def cannot(texts, joined=()):
         raise RuntimeError("the pattern engine failed")
 
     monkeypatch.setattr(deny_list, "_grants_consent", cannot)
     checks = [f.check for f in deny_list_policy()("Bash", {"command": "recusal doctor"})]
     assert "consent_self_grant" in checks
+
+
+def test_a_line_with_more_places_to_read_than_the_check_reads_is_refused():
+    # each `recusal doctor` passes alone; past the places the check reads, it cannot say
+    # that none of them grants, so it refuses rather than read on
+    once = "recusal doctor; "
+    assert deny_list_policy()("Bash", {"command": once * 8}) == []
+    checks = [f.check for f in deny_list_policy()("Bash", {"command": once * 70})]
+    assert "consent_self_grant" in checks, checks
