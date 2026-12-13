@@ -161,9 +161,13 @@ def test_the_exception_waives_only_the_delete_refusal_never_another_check(place,
     plain = settings_policy(str(project), home=str(tmp_path / "nowhere"))
     assert [f.check for f in plain("Bash", {"command": "rm -rf build"})] == ["destructive_command"]
     assert policy("Bash", {"command": "rm -rf build"}) == []
-    # where another check also refuses the allowed line, that refusal stays
+    # where another check also refuses the allowed line, that refusal stays, and the grant,
+    # which changes no decision there, waives nothing (review of 0.22.0, finding 5)
     guarded = settings_policy(str(project), protected_paths=DEFAULT_PROTECTED_PATHS + ("build",))
-    assert [f.check for f in guarded("Bash", {"command": "rm -rf build"})] == ["self_protection"]
+    assert [f.check for f in guarded("Bash", {"command": "rm -rf build"})] == [
+        "destructive_command",
+        "self_protection",
+    ]
 
 
 def test_a_protected_folder_below_the_cleanup_folder_keeps_the_cleanup_refused(place):
@@ -454,6 +458,37 @@ def test_git_clean_is_allowed_only_by_its_own_entry_and_on_the_record(place, tmp
     assert _run(settings_policy(str(project)), "rm -rf build", log)[0] == "deny"
     _write(home, CLEANUP)
     assert _run(settings_policy(str(project)), "git clean -fdx", log)[0] == "deny"
+
+
+@pytest.mark.parametrize(
+    "allow, command, refuse",
+    [
+        (CLEANUP, "rm -rf build", {"program": "rm", "words": ["build"]}),
+        (GIT_CLEAN, "git clean -fdx", {"program": "git", "words": ["clean"]}),
+    ],
+)
+def test_a_grant_is_on_the_record_only_where_it_let_the_call_through(
+    place, tmp_path, allow, command, refuse
+):
+    """Review of the shipped 0.22.0, finding 5: with a home grant and a project refuse
+    entry for the same call, the call was refused and the record named both entries, as
+    though the grant had changed the decision. Only the entry that refused it is named,
+    and the refusal the grant would have waived stays among the failures."""
+    home, project, _other = place
+    _write(home, allow)
+    path = _write(project, {"version": 1, "refuse": [refuse]})
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    decision, ran, entry = _run(settings_policy(str(project)), command, log)
+    assert decision == "deny" and ran == []
+    label = f"{refuse['program']} {refuse['words'][0]}"
+    assert entry["action"]["control"]["settings_entries"] == [f"refuse {label} ({path})"]
+    checks = [f["check"] for f in entry["failures"]]
+    assert "settings_refuse" in checks and "destructive_command" in checks
+    # the same grant with nothing else refusing is on the record, and lets the call through
+    _write(project, {"version": 1})
+    decision, ran, entry = _run(settings_policy(str(project)), command, log)
+    assert decision != "deny" and ran == [command]
+    assert entry["action"]["control"]["settings_entries"][0].startswith("allow ")
 
 
 @pytest.mark.parametrize(

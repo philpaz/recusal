@@ -83,7 +83,7 @@ import re
 import shlex
 from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Tuple
 
-from .evidence import Finding
+from .evidence import Finding, compute_verdict
 
 #: The name of the settings file, in the home folder and at a project's root.
 SETTINGS_NAME = ".recusal.json"
@@ -1104,10 +1104,22 @@ def settings_policy(
         rm = [f for f in findings if f.check == "destructive_command"]
         if len(rm) != 1 or rm[0].context.get("operations") != ["rm -r"]:
             return findings
-        call.entries.append(
-            "allow remove " + ", ".join(rel[0] for _t, rel in named) + f" ({settings.sources[0]})"
+        return granted(
+            findings,
+            rm[0],
+            call,
+            "allow remove " + ", ".join(rel[0] for _t, rel in named) + f" ({settings.sources[0]})",
         )
-        return [f for f in findings if f is not rm[0]]
+
+    def granted(findings: List[Any], waived: Any, call: _Call, entry: str) -> List[Any]:
+        """The findings with ``waived`` taken out, and ``entry`` on the call's record, where
+        that lets the call through; where anything else still refuses it, the findings as
+        they are: an entry that changed no decision is not recorded as one that did."""
+        left = [f for f in findings if f is not waived]
+        if not compute_verdict(left).passed:
+            return findings
+        call.entries.append(entry)
+        return left
 
     def git_clean(findings: List[Any], call: _Call, flags: str) -> List[Any]:
         """``git clean`` deletes untracked files below the folder it runs in: allowed by the
@@ -1141,10 +1153,12 @@ def settings_policy(
         if len(found) != 1 or found[0].context.get("operations") != ["git clean"]:
             return findings
         # the grant is a ceiling: the record keeps it and the invocation judged apart
-        call.entries.append(
-            f"allow git clean up to -fdx ({settings.sources[0]}); judged git clean -{flags}"
+        return granted(
+            findings,
+            found[0],
+            call,
+            f"allow git clean up to -fdx ({settings.sources[0]}); judged git clean -{flags}",
         )
-        return [f for f in findings if f is not found[0]]
 
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
         call = _Call()
