@@ -74,16 +74,21 @@ it, and this command reports the chain as broken.
 
 Checks a JSONL audit log against a checkpoint you fetched yourself from your own witness, and
 gives two results, never one: how far the history is verified, and, for a call, what that
-verified part shows. Exit 0 verified, 1 short of the checkpoint, a conflict or broken, 2 a
-checkpoint that is not `COUNT:HASH`. Its argument is the path to the log. The log is read as
-`audit verify` reads it: a line it cannot read is a broken log. Entries after the checkpoint are
-named as unwitnessed, never verified. A call is never judged from a history that did not verify.
+verified part shows. Beside them it names what is known of the checkpoint: `as_given` (taken as
+supplied, with no signature) or `not_checked` (it carries signatures, which this release does
+not check). Exit 0 verified, 1 short of the checkpoint, a conflict or broken, 2 no checkpoint it
+can read, 3 verified but the call is provisional or not established. Its argument is the path to
+the log. The log is read once, as `audit verify` reads it: a line it cannot read is a broken
+log, and every result comes from that one read. Entries after the checkpoint are named as
+unwitnessed, never verified. A history short of the checkpoint verifies nothing, and a call is
+never judged from a history that did not verify.
 
 | Flag | What it does |
 |---|---|
-| `--checkpoint COUNT:HASH` | The checkpoint from your witness. Required. |
-| `--call HASH` | The hash of a call's entry: reports it as allowed (deferred to the host, not that it ran), refused, superseded, provisional (its correction lies past the checkpoint) or not established. |
-| `--json` | Writes the result as JSON instead of text. |
+| `--checkpoint COUNT:HASH` | The checkpoint from your witness, as a count and the last entry's hash. Give this or `--checkpoint-file`. |
+| `--checkpoint-file FILE` | The checkpoint from your witness as a C2SP checkpoint (origin, size, Merkle root), alone or as a signed note. It matches where the Merkle root of the log's first entries, as many as its size, is its root. Its signatures are not checked yet. |
+| `--call HASH` | The hash of a call's entry: reports it as allowed (deferred to the host, not that it ran, and only as far as the checkpoint covers), refused, retry, superseded, provisional (its correction lies past the checkpoint) or not established. |
+| `--json` | Writes the result as JSON instead of text, with the bytes it read (their SHA-256 and size), the checkpoint and each call. |
 
 ## `audit repair`
 

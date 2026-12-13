@@ -99,7 +99,11 @@ def test_outcome_3_an_older_valid_history_falls_short_of_the_checkpoint(world, t
     operator.deliver()
     older = operator.history()[:3]  # internally valid: today's verify passes it
     result = customer_checks(witness, older)
-    assert (result.status, result.through) == ("short", 3)
+    # a short history verifies nothing (0.23 sign-off, 4.3): through is 0, the 3 entries
+    # held are named in the problem, and no call is judged from it
+    assert (result.status, result.through) == ("short", 0)
+    assert "3" in result.problems[0] and "5" in result.problems[0]
+    assert disposition(older, older[0]["hash"], result).status == "not_established"
 
 
 def test_outcome_4_a_permit_and_its_correction_across_the_checkpoint(world):

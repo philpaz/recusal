@@ -1015,70 +1015,52 @@ def audit_verify_command(
 def audit_check_command(
     log_path: str,
     *,
-    checkpoint: str,
+    checkpoint: Optional[str] = None,
+    checkpoint_file: Optional[str] = None,
     call: Optional[str] = None,
     as_json: bool = False,
     stdout: Optional[TextIO] = None,
 ) -> int:
-    """Check an audit log against a checkpoint the customer fetched from their own witness.
-    Exit: 0 verified (later entries, if any, named as unwitnessed), 1 short, conflict or
-    broken, 2 a checkpoint that is not ``COUNT:HASH``.
+    """Check an audit log against a checkpoint the customer fetched from their own witness:
+    ``checkpoint`` as ``COUNT:HASH``, or ``checkpoint_file``, a C2SP checkpoint. Exit: 0
+    verified (later entries, if any, named as unwitnessed), 1 short, conflict or broken, 2 no
+    checkpoint it can read, 3 verified but the call is provisional or not established.
 
     Two results, never one green "verified": how far the history is verified, and, with
-    ``call``, what that verified prefix establishes for the entry with that hash. The log
-    is read strictly, as ``audit verify`` reads it."""
-    from .audit import load
-    from .checkpoint import Checkpoint, check_file, disposition
+    ``call``, what that verified prefix establishes for the entry with that hash; beside
+    them, what is known of the checkpoint (taken as given, or its signatures not checked).
+    This renders :func:`recusal.checkpoint.check_log`, which reads the log once, strictly,
+    as ``audit verify`` reads it, and decides everything, the exit code included."""
+    from .checkpoint import Anchor, check_log
 
     out = stdout if stdout is not None else sys.stdout
-    try:
-        length, last_hash = _parse_expect_head(checkpoint)
-    except ValueError:
-        return _fail_closed(f"--checkpoint must be COUNT:HASH, got {checkpoint!r}", as_json, out)
-    history = check_file(log_path, Checkpoint(length, last_hash))
-    verified = history.status == "verified"
-    held = history.through + history.unwitnessed
-    found = None
-    if call is not None and verified:
-        found = disposition(load(log_path), call, history.through)
-    code = 0 if verified else 1
-    if as_json:
-        payload: Dict[str, Any] = {
-            "status": history.status,
-            "through": history.through if verified else 0,
-            # the entries the log holds, where the check got that far
-            "entries": held
-            if verified
-            else (history.through if history.status == "short" else None),
-            "unwitnessed": history.unwitnessed,
-            "problems": history.problems,
-            "exit_code": code,
-        }
-        if call is not None:
-            payload["call"] = {
-                "hash": call,
-                "status": found.status if found else "not_established",
-                "detail": found.detail if found else "the history did not verify",
-            }
-        out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-        return code
-    if verified:
-        line = f"VERIFIED through entry {history.through} of {held}"
-        if history.unwitnessed:
-            line += f"; {history.unwitnessed} later entries unwitnessed"
-        out.write(line + "\n")
+    if checkpoint is not None and checkpoint_file is None:
+        try:
+            anchor = Anchor.count_hash(*_parse_expect_head(checkpoint))
+        except ValueError:
+            return _fail_closed(
+                f"--checkpoint must be COUNT:HASH, got {checkpoint!r}", as_json, out
+            )
+    elif checkpoint_file is not None and checkpoint is None:
+        try:
+            with open(checkpoint_file, "rb") as fh:
+                raw = fh.read()
+        except OSError as exc:
+            why = f"cannot read --checkpoint-file {checkpoint_file!r}: {exc}"
+            return _fail_closed(why, as_json, out)
+        try:
+            anchor = Anchor.c2sp(raw.decode("utf-8"))
+        except ValueError as exc:  # a UnicodeDecodeError too
+            return _fail_closed(f"--checkpoint-file is not a C2SP checkpoint: {exc}", as_json, out)
     else:
-        label = {"short": "SHORT OF CHECKPOINT", "conflict": "CONFLICT"}.get(
-            history.status, "BROKEN"
-        )
-        out.write(f"{label} - nothing verified\n")
-        for problem in history.problems:
-            out.write(f"  {problem}\n")
-    if call is not None:
-        status = found.status if found else "not_established"
-        detail = found.detail if found else "the history did not verify"
-        out.write(f"call {call}: {status} - {detail}\n")
-    return code
+        why = "give one checkpoint: --checkpoint COUNT:HASH or --checkpoint-file FILE"
+        return _fail_closed(why, as_json, out)
+    check = check_log(log_path, anchor, calls=call)
+    if as_json:
+        out.write(json.dumps(check.to_dict(), indent=2, sort_keys=True) + "\n")
+    else:
+        out.write("".join(line + "\n" for line in check.lines()))
+    return check.exit_code
 
 
 def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
@@ -2602,14 +2584,21 @@ def _run(argv: Optional[List[str]] = None) -> int:
     p_check = audit_sub.add_parser(
         "check",
         help="check a log against a checkpoint from your own witness: how far it is "
-        "verified, and what that shows for a call (exit 0 verified, 1 not, 2 error)",
+        "verified, and what that shows for a call (exit 0 verified, 1 not, 2 error, "
+        "3 a call provisional or not established)",
     )
     p_check.add_argument("log", help="path to the JSONL audit log")
-    p_check.add_argument(
+    p_check_anchor = p_check.add_mutually_exclusive_group(required=True)
+    p_check_anchor.add_argument(
         "--checkpoint",
         metavar="COUNT:HASH",
-        required=True,
         help="the checkpoint you fetched from your witness yourself",
+    )
+    p_check_anchor.add_argument(
+        "--checkpoint-file",
+        metavar="FILE",
+        help="a C2SP checkpoint (tlog-checkpoint) you fetched from your witness yourself; "
+        "its signatures are not checked yet",
     )
     p_check.add_argument(
         "--call", metavar="HASH", help="the entry hash of a call: what the checkpoint shows"
@@ -2818,7 +2807,11 @@ def _run(argv: Optional[List[str]] = None) -> int:
             )
         if args.audit_command == "check":
             return audit_check_command(
-                args.log, checkpoint=args.checkpoint, call=args.call, as_json=args.json
+                args.log,
+                checkpoint=args.checkpoint,
+                checkpoint_file=args.checkpoint_file,
+                call=args.call,
+                as_json=args.json,
             )
         if args.audit_command == "repair":
             return audit_repair_command(args.log, as_json=args.json)

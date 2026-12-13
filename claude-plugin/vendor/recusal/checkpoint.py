@@ -1,29 +1,39 @@
 """Checking an audit log against a checkpoint: two results, never one green "verified".
 
-A checkpoint is ``(count, last_hash)``: the head of the chain as someone other than the
-operator saw it (0.23 design, `_internal/recusal-023-design-2026-12-12.md`). Checking a log
-against one answers two separate questions.
+A checkpoint is the head of the chain as someone other than the operator saw it (0.23 design,
+`_internal/recusal-023-design-2026-12-12.md`): ``(count, last_hash)``, or a C2SP checkpoint
+(origin, size, Merkle root; :mod:`recusal.tlog`). Checking a log against one answers two
+separate questions.
 
 - **History** (:func:`verify_through`): how much of this log the checkpoint covers.
   ``verified`` through N, with any later entries counted as unwitnessed, never verified;
-  ``short`` where the log stops before the checkpoint (an older, internally valid history);
-  ``conflict`` where an entry at or below the checkpoint is not the one it covers;
-  ``broken`` where the chain itself does not verify.
+  ``short`` where the log stops before the checkpoint (an older, internally valid history:
+  nothing is verified); ``conflict`` where an entry at or below the checkpoint is not the one
+  it covers; ``broken`` where the chain itself does not verify.
 - **Disposition** (:func:`disposition`): what the verified prefix establishes for one call.
-  ``allowed`` (the gate let it through: Recusal deferred to the host, not that it ran),
-  ``refused``, ``retry``, ``superseded`` (a later refusal inside the prefix names it),
-  ``provisional`` (that refusal lies past the checkpoint: unwitnessed, so the final
-  authorization is not established), ``not_established`` (the call lies past the
-  checkpoint, or is not in the log).
+  ``allowed`` (the gate let it through: Recusal deferred to the host, not that it ran; as
+  recorded through entry N, and entries after N are not covered), ``refused``, ``retry``,
+  ``superseded`` (a later refusal inside the prefix names it), ``provisional`` (that refusal
+  lies past the checkpoint: unwitnessed, so the final authorization is not established),
+  ``not_established`` (the call lies past the checkpoint, is not in the log, or the history
+  did not verify).
+
+:func:`check_log` is the one place both are computed for a log file: it reads the file once,
+strictly, and returns one :class:`Check`, which the CLI renders as words
+(:meth:`Check.lines`) or JSON (:meth:`Check.to_dict`) and computes nothing else.
 
 What this does not do: check who signed a checkpoint, or that it came from anyone but the
-operator. Those belong to the witness and its trust material; this module takes a
-checkpoint as given and says exactly what it covers. The exact-head ``verify(...,
-expected_head=...)`` in :mod:`recusal.audit` is unchanged."""
+operator. A checkpoint is taken as given, and every result says so (:class:`Anchor`'s
+``status``: ``as_given``, or ``not_checked`` where it carries signatures this release cannot
+check). The exact-head ``verify(..., expected_head=...)`` in :mod:`recusal.audit` is
+unchanged."""
 
-from typing import Any, Dict, List, NamedTuple, Optional
+import base64
+import hashlib
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
-from .audit import GENESIS, load, verify, verify_file
+from .audit import GENESIS, _read_strict, _unreadable, load, verify, verify_file
+from .tlog import Tree, entry_leaves, parse_checkpoint, split_note
 
 __all__ = [
     "Checkpoint",
@@ -32,7 +42,24 @@ __all__ = [
     "verify_through",
     "check_file",
     "disposition",
+    "RESULT_FORMAT",
+    "HISTORY_STATUSES",
+    "CALL_STATUSES",
+    "ANCHOR_FORMS",
+    "ANCHOR_STATUSES",
+    "Anchor",
+    "Source",
+    "Call",
+    "Check",
+    "check_log",
 ]
+
+#: The version of :meth:`Check.to_dict`'s shape; a reader of saved results checks it.
+RESULT_FORMAT = 1
+HISTORY_STATUSES = ("verified", "short", "conflict", "broken")
+CALL_STATUSES = ("allowed", "refused", "retry", "superseded", "provisional", "not_established")
+ANCHOR_FORMS = ("count_hash", "c2sp")
+ANCHOR_STATUSES = ("as_given", "not_checked")
 
 
 class Checkpoint(NamedTuple):
@@ -45,8 +72,9 @@ class Checkpoint(NamedTuple):
 
 class History(NamedTuple):
     """How much of a log a checkpoint covers. ``through`` is the number of entries
-    independently verified where ``status`` is ``verified`` (where it is ``short``, the
-    entries the log holds; otherwise 0); ``unwitnessed`` the entries after them; ``problems`` says why where the status is not ``verified``."""
+    independently verified where ``status`` is ``verified``, and 0 otherwise: a ``short``
+    history verifies nothing. ``unwitnessed`` counts the entries after them; ``problems``
+    says why where the status is not ``verified``."""
 
     status: str
     through: int
@@ -69,17 +97,23 @@ def verify_through(entries: List[Dict[str, Any]], checkpoint: Checkpoint) -> His
     the checkpoint's hash: the chain makes every entry before it the one the checkpoint
     covers too. A log that stops before ``count`` is ``short``; one whose entry there
     differs is a ``conflict``. A negative count describes no log and is refused."""
-    count, last_hash = checkpoint
+    count, _ = checkpoint
     if not isinstance(count, int) or isinstance(count, bool) or count < 0:
         raise ValueError(f"a checkpoint's count is a whole number of entries, not {count!r}")
     intact, problems = verify(entries)
     if not intact:
         return History("broken", 0, 0, list(problems))
+    return _covered(entries, checkpoint)
+
+
+def _covered(entries: List[Dict[str, Any]], checkpoint: Checkpoint) -> History:
+    """:func:`verify_through` for entries whose chain has been verified."""
+    count, last_hash = checkpoint
     held = len(entries)
     if held < count:
         return History(
             "short",
-            held,
+            0,
             0,
             [f"the log holds {held} entries; the checkpoint covers {count}"],
         )
@@ -102,30 +136,41 @@ def check_file(path: str, checkpoint: Checkpoint) -> History:
     """:func:`verify_through` for the log at ``path``, read **strictly** first, as
     ``recusal audit verify`` reads it: a missing file or a nonblank line that does not
     parse is ``broken``, never skipped. The entries are then read for the comparison, and
-    the chain is checked again on what was read."""
+    the chain is checked again on what was read. :func:`check_log` reads the file once."""
     intact, problems = verify_file(path)
     if not intact:
         return History("broken", 0, 0, list(problems))
     return verify_through(load(path), checkpoint)
 
 
-def disposition(entries: List[Dict[str, Any]], entry_hash: str, through: int) -> Disposition:
-    """What the first ``through`` entries of ``entries`` (as :func:`verify_through` verified
-    them) establish for the call recorded as the entry whose hash is ``entry_hash``.
+def disposition(
+    entries: List[Dict[str, Any]], entry_hash: str, through: Union[int, History]
+) -> Disposition:
+    """What the verified prefix of ``entries`` establishes for the call recorded as the entry
+    whose hash is ``entry_hash``. ``through`` is the :class:`History` :func:`verify_through`
+    gave (any status but ``verified`` establishes nothing), or its count of verified entries.
 
     A refusal that names an entry (``action.supersedes_hash``, as the hooks write after a
     permit whose record could not be completed) supersedes it: inside the verified prefix
-    that is ``superseded``; past it, ``provisional``, since the correction is unwitnessed."""
+    that is ``superseded``; past it, ``provisional``, since the correction is unwitnessed.
+    ``allowed`` names where the checkpoint ends: a correction recorded after it, or held
+    back from the log handed over, would not appear here."""
+    if isinstance(through, History):
+        if through.status != "verified":
+            return Disposition("not_established", "the history did not verify")
+        count = through.through
+    else:
+        count = through
     position = _position(entries, entry_hash)
     if position is None:
         return Disposition("not_established", "no entry in this log has that hash")
-    if position >= through:
+    if position >= count:
         return Disposition(
             "not_established",
-            f"the call is entry {position}, past the {through} entries the checkpoint covers",
+            f"the call is entry {position}, past the {count} entries the checkpoint covers",
         )
     correction = _correction(entries, entry_hash, position)
-    if correction is not None and correction < through:
+    if correction is not None and correction < count:
         return Disposition(
             "superseded",
             f"entry {correction}, inside the checkpoint, refuses it and names it",
@@ -141,7 +186,9 @@ def disposition(entries: List[Dict[str, Any]], entry_hash: str, through: int) ->
     if decision == "PASS":
         return Disposition(
             "allowed",
-            "the gate let it through (Recusal deferred to the host), not that it ran",
+            f"allowed as recorded through entry {count}; entries after {count} are not "
+            "covered, so a correction recorded after them would not appear here. The gate let "
+            "it through (Recusal deferred to the host), not that it ran",
         )
     if decision == "FAIL":
         return Disposition("refused", "the gate refused it")
@@ -169,3 +216,234 @@ def _correction(entries: List[Dict[str, Any]], entry_hash: str, after: int) -> O
         ):
             return i
     return None
+
+
+# ---- one result, computed once ---------------------------------------------------------------
+
+
+class Anchor(NamedTuple):
+    """The checkpoint a log is checked against, as supplied. ``form`` is ``count_hash``
+    (``COUNT:HASH``: ``head`` is the last entry's hash) or ``c2sp`` (a C2SP checkpoint:
+    ``head`` is its Merkle root in hex, ``origin`` its log). ``status`` says what is known of
+    who made it: ``as_given`` (unsigned, taken as supplied) or ``not_checked`` (it carries
+    signatures, which this release does not check). ``signatures`` stays empty until signing
+    lands."""
+
+    form: str
+    size: int
+    head: str
+    origin: Optional[str]
+    status: str
+    signatures: Tuple[Any, ...]
+
+    @classmethod
+    def count_hash(cls, size: int, head: str) -> "Anchor":
+        """A ``COUNT:HASH`` checkpoint, taken as given."""
+        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+            raise ValueError(f"a checkpoint's count is a whole number of entries, not {size!r}")
+        return cls("count_hash", size, head, None, "as_given", ())
+
+    @classmethod
+    def c2sp(cls, text: str) -> "Anchor":
+        """A C2SP checkpoint (c2sp.org/tlog-checkpoint) as text: its body alone, or the signed
+        note (the body, an empty line, then signature lines in the form signed-note sets).
+        Signatures are not checked yet: a note that carries them is ``not_checked``. Anything
+        else raises ``ValueError``, including a byte order mark or a control character other
+        than a newline (a carriage return, say), which signed-note forbids."""
+        if text.startswith(chr(0xFEFF)):
+            raise ValueError("the text starts with a byte order mark")
+        if any(c < " " and c != "\n" for c in text):
+            raise ValueError(
+                "it holds a control character other than a newline (a carriage return, say)"
+            )
+        body, signatures = split_note(text) if "\n\n" in text else (text, ())
+        head = parse_checkpoint(body)
+        status = "not_checked" if signatures else "as_given"
+        return cls("c2sp", head.size, head.root.hex(), head.origin, status, ())
+
+
+class Source(NamedTuple):
+    """The bytes that were judged: the path as given, their SHA-256 and size (``None`` where
+    the file could not be read), and the entries they hold (``None`` where the log is
+    broken)."""
+
+    name: str
+    sha256: Optional[str]
+    size: Optional[int]
+    entries: Optional[int]
+
+
+class Call(NamedTuple):
+    """What the check establishes for one call: its entry ``hash``, ``position`` in the log
+    (``None`` where no entry has it, or the history did not verify), the decision
+    ``recorded`` there, the disposition ``status`` and ``detail``, whether the checkpoint
+    covers it (``witnessed``), and the position of the refusal that names it
+    (``corrected_by``)."""
+
+    hash: str
+    position: Optional[int]
+    recorded: Optional[str]
+    status: str
+    detail: str
+    witnessed: bool
+    corrected_by: Optional[int]
+
+
+_LABELS = {
+    "verified": "VERIFIED",
+    "short": "SHORT OF CHECKPOINT",
+    "conflict": "CONFLICT",
+    "broken": "BROKEN",
+}
+_ANCHOR_WORDS = {
+    "as_given": "checkpoint as_given (taken as supplied: unsigned, no witness signature checked)",
+    "not_checked": "checkpoint not_checked (it carries signatures; signatures are not checked yet)",
+}
+
+
+class Check(NamedTuple):
+    """One check of one log against one checkpoint, from one read: everything the words and
+    the JSON say, and the exit code, decided here and nowhere else."""
+
+    format: int
+    recusal_version: str
+    source: Source
+    anchor: Anchor
+    history: History
+    calls: Tuple[Call, ...]
+    exit_code: int
+
+    def to_dict(self) -> Dict[str, Any]:
+        """The JSON. ``call`` repeats a single call's hash, status and detail."""
+        history, anchor = self.history, self.anchor
+        result: Dict[str, Any] = {
+            "format": self.format,
+            "recusal_version": self.recusal_version,
+            "source": dict(self.source._asdict()),
+            "anchor": {
+                "form": anchor.form,
+                "size": anchor.size,
+                "head": anchor.head,
+                "origin": anchor.origin,
+                "status": anchor.status,
+                "signatures": list(anchor.signatures),
+            },
+            "status": history.status,
+            "through": history.through,
+            "entries": self.source.entries,
+            "unwitnessed": history.unwitnessed,
+            "problems": list(history.problems),
+            "calls": [dict(call._asdict()) for call in self.calls],
+            "exit_code": self.exit_code,
+        }
+        if len(self.calls) == 1:
+            call = self.calls[0]
+            result["call"] = {"hash": call.hash, "status": call.status, "detail": call.detail}
+        return result
+
+    def lines(self) -> List[str]:
+        """The words, one line each: the history beside the checkpoint's status, each
+        problem, a C2SP checkpoint's origin, size and root, then each call."""
+        history, anchor = self.history, self.anchor
+        if history.status == "verified":
+            held = history.through + history.unwitnessed
+            first = f"VERIFIED through entry {history.through} of {held}"
+            if history.unwitnessed:
+                first += f"; {history.unwitnessed} later entries unwitnessed"
+        else:
+            first = f"{_LABELS[history.status]} - nothing verified"
+        out = [f"{first}; {_ANCHOR_WORDS[anchor.status]}"]
+        out += [f"  {problem}" for problem in history.problems]
+        if anchor.form == "c2sp":
+            root = base64.b64encode(bytes.fromhex(anchor.head)).decode("ascii")
+            out.append(f"checkpoint: C2SP, origin {anchor.origin}, size {anchor.size}, root {root}")
+        out += [f"call {c.hash}: {c.status} - {c.detail}" for c in self.calls]
+        return out
+
+
+def _against(entries: List[Dict[str, Any]], anchor: Anchor) -> History:
+    """The history of verified ``entries`` against ``anchor``. A C2SP checkpoint matches
+    where the Merkle root of the log's first ``size`` entries is its root; it then stands
+    for the chain checkpoint at that size."""
+    if anchor.form == "c2sp" and len(entries) >= anchor.size:
+        root = Tree(entry_leaves(entries[: anchor.size])).root()
+        if root.hex() != anchor.head:
+            ours = base64.b64encode(root).decode("ascii")
+            theirs = base64.b64encode(bytes.fromhex(anchor.head)).decode("ascii")
+            return History(
+                "conflict",
+                0,
+                0,
+                [
+                    f"the Merkle root of the log's first {anchor.size} entries is {ours}; "
+                    f"the checkpoint's is {theirs}"
+                ],
+            )
+        last = entries[anchor.size - 1]["hash"] if anchor.size else GENESIS
+        return _covered(entries, Checkpoint(anchor.size, last))
+    return _covered(entries, Checkpoint(anchor.size, anchor.head))
+
+
+def _call(entries: List[Dict[str, Any]], entry_hash: str, history: History) -> Call:
+    found = disposition(entries, entry_hash, history)
+    position = _position(entries, entry_hash) if history.status == "verified" else None
+    if position is None:
+        return Call(entry_hash, None, None, found.status, found.detail, False, None)
+    return Call(
+        entry_hash,
+        position,
+        entries[position].get("decision"),
+        found.status,
+        found.detail,
+        position < history.through,
+        _correction(entries, entry_hash, position),
+    )
+
+
+#: The call statuses that leave the call's final authorization unknown: never exit 0.
+_UNSETTLED = ("provisional", "not_established")
+
+
+def _exit_code(history: History, calls: Tuple[Call, ...]) -> int:
+    """0 verified, and every call settled; 1 short, conflict or broken; 3 verified, and a
+    call provisional or not established. (2 is the command's: a checkpoint it cannot read.)
+    The checkpoint's status does not change it: it is named beside the result instead."""
+    if history.status != "verified":
+        return 1
+    if any(call.status in _UNSETTLED for call in calls):
+        return 3
+    return 0
+
+
+def check_log(path: str, anchor: Anchor, *, calls: Union[None, str, Sequence[str]] = None) -> Check:
+    """Check the log at ``path`` against ``anchor`` and, for each hash in ``calls`` (one
+    hash, or several), what that establishes for the call. The file is read once, strictly,
+    as ``recusal audit verify`` reads it; every result comes from the entries of that one
+    read. A file that cannot be read is ``broken``."""
+    from . import __version__
+
+    asked = () if calls is None else (calls,) if isinstance(calls, str) else tuple(calls)
+    entries: List[Dict[str, Any]] = []
+    try:
+        read = _read_strict(path)
+    except (OSError, UnicodeDecodeError) as exc:
+        source = Source(path, None, None, None)
+        history = History("broken", 0, 0, [_unreadable(path, exc)])
+    else:
+        held = len(read.entries) if read.intact else None
+        source = Source(path, hashlib.sha256(read.data).hexdigest(), len(read.data), held)
+        if read.intact:
+            entries = read.entries
+            history = _against(entries, anchor)
+        else:
+            history = History("broken", 0, 0, list(read.problems))
+    found = tuple(_call(entries, h, history) for h in asked)
+    return Check(
+        RESULT_FORMAT,
+        __version__,
+        source,
+        anchor,
+        history,
+        found,
+        _exit_code(history, found),
+    )

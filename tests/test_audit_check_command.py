@@ -92,7 +92,8 @@ def test_a_call_reports_its_disposition_from_the_verified_prefix(tmp_path):
     log = AuditLog(path)
     log.append(FAIL, action={"supersedes_seq": 0, "supersedes_hash": entries[0]["hash"]})
     code, out = _check(path, f"1:{entries[0]['hash']}", call=entries[0]["hash"])
-    assert code == 0
+    # a provisional call does not exit 0 (0.23 sign-off, 4.5): exit 3
+    assert code == 3
     assert "provisional" in out and "final authorization is not established" in out
 
 
@@ -109,10 +110,13 @@ def test_json_carries_both_results(tmp_path):
     assert code == 0 and payload["exit_code"] == 0
     assert (payload["status"], payload["through"], payload["entries"]) == ("verified", 2, 3)
     assert payload["unwitnessed"] == 1 and payload["problems"] == []
+    # allowed names where the checkpoint ends (0.23 sign-off, 4.2)
     assert payload["call"] == {
         "hash": entries[0]["hash"],
         "status": "allowed",
-        "detail": "the gate let it through (Recusal deferred to the host), not that it ran",
+        "detail": "allowed as recorded through entry 2; entries after 2 are not covered, so a "
+        "correction recorded after them would not appear here. The gate let it through "
+        "(Recusal deferred to the host), not that it ran",
     }
 
 

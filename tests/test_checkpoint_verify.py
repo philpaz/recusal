@@ -51,7 +51,8 @@ def test_a_shorter_valid_history_is_short_of_the_checkpoint(tmp_path):
     older = entries[:3]
     assert verify(older)[0]  # internally valid: only the checkpoint shows the rollback
     result = verify_through(older, checkpoint)
-    assert (result.status, result.through) == ("short", 3)
+    # a short history verifies nothing (0.23 sign-off, 4.3); the entries held are in the words
+    assert (result.status, result.through) == ("short", 0)
     assert "5" in result.problems[0] and "3" in result.problems[0]
 
 
