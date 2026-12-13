@@ -36,7 +36,15 @@ where it names a folder holding a protected one. As the deny-list judges its own
 line that writes anywhere and names a protected path is refused even where the protected
 path is only read (``cp infra/a.tf src/``): a known over-refusal. A quoted or escaped name
 holding a blank (``"my infra/"``) is read whole. A line that only creates (``touch``,
-``mkdir``, ``md``, ``mkfifo``, ``mknod``) changes a protected folder too.
+``mkdir``, ``md``, ``mkfifo``, ``mknod``) changes a protected folder too. A path is read
+as the deny-list reads its own controls: the call's folder named as ``$PWD`` or
+``$(pwd)``, the home folder's names, a Git Bash or WSL drive (``/c/``), a long-path prefix
+(``\\\\?\\``) and a trailing dot or blank on a name, which Windows drops; and each folder a
+line ``cd``s into is read from the folders it moved into before it. A call whose lines move
+into more than 64 folders, or join more words with them than the deny-list joins, is
+refused, never read in part. A path is not read through a wildcard, a brace list, a
+variable other than those, a Windows short name (``INFRA~1``), or a program's own folder
+option (``git -C``, ``make -C``).
 
 ``refuse`` names commands the default deny-list lets through that a person wants refused,
 in either file (it only tightens): a ``program`` and the ``words`` that, with it, make the
@@ -570,13 +578,35 @@ _HOLDING_VERB = re.compile(
 _PATH_SPLIT = re.compile(r"[\s;&|()<>`'\",=]+")
 
 
+def _name(part: str) -> str:
+    """One path component as it is compared: lowercased, with trailing dots and blanks
+    dropped, which Windows drops from a name (`infra./a.tf` is written into `infra`); as
+    the deny-list's ``_norm_path`` reads its own controls, this can only refuse more."""
+    return (part.rstrip(" .") or part).lower()
+
+
 def _relative_ci(target: str, root: str) -> Optional[Tuple[str, ...]]:
-    """The lowercased components of ``target`` below ``root``, or None. Compared without
-    case everywhere, so a reading the deny-list lowercased still finds its folder (on a
-    system that tells case apart, this can only refuse more)."""
-    t = tuple(p.lower() for p in _parts(os.path.normpath(target)))
-    r = tuple(p.lower() for p in _parts(os.path.normpath(root)))
+    """The compared components (:func:`_name`) of ``target`` below ``root``, or None.
+    Compared without case everywhere, so a reading the deny-list lowercased still finds its
+    folder (on a system that tells case apart, this can only refuse more)."""
+    t = tuple(_name(p) for p in _parts(os.path.normpath(target)))
+    r = tuple(_name(p) for p in _parts(os.path.normpath(root)))
     return t[len(r) :] if t[: len(r)] == r else None
+
+
+#: The folder the call runs in as a shell names it: `$PWD`, `${PWD}`, `$(pwd)`, `` `pwd` ``
+#: (lowercased in the deny-list's readings), read as `.`, which is that folder.
+_HERE_NAMED = re.compile(r"(?:\$pwd|\$\{pwd\}|\$\(pwd\)|`pwd`)(?=[\\/\"'\s;&|)]|$)", re.I)
+
+
+def _spelled(path: str) -> str:
+    """``path`` as the system opens it: the call's folder for `$PWD` and `$(pwd)`, the home
+    folder's names and a Git Bash or WSL drive (`/c/`) as Windows writes it (the deny-list's
+    ``_native``), and no long-path prefix (`\\\\?\\`, `\\\\.\\`)."""
+    from .deny_list import _LONG_PREFIX, _native
+
+    path = _native(_HERE_NAMED.sub(".", path))
+    return path[4:] if _LONG_PREFIX.match(path) else path
 
 
 def _path_words(text: str) -> List[str]:
@@ -613,6 +643,11 @@ class _TooManyPaths(Exception):
     The message says what it holds."""
 
 
+#: The most folders one call's lines may move into (`cd`, `pushd`) for the protect check:
+#: each is read with every folder moved into before it, so past this the call is refused.
+_MAX_FOLDERS = 64
+
+
 def _protected_change(
     tool_name: str,
     tool_input: Dict[str, Any],
@@ -628,9 +663,10 @@ def _protected_change(
     deny-list reads, with assigned names read in.
 
     Raises :class:`_TooManyPaths` for a line longer than the deny-list reads
-    (``_MAX_CMD_LEN``), or where the words a call's lines join with their folders number
-    more than the deny-list joins (``_MAX_JOINED``, its ``too_many_names``): each is read
-    against every entry, so the time to judge a call stays bounded."""
+    (``_MAX_CMD_LEN``), for lines that move into more than ``_MAX_FOLDERS`` folders, or
+    where the words a call's lines join with their folders number more than the deny-list
+    joins (``_MAX_JOINED``, its ``too_many_names``): each is read against every entry, so
+    the time to judge a call stays bounded."""
     from .codex import patch_files
     from .deny_list import (
         _CREATE_VERB,
@@ -646,19 +682,21 @@ def _protected_change(
     )
 
     here = os.getcwd()
-    lowered = [(written, tuple(p.lower() for p in parts)) for written, parts in protect]
+    lowered = [(written, tuple(_name(p) for p in parts)) for written, parts in protect]
     named: List[Tuple[str, bool]] = []  # each path and whether a move or removal names it
     if tool_name in _WRITE_TOOLS:
         for key in ("file_path", "notebook_path"):
             value = tool_input.get(key)
             if isinstance(value, str) and value:
-                named.append((value, False))
+                named.append((_spelled(value), False))
     elif tool_name == "apply_patch":
         try:
-            named += [(path, False) for _op, path in patch_files(tool_input.get("command"))]
+            named += [
+                (_spelled(path), False) for _op, path in patch_files(tool_input.get("command"))
+            ]
         except ValueError:
             return None  # the deny-list refuses a patch it cannot read
-    joined = 0
+    joined = folders = 0
     for line in _iter_command_values(tool_input, DEFAULT_COMMAND_KEYS):
         if len(line) > _MAX_CMD_LEN:
             raise _TooManyPaths(f"is longer than {_MAX_CMD_LEN} characters")
@@ -668,16 +706,28 @@ def _protected_change(
         ):
             continue
         holding = any(_HOLDING_VERB.search(text) for text in readings)
-        bases = list(
-            dict.fromkeys(
-                [here] + [os.path.join(here, os.path.expanduser(d)) for d in _cd_targets(line)]
-            )
-        )
+        # each folder the line moves into, read from the call's folder and, as the
+        # deny-list reads its own, from the folders the line moved into before it
+        # (`cd a && cd b` is in a/b)
+        targets = _cd_targets(line)
+        half = len(targets) // 2
+        if half and targets[:half] == targets[half:]:
+            targets = targets[:half]  # its two readings of the line agree: each `cd` once
+        folders += len(targets)
+        if folders > _MAX_FOLDERS:
+            raise _TooManyPaths(f"moves into more than {_MAX_FOLDERS} folders")
+        bases = [here]
+        running = ""
+        for target in targets:
+            folder = os.path.expanduser(_spelled(target))
+            running = folder if not running or os.path.isabs(folder) else running + "/" + folder
+            bases += [os.path.join(here, folder), os.path.join(here, running)]
+        bases = list(dict.fromkeys(os.path.normpath(base) for base in bases))
         words = list(
             dict.fromkeys(
-                word
+                _spelled(word)
                 for text in readings
-                for word in _path_words(text)
+                for word in _path_words(_HERE_NAMED.sub(".", text))
                 if word and not word.startswith("-")
             )
         )

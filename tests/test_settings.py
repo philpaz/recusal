@@ -792,9 +792,91 @@ def test_a_write_after_a_cd_is_read_from_the_folder_it_cds_into(place):
     assert policy("Bash", {"command": "cd infra && echo x > test/a.tf"}) == []
 
 
-def test_an_entry_written_with_capitals_protects_the_folder_however_it_is_spelled(place):
+@pytest.mark.parametrize(
+    "tool, tool_input",
+    [
+        ("Bash", {"command": "echo x > $PWD/infra/a.tf"}),
+        ("Bash", {"command": "echo x > ${PWD}/infra/a.tf"}),
+        ("Bash", {"command": 'echo x > "$(pwd)/infra/a.tf"'}),
+        ("Bash", {"command": "echo x > $(pwd)/infra/a.tf"}),
+        ("Bash", {"command": "echo x > `pwd`/infra/a.tf"}),
+        ("Bash", {"command": "cd $PWD/infra && touch a"}),
+        ("Bash", {"command": "rm -rf $PWD"}),
+        ("Bash", {"command": "echo x > $HOME/../one/infra/a.tf"}),
+        ("Write", {"file_path": "infra./a.tf", "content": "x"}),
+        ("Bash", {"command": "echo x > 'infra '/a.tf"}),
+        ("Bash", {"command": "cd infra. && touch a"}),
+    ],
+)
+def test_other_spellings_of_a_protected_path_are_read_as_it(place, tool, tool_input):
+    """Review of the shipped 0.22.0, finding 2: a protected path spelled from the call's
+    folder (`$PWD`, `$(pwd)`), from the home folder (`$HOME`), or with the trailing dot or
+    blank Windows drops from a name, was let through. Each is read as the deny-list reads
+    its own controls."""
     _home, project, _other = place
-    _write(project, {"version": 1, "protect": ["Infra/"]})
+    (project / "infra").mkdir()
+    _write(project, PROTECT)
+    found = settings_policy(str(project))(tool, tool_input)
+    assert "settings_protect" in [f.check for f in found], (tool, tool_input)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drive letters and long paths are Windows names")
+@pytest.mark.parametrize("form", ["git bash", "long path"])
+def test_windows_spellings_of_a_protected_path_are_read_as_it(place, form):
+    _home, project, _other = place
+    (project / "infra").mkdir()
+    _write(project, PROTECT)
+    root = str(project)
+    if form == "git bash":
+        # Git Bash and WSL write C:\x as /c/x
+        posix = "/" + root[0].lower() + root[2:].replace("\\", "/")
+        tool, tool_input = "Bash", {"command": f"echo x > {posix}/infra/a.tf"}
+    else:
+        tool, tool_input = "Write", {"file_path": "\\\\?\\" + root + "\\infra\\a.tf"}
+    found = settings_policy(root)(tool, tool_input)
+    assert "settings_protect" in [f.check for f in found], tool_input
+
+
+def test_a_folder_moved_into_from_the_one_before_is_read_where_it_is(place):
+    _home, project, _other = place
+    _write(project, {"version": 1, "protect": ["a/b/c/"]})
+    policy = settings_policy(str(project))
+    found = policy("Bash", {"command": "cd a && cd b && cd c && echo x > f"})
+    assert "settings_protect" in [f.check for f in found]
+    assert policy("Bash", {"command": "cd a && cd b && echo x > f"}) == []
+    assert policy("Bash", {"command": "cd a; cd ..; cd b; cd c; echo x > f"}) == []
+
+
+@pytest.mark.parametrize("folder", ["$PWD/infra", "$(pwd)/infra", "$HOME/../one/infra"])
+def test_a_folder_moved_into_by_another_spelling_is_read_where_it_is(place, folder):
+    _home, project, _other = place
+    _write(project, {"version": 1, "protect": ["infra/live/"]})
+    policy = settings_policy(str(project))
+    found = policy("Bash", {"command": f"cd {folder} && echo x > live/a.tf"})
+    assert "settings_protect" in [f.check for f in found], folder
+    assert policy("Bash", {"command": f"cd {folder} && echo x > test/a.tf"}) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo $PWD > notes.txt",
+        "cd $PWD && touch src/a.py",
+        "echo x > src/infra./a",
+        "echo x > $HOME/notes.txt",
+    ],
+)
+def test_the_same_spellings_beside_a_protected_folder_are_not_refused(place, command):
+    _home, project, _other = place
+    _write(project, PROTECT)
+    assert settings_policy(str(project))("Bash", {"command": command}) == [], command
+
+
+@pytest.mark.parametrize("entry", ["Infra/", "infra./"])
+def test_an_entry_written_with_capitals_protects_the_folder_however_it_is_spelled(place, entry):
+    # Windows drops a trailing dot from a name, so `infra.` is the folder `infra` there
+    _home, project, _other = place
+    _write(project, {"version": 1, "protect": [entry]})
     policy = settings_policy(str(project))
     for command in ("echo x > infra/a.tf", "echo x > INFRA/a.tf", "cd Infra && touch a"):
         assert "settings_protect" in [f.check for f in policy("Bash", {"command": command})]
@@ -804,27 +886,43 @@ def test_an_entry_written_with_capitals_protects_the_folder_however_it_is_spelle
 MANY = {"version": 1, "protect": [f"p{i}/" for i in range(63)] + ["infra/"]}
 
 
+def _words(n):
+    return " ".join(f"w{i}" for i in range(n))
+
+
+#: 64 folders, each moved into from the one before: as deep, and as many, as a call may hold
+NESTED = "".join(f"cd d{i};" for i in range(64))
+FOLDERS = "moves into more than 64 folders"
+
+
 @pytest.mark.parametrize(
-    "doc, command",
+    "doc, command, says",
     [
-        # the review's two lines: 14 s and 176 s on 0.22.0
-        (PROTECT, "cd a && " * 500 + "echo x > y"),
-        (MANY, "cd a;" * 816 + "rm -rf ~"),
-        # one folder moved into 600 times, with 60 words: read once per folder
-        (PROTECT, "cd a;" * 600 + "touch " + " ".join(f"w{i}" for i in range(60))),
-        # ten folders, each moved into 40 times: each word read once, in all readings
-        (PROTECT, "".join(f"cd a{i};" for i in range(10)) * 40 + "touch x"),
+        # the review's two lines: 14 s and 176 s on 0.22.0; refused past the folders bound
+        (PROTECT, "cd a && " * 500 + "echo x > y", FOLDERS),
+        (MANY, "cd a;" * 816 + "rm -rf ~", FOLDERS),
+        # one folder moved into 600 times, and ten folders each 40 times: past the bound
+        (PROTECT, "cd a;" * 600 + "touch " + _words(60), FOLDERS),
+        (PROTECT, "".join(f"cd a{i};" for i in range(10)) * 40 + "touch x", FOLDERS),
+        # 64 nested folders, 180 words, 64 entries: just under the joins bound, read
+        (MANY, NESTED + "touch " + _words(180), None),
+        # one folder moved into and out of 32 times, with 500 words: read once per folder
+        (PROTECT, "cd a; cd ..;" * 32 + "touch " + _words(500), None),
+        # each of 1,500 words the same: each word read once, in all readings
+        (PROTECT, "cd a;cd b;cd c;cd d;cd e;cd f;touch " + "x " * 1500, None),
     ],
 )
-def test_a_long_line_is_judged_reading_a_bounded_number_of_paths(place, monkeypatch, doc, command):
+def test_a_long_line_is_judged_reading_a_bounded_number_of_paths(
+    place, monkeypatch, doc, command, says
+):
     """Review of the shipped 0.22.0, finding 4: the protect check joined every word of every
     reading with every folder a line moves into and read each against every entry, so one
     4,000-character line took 14 s with one entry and 176 s with 64; a host that lets a
     timed-out hook's call through would have let it through. The bound is counted, not
     timed: each path read is one normalisation and one compare per entry, and a count does
     not move with the machine, so this cannot flake. On 0.22.0 the count passes the bound
-    within the first line, and the check stops there. None of these lines names a protected
-    path, so the check passes each."""
+    within the first line, and the check stops there. No line names a protected path: each
+    is passed by the protect check, or refused naming the bound it passes."""
     from recusal import settings
     from recusal.deny_list import _MAX_JOINED
 
@@ -841,8 +939,25 @@ def test_a_long_line_is_judged_reading_a_bounded_number_of_paths(place, monkeypa
 
     monkeypatch.setattr(settings, "_relative_ci", counted)
     found = settings_policy(str(project))("Bash", {"command": command})
-    assert "settings_protect" not in [f.check for f in found]
-    assert len(read) <= _MAX_JOINED
+    protect = [f.message for f in found if f.check == "settings_protect"]
+    assert protect == ([] if says is None else [protect[0]]) and len(read) <= _MAX_JOINED
+    assert says is None or says in protect[0]
+
+
+def test_lines_past_the_folders_bound_are_refused_naming_it(place):
+    _home, project, _other = place
+    _write(project, PROTECT)
+    policy = settings_policy(str(project))
+    assert policy("Bash", {"command": NESTED + "touch x"}) == []
+    over = "".join(f"cd d{i};" for i in range(65)) + "touch x"
+    found = policy("Bash", {"command": over})
+    assert [f.check for f in found] == ["settings_protect"] and FOLDERS in found[0].message
+    # the bound is the call's: two lines under it, together over it
+    half = "".join(f"cd d{i};" for i in range(40)) + "touch x"
+    assert policy("Bash", {"command": half}) == []
+    twice = {"steps": [{"command": half}, {"command": half.replace("cd d", "cd f")}]}
+    found = policy("mcp__shell__run", twice)
+    assert [f.check for f in found] == ["settings_protect"] and FOLDERS in found[0].message
 
 
 def test_a_line_past_the_bound_is_refused_naming_it_with_the_entries_on_the_record(place, tmp_path):
@@ -850,16 +965,20 @@ def test_a_line_past_the_bound_is_refused_naming_it_with_the_entries_on_the_reco
 
     _home, project, _other = place
     path = _write(project, PROTECT)
-    words = " ".join(f"w{i}" for i in range(300))
-    # 121 folders and over 400 words: more joins than the bound, and no protected path
-    over = "".join(f"cd e{i};" for i in range(120)) + "touch " + words
-    # 81 folders and the same words: under the bound, and passed
-    under = "".join(f"cd e{i};" for i in range(80)) + "touch " + words
+    # 40 nested folders (80 to read from) and 420 words: more joins than the bound, and no
+    # protected path
+    over = "".join(f"cd e{i};" for i in range(40)) + "touch " + _words(420)
+    # the same folders and 300 words: under the bound, and passed
+    under = "".join(f"cd e{i};" for i in range(40)) + "touch " + _words(300)
     policy = settings_policy(str(project))
     assert policy("Bash", {"command": under}) == []
     # the bound is the call's: two lines under it, together over it
-    twice = {"steps": [{"command": under}, {"command": under.replace("cd e", "cd f")}]}
-    assert [f.check for f in policy("mcp__shell__run", twice)] == ["settings_protect"]
+    part = "".join(f"cd e{i};" for i in range(20)) + "touch " + _words(420)
+    assert policy("Bash", {"command": part}) == []
+    twice = {"steps": [{"command": part}, {"command": part.replace("cd e", "cd f")}]}
+    found = policy("mcp__shell__run", twice)
+    assert [f.check for f in found] == ["settings_protect"]
+    assert f"joins more than {_MAX_JOINED} words" in found[0].message
     found = policy("Bash", {"command": over})
     assert [f.check for f in found] == ["settings_protect"]
     assert f"joins more than {_MAX_JOINED} words" in found[0].message
