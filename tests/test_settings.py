@@ -323,17 +323,20 @@ def test_a_caller_cannot_write_the_settings_provenance(place, tmp_path):
     assert control["settings_entries"] == [f"allow remove build ({home / SETTINGS_NAME})"]
 
 
-def test_two_calls_at_once_under_different_settings_each_record_their_own(place, tmp_path):
+def test_two_calls_at_once_under_different_settings_each_record_their_own(
+    place, tmp_path, monkeypatch
+):
     home, one, two = place
     _write(home, CLEANUP)
     _write(two, {"version": 1, "protect": ["build/"]})
+    # both calls are inside their policies before either is recorded (review of 0.22.0,
+    # finding 10: meeting only before the call, one slot shared by both policies could pass)
+    _held_inside_the_policy(monkeypatch, threading.Barrier(2))
     policies = {"one": settings_policy(str(one)), "two": settings_policy(str(two))}
     logs = {name: AuditLog(str(tmp_path / f"{name}.jsonl")) for name in policies}
-    start = threading.Barrier(2)
     out = {}
 
     def ask(name):
-        start.wait()
         # the same line under each project's settings, at the same moment
         out[name] = decide(
             "Bash", {"command": "rm -rf build"}, policies[name], audit=logs[name], surface="test"
@@ -354,6 +357,63 @@ def test_two_calls_at_once_under_different_settings_each_record_their_own(place,
     assert first["settings_entries"] == [f"allow remove build ({home / SETTINGS_NAME})"]
     assert "settings_entries" not in second
     assert first["settings_sha256"] != second["settings_sha256"]
+
+
+def _held_inside_the_policy(monkeypatch, meet):
+    """Every settings policy built after this waits at ``meet`` inside each call, after it
+    has started the call's record and before it writes an entry to it: two calls at once
+    are then both inside the policy before either is recorded."""
+    from recusal import deny_list
+
+    real = deny_list.deny_list_policy
+
+    def held(**options):
+        inner = real(**options)
+
+        def policy(tool_name, tool_input):
+            found = inner(tool_name, tool_input)
+            meet.wait(timeout=60)
+            return found
+
+        return policy
+
+    monkeypatch.setattr(deny_list, "deny_list_policy", held)
+
+
+def test_two_calls_at_once_through_one_policy_each_record_their_own_entry(
+    place, tmp_path, monkeypatch
+):
+    """Review of the shipped 0.22.0, finding 10: the test above gives each thread its own
+    policy, so it passed with the per-call variable replaced by one plain slot per policy.
+    Here one policy judges two calls at once, in two threads held together inside the
+    policy call: one granted by the home file, one refused by the project's protect entry.
+    Each record names its own call's entry and no other."""
+    home, project, _other = place
+    _write(home, CLEANUP)
+    path = _write(project, PROTECT)
+    _held_inside_the_policy(monkeypatch, threading.Barrier(2))
+    shared = settings_policy(str(project))
+    calls = {
+        "grant": ("Bash", {"command": "rm -rf build"}),
+        "protect": ("Write", {"file_path": "infra/a.tf", "content": "x"}),
+    }
+    logs = {name: AuditLog(str(tmp_path / f"{name}.jsonl")) for name in calls}
+    out = {}
+
+    def ask(name):
+        tool, tool_input = calls[name]
+        out[name] = decide(tool, tool_input, shared, audit=logs[name], surface="test")[0]
+
+    threads = [threading.Thread(target=ask, args=(name,)) for name in calls]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert out == {"grant": "defer", "protect": "deny"}
+    grant = load(logs["grant"].path)[-1]["action"]["control"]["settings_entries"]
+    protect = load(logs["protect"].path)[-1]["action"]["control"]["settings_entries"]
+    assert grant == [f"allow remove build ({home / SETTINGS_NAME})"]
+    assert protect == [f"protect 'infra/' ({path})"]
 
 
 REFUSE = {
@@ -914,6 +974,38 @@ def test_two_policies_judging_in_the_same_thread_keep_their_own_entries(place, t
     assert "settings_entries" not in two["action"]["control"]
     assert one["action"]["control"]["settings_sha256"] == first.settings.sha256
     assert two["action"]["control"]["settings_sha256"] == second.settings.sha256
+
+
+def test_two_tasks_judging_through_one_policy_in_the_same_thread_keep_their_own_entries(
+    place,
+):
+    """Review of the shipped 0.22.0, finding 10: the test above uses two policies, so it
+    passed with the per-call variable replaced by one plain slot per policy. Here two
+    asyncio tasks in one thread share one policy, and each reads its call's entries only
+    after the other task has judged its own call."""
+    import asyncio
+
+    home, project, _other = place
+    _write(home, CLEANUP)
+    path = _write(project, PROTECT)
+    shared = settings_policy(str(project))
+
+    async def ask(tool_name, tool_input, mine, theirs):
+        shared(tool_name, tool_input)
+        mine.set()
+        await theirs.wait()  # the other task judges its call before this one reads
+        return shared.get_control_identity().get("settings_entries")
+
+    async def both():
+        protect_done, grant_done = asyncio.Event(), asyncio.Event()
+        return await asyncio.gather(
+            ask("Write", {"file_path": "infra/a.tf", "content": "x"}, protect_done, grant_done),
+            ask("Bash", {"command": "rm -rf build"}, grant_done, protect_done),
+        )
+
+    protect, grant = asyncio.run(both())
+    assert protect == [f"protect 'infra/' ({path})"]
+    assert grant == [f"allow remove build ({home / SETTINGS_NAME})"]
 
 
 def test_a_snapshot_built_from_lists_holds_no_list_that_could_change_it():
