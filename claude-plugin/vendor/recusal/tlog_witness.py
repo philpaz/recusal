@@ -40,11 +40,12 @@ customer's verifier.
 What this is not: a network service, or a signer. ``sign`` turns the checkpoint text into the
 witness's cosignature lines, and each function in ``logs`` says whether a note's signature
 lines hold a valid signature by that log's key. No signature algorithm is in the standard
-library; a later ``recusal[witness]`` extra supplies them (tlog-witness: "Witnesses SHOULD
-use ML-DSA-44."). One process: a lock makes each check-and-record atomic, as the spec
-requires ("checking the old size against the latest checkpoint and persisting the new
-checkpoint must be performed atomically"); two processes sharing a store folder are not
-serialized."""
+library; with the ``recusal[witness]`` extra, :mod:`recusal._signing` supplies both: a
+witness's ML-DSA-44 key (``load_key(path).sign``; tlog-witness: "Witnesses SHOULD use
+ML-DSA-44.") and ``trusts(keys)`` for each log. One process: a lock makes each
+check-and-record atomic, as the spec requires ("checking the old size against the latest
+checkpoint and persisting the new checkpoint must be performed atomically"); two processes
+sharing a store folder are not serialized."""
 
 import base64
 import hashlib

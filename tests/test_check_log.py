@@ -7,8 +7,11 @@
   checkpoint's root, and then stands for the chain checkpoint at that size. Grounded in the
   0.23 spike's log: the roots at 65 and 68 transparency-dev/merkle computed, and checkpoint
   C40 exactly as the log signed it and omniwitness cosigned it.
-- Never plain VERIFIED: the checkpoint's status (``as_given``, ``not_checked``) stands beside
-  the history, in words and JSON; a signed checkpoint whose signatures are not checked exits 2.
+- Never plain VERIFIED: the checkpoint's status (``as_given``, ``not_checked``,
+  ``authenticated``, ``signature_failed``) stands beside the history, in words and JSON, with
+  each signature line named; a signed checkpoint whose log signature was not checked against
+  a key given exits 2; one whose signature fails under a key given verifies nothing (exit 1).
+  The signed cases use the 0.23 spike's real notes (tests/test_signing.py says what they are).
 - A ``short`` history verifies nothing (``through`` 0) and no call is judged from it.
 - ``allowed`` names its boundary; a call that is provisional or not established exits 3.
 - Only a permit is superseded or provisional (the sign-off's 4.8).
@@ -20,12 +23,15 @@ import io
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 import pytest
 
 import recusal
+from recusal import _signing
 from recusal.__main__ import audit_check_command, main
+from recusal._signing import Signature
 from recusal.audit import GENESIS, AuditLog, load, verify_file
 from recusal.checkpoint import (
     ANCHOR_STATUSES,
@@ -221,20 +227,37 @@ def test_a_matching_c2sp_checkpoint_is_the_chain_checkpoint_at_its_size(size):
 
 
 NOT_CHECKED = (
-    "checkpoint not_checked (checked against a checkpoint you supplied; its signatures are not "
-    "checked)"
+    "checkpoint not_checked (checked against a checkpoint you supplied; it carries signatures, "
+    "but none by its log was checked against a key you gave (--key), so nothing shows who made "
+    "it)"
 )
+C40_LINE = f"signature by {ORIGIN}, key ID fb83e628: unknown, log, not_checked"
 
 
 def test_a_signed_checkpoint_is_named_not_checked():
     check = check_log(str(SPIKE_LOG), Anchor.c2sp(C40_SIGNED))
-    assert check.anchor.status == "not_checked" and check.anchor.signatures == ()
+    assert check.anchor.status == "not_checked"
+    assert check.anchor.signatures == (
+        Signature(ORIGIN, "fb83e628", None, "unknown", "log", "not_checked", None),
+    )
     assert check.history == History("verified", 40, 28, [])
     assert check.lines()[0] == (
         "VERIFIED: the first 40 of 68 entries (seq 0 to 39); 28 later entries (seq 40 to 67) "
         f"unwitnessed; {NOT_CHECKED}"
     )
+    assert check.lines()[2:] == [C40_LINE] and check.exit_code == 2
     assert check.to_dict()["anchor"]["status"] == "not_checked"
+    assert check.to_dict()["anchor"]["signatures"] == [
+        {
+            "name": ORIGIN,
+            "key_id": "fb83e628",
+            "type": None,
+            "algorithm": "unknown",
+            "role": "log",
+            "status": "not_checked",
+            "time": None,
+        }
+    ]
     # the same checkpoint unsigned is as_given; the history is the same
     unsigned = check_log(str(SPIKE_LOG), _c2sp(40, ROOT_40))
     assert unsigned.anchor.status == "as_given" and unsigned.history == check.history
@@ -633,8 +656,193 @@ def test_every_history_status_has_a_scenario(tmp_path):
         check_log(path, Anchor.count_hash(1, "a" * 64)).history.status,
         check_log(str(tmp_path / "absent"), _head(entries, 2)).history.status,
     }
-    assert seen == set(HISTORY_STATUSES)
-    assert set(ANCHOR_STATUSES) == {"as_given", "not_checked"}
+    # a failed signature needs the witness extra to be found: its own tests, below
+    assert seen == set(HISTORY_STATUSES) - {"signature_failed"} and len(HISTORY_STATUSES) == 5
+    assert set(ANCHOR_STATUSES) == {"as_given", "not_checked", "authenticated", "signature_failed"}
+
+
+# ---- signatures checked against the keys given (recusal[witness]) -----------------------------
+
+needs_signing = pytest.mark.skipif(not _signing.available(), reason=f"needs {_signing.INSTALL}")
+FIXTURES = Path(__file__).parent / "fixtures"
+KEYS = json.loads((FIXTURES / "tlog_spike_keys.json").read_text(encoding="utf-8"))
+C65_NOTE = (FIXTURES / "tlog_spike_C65.cosigned").read_text(encoding="utf-8")
+PQ_LOG = FIXTURES / "tlog_spike_pq_audit.jsonl"
+PQ = "acme.example/recusal-audit/v1/agents-pq"
+C31_NOTE = (FIXTURES / "tlog_spike_pq_C31.cosigned").read_text(encoding="utf-8")
+W_ML = "customer.example/witness-mldsa"
+
+
+def _tampered(note, line_index, at=100):
+    """``note`` with one byte of its ``line_index``-th signature changed."""
+    text, _, block = note.partition("\n\n")
+    lines = block.rstrip("\n").split("\n")
+    name, signature = lines[line_index].split(" ")[1:]
+    raw = bytearray(base64.b64decode(signature))
+    raw[4 + at] ^= 1
+    lines[line_index] = f"{DASH} {name} {base64.b64encode(bytes(raw)).decode('ascii')}"
+    return text + "\n\n" + "\n".join(lines) + "\n"
+
+
+@needs_signing
+def test_an_ml_dsa_log_signature_under_the_key_given_is_authenticated():
+    keys = [KEYS["log_pq"], KEYS["w_mldsa"]]
+    check = check_log(str(PQ_LOG), Anchor.c2sp(C31_NOTE, keys))
+    assert check.anchor.status == "authenticated" and check.exit_code == 0
+    assert check.history == History("verified", 31, 0, [])
+    assert check.lines() == [
+        "VERIFIED: the first 31 of 31 entries (seq 0 to 30); checkpoint authenticated (checked "
+        "against a checkpoint you supplied; its log's signature verifies under a key you gave "
+        "(ML-DSA-44))",
+        f"checkpoint: C2SP, origin {PQ}, size 31, root {C31_NOTE.splitlines()[2]}",
+        f"signature by {PQ}, key ID 690e874c: ML-DSA-44, log, verified, "
+        "time 1797121126 (2026-12-13T00:18:46Z)",
+        f"signature by {W_ML}, key ID 37cfd0b3: ML-DSA-44, cosigner, verified, "
+        "time 1797121126 (2026-12-13T00:18:46Z)",
+    ]
+    signatures = check.to_dict()["anchor"]["signatures"]
+    assert [(s["type"], s["status"], s["time"]) for s in signatures] == [
+        (6, "verified", 1797121126),
+        (6, "verified", 1797121126),
+    ]
+
+
+@needs_signing
+def test_an_ed25519_log_signature_alone_is_authenticated_and_said_to_be_classical():
+    check = check_log(str(SPIKE_LOG), Anchor.c2sp(C65_NOTE, [KEYS["log_eu1"]]))
+    assert check.anchor.status == "authenticated" and check.exit_code == 0
+    assert check.words().anchor.endswith(
+        "(Ed25519); Ed25519 only: a classical signature, not a post-quantum one"
+    )
+    assert [s.status for s in check.anchor.signatures] == ["verified", "unknown_key", "unknown_key"]
+    assert check.lines()[2] == (
+        f"signature by {ORIGIN}, key ID fb83e628: Ed25519, log, verified"
+    )  # an Ed25519 log signature carries no time
+    assert check.lines()[3] == (
+        "signature by customer.example/witness-ed25519, key ID 62143b3b: unknown, cosigner, "
+        "unknown_key"
+    )
+
+
+@needs_signing
+def test_a_witness_s_key_alone_leaves_the_log_s_signature_not_checked_exit_2():
+    check = check_log(str(PQ_LOG), Anchor.c2sp(C31_NOTE, [KEYS["w_mldsa"]]))
+    assert check.anchor.status == "not_checked" and check.exit_code == 2
+    assert [(s.role, s.status) for s in check.anchor.signatures] == [
+        ("log", "unknown_key"),
+        ("cosigner", "verified"),
+    ]
+    assert check.history.status == "verified"  # the history is told, the exit says not checked
+
+
+@needs_signing
+@pytest.mark.parametrize("line, role", [(0, "log"), (1, "cosigner")])
+def test_a_signature_that_fails_under_its_key_verifies_nothing_exit_1(line, role):
+    keys = [KEYS["log_pq"], KEYS["w_mldsa"]]
+    entry = load(str(PQ_LOG))[3]["hash"]
+    check = check_log(str(PQ_LOG), Anchor.c2sp(_tampered(C31_NOTE, line), keys), calls=entry)
+    assert check.anchor.status == "signature_failed" and check.exit_code == 1
+    name, key = [(PQ, "690e874c"), (W_ML, "37cfd0b3")][line]
+    assert check.history == History(
+        "signature_failed",
+        0,
+        0,
+        [
+            f"the {role} signature by {name} (key ID {key}, ML-DSA-44) does not verify under "
+            "the key you gave for it: the checkpoint is refused whole, and no entry is compared "
+            "with it"
+        ],
+    )
+    assert check.lines()[0] == (
+        "SIGNATURE FAILED: nothing verified; checkpoint signature_failed (a signature on the "
+        "checkpoint you supplied does not verify under the key you gave for it, so the "
+        "checkpoint is refused whole and nothing is verified)"
+    )
+    assert [(c.status, c.detail) for c in check.calls] == [
+        ("not_established", "the history did not verify")
+    ]
+    assert check.to_dict()["status"] == "signature_failed"
+
+
+@needs_signing
+def test_a_broken_log_is_broken_whatever_the_checkpoint_s_signature(tmp_path):
+    damaged = tmp_path / "audit.jsonl"
+    damaged.write_bytes(PQ_LOG.read_bytes() + b"{not json\n")
+    anchor = Anchor.c2sp(_tampered(C31_NOTE, 0), [KEYS["log_pq"]])
+    check = check_log(str(damaged), anchor)
+    assert (check.history.status, check.anchor.status, check.exit_code) == (
+        "broken",
+        "signature_failed",
+        1,
+    )
+
+
+def test_a_history_that_did_not_verify_exits_1_beside_a_checkpoint_not_checked(tmp_path):
+    """Exit 2 says a signed checkpoint was not checked; a history that did not verify says
+    more, and is said first."""
+    damaged = tmp_path / "audit.jsonl"
+    damaged.write_bytes(SPIKE_LOG.read_bytes() + b"{not json\n")
+    for log in (str(damaged), str(tmp_path / "absent.jsonl")):
+        check = check_log(log, Anchor.c2sp(C40_SIGNED))
+        assert (check.history.status, check.anchor.status, check.exit_code) == (
+            "broken",
+            "not_checked",
+            1,
+        )
+    short = check_log(str(SPIKE_LOG), Anchor.c2sp(C40_SIGNED.replace("\n40\n", "\n90\n")))
+    assert (short.history.status, short.exit_code) == ("short", 1)
+
+
+@needs_signing
+def test_the_command_checks_each_key_given_and_exits_as_the_result_says(tmp_path, capsys):
+    cp = tmp_path / "c31.cosigned"
+    cp.write_bytes(C31_NOTE.encode())
+    log_key, w_key = KEYS["log_pq"], KEYS["w_mldsa"]
+    args = ["audit", "check", str(PQ_LOG), "--checkpoint-file", str(cp)]
+    assert main([*args, "--key", log_key, "--key", w_key, "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["anchor"]["status"] == "authenticated" and payload["exit_code"] == 0
+    assert [s["status"] for s in payload["anchor"]["signatures"]] == ["verified", "verified"]
+    assert main(args) == 2  # signed, and no key given
+    assert NOT_CHECKED in capsys.readouterr().out
+    bad = tmp_path / "bad.cosigned"
+    bad.write_bytes(_tampered(C31_NOTE, 1).encode())
+    assert main(["audit", "check", str(PQ_LOG), "--checkpoint-file", str(bad), "--key", w_key]) == 1
+    assert capsys.readouterr().out.startswith("SIGNATURE FAILED: nothing verified")
+
+
+def test_keys_the_command_cannot_use_are_an_error_exit_2(tmp_path):
+    signed = tmp_path / "c40.txt"
+    signed.write_bytes(C40_SIGNED.encode())
+    plain = tmp_path / "c65.txt"
+    plain.write_bytes(BODY.encode())
+    key = KEYS["log_eu1"]
+    for given, keys, why in [
+        ({"checkpoint_file": str(signed)}, ["not a key"], "--key is not a verifier key you can use"),
+        ({"checkpoint_file": str(signed)}, key, "--key is not a verifier key you can use"),
+        ({"checkpoint": "0:" + GENESIS}, [key], "COUNT:HASH has none"),
+        ({"checkpoint_file": str(plain)}, [key], "--key checks nothing: --checkpoint-file carries "
+         "no signature"),
+    ]:  # fmt: skip
+        code, text = _cli(str(SPIKE_LOG), {**given, "keys": keys})
+        assert code == 2 and text.startswith("FAIL (failed closed)") and why in text, why
+
+
+def test_without_the_extra_a_key_given_is_an_error_naming_the_install(tmp_path, monkeypatch):
+    """cryptography blocked, as on an install without recusal[witness]: a key that matches a
+    line cannot be checked, so the command says how to install, and exits 2."""
+    for name in list(sys.modules):
+        if name == "cryptography" or name.startswith("cryptography."):
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "cryptography", None)
+    signed = tmp_path / "c40.txt"
+    signed.write_bytes(C40_SIGNED.encode())
+    code, text = _cli(str(SPIKE_LOG), {"checkpoint_file": str(signed), "keys": [KEYS["log_eu1"]]})
+    assert code == 2 and "--key cannot be checked here" in text
+    assert 'pip install "recusal[witness]"' in text
+    # without a key, nothing needs the extra: not checked, exit 2, the history still told
+    code, text = _cli(str(SPIKE_LOG), {"checkpoint_file": str(signed)})
+    assert code == 2 and text.startswith("VERIFIED: the first 40 of 68") and C40_LINE in text
 
 
 # ---- what cannot be read -------------------------------------------------------------------
@@ -692,12 +900,15 @@ def test_a_signed_checkpoint_file_says_its_signatures_are_not_checked(tmp_path):
     cp = tmp_path / "c40.txt"
     cp.write_bytes(C40_SIGNED.encode())
     code, text = _cli(str(SPIKE_LOG), {"checkpoint_file": str(cp)})
-    assert code == 0 and text.startswith(
+    assert code == 2 and text == (
         "VERIFIED: the first 40 of 68 entries (seq 0 to 39); 28 later entries (seq 40 to 67) "
         f"unwitnessed; {NOT_CHECKED}\n"
+        f"checkpoint: C2SP, origin {ORIGIN}, size 40, root {ROOT_40}\n"
+        f"{C40_LINE}\n"
     )
     code, text = _cli(str(SPIKE_LOG), {"checkpoint_file": str(cp), "as_json": True})
-    assert json.loads(text)["anchor"]["status"] == "not_checked"
+    payload = json.loads(text)
+    assert code == 2 == payload["exit_code"] and payload["anchor"]["status"] == "not_checked"
 
 
 def test_the_command_exits_3_for_a_call_it_cannot_settle(tmp_path):

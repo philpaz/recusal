@@ -3,7 +3,9 @@ outside the append path, with no state of its own. Driven against the reference 
 (recusal.tlog_witness) over the 0.23 spike's own log: what is delivered at 40, 65 and 68
 entries must carry the roots omniwitness cosigned (40) and transparency-dev/merkle computed (65,
 68), and the extension 40 to 65 the five-hash proof the spike's witness accepted. The
-signatures are stand-ins, as in tests/test_tlog_witness.py."""
+signatures are stand-ins, as in tests/test_tlog_witness.py, except in the last section: there
+the log's own test-only key files sign (recusal._signing) and the witness cosigns through the
+same module."""
 
 import base64
 import hashlib
@@ -11,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from recusal import _signing
 from recusal.audit import AuditLog, load
 from recusal.deliver import DeliveryConflict
 from recusal.evidence import Finding, compute_verdict
@@ -258,3 +261,85 @@ def test_the_log_key_signs_the_checkpoint_text(world):
     entries = load(str(path))
     assert len(entries) == 40
     assert seen == [f"{ORIGIN}\n40\n{ROOT_40}\n".encode()]
+
+
+# ---- the log's own key files (recusal[witness]) -----------------------------------------------
+
+needs_signing = pytest.mark.skipif(not _signing.available(), reason=f"needs {_signing.INSTALL}")
+
+
+@pytest.fixture
+def keyed(tmp_path):
+    """A test-only log key pair (ML-DSA-44, and Ed25519 as the opt-in second line) and a
+    witness ML-DSA-44 key, all made in this test's folder; the reference witness trusts the
+    log's ML-DSA-44 key and cosigns with its own."""
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    log_ml = _signing.generate_key(ORIGIN, str(keys / "log-ml.key"))
+    log_ed = _signing.generate_key(ORIGIN, str(keys / "log-ed.key"), algorithm="Ed25519")
+    w = _signing.generate_key("witness.example/w1", str(keys / "w.key"))
+    witness = TreeWitness(
+        str(tmp_path / "witness"),
+        sign=_signing.load_key(str(keys / "w.key")).sign,
+        logs={ORIGIN: _signing.trusts([log_ml])},
+    )
+    return keys, witness, {"log_ml": log_ml, "log_ed": log_ed, "w": w}
+
+
+@needs_signing
+def test_the_log_s_key_files_sign_and_the_witness_cosigns_through_the_same_module(keyed, tmp_path):
+    keys, witness, vkeys = keyed
+    files = [str(keys / "log-ed.key"), str(keys / "log-ml.key")]
+    path = _log(tmp_path / "audit.jsonl", 40)
+    done = deliver_checkpoint(path, ORIGIN, witness.add_checkpoint, key_files=files)
+    assert (done.size, _b64(done.root)) == (40, ROOT_40)
+    found = _signing.check_note(*split_note(done.note + done.cosignature), list(vkeys.values()))
+    assert [(s.name, s.algorithm, s.role, s.status) for s in found] == [
+        (ORIGIN, "ML-DSA-44", "log", "verified"),
+        (ORIGIN, "Ed25519", "log", "verified"),
+        ("witness.example/w1", "ML-DSA-44", "cosigner", "verified"),
+    ]
+    # the extension to 65: the witness checks the log's signature again, then the proof
+    done = deliver_checkpoint(_log(tmp_path / "audit.jsonl", 65), ORIGIN, witness.add_checkpoint,
+                              key_files=files)  # fmt: skip
+    assert (done.size, done.old_size, _b64(done.root)) == (65, 40, ROOT_65)
+
+
+@needs_signing
+def test_a_note_signed_by_another_key_is_refused_by_the_witness(keyed, tmp_path):
+    keys, witness, _ = keyed
+    other = tmp_path / "other.key"
+    _signing.generate_key(ORIGIN, str(other))  # same name, another key: not the one trusted
+    with pytest.raises(WitnessError) as refused:
+        deliver_checkpoint(_log(tmp_path / "audit.jsonl", 40), ORIGIN, witness.add_checkpoint,
+                           key_files=[str(other)])  # fmt: skip
+    assert refused.value.status == 403
+    assert witness.latest(ORIGIN).size == 0 and witness.latest(ORIGIN).note is None
+
+
+@needs_signing
+def test_key_files_that_cannot_sign_for_the_log_send_nothing(keyed, tmp_path):
+    keys, _, _ = keyed
+    sent = []
+    path = _log(tmp_path / "audit.jsonl", 40)
+    for files, why in [
+        ([str(keys / "log-ed.key")], "Ed25519 is only a second line"),
+        ([str(keys / "w.key")], "signs no checkpoint of"),
+        ([str(keys / "log-ml.key")] * 2, "given twice"),
+    ]:
+        with pytest.raises(ValueError, match=why):
+            deliver_checkpoint(path, ORIGIN, sent.append, key_files=files)
+    with pytest.raises(FileNotFoundError):
+        deliver_checkpoint(path, ORIGIN, sent.append, key_files=[str(keys / "absent.key")])
+    assert sent == []
+
+
+def test_a_signer_is_given_one_way(world):
+    path, witness = world
+    log = _log(path, 40)
+    for kw in ({}, {"sign": log_sign, "key_files": ["log.key"]}):
+        with pytest.raises(ValueError, match="one of the two"):
+            deliver_checkpoint(log, ORIGIN, witness, **kw)
+    with pytest.raises(ValueError, match="not one string"):
+        deliver_checkpoint(log, ORIGIN, witness, key_files="log.key")
+    assert witness.sent == []

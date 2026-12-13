@@ -4,7 +4,8 @@ There were three copies: the command line's (``__main__._atomic_write``, also us
 ``codex.py`` and the C2SP reference witness), the cleanup consent's in ``settings.py``, and the
 chain witness's in ``witness.py``. They now share ``recusal/_atomic.py``. These tests hold the
 shared one to what each copy promised, and hold the package to the one copy: no other module
-moves a file into place or makes its own temporary file."""
+moves a file into place or makes its own temporary file. Likewise one helper makes a new
+private file (``_atomic.create_new``: the repair backup, a signing key file)."""
 
 import ast
 import os
@@ -45,6 +46,54 @@ def test_one_module_alone_moves_a_file_into_place():
 def test_negative_control_the_lock_sees_a_copy():
     copy = "import os, tempfile\nh, t = tempfile.mkstemp()\nos.replace(t, 'x')\n"
     assert _calls(copy) & MOVES == {"os.replace", "tempfile.mkstemp"}
+
+
+def _exclusive(source):
+    """Whether ``source`` names ``os.O_EXCL``: it makes a new file of its own."""
+    return any(
+        isinstance(node, ast.Attribute) and node.attr == "O_EXCL"
+        for node in ast.walk(ast.parse(source))
+    )
+
+
+def test_one_module_alone_makes_a_new_private_file():
+    """The audit log's repair backup and a signing key file are both made by
+    ``_atomic.create_new``: created exclusively, mode 0600 on POSIX."""
+    makers = [p.name for p in sorted(PACKAGE.glob("*.py")) if _exclusive(p.read_text("utf-8"))]
+    assert makers == ["_atomic.py"]
+    # the lock's own negative control: it sees one
+    assert _exclusive("import os\nos.open('k', os.O_CREAT | os.O_EXCL, 0o600)\n")
+
+
+def test_a_new_private_file_is_never_one_that_exists(tmp_path):
+    from recusal._atomic import create_new
+
+    held = tmp_path / "held"
+    held.write_bytes(b"kept")
+    with pytest.raises(FileExistsError):
+        create_new(str(held))
+    assert held.read_bytes() == b"kept"
+    fd = create_new(str(tmp_path / "new"))
+    os.close(fd)
+    if os.name != "nt":
+        assert (tmp_path / "new").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_new_private_file_asks_mode_0600_on_every_platform(monkeypatch, tmp_path):
+    """Windows keeps only the write bit of a mode, so the mode asked is pinned here, where
+    every platform runs it; the mode the file gets is pinned on POSIX above."""
+    from recusal import _atomic
+
+    asked = []
+    real = os.open
+
+    def recording(path, flags, mode=0o777):
+        asked.append(mode)
+        return real(path, flags, mode)
+
+    monkeypatch.setattr(_atomic.os, "open", recording)
+    os.close(_atomic.create_new(str(tmp_path / "new")))
+    assert asked == [0o600]
 
 
 def _called_names(source):

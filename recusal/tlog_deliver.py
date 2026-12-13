@@ -2,10 +2,17 @@
 
 The C2SP form of :mod:`recusal.deliver`, and it sends no entries. From the log file it builds
 the tree (:mod:`recusal.tlog`), the checkpoint for the log's current size and the consistency
-proof from the size the witness last cosigned, has the log's key sign the checkpoint
-(``sign``), and submits the ``add-checkpoint`` request (``submit``: the reference witness's
+proof from the size the witness last cosigned, has the log's key sign the checkpoint, and
+submits the ``add-checkpoint`` request (``submit``: the reference witness's
 :meth:`recusal.tlog_witness.TreeWitness.add_checkpoint`, or a client for a witness across the
 network, which this module does not include).
+
+The log's key signs in one of two ways. ``key_files``: the paths of the log's own key files
+(:func:`recusal._signing.load_log_keys`: an ML-DSA-44 key named after the origin, and an
+Ed25519 one only as an opt-in second line), read here, by the delivery step, never by the
+agent; this needs ``pip install "recusal[witness]"``. Or ``sign``: a function that turns the
+checkpoint text into the log's signature lines, for a signer kept elsewhere. One of the two,
+never both.
 
 The size the witness last cosigned comes from the caller (``old_size``: the size of the last
 delivery, where it is known), and otherwise from the witness itself. tlog-witness answers a
@@ -27,8 +34,10 @@ from the entries of that one read; a log that does not verify is not delivered
 it: delivering it shows a witness that holds more as a conflict. It reads the whole file each
 time: a reference, not tuned for large logs."""
 
-from typing import Any, Callable, Dict, List, NamedTuple
+from functools import partial
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence
 
+from ._signing import load_log_keys, sign_lines
 from .audit import _read_strict
 from .deliver import DeliveryConflict
 from .tlog import (
@@ -76,13 +85,21 @@ def deliver_checkpoint(
     origin: str,
     submit: Callable[[bytes], WitnessAnswer],
     *,
-    sign: Callable[[bytes], str],
+    sign: Optional[Callable[[bytes], str]] = None,
+    key_files: Sequence[str] = (),
     old_size: int = 0,
 ) -> Delivered:
     """Deliver the tree head of the log at ``path`` to the witness behind ``submit``, as the
-    module describes. ``sign`` turns the checkpoint text into the log's signature lines."""
+    module describes: signed by the log's ``key_files``, or by ``sign``, one of the two. The
+    keys are read before the log, so a key that cannot sign sends nothing."""
     if not isinstance(old_size, int) or isinstance(old_size, bool) or old_size < 0:
         raise ValueError(f"an old size is a whole number of entries, not {old_size!r}")
+    if isinstance(key_files, str):
+        raise ValueError("key_files is a list of key file paths, not one string")
+    if (sign is None) == (not key_files):
+        raise ValueError("give the log's key_files or a sign function: one of the two")
+    if sign is None:
+        sign = partial(sign_lines, signers=load_log_keys(key_files, origin))
     entries: List[Dict[str, Any]] = []
     try:
         read = _read_strict(path)

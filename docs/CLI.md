@@ -74,11 +74,19 @@ it, and this command reports the chain as broken.
 
 Checks a JSONL audit log against a checkpoint you fetched yourself from your own witness, and
 gives two results, never one: how far the history is verified, and, for a call, what that
-verified part shows. Beside them it names what is known of the checkpoint: `as_given` (taken as
-supplied, with no signature) or `not_checked` (it carries signatures, which this release does
-not check). Exit 0 verified, 1 short of the checkpoint, a conflict or broken, 2 no checkpoint it
-can read (or one it refuses) or an `--html` file it cannot write, 3 verified but a call is
-provisional or not established. Its
+verified part shows. Beside them it names what is known of who made the checkpoint:
+`as_given` (taken as supplied, with no signature), `not_checked` (it carries signatures, but
+none by its log was checked against a key you gave), `authenticated` (its log's signature
+verifies under a key you gave with `--key`, and no signature by a key you gave fails) or
+`signature_failed` (a signature by a key you gave does not verify: the checkpoint is refused
+whole, and the history is `SIGNATURE FAILED`, verifying nothing). Each signature line is named
+with its signer, key ID, algorithm, role (`log` where its name is the checkpoint's origin,
+`cosigner` otherwise), status (`verified`, `failed`, `unknown_key` for a line by no key you
+gave, `not_checked` where you gave none) and, where it verified and carries one, its time. Exit
+0 verified, 1 short of the checkpoint, a conflict, broken or a signature failed, 2 no
+checkpoint it can read (or one it refuses), a signed checkpoint whose log signature was not
+checked against a key you gave, a key it cannot use, or an `--html` file it cannot write, 3
+verified but a call is provisional or not established. Its
 argument is the path to the log. The log is read once, as `audit verify` reads it: a line it
 cannot read is a broken log, and every result comes from that one read. Entries after the
 checkpoint are named as unwitnessed, never verified. A history short of the checkpoint verifies
@@ -89,7 +97,8 @@ number of entries and a place in the log always its `seq`, counted from 0: `VERI
 | Flag | What it does |
 |---|---|
 | `--checkpoint COUNT:HASH` | The checkpoint from your witness, as a count and the last entry's hash. Give this or `--checkpoint-file`. |
-| `--checkpoint-file FILE` | The checkpoint from your witness as a C2SP checkpoint (origin, size, Merkle root), alone or as a signed note. It matches where the Merkle root of the log's first entries, as many as its size, is its root. Its signatures are not checked yet. One with extension lines is refused (exit 2), with the lines named: no signature covers them. |
+| `--checkpoint-file FILE` | The checkpoint from your witness as a C2SP checkpoint (origin, size, Merkle root), alone or as a signed note. It matches where the Merkle root of the log's first entries, as many as its size, is its root. A signed one exits 2 unless `--key` checks its log's signature. One with extension lines is refused (exit 2), with the lines named: no signature covers them. |
+| `--key KEYSTRING` | A verifier key (`name+keyid+key`, C2SP signed-note) you obtained yourself, to check the checkpoint's signatures: the log's (ML-DSA-44, or Ed25519) and any witness's. Repeat it for each key. A line whose name and key ID match a key given is verified; any other is `unknown_key`. A key proves who signed only if you obtained its full key string yourself. Needs `pip install "recusal[witness]"` (cryptography 48.0.0 or later) where a line is by a key given; without it the command says so and exits 2. A key given with `--checkpoint COUNT:HASH`, or with a checkpoint that carries no signature, exits 2. |
 | `--call HASH` | The hash of a call's entry: reports it as allowed (deferred to the host, not that it ran), refused or retry, each as of the checkpoint (a correction recorded after it, or left out of the log handed over, would not appear), superseded, provisional (its correction lies past the checkpoint) or not established. Only a permit is superseded or provisional: a refusal or retry that a later refusal names stays refused or retry. |
 | `--json` | Writes the result as JSON instead of text, with the bytes it read (their SHA-256 and size), the checkpoint and each call. |
 | `--html FILE` | Also writes the result as one offline HTML page, to a new file only (an existing file, the log itself included, is refused with exit 2 and left as it was). Without `--call` it lists every entry the checkpoint covers, as calls, in the page and in what is printed alike, up to 5,000 (a page of about 11 MB); past that it writes nothing and exits 2, and `--call HASH` writes one call's page. |
@@ -100,18 +109,21 @@ The page is written only from the result the command prints: it reads nothing el
 nothing, and carries no script, font file, image or link, with a Content-Security-Policy that
 lets it fetch nothing, so opening it tells no one. Every value in it is escaped. It shows:
 
-- the history (`VERIFIED`, `SHORT OF CHECKPOINT`, `CONFLICT` or `BROKEN`), the command's own
-  first line, each problem, and what the exit code means;
-- the checkpoint and what is known of it, in words: `as_given` (checked against a checkpoint
-  you supplied; it carries no signature, so nothing shows who made it) or `not_checked`
-  (checked against a checkpoint you supplied; its signatures are not checked);
+- the history (`VERIFIED`, `SHORT OF CHECKPOINT`, `CONFLICT`, `BROKEN` or `SIGNATURE FAILED`),
+  the command's own first line, each problem, and what the exit code means;
+- the checkpoint and what is known of who made it, in words (`as_given`, `not_checked`,
+  `authenticated` or `signature_failed`; an authenticated checkpoint names its log
+  signature's algorithm, and says where it is Ed25519 only, a classical signature), and each
+  of its signature lines: its status, the command's line for it, and its fields;
 - each call: its status, its `seq`, the decision recorded, whether the checkpoint covers it, the
   refusal that names it, and the command's words for it, each ending at the checkpoint's
   boundary. Beside a call only the entry's tool, the entry a refusal names, and what decided it
   (the recusal version and the policy digests recorded with the decision) are shown, never its
   arguments;
 - what the check does not cover: whether a call ran, anything after the checkpoint, an entry
-  left out of the log handed over, who made the checkpoint, when it was made, and arguments;
+  left out of the log handed over, who made the checkpoint unless its log's signature
+  verifies under a key you gave, how old it is (a signature's time is shown as its signer
+  wrote it, compared with no clock), and arguments;
 - the bytes judged (the log's file name, SHA-256 and size; never the folders it is in, here,
   in the JSON or in what is printed) and the command that gives the result again from the
   log and the checkpoint you hold;
@@ -121,8 +133,8 @@ lets it fetch nothing, so opening it tells no one. Every value in it is escaped.
 Each field the page shows names its place in the JSON (`data-field="calls.0.status"`), and
 each line the command prints is on the page, in order, marked `class="words"`, so a page can be
 read back against the JSON it carries. Each status is said in words beside its colour. The
-history is never green beside a checkpoint that is `as_given` or `not_checked`: there it is
-neutral, with the same words. The page is a view of one run, not evidence:
+history is green only beside an `authenticated` checkpoint; beside one that is `as_given` or
+`not_checked` it is neutral, with the same words. The page is a view of one run, not evidence:
 the log and your own checkpoint are. [`examples/audit_check_html_demo.py`](../examples/audit_check_html_demo.py)
 writes three pages from a synthetic log.
 

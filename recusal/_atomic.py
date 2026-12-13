@@ -9,13 +9,27 @@ refused, and an existing file keeps its mode. Where the caller made the new byte
 the file held, ``expected`` is that (empty for no file): just before the move the file is
 read again, and where it no longer holds it nothing is written and :class:`Changed` raised.
 That check is best effort: an edit that lands between it and the move is replaced. Nothing
-here serializes two writers."""
+here serializes two writers.
+
+:func:`create_new` is the other way the package makes a file: a new one only, never one
+that exists, readable by its owner alone (the audit log's repair backup, and a signing key
+file)."""
 
 import os
 import shutil
 from typing import Union
 
-__all__ = ["Changed", "atomic_write"]
+__all__ = ["Changed", "atomic_write", "create_new"]
+
+
+def create_new(path: str) -> int:
+    """A descriptor open for writing on a new file at ``path``, created exclusively: an
+    existing ``path``, a link included, raises ``FileExistsError`` and is left as it was. On
+    POSIX the file is made with mode 0600 (readable and writable by its owner alone; a umask
+    can only narrow it). On Windows the mode is not enforced: the file takes its folder's
+    access list. The caller writes, syncs, closes and, on failure, removes it."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    return os.open(path, flags, 0o600)
 
 
 class Changed(OSError):

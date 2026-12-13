@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from recusal import __main__ as cli
-from recusal import _audit_html
+from recusal import _audit_html, _signing
 from recusal.__main__ import main
 from recusal.audit import GENESIS, AuditLog, load
 from recusal.checkpoint import SHOWN_FIELDS, Anchor, check_log, disposition
@@ -399,6 +399,10 @@ def test_the_colours_are_the_sites_verdict_colours():
         "not_established": "pending",
         "as_given": "pending",
         "not_checked": "pending",
+        "authenticated": "pass",
+        "signature_failed": "refused",
+        "failed": "refused",
+        "unknown_key": "pending",
     }
 
 
@@ -450,15 +454,68 @@ def test_the_page_names_the_command_that_gives_the_result_again(tmp_path):
 def test_the_history_is_green_only_beside_an_authenticated_checkpoint():
     state = _audit_html._history_state
     assert state("verified", "authenticated") == "pass"
-    for anchor in ("as_given", "not_checked", "anything else"):
+    for anchor in ("as_given", "not_checked", "signature_failed", "anything else"):
         assert state("verified", anchor) == "pending"
         # what is not green keeps its colour: a failed history is never made neutral
-        assert [state(s, anchor) for s in ("short", "conflict", "broken")] == [
+        assert [state(s, anchor) for s in ("short", "conflict", "broken", "signature_failed")] == [
             "retry",
+            "refused",
             "refused",
             "refused",
         ]
     assert _audit_html.AUTHENTICATED == "authenticated"
+
+
+# ---- signatures checked against a key given (recusal[witness]) --------------------------------
+
+FIXTURES = Path(__file__).parent / "fixtures"
+needs_signing = pytest.mark.skipif(not _signing.available(), reason=f"needs {_signing.INSTALL}")
+
+
+@needs_signing
+def test_beside_an_authenticated_checkpoint_the_history_is_green_and_each_line_shown(tmp_path):
+    keys = json.loads((FIXTURES / "tlog_spike_keys.json").read_text(encoding="utf-8"))
+    log = str(FIXTURES / "tlog_spike_pq_audit.jsonl")
+    cp = str(FIXTURES / "tlog_spike_pq_C31.cosigned")
+    code, out, page = _page(
+        tmp_path, log, "--checkpoint-file", cp, "--key", keys["log_pq"], "--key", keys["w_mldsa"]
+    )
+    assert code == 0
+    parsed = _Page(page)
+    assert parsed.states[:2] == [["pass", "VERIFIED"], ["pass", "checkpoint authenticated"]]
+    assert [["pass", "verified"]] * 2 == [s for s in parsed.states if s[1] == "verified"]
+    assert parsed.fields["anchor.signatures.0.algorithm"] == "ML-DSA-44"
+    assert parsed.fields["anchor.signatures.1.role"] == "cosigner"
+    assert parsed.fields["anchor.signatures.0.time"] == "1797121126"
+    for line in out.splitlines()[2:4]:
+        assert f'<p class="words">{html.escape(line)}</p>' in page
+    assert "YOUR-CHECKPOINT-FILE --key YOUR-KEY-STRING --json" in page
+    assert parsed.elements <= ELEMENTS
+
+
+@needs_signing
+def test_a_failed_signature_is_red_and_lists_no_call(tmp_path):
+    keys = json.loads((FIXTURES / "tlog_spike_keys.json").read_text(encoding="utf-8"))
+    note = (FIXTURES / "tlog_spike_pq_C31.cosigned").read_text(encoding="utf-8")
+    text, _, block = note.partition("\n\n")
+    first, rest = block.split("\n", 1)
+    name, signature = first.split(" ")[1:]
+    raw = bytearray(base64.b64decode(signature))
+    raw[200] ^= 1
+    cp = tmp_path / "bad.cosigned"
+    cp.write_bytes(
+        f"{text}\n\n{chr(0x2014)} {name} {base64.b64encode(raw).decode()}\n{rest}".encode()
+    )
+    log = str(FIXTURES / "tlog_spike_pq_audit.jsonl")
+    code, out, page = _page(tmp_path, log, "--checkpoint-file", str(cp), "--key", keys["log_pq"])
+    assert code == 1 and out.startswith("SIGNATURE FAILED: nothing verified")
+    parsed = _Page(page)
+    assert parsed.states[:2] == [
+        ["refused", "SIGNATURE FAILED"],
+        ["refused", "checkpoint signature_failed"],
+    ]
+    assert ["refused", "failed"] in parsed.states and ["pending", "unknown_key"] in parsed.states
+    assert "No call is listed" in page and parsed.fields["through"] == "0"
 
 
 def test_a_verified_history_beside_a_signed_checkpoint_not_checked_is_neutral(tmp_path):
@@ -536,9 +593,12 @@ def test_a_c2sp_checkpoint_shows_its_line_and_what_is_not_checked(tmp_path):
     code, out, page = _page(
         tmp_path, path, "--checkpoint-file", str(folder / "signed"), name="signed.html"
     )
-    assert code == 0 and "its signatures are not checked" in out
+    assert code == 2 and "none by its log was checked against a key you gave (--key)" in out
+    line = f"signature by {origin}, key ID 00010203: unknown, log, not_checked"
+    assert out.splitlines()[2] == line and f'<p class="words">{line}</p>' in page
     assert ["pending", "checkpoint not_checked"] in _Page(page).states
-    assert "YOUR-CHECKPOINT-FILE" in page
+    assert ["pending", "not_checked"] in _Page(page).states  # the signature line's own box
+    assert "YOUR-CHECKPOINT-FILE --json" in page  # no key was given, so none is asked for
 
 
 def test_the_page_says_what_the_check_does_not_cover(tmp_path):

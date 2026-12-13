@@ -10,7 +10,8 @@ the command gives it: its lines, and its JSON, the object ``audit check --json``
 ``<pre id="recusal-check">``, so a reader can compare their own run with it.
 
 Each line the command prints is on the page, in order, in an element of class ``words``: the
-history's line, each problem, a C2SP checkpoint's line, and each call's line.
+history's line, each problem, a C2SP checkpoint's line, each of its signature lines, and each
+call's line.
 
 One self-contained file: no script, no font file, no image, no link to anything, and a
 Content-Security-Policy that lets it fetch nothing, so it reads the same anywhere and opening
@@ -45,6 +46,10 @@ STATES = {
     "not_established": "pending",
     "as_given": "pending",
     "not_checked": "pending",
+    "authenticated": "pass",
+    "signature_failed": "refused",
+    "failed": "refused",
+    "unknown_key": "pending",
 }
 
 #: Calls listed with their details open; past this many, each opens on its own.
@@ -194,13 +199,43 @@ def _card(i: int, call: "Call", line: str, opened: bool) -> str:
     )
 
 
+def _signatures(check: "Check", lines: Any) -> List[str]:
+    """Each signature line of the checkpoint: its status in a coloured box, the command's own
+    line for it (``lines``), then its fields."""
+    found = check.anchor.signatures
+    if not found:
+        return [_fields([("Signature lines", "anchor.signatures", found)])]
+    count = f"{len(found)} signature {'line' if len(found) == 1 else 'lines'}"
+    out = [f"<p>{count}, each checked only against a key given with <code>--key</code>:</p>"]
+    for i, (s, line) in enumerate(zip(found, lines)):
+        key = f"anchor.signatures.{i}."
+        rows = [
+            ("Signer (key name)", key + "name", s.name),
+            ("Key ID", key + "key_id", s.key_id),
+            ("Signature type", key + "type", s.type),
+            ("Algorithm", key + "algorithm", s.algorithm),
+            ("Role", key + "role", s.role),
+            ("Status", key + "status", s.status),
+            ("Time it carries (POSIX seconds)", key + "time", s.time),
+        ]
+        out.append(
+            f'<div class="verdict" data-state="{_e(_state(s.status))}">'
+            f'<span class="tag">{_e(s.status)}</span>'
+            f'<div><p class="words">{_e(line)}</p>{_fields(rows)}</div></div>'
+        )
+    return out
+
+
 def _again(check: "Check") -> str:
-    """The command that gives this history again, from the log and the checkpoint you hold."""
+    """The command that gives this history again, from the log and the checkpoint you hold
+    (and the keys you gave, where a signature line was checked against one)."""
     anchor = check.anchor
     if anchor.form == "count_hash":
         given = f"--checkpoint {anchor.size}:{anchor.head}"
     else:
         given = "--checkpoint-file YOUR-CHECKPOINT-FILE"
+        if any(s.status != "not_checked" for s in anchor.signatures):
+            given += " --key YOUR-KEY-STRING"
     return f"recusal audit check {check.source.name} {given} --json"
 
 
@@ -259,9 +294,9 @@ def render(check: "Check") -> str:
                 (head, "anchor.head", anchor.head),
                 ("Origin", "anchor.origin", anchor.origin),
                 ("Status", "anchor.status", anchor.status),
-                ("Signatures checked", "anchor.signatures", anchor.signatures),
             ]
         ),
+        *_signatures(check, words.signatures),
         "</section>",
         '<section id="history"><h2>The history</h2>',
         _fields(

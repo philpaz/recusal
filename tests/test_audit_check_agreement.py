@@ -15,7 +15,9 @@ review: the agreement test).
   superseded at no place) renders verbatim in both: neither renderer recomputes a field;
 - ``recusal._audit_html`` imports no reader and names none of the functions that judge;
 - the statuses these runs reach are exactly the declared ones, and each table of words or
-  colours has exactly those keys."""
+  colours has exactly those keys. The statuses only a key can reach (authenticated, a failed
+  signature) come from runs over the 0.23 spike's real ML-DSA-44 note, with the witness
+  extra installed."""
 
 import ast
 import base64
@@ -32,8 +34,9 @@ import pytest
 
 import recusal
 import recusal.checkpoint as checkpoint
-from recusal import _audit_html
+from recusal import _audit_html, _signing
 from recusal.__main__ import main
+from recusal._signing import SIGNATURE_STATUSES
 from recusal.audit import AuditLog, load
 from recusal.checkpoint import (
     ANCHOR_STATUSES,
@@ -124,7 +127,17 @@ def _json_fields(result):
     out = {}
     for key, value in result.items():
         if key in ("source", "anchor"):
-            out.update({f"{key}.{k}": _shown_as(v) for k, v in value.items()})
+            for k, v in value.items():
+                if k == "signatures" and v:  # each line's fields, by index
+                    out.update(
+                        {
+                            f"{key}.{k}.{i}.{name}": _shown_as(field)
+                            for i, line in enumerate(v)
+                            for name, field in line.items()
+                        }
+                    )
+                else:
+                    out[f"{key}.{k}"] = _shown_as(v)
         elif key == "problems":
             out.update({f"problems.{i}": problem for i, problem in enumerate(value)})
         elif key == "calls":
@@ -172,7 +185,8 @@ def _log(folder, steps):
 
 def _cases(tmp_path):
     """``(name, log, checkpoint arguments, call arguments)``: between them, every history
-    status, every call status and both checkpoint statuses."""
+    status, every call status and every checkpoint status but those only a key can reach
+    (:func:`_signed_cases`)."""
     mixed, entries = _log(tmp_path / "mixed", [PASS, FAIL, RETRY, PASS, PASS])
     log = AuditLog(str(mixed))
     log.append(FAIL, action={"tool": "Bash", "supersedes_hash": entries[3]["hash"]})
@@ -203,6 +217,40 @@ def _cases(tmp_path):
     ]
 
 
+FIXTURES = ROOT / "tests" / "fixtures"
+SIGNING = _signing.available()
+#: The statuses only a checkpoint checked against a key reaches (recusal[witness]).
+KEYED = {
+    "history": {"signature_failed"},
+    "anchor": {"authenticated", "signature_failed"},
+    "signature": {"verified", "failed", "unknown_key"},
+}
+
+
+def _signed_cases(tmp_path):
+    """The spike's real ML-DSA-44 note C31 over its own log, checked against keys given:
+    authenticated (the log's key; the witness's line by a key not given), and the same note
+    with one byte of the log's signature changed."""
+    keys = json.loads((FIXTURES / "tlog_spike_keys.json").read_text(encoding="utf-8"))
+    log = FIXTURES / "tlog_spike_pq_audit.jsonl"
+    note = (FIXTURES / "tlog_spike_pq_C31.cosigned").read_text(encoding="utf-8")
+    text, _, block = note.partition("\n\n")
+    first, rest = block.split("\n", 1)
+    name, signature = first.split(" ")[1:]
+    raw = bytearray(base64.b64decode(signature))
+    raw[300] ^= 1
+    bad = tmp_path / "failed.cosigned"
+    bad.write_bytes(
+        f"{text}\n\n{chr(0x2014)} {name} {base64.b64encode(raw).decode()}\n{rest}".encode()
+    )
+    good = ["--checkpoint-file", str(FIXTURES / "tlog_spike_pq_C31.cosigned")]
+    entry = load(str(log))[5]["hash"]
+    return [
+        ("authenticated", log, [*good, "--key", keys["log_pq"]], ["--call", entry]),
+        ("signature failed", log, ["--checkpoint-file", str(bad), "--key", keys["log_pq"]], []),
+    ]
+
+
 def _cli(home, *args):
     """``python -m recusal audit check ...`` as its own process: its output and exit code."""
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(home))
@@ -227,13 +275,16 @@ def runs(tmp_path_factory):
     home = tmp_path / "home"
     home.mkdir()
     out = []
-    for i, (name, log, anchor, call) in enumerate(_cases(tmp_path)):
+    cases = [(case, False) for case in _cases(tmp_path)]
+    cases += [(case, True) for case in (_signed_cases(tmp_path) if SIGNING else [])]
+    for i, ((name, log, anchor, call), keyed) in enumerate(cases):
         as_json, as_words = tmp_path / f"{i}-json.html", tmp_path / f"{i}-words.html"
         code, printed = _cli(home, str(log), *anchor, *call, "--json", "--html", str(as_json))
         words_code, words = _cli(home, str(log), *anchor, *call, "--html", str(as_words))
         out.append(
             {
                 "name": name,
+                "keyed": keyed,
                 "code": code,
                 "json": json.loads(printed),
                 "words_code": words_code,
@@ -278,19 +329,41 @@ def test_every_line_the_command_prints_is_in_the_page_s_own_sections(runs):
         assert page.words == [line.strip() for line in run["words"]], run["name"]
 
 
+def _reached(runs):
+    return {
+        "history": {run["json"]["status"] for run in runs},
+        "calls": {call["status"] for run in runs for call in run["json"]["calls"]},
+        "anchor": {run["json"]["anchor"]["status"] for run in runs},
+        "signature": {s["status"] for run in runs for s in run["json"]["anchor"]["signatures"]},
+        "exits": {run["code"] for run in runs},
+    }
+
+
 def test_the_runs_reach_every_status_and_the_tables_name_exactly_those(runs):
-    history = {run["json"]["status"] for run in runs}
-    calls = {call["status"] for run in runs for call in run["json"]["calls"]}
-    anchors = {run["json"]["anchor"]["status"] for run in runs}
-    exits = {run["code"] for run in runs}
-    assert history == set(HISTORY_STATUSES)
-    assert calls == set(CALL_STATUSES)
-    assert anchors == set(ANCHOR_STATUSES)
-    assert exits == {0, 1, 3}
-    assert set(_audit_html.STATES) == set(HISTORY_STATUSES + CALL_STATUSES + ANCHOR_STATUSES)
+    """Without the witness extra, every status but those only a key reaches (``KEYED``);
+    with it, every one (the test below)."""
+    reached = _reached([run for run in runs if not run["keyed"]])
+    assert reached["history"] == set(HISTORY_STATUSES) - KEYED["history"]
+    assert reached["calls"] == set(CALL_STATUSES)
+    assert reached["anchor"] == set(ANCHOR_STATUSES) - KEYED["anchor"]
+    assert reached["signature"] == set(SIGNATURE_STATUSES) - KEYED["signature"]
+    assert reached["exits"] == {0, 1, 2, 3}
+    assert set(_audit_html.STATES) == set(
+        HISTORY_STATUSES + CALL_STATUSES + ANCHOR_STATUSES + SIGNATURE_STATUSES
+    )
     assert set(checkpoint._LABELS) == set(HISTORY_STATUSES)
     assert set(checkpoint._ANCHOR_WORDS) == set(ANCHOR_STATUSES)
     assert set(checkpoint._EXIT_WORDS) == {0, 1, 2, 3}
+
+
+@pytest.mark.skipif(not SIGNING, reason=f"needs {_signing.INSTALL}")
+def test_with_keys_the_runs_reach_every_status(runs):
+    reached = _reached(runs)
+    assert reached["history"] == set(HISTORY_STATUSES)
+    assert reached["calls"] == set(CALL_STATUSES)
+    assert reached["anchor"] == set(ANCHOR_STATUSES)
+    assert reached["signature"] == set(SIGNATURE_STATUSES)
+    assert reached["exits"] == {0, 1, 2, 3}
 
 
 # ---- a check no log can give, rendered verbatim -----------------------------------------------

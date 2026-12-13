@@ -29,19 +29,25 @@ strictly, and returns one :class:`Check`, which the CLI renders as words
 offline page; none of them computes anything. Every word of a result is written here
 (:meth:`Check.words`), so no rendering owns a word.
 
-What this does not do: check who signed a checkpoint, or that it came from anyone but the
-operator. A checkpoint is taken as given, and every result says so (:class:`Anchor`'s
-``status``: ``as_given``, or ``not_checked`` where it carries signatures this release cannot
-check). The exact-head ``verify(..., expected_head=...)`` in :mod:`recusal.audit` is
-unchanged."""
+Who made a checkpoint is said beside every result (:class:`Anchor`'s ``status``):
+``as_given`` (no signature: taken as supplied), ``not_checked`` (it carries signatures, but
+none by its log was checked against a key the reader gave), ``authenticated`` (the log's
+signature verifies under a full key string the reader gave, and no signature by a key given
+fails), or ``signature_failed`` (a signature by a key given does not verify: the checkpoint is
+refused whole, and the history is ``signature_failed`` too, verifying nothing). Each signature
+line is named, with its algorithm, role and status (:mod:`recusal._signing`). A key proves
+who signed only if the reader obtained its full key string themselves. The exact-head
+``verify(..., expected_head=...)`` in :mod:`recusal.audit` is unchanged."""
 
 import base64
 import bisect
 import hashlib
 import json
 import os
+from datetime import datetime, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
+from ._signing import ML_DSA_44, Signature, check_note
 from .audit import GENESIS, _read_strict, verify
 from .tlog import Tree, entry_leaves, parse_checkpoint, split_note
 
@@ -57,6 +63,7 @@ __all__ = [
     "ANCHOR_FORMS",
     "ANCHOR_STATUSES",
     "ExtensionLines",
+    "NoSignature",
     "Anchor",
     "Source",
     "Call",
@@ -68,10 +75,10 @@ __all__ = [
 
 #: The version of :meth:`Check.to_dict`'s shape; a reader of saved results checks it.
 RESULT_FORMAT = 1
-HISTORY_STATUSES = ("verified", "short", "conflict", "broken")
+HISTORY_STATUSES = ("verified", "short", "conflict", "broken", "signature_failed")
 CALL_STATUSES = ("allowed", "refused", "retry", "superseded", "provisional", "not_established")
 ANCHOR_FORMS = ("count_hash", "c2sp")
-ANCHOR_STATUSES = ("as_given", "not_checked")
+ANCHOR_STATUSES = ("as_given", "not_checked", "authenticated", "signature_failed")
 
 
 class Checkpoint(NamedTuple):
@@ -85,8 +92,9 @@ class Checkpoint(NamedTuple):
 class History(NamedTuple):
     """How much of a log a checkpoint covers. ``through`` is the number of entries
     independently verified where ``status`` is ``verified``, and 0 otherwise: a ``short``
-    history verifies nothing. ``unwitnessed`` counts the entries after them; ``problems``
-    says why where the status is not ``verified``."""
+    history verifies nothing, nor does one checked against a checkpoint whose signature
+    failed (``signature_failed``). ``unwitnessed`` counts the entries after them;
+    ``problems`` says why where the status is not ``verified``."""
 
     status: str
     through: int
@@ -299,20 +307,25 @@ class ExtensionLines(ValueError):
         )
 
 
+class NoSignature(ValueError):
+    """Keys were given to check a C2SP checkpoint that carries no signature: nothing could be
+    checked, so nothing is shown as if it were."""
+
+
 class Anchor(NamedTuple):
     """The checkpoint a log is checked against, as supplied. ``form`` is ``count_hash``
     (``COUNT:HASH``: ``head`` is the last entry's hash) or ``c2sp`` (a C2SP checkpoint:
     ``head`` is its Merkle root in hex, ``origin`` its log). ``status`` says what is known of
-    who made it: ``as_given`` (unsigned, taken as supplied) or ``not_checked`` (it carries
-    signatures, which this release does not check). ``signatures`` stays empty until signing
-    lands."""
+    who made it (one of :data:`ANCHOR_STATUSES`, as the module describes), and
+    ``signatures`` holds what each of its signature lines is (:class:`recusal._signing.
+    Signature`), in the note's order."""
 
     form: str
     size: int
     head: str
     origin: Optional[str]
     status: str
-    signatures: Tuple[Any, ...]
+    signatures: Tuple[Signature, ...]
 
     @classmethod
     def count_hash(cls, size: int, head: str) -> "Anchor":
@@ -322,12 +335,16 @@ class Anchor(NamedTuple):
         return cls("count_hash", size, head, None, "as_given", ())
 
     @classmethod
-    def c2sp(cls, text: str) -> "Anchor":
+    def c2sp(cls, text: str, keys: Sequence[str] = ()) -> "Anchor":
         """A C2SP checkpoint (c2sp.org/tlog-checkpoint) as text: its body alone, or the signed
-        note (the body, an empty line, then signature lines in the form signed-note sets).
-        Signatures are not checked yet: a note that carries them is ``not_checked``. Anything
-        else raises ``ValueError``, including a byte order mark or a control character other
-        than a newline (a carriage return, say), which signed-note forbids.
+        note (the body, an empty line, then signature lines in the form signed-note sets),
+        its signatures checked against ``keys``, verifier key strings
+        (:func:`recusal._signing.check_note`). ``cryptography`` is needed only where a line
+        is by a key given; without it that raises :class:`recusal._signing.
+        SigningUnavailable`. Keys given for a checkpoint with no signature raise
+        :class:`NoSignature`; anything that is not a checkpoint raises ``ValueError``,
+        including a byte order mark or a control character other than a newline (a carriage
+        return, say), which signed-note forbids.
 
         A checkpoint with extension lines is refused with :class:`ExtensionLines`, which names
         them (0.23 sign-off, 4.12): tlog-checkpoint, "Extension lines are ignored and not
@@ -339,12 +356,27 @@ class Anchor(NamedTuple):
             raise ValueError(
                 "it holds a control character other than a newline (a carriage return, say)"
             )
-        body, signatures = split_note(text) if "\n\n" in text else (text, ())
+        body, lines = split_note(text) if "\n\n" in text else (text, ())
         head = parse_checkpoint(body)
         if head.extensions:
             raise ExtensionLines(head.extensions)
-        status = "not_checked" if signatures else "as_given"
-        return cls("c2sp", head.size, head.root.hex(), head.origin, status, ())
+        if keys and not lines:
+            raise NoSignature("carries no signature, so no key given can check it")
+        found = check_note(body, lines, keys)
+        return cls("c2sp", head.size, head.root.hex(), head.origin, _anchor_status(found), found)
+
+
+def _anchor_status(signatures: Tuple[Signature, ...]) -> str:
+    """What the signatures of a checkpoint show of who made it (:data:`ANCHOR_STATUSES`).
+    signed-note: "If a signature from a known key fails to verify, clients SHOULD reject the
+    whole note"; recusal does."""
+    if not signatures:
+        return "as_given"
+    if any(s.status == "failed" for s in signatures):
+        return "signature_failed"
+    if any(s.role == "log" and s.status == "verified" for s in signatures):
+        return "authenticated"
+    return "not_checked"
 
 
 class Source(NamedTuple):
@@ -414,16 +446,24 @@ _LABELS = {
     "short": "SHORT OF CHECKPOINT",
     "conflict": "CONFLICT",
     "broken": "BROKEN",
+    "signature_failed": "SIGNATURE FAILED",
 }
 _ANCHOR_WORDS = {
     "as_given": "checked against a checkpoint you supplied; it carries no signature, so nothing "
     "shows who made it",
-    "not_checked": "checked against a checkpoint you supplied; its signatures are not checked",
+    "not_checked": "checked against a checkpoint you supplied; it carries signatures, but none "
+    "by its log was checked against a key you gave (--key), so nothing shows who made it",
+    "authenticated": "checked against a checkpoint you supplied; its log's signature verifies "
+    "under a key you gave",
+    "signature_failed": "a signature on the checkpoint you supplied does not verify under the "
+    "key you gave for it, so the checkpoint is refused whole and nothing is verified",
 }
 _EXIT_WORDS = {
     0: "the history verified, and no call listed is provisional or not established",
-    1: "the history did not verify: short of the checkpoint, in conflict with it, or broken",
-    2: "no checkpoint the command can read, or one it refuses",
+    1: "the history did not verify: short of the checkpoint, in conflict with it, or broken, "
+    "or a signature on the checkpoint by a key you gave failed",
+    2: "no checkpoint the command can read, or one it refuses, or a signed checkpoint whose "
+    "log signature was not checked against a key you gave",
     3: "the history verified, and a call listed is provisional or not established",
 }
 #: What a check does not cover, said beside every result a page shows.
@@ -434,27 +474,71 @@ _LIMITS = (
     "verified, and nothing is established for a call among them.",
     "An entry left out of the log handed over: an entry cut from after the checkpoint cannot "
     "be seen, which is why the words for each call end at the checkpoint.",
-    "Who made the checkpoint: this release checks no signature, so a checkpoint shows only "
-    "what its source says. Fetch it from your own witness.",
-    "When the checkpoint was made, or how old it is: this release reads no time.",
+    "Who made the checkpoint, unless its log's signature verifies under a key you gave "
+    "(--key): a checkpoint shows only what its source says. A key shows who signed only if "
+    "you obtained its full key string yourself.",
+    "How old the checkpoint is: a signature's time is shown as its signer wrote it; this "
+    "release compares it with no clock and sets no age limit.",
     "A call's arguments: beside each call only its tool, the entry a refusal names, and what "
     "decided it (the recusal version and the policy digests recorded with the decision) are "
     "carried.",
 )
 
 
+def _anchor_words(anchor: "Anchor") -> str:
+    """What is known of who made ``anchor``, in words: an authenticated checkpoint names the
+    algorithm of each log signature that verified, and says so where none is post-quantum."""
+    words = _ANCHOR_WORDS[anchor.status]
+    if anchor.status == "authenticated":
+        good = [s for s in anchor.signatures if s.role == "log" and s.status == "verified"]
+        names = sorted({s.algorithm for s in good})
+        words += f" ({', '.join(names)})"
+        if not any(s.type == ML_DSA_44 for s in good):
+            words += "; Ed25519 only: a classical signature, not a post-quantum one"
+    return words
+
+
+def _when(seconds: int) -> str:
+    """A signature's time, as POSIX seconds and in UTC."""
+    try:
+        shown = datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return f"time {seconds} (past any calendar date)"
+    return f"time {seconds} ({shown})"
+
+
+def _signature_words(s: Signature) -> str:
+    """One signature line of the checkpoint, in words: who, with what, in what role, and its
+    status; a time where it verified and its type carries one."""
+    line = f"signature by {s.name}, key ID {s.key_id}: {s.algorithm}, {s.role}, {s.status}"
+    return line if s.time is None else f"{line}, {_when(s.time)}"
+
+
+def _failed(signatures: Tuple[Signature, ...]) -> List[str]:
+    """Why a checkpoint whose signature failed verifies nothing: each failed line, named."""
+    return [
+        f"the {s.role} signature by {s.name} (key ID {s.key_id}, {s.algorithm}) does not "
+        "verify under the key you gave for it: the checkpoint is refused whole, and no entry "
+        "is compared with it"
+        for s in signatures
+        if s.status == "failed"
+    ]
+
+
 class Words(NamedTuple):
     """What a check says, in its parts: :meth:`Check.lines` is ``headline``, each problem
-    (indented), ``checkpoint`` and ``calls``, in that order, and the command prints those
-    lines. ``label`` names the history, ``anchor`` what is known of the checkpoint, ``exit``
-    what the exit code means, and ``limits`` what a check does not cover; a page shows each
-    part in its place."""
+    (indented), ``checkpoint``, ``signatures`` (one line for each signature line of the
+    checkpoint) and ``calls``, in that order, and the command prints those lines. ``label``
+    names the history, ``anchor`` what is known of the checkpoint, ``exit`` what the exit
+    code means, and ``limits`` what a check does not cover; a page shows each part in its
+    place."""
 
     label: str
     headline: str
     anchor: str
     problems: Tuple[str, ...]
     checkpoint: Optional[str]
+    signatures: Tuple[str, ...]
     calls: Tuple[str, ...]
     exit: str
     limits: Tuple[str, ...]
@@ -485,7 +569,7 @@ class Check(NamedTuple):
                 "head": anchor.head,
                 "origin": anchor.origin,
                 "status": anchor.status,
-                "signatures": list(anchor.signatures),
+                "signatures": [dict(s._asdict()) for s in anchor.signatures],
             },
             "status": history.status,
             "through": history.through,
@@ -504,12 +588,13 @@ class Check(NamedTuple):
 
     def lines(self) -> List[str]:
         """The words, one line each: the history beside the checkpoint's status, each
-        problem, a C2SP checkpoint's origin, size and root, then each call."""
+        problem, a C2SP checkpoint's origin, size and root, each of its signatures, then each
+        call."""
         words = self.words()
         out = [words.headline] + [f"  {problem}" for problem in words.problems]
         if words.checkpoint is not None:
             out.append(words.checkpoint)
-        return out + list(words.calls)
+        return out + list(words.signatures) + list(words.calls)
 
     def words(self) -> Words:
         """Every word of this result, in its parts (:class:`Words`)."""
@@ -531,12 +616,14 @@ class Check(NamedTuple):
             checkpoint = (
                 f"checkpoint: C2SP, origin {anchor.origin}, size {anchor.size}, root {root}"
             )
+        said = _anchor_words(anchor)
         return Words(
             _LABELS[history.status],
-            f"{first}; checkpoint {anchor.status} ({_ANCHOR_WORDS[anchor.status]})",
-            _ANCHOR_WORDS[anchor.status],
+            f"{first}; checkpoint {anchor.status} ({said})",
+            said,
             tuple(history.problems),
             checkpoint,
+            tuple(_signature_words(s) for s in anchor.signatures),
             tuple(f"call {c.hash}: {c.status}: {c.detail}" for c in self.calls),
             _EXIT_WORDS.get(self.exit_code, "not an exit code recusal audit check gives"),
             _LIMITS,
@@ -544,9 +631,12 @@ class Check(NamedTuple):
 
 
 def _against(entries: List[Dict[str, Any]], anchor: Anchor) -> History:
-    """The history of verified ``entries`` against ``anchor``. A C2SP checkpoint matches
-    where the Merkle root of the log's first ``size`` entries is its root; it then stands
-    for the chain checkpoint at that size."""
+    """The history of verified ``entries`` against ``anchor``. A checkpoint whose signature
+    failed is compared with nothing: ``signature_failed``, each failed line named. A C2SP
+    checkpoint matches where the Merkle root of the log's first ``size`` entries is its root;
+    it then stands for the chain checkpoint at that size."""
+    if anchor.status == "signature_failed":
+        return History("signature_failed", 0, 0, _failed(anchor.signatures))
     if anchor.form == "c2sp" and len(entries) >= anchor.size:
         root = Tree(entry_leaves(entries[: anchor.size])).root()
         if root.hex() != anchor.head:
@@ -600,12 +690,16 @@ def _unreadable(name: str, exc: BaseException) -> str:
 _UNSETTLED = ("provisional", "not_established")
 
 
-def _exit_code(history: History, calls: Tuple[Call, ...]) -> int:
-    """0 verified, and every call settled; 1 short, conflict or broken; 3 verified, and a
-    call provisional or not established. (2 is the command's: a checkpoint it cannot read.)
-    The checkpoint's status does not change it: it is named beside the result instead."""
+def _exit_code(history: History, anchor: Anchor, calls: Tuple[Call, ...]) -> int:
+    """1 short, conflict, broken or signature_failed; else 2 where the checkpoint is
+    ``not_checked`` (signed, but its log's signature was not checked against a key given:
+    0.23 ruling D-A7, item 1); else 3 where a call is provisional or not established; else 0.
+    (The command also exits 2 for a checkpoint it cannot read.) An ``as_given`` checkpoint
+    exits as an authenticated one does; its status is named beside the result."""
     if history.status != "verified":
         return 1
+    if anchor.status == "not_checked":
+        return 2
     if any(call.status in _UNSETTLED for call in calls):
         return 3
     return 0
@@ -658,5 +752,5 @@ def check_log(
         anchor,
         history,
         found,
-        _exit_code(history, found),
+        _exit_code(history, anchor, found),
     )

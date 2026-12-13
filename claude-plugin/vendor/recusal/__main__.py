@@ -54,10 +54,11 @@ import shutil
 import stat
 import sys
 from datetime import datetime, timezone
-from typing import Any, BinaryIO, Dict, List, NamedTuple, Optional, TextIO, Tuple
+from typing import Any, BinaryIO, Dict, List, NamedTuple, Optional, Sequence, TextIO, Tuple
 
 from . import __version__
 from ._atomic import atomic_write as _atomic_write
+from ._atomic import create_new as _create_new
 from ._demo import SCENARIO_NAMES, list_scenarios, run_demo
 from .audit import (
     _interprocess_lock,
@@ -1018,20 +1019,25 @@ def audit_check_command(
     *,
     checkpoint: Optional[str] = None,
     checkpoint_file: Optional[str] = None,
+    keys: Sequence[str] = (),
     call: Optional[str] = None,
     as_json: bool = False,
     html: Optional[str] = None,
     stdout: Optional[TextIO] = None,
 ) -> int:
     """Check an audit log against a checkpoint the customer fetched from their own witness:
-    ``checkpoint`` as ``COUNT:HASH``, or ``checkpoint_file``, a C2SP checkpoint. Exit: 0
-    verified (later entries, if any, named as unwitnessed), 1 short, conflict or broken, 2 no
-    checkpoint it can read (or one it refuses), or an ``html`` file it cannot write, 3
-    verified but a call is provisional or not established.
+    ``checkpoint`` as ``COUNT:HASH``, or ``checkpoint_file``, a C2SP checkpoint whose
+    signatures are checked against ``keys`` (verifier key strings, ``--key``). Exit: 0
+    verified (later entries, if any, named as unwitnessed), 1 short, conflict or broken, or a
+    signature by a key given failed, 2 no checkpoint it can read (or one it refuses), a signed
+    checkpoint whose log signature was not checked against a key given, keys it cannot use,
+    or an ``html`` file it cannot write, 3 verified but a call is provisional or not
+    established.
 
     Two results, never one green "verified": how far the history is verified, and, with
     ``call``, what that verified prefix establishes for the entry with that hash; beside
-    them, what is known of the checkpoint (taken as given, or its signatures not checked).
+    them, what is known of who made the checkpoint (taken as given, not checked,
+    authenticated, or its signature failed), each signature line named.
     This renders :func:`recusal.checkpoint.check_log`, which reads the log once, strictly,
     as ``audit verify`` reads it, and decides everything, the exit code included.
 
@@ -1040,10 +1046,18 @@ def audit_check_command(
     in the page and in what is printed alike (one result, rendered twice), up to
     :data:`HTML_CALLS` of them; past that it writes nothing and exits 2, as it does when the
     file cannot be written."""
-    from .checkpoint import Anchor, ExtensionLines, check_log
+    from ._signing import SigningUnavailable, read_keys
+    from .checkpoint import Anchor, ExtensionLines, NoSignature, check_log
 
     out = stdout if stdout is not None else sys.stdout
+    try:
+        read_keys(keys)
+    except ValueError as exc:
+        return _fail_closed(f"--key is not a verifier key you can use: {exc}", as_json, out)
     if checkpoint is not None and checkpoint_file is None:
+        if keys:
+            why = "--key checks a signed C2SP checkpoint (--checkpoint-file); COUNT:HASH has none"
+            return _fail_closed(why, as_json, out)
         try:
             anchor = Anchor.count_hash(*_parse_expect_head(checkpoint))
         except ValueError:
@@ -1058,7 +1072,11 @@ def audit_check_command(
             why = f"cannot read --checkpoint-file {_file_name(checkpoint_file)}: {_why(exc)}"
             return _fail_closed(why, as_json, out)
         try:
-            anchor = Anchor.c2sp(raw.decode("utf-8"))
+            anchor = Anchor.c2sp(raw.decode("utf-8"), keys)
+        except SigningUnavailable as exc:
+            return _fail_closed(f"--key cannot be checked here: {exc}", as_json, out)
+        except NoSignature as exc:
+            return _fail_closed(f"--key checks nothing: --checkpoint-file {exc}", as_json, out)
         except ExtensionLines as exc:
             return _fail_closed(f"--checkpoint-file is refused: {exc}", as_json, out)
         except ValueError as exc:  # a UnicodeDecodeError too
@@ -1176,8 +1194,7 @@ def _write_damaged_backup(log_fh: BinaryIO, backup: str, size: int) -> None:
     takes its folder's access list. The size is read again last, just before the caller
     truncates, so what a writer outside the lock appended meanwhile is kept.
     """
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    fd = os.open(backup, flags, 0o600)
+    fd = _create_new(backup)
     try:
         with os.fdopen(fd, "wb") as backup_fh:
             log_fh.seek(0)
@@ -2610,8 +2627,8 @@ def _run(argv: Optional[List[str]] = None) -> int:
     p_check = audit_sub.add_parser(
         "check",
         help="check a log against a checkpoint from your own witness: how far it is "
-        "verified, and what that shows for a call (exit 0 verified, 1 not, 2 error, "
-        "3 a call provisional or not established)",
+        "verified, and what that shows for a call (exit 0 verified, 1 not, 2 error or a "
+        "signed checkpoint not checked, 3 a call provisional or not established)",
     )
     p_check.add_argument("log", help="path to the JSONL audit log")
     p_check_anchor = p_check.add_mutually_exclusive_group(required=True)
@@ -2624,7 +2641,16 @@ def _run(argv: Optional[List[str]] = None) -> int:
         "--checkpoint-file",
         metavar="FILE",
         help="a C2SP checkpoint (tlog-checkpoint) you fetched from your witness yourself; "
-        "its signatures are not checked yet",
+        "a signed one exits 2 unless --key checks its log's signature",
+    )
+    p_check.add_argument(
+        "--key",
+        metavar="KEYSTRING",
+        action="append",
+        default=[],
+        dest="keys",
+        help="a verifier key (name+keyid+key) you obtained yourself, to check the checkpoint's "
+        "signatures; repeat for the log's and each witness's key (needs recusal[witness])",
     )
     p_check.add_argument(
         "--call", metavar="HASH", help="the entry hash of a call: what the checkpoint shows"
@@ -2842,6 +2868,7 @@ def _run(argv: Optional[List[str]] = None) -> int:
                 args.log,
                 checkpoint=args.checkpoint,
                 checkpoint_file=args.checkpoint_file,
+                keys=args.keys,
                 call=args.call,
                 as_json=args.json,
                 html=args.html,
