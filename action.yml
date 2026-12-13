@@ -10,7 +10,7 @@
 #   - uses: actions/setup-python@v6
 #     with:
 #       python-version: "3.12"
-#   - uses: philpaz/recusal@v0.22.0
+#   - uses: philpaz/recusal@v0.22.1
 #     with:
 #       findings: reports/findings.json   # python -m recusal verdict  (RETRY=1, FAIL=2)
 #       audit-log: reports/audit.jsonl    # python -m recusal audit verify
@@ -42,7 +42,7 @@ inputs:
     required: false
     default: ""
   doctor-dir:
-    description: "Project directory whose scaffolded Claude Code gate should be health-checked (exit 0 healthy, 1 degraded, 2 not installed)."
+    description: "Project directory whose scaffolded Claude Code gate should be health-checked (exit 0 healthy, 1 degraded, 2 not installed or a critical finding, such as a settings file the gate cannot read, with which it refuses every call)."
     required: false
     default: ""
   version:

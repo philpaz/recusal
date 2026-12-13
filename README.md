@@ -89,28 +89,41 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.22.0**
+> **New with 0.22.1**
+>
+> This release refuses calls 0.22.0 let through. The agent could give itself the cleanup
+> consent with `recusal init` in forms the gate did not read
+> (`recusal init --allow-cleanup yes # --allow-cleanup no`); a project's `protect` entry
+> missed the same folder spelled another way (`echo x > $PWD/infra/a.tf`); and the Claude Code
+> gate judged a call in its own folder, not the one the event names. A few ordinary lines are
+> refused now too (`$X init`). The changelog lists each, and what is still not read.
+>
+> The features below came with 0.22.0:
 >
 > - **A settings file, `.recusal.json`** (Beta), in your home folder or at a project's root.
 >   A project's file only tightens: `protect` names folders a call may not change, `refuse`
 >   names commands to refuse. `allow`, which loosens, is read only from the home file, so a
 >   repository someone clones can never loosen the gate. A settings file that cannot be read
 >   refuses every call, naming the file.
-> - **Routine cleanup may be let through.** A home-file entry lets `rm -r` of `build`, `dist`
->   or `node_modules` past the deny-list; Recusal then defers and your host still decides.
->   `recusal init` asks, at a terminal only, and the gate refuses `recusal init` run by the
->   agent where it could grant it.
+> - **Routine cleanup may be let through.** A home-file entry lets a recursive `rm` of
+>   `build`, `dist` or `node_modules`, directly under the project root, past the
+>   `destructive_command` check only (not in the plugin or a Codex user gate, which have no
+>   project root); Recusal then defers and your host still decides. `recusal init` asks, at a
+>   terminal only, and the gate refuses `recusal init` run by the agent where it could grant it.
 > - **The record and `recusal doctor` say which settings applied**, and a refusal by a
 >   settings entry names the entry and its file.
 >
-> **Existing projects:** a gate written before 0.22 keeps working as it did and does not read
-> settings files; `recusal doctor` says so. Move it aside and run `recusal init` again for one
-> that does.
+> **Existing projects:** nothing to repair after 0.22.0. A gate written before 0.22 does not
+> read settings files; `recusal doctor` says so. It uses the installed deny-list, so it refuses
+> what that newly refuses with or without a settings file: creating a file at a protected
+> control path, a write to `.recusal.json`, and `recusal init` run by the agent without
+> `--allow-cleanup no`. Move it aside and run `recusal init` again for a gate that reads
+> settings files.
 >
-> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.22.0
-> differs from 0.21.0 in the settings file, file creation at a protected path, `init`,
-> `doctor` and the demo's wording. The full list is
-> in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0220---2026-12-12).
+> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.22.1
+> differs from 0.22.0 in the deny-list's reading of `recusal init`, the settings file's
+> `protect` check and grants, and the Claude Code hook's folder. The full list is
+> in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0221---2026-12-13).
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -1158,19 +1171,25 @@ home folder, for every project, and `.recusal.json` at a project's root.
   it; a `yes` elsewhere still writes it and says that gate does not use it); it never
   writes the `git clean` one.
 - **A project's file only tightens.** `protect` names folders a call may not change, and a
-  `protect` entry over a cleanup folder wins. `refuse` names a command the deny-list lets
-  through, refused in either file. A repository someone clones can never loosen the gate.
+  `protect` entry over a cleanup folder wins. It matches the paths a call names, in the
+  spellings `SECURITY.md` lists, not every way a program can write into a folder. `refuse`
+  names a command the deny-list lets through, refused in either file. A repository someone
+  clones can never loosen the gate.
 - **A file that cannot be read refuses every call**, naming the file and the place in it,
   never its contents: invalid JSON, a key written twice, a key or rule this release does
-  not know, a file over 65,536 bytes or a list over 64 entries.
+  not know, a file over 65,536 bytes or a list over 64 entries, or a `protect` entry that
+  would protect no folder (one holding a wildcard or a brace list, or a name with a blank at
+  either end).
 - **The agent's file and shell edits of it are refused.** A shell line, a file tool or a
   patch that would change either file is refused, like the gate's other control files.
   Granting cleanup is an operator's act. The gate refuses `recusal init` run by the agent
   where it could grant (an answer other than `no`, or none, which a terminal the agent
-  drives could give), by any path and through `python -m` and the other launchers;
+  drives could give), by any path and through `python -m` and the other launchers, and
+  wherever the line could run it in a form the check cannot resolve;
   `--allow-cleanup no` sets up a gate without it. Code the agent runs that calls the
-  writer itself is beyond a command check: where only an operator may grant, keep the
-  home file where the agent's account cannot write it, and run `init` yourself.
+  writer itself is beyond a command check, and so are a script the agent writes and then
+  runs, and `at`: where only an operator may grant, keep the home file where the agent's
+  account cannot write it, and run `init` yourself.
 - **The record says what applied.** Where a settings file is in force, each recorded
   decision carries the settings' digest and files and, where an entry changed the decision,
   that entry.
@@ -1349,6 +1368,7 @@ applies it at each stage of a `G0`-`G8` release decision.
 | `recusal.authorization` | authorization for one exact action: `ActionRequest`, `AuthorizationContext` (supplied evidence, each item with provenance), `Constraints`, nine named dimension checks, `certify_authorization` (a required dimension with no finding refuses), and the digest-bound `DecisionReceipt`. Reads no clock, keeps no state, signs nothing |
 | `recusal.claude` · `recusal.claude_code` | gate a Claude agent's tool calls (Messages API manual loop, Managed Agents, Claude Code hook) |
 | `recusal.deny_list` · `recusal.claude_code.allowlist_policy` | ready-made policies: a reference deny-list (refuse known-bad) and default-deny allowlist |
+| `recusal.settings` | the settings file, `.recusal.json` (Beta): `settings_policy(project_root)` is the default deny-list with the settings in force applied |
 | `recusal.mcp` · `recusal.mcp_fetch` | MCP tool and server-instruction integrity: pin supported source templates, observed server instructions, and complete tool declarations; refuse represented drift (`diff_observation`); enforce approved runtime tool names at call time (pure kernel); collect a live catalog over stdio (fetcher, the one module that spawns a process). Full boundary statement: [`docs/MCP.md`](https://github.com/philpaz/recusal/blob/main/docs/MCP.md) |
 | `recusal.audit` | tamper-evident, hash-chained log of every verdict |
 | `recusal.classify` | deterministic failure classifier + router |
@@ -1539,7 +1559,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.22.0   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.22.1   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl
@@ -1555,7 +1575,7 @@ the action exits with the highest code any of them returns.
 | `lenient` | With `findings`: `"true"` accepts findings that omit `status` or `passed` instead of failing closed. | `"false"` |
 | `audit-log` | A hash-chained JSONL audit log to verify: 0 intact, 1 broken, 2 missing or unreadable. | none |
 | `expect-head` | With `audit-log`: the head you recorded elsewhere, as `COUNT:HASH`, so truncation, a rewritten tail and a forged append are caught. | none |
-| `doctor-dir` | A project directory whose scaffolded Claude Code gate is health-checked: 0 healthy, 1 degraded, 2 not installed. | none |
+| `doctor-dir` | A project directory whose scaffolded Claude Code gate is health-checked: 0 healthy, 1 degraded, 2 not installed or a critical finding (such as a settings file the gate cannot read, with which it refuses every call). | none |
 | `version` | Installs this recusal release from PyPI instead of the source bundled with the action ref. | none |
 | `use-installed` | `"true"` keeps a recusal that is already importable instead of the action ref's bundled source. | `"false"` |
 

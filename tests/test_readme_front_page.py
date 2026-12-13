@@ -62,27 +62,54 @@ def test_the_opening_counts_the_adapters_that_exist():
 def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatch):
     flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
     for claim in (
+        # what 0.22.1 refuses that 0.22.0 let through
+        "This release refuses calls 0.22.0 let through",
+        "consent with `recusal init` in forms the gate did not read "
+        "(`recusal init --allow-cleanup yes # --allow-cleanup no`)",
+        "a project's `protect` entry missed the same folder spelled another way "
+        "(`echo x > $PWD/infra/a.tf`)",
+        "the Claude Code gate judged a call in its own folder, not the one the event names",
+        "A few ordinary lines are refused now too (`$X init`)",
+        "The changelog lists each, and what is still not read",
+        # what came with 0.22.0
         "**A settings file, `.recusal.json`** (Beta), in your home folder or at a project's root",
         "A project's file only tightens",
         "`allow`, which loosens, is read only from the home file",
         "A settings file that cannot be read refuses every call, naming the file",
-        "A home-file entry lets `rm -r` of `build`, `dist` or `node_modules` past the deny-list",
+        "A home-file entry lets a recursive `rm` of `build`, `dist` or `node_modules`, directly "
+        "under the project root, past the `destructive_command` check only (not in the plugin or "
+        "a Codex user gate, which have no project root)",
         "Recusal then defers and your host still decides",
         "the gate refuses `recusal init` run by the agent where it could grant it",
         "a refusal by a settings entry names the entry and its file",
-        "a gate written before 0.22 keeps working as it did and does not read settings files",
+        "nothing to repair after 0.22.0",
+        "A gate written before 0.22 does not read settings files",
+        "It uses the installed deny-list, so it refuses what that newly refuses with or without a "
+        "settings file: creating a file at a protected control path, a write to `.recusal.json`, "
+        "and `recusal init` run by the agent without `--allow-cleanup no`",
     ):
         assert claim in flat, claim
 
+    import io
     import json
+    import os
 
+    from recusal.claude_code import run_pretooluse_hook
     from recusal.deny_list import deny_list_policy
     from recusal.settings import SETTINGS_NAME, settings_policy
+
+    # the changelog section the note links lists the lines now refused and what is not read
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    section = changelog.split(f"\n## [{_version()}] - ", 1)[1].split("\n## [", 1)[0]
+    assert "**Ordinary lines now refused that 0.22.0 passed:**" in section
+    assert section.count("**Not read:**") >= 2 and "`$X init`" in section
 
     # each claim through the real policies, in a temporary home folder and project
     home, project = tmp_path / "home", tmp_path / "project"
     home.mkdir()
     (project / "build").mkdir(parents=True)
+    (project / "src" / "build").mkdir(parents=True)
+    (project / "infra").mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.chdir(project)
@@ -93,9 +120,19 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
         return [f.check for f in settings_policy(str(project), home=str(home))(*call)]
 
     assert checks(*rm) == ["destructive_command"]
-    # the home file's allow lets the cleanup through
+    # the home file's allow lets the cleanup through, directly under the project root only,
+    # and not where the gate has no project root (the plugin, a Codex user gate)
     (home / SETTINGS_NAME).write_text(json.dumps(cleanup), encoding="utf-8")
     assert checks(*rm) == []
+    assert checks("Bash", {"command": "rm -rf src/build"}) == ["destructive_command"]
+    no_root = settings_policy(None, home=str(home))(*rm)
+    assert [f.check for f in no_root] == ["destructive_command"]
+    # past the destructive_command check only: a project refuse entry still refuses it, and
+    # the refusal the grant would have waived stays beside it
+    rm_refused = {"version": 1, "refuse": [{"program": "rm", "words": ["build"]}]}
+    (project / SETTINGS_NAME).write_text(json.dumps(rm_refused), encoding="utf-8")
+    assert sorted(checks(*rm)) == ["destructive_command", "settings_refuse"]
+    (project / SETTINGS_NAME).unlink()
     (home / SETTINGS_NAME).unlink()
     # the same allow in a project's file loosens nothing: the file is refused, every call
     (project / SETTINGS_NAME).write_text(json.dumps(cleanup), encoding="utf-8")
@@ -115,6 +152,37 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
     policy = deny_list_policy()
     assert [f.check for f in policy("Bash", {"command": "recusal init"})] == ["consent_self_grant"]
     assert policy("Bash", {"command": "recusal init --allow-cleanup no"}) == []
+    # a gate written before 0.22 builds the installed deny-list, which with no settings file
+    # refuses the three things the note names
+    old_gate = (ROOT / "tests" / "fixtures" / "gate_0_21_0_claude_deny_list.py.txt").read_text(
+        encoding="utf-8"
+    )
+    assert "from recusal.deny_list import deny_list_policy" in old_gate
+    assert "deny_list_policy()" in old_gate and "settings" not in old_gate
+    for tool, args in (
+        ("Bash", {"command": "touch .claude/settings.json"}),
+        ("Bash", {"command": "echo x > .recusal.json"}),
+        ("Write", {"file_path": SETTINGS_NAME, "content": "{}"}),
+    ):
+        assert "self_protection" in [f.check for f in policy(tool, args)], args
+    # 0.22.1: the forms the note names are refused, by the check each names
+    for command in ("recusal init --allow-cleanup yes # --allow-cleanup no", "$X init"):
+        assert "consent_self_grant" in [f.check for f in policy("Bash", {"command": command})]
+    protect = {"version": 1, "protect": ["infra/"]}
+    (project / SETTINGS_NAME).write_text(json.dumps(protect), encoding="utf-8")
+    assert checks("Bash", {"command": "echo x > $PWD/infra/a.tf"}) == ["settings_protect"]
+    assert checks("Bash", {"command": "echo x > $PWD/src/a.tf"}) == []
+    # the Claude Code gate judges a call in the event's folder, not the one it started in
+    event = {"tool_name": "Bash", "tool_input": {"command": "echo x > a.tf"}}
+    for cwd, decision in ((project / "infra", "deny"), (project, None)):
+        out = run_pretooluse_hook(
+            settings_policy(str(project), home=str(home)),
+            stdin=io.StringIO(json.dumps(dict(event, cwd=str(cwd)))),
+            stdout=io.StringIO(),
+        )
+        said = out and out["hookSpecificOutput"]["permissionDecision"]
+        assert said == decision, (cwd, out)
+        assert os.getcwd() == str(project)
 
 
 def test_every_place_says_the_adapters_are_on_pypi_and_installs_them_by_name():
