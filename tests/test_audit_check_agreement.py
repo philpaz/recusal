@@ -22,9 +22,11 @@ review: the agreement test).
 import ast
 import base64
 import contextlib
+import html
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from html.parser import HTMLParser
@@ -43,9 +45,11 @@ from recusal.checkpoint import (
     AGE_STATUSES,
     ANCHOR_STATUSES,
     CALL_STATUSES,
+    HEADLINE_STATUSES,
     HISTORY_STATUSES,
     REQUIRED_STATUSES,
     RESULT_FORMAT,
+    Age,
     Anchor,
     Call,
     Check,
@@ -217,7 +221,7 @@ def _cases(tmp_path):
         # verified at 7, so both corrections are inside: every call settled, exit 0
         ("a C2SP checkpoint", mixed, ["--checkpoint-file", str(plain)], []),
         ("a signed C2SP checkpoint", mixed, ["--checkpoint-file", str(signed)], []),
-        # a limit, and no witness cosignature verified: overdue, exit 4, no clock read
+        # a limit, and no signed time verified: overdue, exit 2, no clock read
         (
             "overdue",
             mixed,
@@ -385,6 +389,7 @@ def _reached(runs):
         "signature": {s["status"] for run in runs for s in run["json"]["anchor"]["signatures"]},
         "required": {r["status"] for run in runs for r in run["json"]["anchor"]["required"]},
         "age": {run["json"]["age"]["status"] for run in runs},
+        "headline": {run["json"]["headline"] for run in runs},
         "exits": {run["code"] for run in runs},
     }
 
@@ -399,7 +404,10 @@ def test_the_runs_reach_every_status_and_the_tables_name_exactly_those(runs):
     assert reached["signature"] == set(SIGNATURE_STATUSES) - KEYED["signature"]
     assert reached["required"] == set(REQUIRED_STATUSES) - KEYED["required"]
     assert reached["age"] == set(AGE_STATUSES) - KEYED["age"]
+    assert reached["headline"] == set(HEADLINE_STATUSES) - KEYED["history"]
     assert reached["exits"] == {0, 1, 2, 3}
+    assert set(HEADLINE_STATUSES) == set(HISTORY_STATUSES) | {"overdue"}
+    assert set(HEADLINE_STATUSES) <= set(_audit_html.STATES)
     assert set(_audit_html.STATES) == set(
         HISTORY_STATUSES
         + CALL_STATUSES
@@ -424,6 +432,7 @@ def test_with_keys_the_runs_reach_every_status(runs, frozen_runs):
     assert reached["signature"] == set(SIGNATURE_STATUSES)
     assert reached["required"] == set(REQUIRED_STATUSES)
     assert reached["age"] == set(AGE_STATUSES)
+    assert reached["headline"] == set(HEADLINE_STATUSES)
     assert {run["json"]["age"]["source"] for run in runs + frozen_runs} == {None, *AGE_SOURCES}
     assert reached["exits"] == {0, 1, 2, 3}
     # the process run with the log's key: dated by the log's own time, its clock held still
@@ -525,6 +534,17 @@ def test_the_age_runs_agree_as_every_other_run_does(frozen_runs):
         "established"
     )
     assert said[2].endswith("; no freshness limit configured")
+    # past the limit the first line says OVERDUE, and the history's own line follows (D-B1)
+    assert [run["json"]["headline"] for run in frozen_runs] == ["verified", "overdue", "verified"]
+    assert frozen_runs[1]["words"][0] == (
+        "OVERDUE: acme.example/recusal-audit/v1/agents-pq signed the first 31 entries (seq 0 to "
+        "30) in the log's own signature (its operator's claim), 10 minutes (600 seconds) old by "
+        "the time given, past the limit you set (--max-age), 5 minutes (300 seconds): freshness "
+        "not established"
+    )
+    history = "VERIFIED: the first 31 of 31 entries (seq 0 to 30); checkpoint authenticated ("
+    assert frozen_runs[1]["words"][1].startswith(history)
+    assert [run["words"][0] for run in frozen_runs[::2]] == [frozen_runs[1]["words"][1]] * 2
 
 
 def test_the_overdue_run_reads_no_clock_and_names_the_deployment(runs):
@@ -541,11 +561,118 @@ def test_the_overdue_run_reads_no_clock_and_names_the_deployment(runs):
         "seconds": None,
     }
     assert run["json"]["anchor"]["deployment"] is None  # ORIGIN is not in recusal's form
-    assert run["words"][2] == (
+    assert run["json"]["headline"] == "overdue"
+    assert run["words"][0] == (
+        "OVERDUE: no signed time dates the first 7 entries (seq 0 to 6): no log signature with "
+        "a time verifies under a key you gave, so nothing shows the checkpoint within the limit "
+        "you set (--max-age), 1 day (86400 seconds): freshness not established"
+    )
+    assert run["words"][1].startswith(
+        "VERIFIED: the first 7 of 8 entries (seq 0 to 6); 1 later entry (seq 7) unwitnessed; "
+        "checkpoint as_given ("
+    )
+    assert run["words"][3] == (
         "age: no signed time dates the first 7 entries (seq 0 to 6): no log signature with a "
         "time verifies under a key you gave; the limit you set (--max-age), 1 day (86400 "
         "seconds): OVERDUE, freshness not established"
     )
+
+
+# ---- the headline: OVERDUE leads where the history verified (ruling D-B1) --------------------
+
+_BOX = re.compile(
+    r'<div class="verdict" data-state="([^"]*)"><span class="tag">([^<]*)</span>'
+    r'<p(?: class="words")?>([^<]*)</p></div>'
+)
+
+
+def _boxes(page):
+    """Each verdict box on the page, in order: its state, its tag and its words."""
+    return _BOX.findall(page)
+
+
+def _title(page):
+    return re.search(r"<title>([^<]*)</title>", page).group(1)
+
+
+def test_the_words_the_json_and_the_page_lead_with_one_headline(runs, frozen_runs):
+    """D-B1: "when `--max-age` is exceeded, the FIRST line must say OVERDUE". Where the history
+    verified and the checkpoint is overdue, the first line says OVERDUE, the JSON's
+    ``headline`` is ``overdue`` beside its unchanged ``status``, and the page's title and first
+    box say OVERDUE with that line; the history's own line follows, in its own box. Elsewhere
+    the history leads, and nothing leads with OVERDUE."""
+    for run in runs + frozen_runs:
+        result, words, page, name = run["json"], run["words"], run["page"], run["name"]
+        label = checkpoint._LABELS[result["status"]]
+        overdue = result["status"] == "verified" and result["age"]["status"] == "overdue"
+        assert result["headline"] == ("overdue" if overdue else result["status"]), name
+        assert _Text(page).fields["headline"] == result["headline"], name
+        boxes, at = _boxes(page), 1 if overdue else 0
+        assert words[at].startswith(f"{label}: ") and "OVERDUE" not in words[at], name
+        assert boxes[at][1:] == (label, html.escape(words[at])), name
+        if overdue:
+            assert words[0].startswith("OVERDUE: "), name
+            assert words[0].endswith(": freshness not established"), name
+            assert boxes[0] == ("retry", "OVERDUE", html.escape(words[0])), name
+            assert _title(page).startswith(f"recusal audit check: OVERDUE, {label}, "), name
+        else:
+            assert not any(line.startswith("OVERDUE") for line in words), name
+            assert "OVERDUE" not in [tag for _, tag, _ in boxes], name
+            assert _title(page).startswith(f"recusal audit check: {label}, "), name
+
+
+def _aged(path, status, exit_code):
+    """A check over a C2SP checkpoint of 3 entries that no signed time dates, past a limit of
+    a minute, its history ``status``, and the exit code given."""
+    verified = status == "verified"
+    return Check(
+        RESULT_FORMAT,
+        recusal.__version__,
+        Source(path, "ab" * 32, 12, 3),
+        Anchor("c2sp", 3, "cd" * 32, ORIGIN, "as_given", ()),
+        History(status, 3 if verified else 0, 0, [] if verified else ["made up"]),
+        (),
+        exit_code,
+        Age("overdue", None, None, None, 60, None, None, None),
+    )
+
+
+@pytest.mark.parametrize("status", HISTORY_STATUSES)
+def test_overdue_leads_only_a_history_that_verified(tmp_path, status):
+    """A history that did not verify exits 1 whatever the age, and its own line leads; the age
+    line still says OVERDUE. The verified one is rendered with exit 0, which no log gives
+    (overdue exits 2), so the words and the page are seen to follow the headline, not the
+    exit code."""
+    verified = status == "verified"
+    check = _aged(str(tmp_path / "audit.jsonl"), status, 0 if verified else 1)
+    lines, page = check.lines(), _audit_html.render(check)
+    label = checkpoint._LABELS[status]
+    assert check.headline == check.to_dict()["headline"] == ("overdue" if verified else status)
+    assert check.to_dict()["status"] == status and check.to_dict()["age"]["status"] == "overdue"
+    assert lines[-1] == (
+        "age: no signed time dates the first 3 entries (seq 0 to 2): no log signature with a "
+        "time verifies under a key you gave; the limit you set (--max-age), 1 minute (60 "
+        "seconds): OVERDUE, freshness not established"
+    )
+    boxes = _boxes(page)
+    if verified:
+        assert lines[0] == (
+            "OVERDUE: no signed time dates the first 3 entries (seq 0 to 2): no log signature "
+            "with a time verifies under a key you gave, so nothing shows the checkpoint within "
+            "the limit you set (--max-age), 1 minute (60 seconds): freshness not established"
+        )
+        assert lines[1].startswith("VERIFIED: the first 3 of 3 entries (seq 0 to 2); ")
+        assert [tag for _, tag, _ in boxes[:2]] == ["OVERDUE", "VERIFIED"]
+        assert 'Exit code <b data-field="exit_code">0</b>' in page
+    else:
+        assert lines[0].startswith(f"{label}: nothing verified; checkpoint as_given (")
+        assert not any(line.startswith("OVERDUE") for line in lines)
+        assert boxes[0][1] == label and "OVERDUE" not in [tag for _, tag, _ in boxes]
+        assert _title(page).startswith(f"recusal audit check: {label}, ")
+    text = _Text(page)
+    assert text.copies["recusal-words"] == "\n".join(lines)
+    assert text.words == [line.strip() for line in lines]
+    _assert_fields_read_back(page, check.to_dict())
 
 
 # ---- a check no log can give, rendered verbatim -----------------------------------------------

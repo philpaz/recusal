@@ -116,6 +116,7 @@ def test_the_json_carries_every_field_and_keeps_the_existing_keys(tmp_path):
     assert set(payload) == {
         "format",
         "recusal_version",
+        "headline",
         "source",
         "anchor",
         "age",
@@ -128,6 +129,7 @@ def test_the_json_carries_every_field_and_keeps_the_existing_keys(tmp_path):
         "exit_code",
     }
     assert (payload["format"], payload["recusal_version"]) == (1, recusal.__version__)
+    assert payload["headline"] == payload["status"] == "verified"  # no limit: the history leads
     data = Path(path).read_bytes()
     assert payload["source"] == {
         "name": "audit.jsonl",

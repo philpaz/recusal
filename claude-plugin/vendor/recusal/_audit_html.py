@@ -10,8 +10,10 @@ the command gives it: its lines, and its JSON, the object ``audit check --json``
 ``<pre id="recusal-check">``, so a reader can compare their own run with it.
 
 Each line the command prints is on the page, in order, in an element of class ``words``: the
-history's line, each problem, a C2SP checkpoint's line, each of its signature lines, each
-witness required, its age, and each call's line.
+OVERDUE line where that is the check's headline (ruling D-B1: in a box of its own, above the
+history's, and first in the page's title), the history's line, each problem, a C2SP
+checkpoint's line, each of its signature lines, each witness required, its age, and each
+call's line. The headline itself is a field, as the JSON gives it.
 
 One self-contained file: no script, no font file, no image, no link to anything, and a
 Content-Security-Policy that lets it fetch nothing, so it reads the same anywhere and opening
@@ -311,10 +313,24 @@ def _again(check: "Check") -> str:
     return f"recusal audit check {check.source.name} {given} --json"
 
 
+def _overdue_box(check: "Check", line: Any) -> List[str]:
+    """Where the check's headline is ``overdue``, the command's first line, in a box of its
+    own above the history's (ruling D-B1), and the lede says why it comes first."""
+    if line is None:
+        return []
+    return [
+        "<p>The checkpoint is past the limit you set, so that comes first: freshness is not "
+        "established, whatever the history shows.</p>",
+        f'<div class="verdict" data-state="{_e(_state(check.headline))}">'
+        f'<span class="tag">OVERDUE</span><p class="words">{_e(line)}</p></div>',
+    ]
+
+
 def render(check: "Check") -> str:
     """The page for ``check``, as the module describes."""
     words = check.words()
     source, anchor, history = check.source, check.anchor, check.history
+    lead = "OVERDUE, " if words.overdue is not None else ""
     out = [
         "<!DOCTYPE html>",
         '<html lang="en">',
@@ -324,7 +340,8 @@ def render(check: "Check") -> str:
         '<meta http-equiv="Content-Security-Policy" '
         "content=\"default-src 'none'; style-src 'unsafe-inline'\">",
         f'<meta name="generator" content="recusal {_e(check.recusal_version)}">',
-        f"<title>recusal audit check: {_e(words.label)}, checkpoint {_e(anchor.status)}</title>",
+        f"<title>recusal audit check: {lead}{_e(words.label)}, checkpoint "
+        f"{_e(anchor.status)}</title>",
         f"<style>{_STYLE}</style>",
         "</head>",
         "<body>",
@@ -338,9 +355,10 @@ def render(check: "Check") -> str:
         '<section id="result"><h2>The result</h2>',
         "<p>Two results, never one: how far the history is verified, and beside it what is "
         "known of the checkpoint it was checked against.</p>",
+        *_overdue_box(check, words.overdue),
         f'<div class="verdict" data-state="'
         f'{_e(_history_state(history.status, anchor.status, check.age.status))}">'
-        f'<span class="tag">{_e(words.label)}</span><p class="words">{_e(words.headline)}</p></div>',
+        f'<span class="tag">{_e(words.label)}</span><p class="words">{_e(words.history)}</p></div>',
     ]
     if words.problems:
         out.append('<ul class="problems">')
@@ -352,6 +370,7 @@ def render(check: "Check") -> str:
     out += [
         f'<div class="verdict" data-state="{_e(_state(anchor.status))}">'
         f'<span class="tag">checkpoint {_e(anchor.status)}</span><p>{_e(words.anchor)}</p></div>',
+        f'<p>The first line leads with <b data-field="headline">{_e(check.headline)}</b>.</p>',
         f'<p>Exit code <b data-field="exit_code">{_e(check.exit_code)}</b>: {_e(words.exit)}.</p>',
         "</section>",
         '<section id="checkpoint"><h2>The checkpoint</h2>',

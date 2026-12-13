@@ -52,7 +52,10 @@ signature, which the words call the operator's claim (sign-off, ruling 1: "The l
 claim."). A freshness limit is the reader's to set (``--max-age``); none is set by
 default ("no freshness limit configured"). With one, a checkpoint is ``fresh`` or
 ``overdue``; overdue still verifies the history, and freshness is not established (exit 2).
-The deployment is the last part of an origin in the form recusal writes (D-S1,
+Where the history verified and the checkpoint is overdue, the first line says so (ruling
+D-B1): it leads with OVERDUE, who confirmed the entries covered, how old that is and the
+limit, and the history's own line follows it unchanged (:attr:`Check.headline`). The
+deployment is the last part of an origin in the form recusal writes (D-S1,
 ``<domain>/recusal-audit/v1/<deployment>``); a checkpoint for another origin than the one
 pinned is refused (:class:`OtherOrigin`)."""
 
@@ -85,6 +88,7 @@ __all__ = [
     "AGE_STATUSES",
     "AGE_SOURCES",
     "CLOCKS",
+    "HEADLINE_STATUSES",
     "ExtensionLines",
     "NoSignature",
     "OtherOrigin",
@@ -125,6 +129,11 @@ AGE_STATUSES = ("no_limit", "fresh", "overdue")
 AGE_SOURCES = ("log", "witness")
 #: The clock an age is read against: this computer's (``system``), or a time the caller gave.
 CLOCKS = ("system", "given")
+#: What the first line of a result leads with (:attr:`Check.headline`, the JSON's
+#: ``headline``): ``overdue`` where the history verified and the checkpoint is past the limit
+#: the reader set (0.23 ruling D-B1: "when `--max-age` is exceeded, the FIRST line must say
+#: OVERDUE"), and otherwise the history's status. The history's own status is unchanged.
+HEADLINE_STATUSES = HISTORY_STATUSES + ("overdue",)
 
 #: The origin recusal writes (0.23 ruling D-S1): ``<domain>/recusal-audit/v1/<deployment>``.
 _DEPLOYMENT = re.compile(r".+/recusal-audit/v1/([^/]+)")
@@ -780,6 +789,38 @@ _SOURCE_WORDS = {
 }
 
 
+def _entries_of(anchor: "Anchor") -> str:
+    """The entries a C2SP checkpoint covers, in words."""
+    return f"{_first(anchor.size)} ({_span(0, anchor.size)})"
+
+
+def _undated(anchor: "Anchor") -> str:
+    """Why no signed time dates a C2SP checkpoint (:func:`_dated_by` found none)."""
+    if anchor.status == "signature_failed":
+        return "the checkpoint is refused whole"
+    if anchor.required:
+        return "a witness you required (--witness) has no cosignature that verifies"
+    return "no log signature with a time verifies under a key you gave"
+
+
+def _confirmed_by(anchor: "Anchor") -> str:
+    """Which of the witnesses required dates the checkpoint, in words."""
+    n = len(anchor.required)
+    return (
+        "the witness you required"
+        if n == 1
+        else f"the oldest cosignature of the {n} witnesses you required"
+    )
+
+
+def _old(seconds: int, clock: Optional[str]) -> str:
+    """An age, by the clock named: old, or ahead of the clock."""
+    named = _CLOCK_WORDS.get(clock or "", "the clock")
+    if seconds >= 0:
+        return f"{_duration(seconds)} old by {named}"
+    return f"{_duration(-seconds)} ahead of {named}"
+
+
 def _age_words(age: Age, anchor: "Anchor") -> Optional[str]:
     """The age of a C2SP checkpoint, in words (0.23 sign-off, 4.4; ruling D-F1): whose signed
     time dates the entries it covers, that time, the age by the clock named, and the limit
@@ -787,37 +828,46 @@ def _age_words(age: Age, anchor: "Anchor") -> Optional[str]:
     configured". ``None`` for a ``COUNT:HASH``, which carries no time."""
     if anchor.form != "c2sp":
         return None
-    entries = f"{_first(anchor.size)} ({_span(0, anchor.size)})"
+    entries = _entries_of(anchor)
     if age.limit is None:
         limit = "no freshness limit configured"
     else:
         verdict = "fresh" if age.status == "fresh" else "OVERDUE, freshness not established"
         limit = f"the limit you set (--max-age), {_duration(age.limit)}: {verdict}"
     if age.source is None or age.signed is None or age.now is None or age.seconds is None:
-        if anchor.status == "signature_failed":
-            why = "the checkpoint is refused whole"
-        elif anchor.required:
-            why = "a witness you required (--witness) has no cosignature that verifies"
-        else:
-            why = "no log signature with a time verifies under a key you gave"
-        return f"age: no signed time dates {entries}: {why}; {limit}"
-    clock = _CLOCK_WORDS.get(age.clock or "", "the clock")
-    if age.seconds >= 0:
-        old = f"{_duration(age.seconds)} old by {clock}"
-    else:
-        old = f"{_duration(-age.seconds)} ahead of {clock}"
+        return f"age: no signed time dates {entries}: {_undated(anchor)}; {limit}"
+    old = _old(age.seconds, age.clock)
     if age.source == "witness":
-        n = len(anchor.required)
-        who = (
-            "the witness you required"
-            if n == 1
-            else f"the oldest cosignature of the {n} witnesses you required"
-        )
-        said = f"{age.signer}, {who}, confirmed {entries} at {_when(age.signed)}"
+        said = f"{age.signer}, {_confirmed_by(anchor)}, confirmed {entries} at {_when(age.signed)}"
         said += f" {_SOURCE_WORDS[age.source]}"
     else:
         said = f"{age.signer} signed {entries} at {_when(age.signed)}, {_SOURCE_WORDS[age.source]}"
     return f"age: {said}: {old}, which read {_when(age.now)}; {limit}"
+
+
+def _overdue_words(age: Age, anchor: "Anchor") -> str:
+    """The first line of a result whose history verified and whose checkpoint is past the
+    limit the reader set (ruling D-B1), in the order of the decisive scenario (D-F1: "the
+    witness confirmed through entry 100, age 61 minutes, customer limit 60 minutes,
+    overdue"): who confirmed (or, with no witness required, signed) the entries covered, how
+    old that is by the clock named, the limit, and that freshness is not established. The
+    history is said on the line after it, in its own words."""
+    entries = _entries_of(anchor)
+    limit = f"the limit you set (--max-age), {_duration(age.limit or 0)}"
+    if age.source is None or age.seconds is None:
+        said = (
+            f"no signed time dates {entries}: {_undated(anchor)}, so nothing shows the "
+            f"checkpoint within {limit}"
+        )
+    else:
+        if age.source == "witness":
+            said = f"{age.signer}, {_confirmed_by(anchor)}, confirmed {entries}"
+        else:
+            said = (
+                f"{age.signer} signed {entries} in the log's own signature (its operator's claim)"
+            )
+        said += f", {_old(age.seconds, age.clock)}, past {limit}"
+    return f"OVERDUE: {said}: freshness not established"
 
 
 def _required_words(r: Required) -> str:
@@ -838,16 +888,19 @@ def _failed(signatures: Tuple[Signature, ...]) -> List[str]:
 
 
 class Words(NamedTuple):
-    """What a check says, in its parts: :meth:`Check.lines` is ``headline``, each problem
-    (indented), ``checkpoint``, ``signatures`` (one line for each signature line of the
-    checkpoint), ``required`` (one for each witness required), ``age`` and ``calls``, in that
-    order, and the command prints those lines.
+    """What a check says, in its parts: :meth:`Check.lines` is ``overdue`` (only where
+    :attr:`Check.headline` is ``overdue``: the first line then says OVERDUE), ``history``
+    (the history beside the checkpoint's status), each problem (indented), ``checkpoint``,
+    ``signatures`` (one line for each signature line of the checkpoint), ``required`` (one
+    for each witness required), ``age`` and ``calls``, in that order, and the command prints
+    those lines.
     ``label`` names the history, ``anchor`` what is known of the checkpoint, ``exit`` what
     the exit code means, and ``limits`` what a check does not cover; a page shows each part
     in its place."""
 
     label: str
-    headline: str
+    overdue: Optional[str]
+    history: str
     anchor: str
     problems: Tuple[str, ...]
     checkpoint: Optional[str]
@@ -872,12 +925,24 @@ class Check(NamedTuple):
     exit_code: int
     age: Age = NO_AGE
 
+    @property
+    def headline(self) -> str:
+        """What the first line leads with (:data:`HEADLINE_STATUSES`): ``overdue`` where the
+        history verified and the checkpoint is past the limit the reader set, so that a reader
+        of the first line sees it (ruling D-B1); otherwise the history's status. A history
+        that did not verify leads with its own status, as it exits 1 whatever the age."""
+        if self.history.status == "verified" and self.age.status == "overdue":
+            return "overdue"
+        return self.history.status
+
     def to_dict(self) -> Dict[str, Any]:
-        """The JSON: every field, the calls as a list (one element for one call)."""
+        """The JSON: every field, the calls as a list (one element for one call), and the
+        ``headline`` the first line leads with."""
         history, anchor = self.history, self.anchor
         return {
             "format": self.format,
             "recusal_version": self.recusal_version,
+            "headline": self.headline,
             "source": dict(self.source._asdict()),
             "anchor": {
                 "form": anchor.form,
@@ -906,11 +971,13 @@ class Check(NamedTuple):
         }
 
     def lines(self) -> List[str]:
-        """The words, one line each: the history beside the checkpoint's status, each
-        problem, a C2SP checkpoint's origin, size, root and deployment, each of its
-        signatures, each witness required, its age, then each call."""
+        """The words, one line each: OVERDUE first where that is the headline, then the
+        history beside the checkpoint's status, each problem, a C2SP checkpoint's origin,
+        size, root and deployment, each of its signatures, each witness required, its age,
+        then each call."""
         words = self.words()
-        out = [words.headline] + [f"  {problem}" for problem in words.problems]
+        out = [] if words.overdue is None else [words.overdue]
+        out += [words.history] + [f"  {problem}" for problem in words.problems]
         if words.checkpoint is not None:
             out.append(words.checkpoint)
         out += list(words.signatures) + list(words.required)
@@ -948,6 +1015,7 @@ class Check(NamedTuple):
         said = _anchor_words(anchor)
         return Words(
             _LABELS[history.status],
+            _overdue_words(self.age, anchor) if self.headline == "overdue" else None,
             f"{first}; checkpoint {anchor.status} ({said})",
             said,
             tuple(history.problems),

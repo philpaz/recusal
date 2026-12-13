@@ -394,7 +394,14 @@ def test_the_witness_offline_61_minutes_against_a_60_minute_limit(tmp_path, keys
     code, out = _run(str(path), cp, html_path=page, **given)
     lines = out.splitlines()
     assert code == 2  # freshness not established
-    assert lines[0].startswith(
+    # D-B1: the first line says OVERDUE, in the scenario's order; the history follows it
+    overdue = (
+        "OVERDUE: customer.example/w1, the witness you required, confirmed the first 100 "
+        "entries (seq 0 to 99), 61 minutes (3660 seconds) old by the time given, past the "
+        "limit you set (--max-age), 60 minutes (3600 seconds): freshness not established"
+    )
+    assert lines[0] == overdue
+    assert lines[1].startswith(
         "VERIFIED: the first 100 of 101 entries (seq 0 to 99); 1 later entry (seq 100) "
         "unwitnessed; checkpoint witnessed ("
     )
@@ -413,9 +420,16 @@ def test_the_witness_offline_61_minutes_against_a_60_minute_limit(tmp_path, keys
         "established"
     )
     text = page.read_text(encoding="utf-8")
-    for line in (age, call):
+    for line in (overdue, age, call):
         assert f'<p class="words">{html.escape(line)}</p>' in text
     assert _box(text, "retry", "age overdue") and _box(text, "pending", "VERIFIED")
+    # the page leads as the command does: OVERDUE in its title and in the first box
+    first = text.index('<div class="verdict"')
+    assert "<title>recusal audit check: OVERDUE, VERIFIED, checkpoint witnessed</title>" in text
+    assert text[first:].startswith(
+        '<div class="verdict" data-state="retry"><span class="tag">OVERDUE</span>'
+        f'<p class="words">{html.escape(overdue)}</p></div>'
+    )
     assert '<details class="call" data-state="retry"' in text
     code, printed = _run(str(path), cp, as_json=True, **given)
     payload = json.loads(printed)
@@ -425,6 +439,7 @@ def test_the_witness_offline_61_minutes_against_a_60_minute_limit(tmp_path, keys
         100,
         1,
     )
+    assert payload["headline"] == "overdue"  # and the history's own status stays verified
     assert payload["age"] == {
         "status": "overdue",
         "source": "witness",
@@ -442,8 +457,10 @@ def test_the_witness_offline_61_minutes_against_a_60_minute_limit(tmp_path, keys
     page = tmp_path / "page101.html"
     code, out = _run(str(path), cp101, html_path=page, **given)
     assert code == 0
+    assert out.startswith("VERIFIED: the first 101 of 101 entries (seq 0 to 100); ")  # fresh
     assert next(line for line in out.splitlines() if line.startswith("call ")).startswith(
         f"call {permit}: superseded: "
     )
     text = page.read_text(encoding="utf-8")
     assert _box(text, "pass", "VERIFIED") and _box(text, "pass", "age fresh")
+    assert "OVERDUE, " not in text and ">OVERDUE<" not in text

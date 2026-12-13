@@ -3,8 +3,10 @@
 Its files are the committed spike fixture byte for byte, with no private key among them. The
 three commands its README gives print what ``expected/`` holds at the clock ``expected/``
 names, 61 minutes after the witness's time; run as the README gives them, on this computer's
-clock, they differ from it in the age line alone. ``sign_your_own.py`` makes a vector that the
-same check reads as witnessed under the keys it made, and not under the published ones."""
+clock, they differ from it only where they say how old the witness's cosignature is: the age
+line, and the first line of run 3, which says OVERDUE (ruling D-B1). ``sign_your_own.py`` makes
+a vector that the same check reads as witnessed under the keys it made, and not under the
+published ones."""
 
 import io
 import json
@@ -126,7 +128,7 @@ def test_each_run_prints_what_expected_holds_at_its_clock(monkeypatch, capsys, i
 
 @needs_signing
 @pytest.mark.parametrize("index", [0, 1, 2])
-def test_each_run_on_this_computer_s_clock_differs_in_the_age_line_alone(
+def test_each_run_on_this_computer_s_clock_differs_only_where_it_says_the_age(
     monkeypatch, capsys, index
 ):
     monkeypatch.chdir(VECTOR)
@@ -134,11 +136,16 @@ def test_each_run_on_this_computer_s_clock_differs_in_the_age_line_alone(
     out = capsys.readouterr().out.splitlines()
     expected = (VECTOR / "expected" / EXPECTED[index]).read_text(encoding="utf-8").splitlines()
     assert code == CODES[index] and len(out) == len(expected)
+    assert expected[0].startswith("OVERDUE: ") == (index == 2)  # run 3 leads with it (D-B1)
     for line, held in zip(out, expected):
         if held.startswith("age: ") and "old by the time given" in held:
             stem = held.split(" old by the time given")[0].rsplit(": ", 1)[0]
             assert line.startswith(stem + ": ") and " old by this computer's clock" in line
             assert line.endswith(held.rsplit("; ", 1)[1])
+        elif held.startswith("OVERDUE: ") and " old by the time given" in held:
+            stem, tail = held.split(" old by the time given")
+            assert line.startswith(stem.rsplit(", ", 1)[0] + ", ")
+            assert line.endswith(" old by this computer's clock" + tail)
         else:
             assert line == held
 

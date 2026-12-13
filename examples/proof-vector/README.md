@@ -38,9 +38,11 @@ recusal audit check audit.jsonl --checkpoint-file checkpoint.cosigned --key "$(c
 In PowerShell, write `--key (Get-Content log.vkey) --witness (Get-Content witness.vkey)`.
 
 Your runs read your computer's clock. Run 2 prints exactly `expected/2-witness-missing.txt`;
-runs 1 and 3 differ from `expected/` in the age line alone, which says how old the witness's
-cosignature is by your clock. Run 1 has no limit and exits 0 at any time. Run 3 is overdue on
-any clock later than an hour after the witness's time.
+runs 1 and 3 differ from `expected/` only where they say how old the witness's cosignature is
+by your clock: the age line, and the first line of run 3. Run 1 has no limit and exits 0 at any
+time. Run 3 is overdue on any clock later than an hour after the witness's time, and its first
+line says so: OVERDUE, the entries the witness confirmed, how old that is, and your limit. The
+history's own line, VERIFIED, follows it.
 
 Without `--key` and `--witness`, the same command does not authenticate the checkpoint: it
 says the signatures were not checked and exits 2.

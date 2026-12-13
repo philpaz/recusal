@@ -24,7 +24,8 @@ every result against the story below: it exits 1 if any differs, 0 if all hold.
    reported; the record of what the witness last cosigned stays as it was.
 6. The customer checks during the outage, with ``--witness``: the history verifies through
    seq 3, the permit is provisional (its correction lies past the checkpoint), exit 3; and
-   with a limit of 3 seconds, once 3 seconds have passed, overdue, exit 2. A page is written.
+   with a limit of 3 seconds, once 3 seconds have passed, overdue, exit 2, the first line
+   saying OVERDUE. A page is written.
 7. Reconnection. The witness starts again on its own state; the next round sends the log
    from the recorded size; the customer's check now reads the permit as superseded, fresh
    under a one-hour limit, exit 0. A page is written.
@@ -330,8 +331,9 @@ def _story(demo: Demo) -> int:
     while time.time() < _cosigned_at(folder / "cosigned.checkpoint") + 4:
         time.sleep(0.2)
     code, out = _check(demo, ["key", "witness"], ["--call", disputed, "--max-age", "3s"])
-    demo.expect("past the 3-second limit: OVERDUE, exit 2",
-                code == 2 and "OVERDUE, freshness not established" in out)  # fmt: skip
+    demo.expect("past the 3-second limit: OVERDUE, the first line says it, exit 2",
+                code == 2 and _first(out).startswith("OVERDUE: ")
+                and "OVERDUE, freshness not established" in out)  # fmt: skip
 
     demo.step("7. reconnection")
     demo.start_witness()
@@ -384,7 +386,8 @@ def _story(demo: Demo) -> int:
     code, out = _check(demo, ["key", "witness"], ["--call", disputed, "--max-age", "3s"],
                        checkpoint="stale.checkpoint")  # fmt: skip
     demo.expect("the checkpoint from before the outage: provisional, OVERDUE, exit 2",
-                code == 2 and ": provisional:" in _call_line(out) and "OVERDUE" in out)  # fmt: skip
+                code == 2 and ": provisional:" in _call_line(out)
+                and _first(out).startswith("OVERDUE: "))  # fmt: skip
     demo.stop_witness()
     return _result(demo.failures)
 
