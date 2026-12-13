@@ -3004,6 +3004,17 @@ def _shell_rewrites(word: str) -> Tuple[bool, bool]:
     return rewrites, splits
 
 
+def _never_init(word: str) -> bool:
+    """Whether ``word`` is one the shell rewrites only as a wildcard (no variable, command's
+    output, brace list or cmd's ``%X%``), and one that matches no ``init``: what it makes,
+    the names it matches or none at all, is never recusal's ``init`` (`*.py`)."""
+    if not _shell_rewrites(word)[0] or re.search(r"[$`{]", word) or word[:1] == "@":
+        return False
+    if _CMD_VARIABLE.search(word):
+        return False
+    return not fnmatch.fnmatchcase("init", re.sub(r"[\"'\\]", "", word).lower())
+
+
 def _names_recusal(word: str) -> bool:
     """Whether ``word`` names recusal as a program: as written, and after its last ``=``
     and a leading ``!``, where a setting names the program it runs (`core.pager=recusal`,
@@ -3132,8 +3143,9 @@ def _program_could_grant(
     the line names recusal and init. A program word that is only any program (`$X`, `*`)
     is read as recusal with ``init`` after it, or where the line names both; then a
     program word the shell splits may also hold the subcommand itself (`X='recusal init
-    --allow-cleanup no'; $X --allow-cleanup yes`). ``quoting``: as
-    :func:`_init_could_grant` reads it."""
+    --allow-cleanup no'; $X --allow-cleanup yes`). A subcommand that is only a wildcard
+    matching no ``init`` (`recusal *.py`) is read past (:func:`_never_init`). ``quoting``:
+    as :func:`_init_could_grant` reads it."""
     word = words[k][1]
     # recusal by name or by a pattern with its letters (`recusa?`, `$(echo rec)usal`)
     known = named or _names_recusal(word) or _may_be_recusal(word, True)
@@ -3141,6 +3153,11 @@ def _program_could_grant(
     # its words may come from stdin, after any on the line: `echo init | xargs recusal`
     stdin = known and any(_bare_word(w) in _STDIN_ARGUMENTS for _, w in words[:k])
     sub = _first_plain(shell)
+    while sub is not None and _never_init(shell[sub]):
+        # `recusal -Filter *.py`: the names it makes are not `init`; they may be options,
+        # or none at all, so the subcommand is read past it
+        shell = shell[:sub] + shell[sub + 1 :]
+        sub = _first_plain(shell)
     if sub is None:
         return stdin
     said = shell[sub].strip("'\"")
@@ -3226,7 +3243,9 @@ def _grants_consent(texts: Iterable[str], joined: Iterable[str] = ()) -> bool:
     words are read to the end of the command: as a shell gives them (a redirection's target
     and a comment dropped) and as written; with words from stdin (``xargs``), a command
     that goes on past a brace or a backtick, or more places to read than
-    ``_CONSENT_READ``, the line is refused unless it is another recusal command.
+    ``_CONSENT_READ``, the line is refused unless it is another recusal command. A program
+    the shell computes (`$X`) is a place to read only with ``init`` among its words or on a
+    line that names recusal and init, the only places it could run ``recusal init``.
 
     ``joined``: the texts of ``texts`` that join a text of several lines into one, so the
     last command of a line runs on into the first of the next (`done grep 'recusal init'`);
@@ -3270,6 +3289,7 @@ def _grants_consent(texts: Iterable[str], joined: Iterable[str] = ()) -> bool:
                 end = next(
                     (j for j in range(head, end) if _FIND_EXEC.match(words[j][1] + " ")), end
                 )
+            says_init: Optional[bool] = None
             for j, (_at, word) in enumerate(words[:end]):
                 if text_only and j > head:
                     break
@@ -3281,6 +3301,14 @@ def _grants_consent(texts: Iterable[str], joined: Iterable[str] = ()) -> bool:
                     continue
                 if not (_names_recusal(word) or _may_be_recusal(word, not command_word)):
                     continue
+                if not (named or _names_recusal(word) or _may_be_recusal(word, True)):
+                    # any program (`$v1 = 'a'`), on a line that does not name recusal and
+                    # init, runs `recusal init` only with `init` among its words:
+                    # :func:`_program_could_grant` reads none other, so none is counted
+                    if says_init is None:
+                        says_init = any(w.strip("'\"") == "init" for _, w in words)
+                    if not says_init:
+                        continue
                 read += 1
                 if read > _CONSENT_READ:
                     return True

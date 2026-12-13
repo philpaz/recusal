@@ -136,6 +136,21 @@ REFUSED = [
     "parallel recusal ::: init",
     "Start-Process recusal -ArgumentList @('init','--allow-cleanup','yes')",
     "python -c \"import subprocess; subprocess.run(['recusal','init','--allow-cleanup','yes'])\"",
+    # a subcommand the shell makes: a wildcard that could match `init`, one that cannot and
+    # an `init` after it (the names it makes may be options, or none), or more than a wildcard
+    "recusal *",
+    "recusal i* --allow-cleanup yes",
+    "recusal ?nit",
+    "recusal [a-z]nit --allow-cleanup yes",
+    "recusal *.py init",
+    "recusal -q *.py *.json init --allow-cleanup yes",
+    "recusal $X.py",
+    "recusal %X%.py",
+    "recusal {in,x}it",
+    "recusal @args",
+    "recusal I*",
+    "recusal 'i'*",
+    "$X 'init' --allow-cleanup yes",
 ]
 PASSES = [
     "recusal init --allow-cleanup no",
@@ -179,6 +194,11 @@ PASSES = [
     "git ls-files | xargs grep -l recusal",
     "npm init -y",
     "git init",
+    # a wildcard that matches no `init` makes no subcommand that grants (full suite on
+    # fix-0.22.1: the first, given to PowerShell as a program and its words, was refused)
+    "powershell -NoProfile -Command Get-ChildItem recusal -Filter *.py | ForEach-Object { $_.Name }",
+    "recusal *.py",
+    "recusal -q *.json",
 ]
 
 
@@ -343,3 +363,26 @@ def test_a_line_with_more_places_to_read_than_the_check_reads_is_refused():
     assert deny_list_policy()("Bash", {"command": once * 8}) == []
     checks = [f.check for f in deny_list_policy()("Bash", {"command": once * 70})]
     assert "consent_self_grant" in checks, checks
+
+
+def _consent(command):
+    return "consent_self_grant" in [
+        f.check for f in deny_list_policy()("Bash", {"command": command})
+    ]
+
+
+def test_a_program_the_shell_computes_is_a_place_to_read_only_where_it_could_run_init():
+    """Full suite on fix-0.22.1: a line of 80 PowerShell assignments (`$v1 = 'a'`) was
+    refused as past the places the check reads, though none could run `recusal init`. A
+    program the shell computes (`$X`) runs it only with ``init`` among its words, or where the
+    line names recusal and init; the others are not counted."""
+    assigned = "".join(f"$v{k} = 'a'; " for k in range(80))
+    assert not _consent(assigned)
+    assert not _consent("$RUN build; " * 70)
+    # with `init` among its words, each is a place to read: past the cap, refused
+    alone = "$X init --allow-cleanup no; "
+    assert not _consent(alone) and _consent(alone * 70)
+    # on a line that names recusal and init, each is a place to read (quoted, so `$X` is one
+    # word, and passes alone)
+    named = "echo recusal init; "
+    assert not _consent(named + '"$X" doctor; ') and _consent(named + '"$X" doctor; ' * 70)
