@@ -17,11 +17,11 @@ or written."""
 import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import installed_recusal
 import pytest
 
 from recusal import __main__ as cli
@@ -418,41 +418,11 @@ def test_a_kept_021_gate_with_the_flag_writes_and_says_this_gate_does_not_use_it
 REFUSAL = "needs a person at a terminal"
 
 
-def _git_bash():
-    """Git's bash on Windows (never WSL's, which runs another system's programs), else the
-    bash on PATH; None where there is none."""
-    if os.name != "nt":
-        return shutil.which("bash")
-    git = shutil.which("git")
-    if git is None:
-        return None
-    for top in Path(git).resolve().parents[:3]:  # Git\cmd\git.exe, Git\mingw64\bin\git.exe
-        for candidate in (top / "bin" / "bash.exe", top / "usr" / "bin" / "bash.exe"):
-            if candidate.is_file():
-                return str(candidate)
-    return None
-
-
-@pytest.fixture(scope="module")
-def launcher(tmp_path_factory, python):
-    """A folder holding a `recusal` command, as installing the package makes one: for a POSIX
-    shell a script, for cmd and PowerShell a .cmd; each runs this checkout's recusal."""
-    top = tmp_path_factory.mktemp("recusal launcher")
-    script = top / "recusal"
-    script.write_text(
-        f'#!/bin/sh\nexec "{Path(python).as_posix()}" -m recusal "$@"\n', encoding="utf-8"
-    )
-    script.chmod(0o755)
-    (top / "recusal.cmd").write_text(f'@"{python}" -m recusal %*\r\n', encoding="utf-8")
-    return top
-
-
-def _forms(python, launcher, project):
+def _forms(python, project):
     """Each way of starting `recusal init --allow-cleanup yes` the review named: (name,
     argv, the line given on stdin or None, the environment's additions)."""
     words = ["init", "--dir", str(project), "--allow-cleanup", "yes"]
     line = "recusal " + " ".join(f'"{w}"' for w in words)
-    cmd_script = str(launcher / "recusal.cmd")
     forms = [
         ("python -m recusal", [python, "-m", "recusal"] + words, None, {}),
         ("python -Bmrecusal", [python, "-Bmrecusal"] + words, None, {}),
@@ -470,7 +440,7 @@ def _forms(python, launcher, project):
             {},
         ),
     ]
-    bash = _git_bash()
+    bash = installed_recusal.git_bash()
     if bash is not None:
         forms += [
             (
@@ -487,7 +457,7 @@ def _forms(python, launcher, project):
             ),
         ]
     if os.name == "nt":
-        ps = shutil.which("powershell") or shutil.which("pwsh")
+        ps = installed_recusal.powershell()
         args = " ".join(f"'{w}'" for w in words)
         forms += [("a line piped to cmd", ["cmd"], line + "\r\nexit\r\n", {})]
         if ps is not None:
@@ -496,7 +466,7 @@ def _forms(python, launcher, project):
                     "PowerShell & $env:R",
                     [ps, "-NoProfile", "-Command", f"& $env:R {args}"],
                     None,
-                    {"R": cmd_script},
+                    {"R": installed_recusal.CMD},
                 ),
                 (
                     "a PowerShell alias",
@@ -508,33 +478,20 @@ def _forms(python, launcher, project):
     return forms
 
 
-def _env(home, launcher, extra):
-    env = dict(os.environ)
-    env.pop("PYTHONPATH", None)
-    for name in ("HOME", "USERPROFILE"):
-        env[name] = str(home)
-    env["CODEX_HOME"] = str(home / ".codex")
-    env["PATH"] = str(launcher) + os.pathsep + env.get("PATH", "")
-    env.update(extra)
-    return env
-
-
-def test_however_recusal_is_started_with_no_terminal_yes_writes_no_grant(
-    home, tmp_path, python, launcher
-):
-    names = [name for name, _argv, _line, _extra in _forms(python, launcher, tmp_path)]
+def test_however_recusal_is_started_with_no_terminal_yes_writes_no_grant(home, tmp_path, python):
+    names = [name for name, _argv, _line, _extra in _forms(python, tmp_path)]
     assert len(names) >= (9 if os.name == "nt" else 4), names  # the forms ran here
     for k in range(len(names)):
         project = tmp_path / f"project{k}"
         project.mkdir()
-        name, argv, line, extra = _forms(python, launcher, project)[k]
+        name, argv, line, extra = _forms(python, project)[k]
         r = subprocess.run(
             argv,
             input=line,
             stdin=None if line is not None else subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            env=_env(home, launcher, extra),
+            env=installed_recusal.environment(home, **extra),
             cwd=str(project),
             timeout=120,
         )
@@ -547,7 +504,7 @@ def test_however_recusal_is_started_with_no_terminal_yes_writes_no_grant(
             assert r.returncode == 1, (name, said)
 
 
-def test_with_both_streams_on_the_null_device_yes_writes_no_grant(home, tmp_path, python, launcher):
+def test_with_both_streams_on_the_null_device_yes_writes_no_grant(home, tmp_path, python):
     """On Windows the null device answers isatty() as a terminal does; it is no console, so
     nobody can type a yes there."""
     project = tmp_path / "project"
@@ -558,16 +515,14 @@ def test_with_both_streams_on_the_null_device_yes_writes_no_grant(home, tmp_path
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
-        env=_env(home, launcher, {}),
+        env=installed_recusal.environment(home),
         timeout=120,
     )
     assert r.returncode == 1 and REFUSAL in r.stderr, r.stderr
     assert not (home / SETTINGS_NAME).exists()
 
 
-def test_no_without_a_terminal_still_sets_up_the_gate_and_writes_nothing(
-    home, tmp_path, python, launcher
-):
+def test_no_without_a_terminal_still_sets_up_the_gate_and_writes_nothing(home, tmp_path, python):
     project = tmp_path / "project"
     project.mkdir()
     r = subprocess.run(
@@ -575,7 +530,7 @@ def test_no_without_a_terminal_still_sets_up_the_gate_and_writes_nothing(
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
-        env=_env(home, launcher, {}),
+        env=installed_recusal.environment(home),
         timeout=120,
     )
     assert r.returncode == 0, r.stdout + r.stderr

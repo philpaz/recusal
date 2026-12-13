@@ -45,6 +45,7 @@ deny-list ceiling, use allowlist mode for those.
 Pure logic, standard library only.
 """
 
+import bisect
 import fnmatch
 import itertools
 import os
@@ -64,6 +65,7 @@ from typing import (
     NamedTuple,
     Optional,
     Sequence,
+    Set,
     Tuple,
 )
 
@@ -2914,135 +2916,21 @@ _SUBSTITUTED_PROGRAM = re.compile(
 _STDIN_ARGUMENTS = frozenset({"xargs", "parallel"})
 #: find's options that run a command: the words after one are that command's.
 _FIND_EXEC = re.compile(r"(?<!\S)-(?:exec|execdir|ok|okdir)\s+")
-#: recusal's commands other than init: none of them can give the consent.
-_OTHER_SUBCOMMANDS = frozenset({"doctor", "audit", "verdict", "mcp", "demo"})
-#: The names recusal runs under, matched against a program word the shell completes.
-_CONSENT_NAMES = (
-    "recusal",
-    "recusal.exe",
-    "recusal.cmd",
-    "recusal.bat",
-    "recusal.ps1",
-    "recusal.py",
+#: A word the shell rewrites before init sees it: a variable, a substitution.
+_DYNAMIC_WORD = re.compile(r"[$`]")
+#: Programs that give the program they start a terminal of its own (a pseudo-terminal or a
+#: console window), where init's confirmation could be typed. Among their words, recusal
+#: with init after it is read as run (`tmux new -d 'recusal init'`).
+_TERMINAL_LAUNCHERS = frozenset(
+    {"script", "expect", "unbuffer", "empty", "winpty", "screen", "tmux", "dtach", "abduco"}
+    | {"zellij", "su", "ssh", "xterm", "gnome-terminal", "konsole", "x-terminal-emulator"}
+    | {"wt", "conhost", "start", "start-process", "saps"}
 )
-#: What a shell computes in a word, innermost first: a command's output, a variable, cmd's
-#: `%X%`. Read as a wildcard where the word is a program's (`$(echo rec)usal` is `*usal`).
-_COMPUTED_PART = re.compile(r"\$\([^()`]{0,256}\)|`[^`]{0,256}`|\$\{[^{}]{0,256}\}|\$\w+|%\w+%")
-#: cmd's variables, which it expands inside quotes too.
-_CMD_VARIABLE = re.compile(r"%\w+%|!\w+!")
-#: What the loosest reading reads as a blank: quotes, and a list's brackets and commas
-#: (`["recusal", "init"]`, PowerShell's `-ArgumentList "init","--allow-cleanup","yes"`).
-_LIST_MARKS = re.compile(r"[\"'\[\],]")
-#: A reading worth reading for the consent: it names recusal, or holds what a shell
-#: completes into a word (`$(echo rec)usal`, `recusa?`, `{recusal,init}`, `%R%`).
-_CONSENT_HINT = re.compile(r"recusal|[$`*?\[{%]")
-#: The most places one reading may hold that could start recusal, and the most `-exec`s it
-#: may hold: past them the reading is refused, never read in part.
-_CONSENT_READ = 64
-#: The programs that only print or search the words they are given and never run them, so
-#: `recusal init` among their words is text (`grep -rn "recusal init" docs`). Any other
-#: program given those words may run them, and is read as running them: `strace -f recusal
-#: init`, `tmux new 'recusal init'`, `su -c 'recusal init'`, `git -c core.pager='recusal
-#: init' log`.
-_TEXT_ONLY = frozenset(
-    {"echo", "printf", "grep", "egrep", "fgrep", "rg", "findstr", "select-string", "sls"}
-    | {"write-host", "write-output"}
-)
-#: git's commands that only search, read as :data:`_TEXT_ONLY`.
-_GIT_TEXT_ONLY = frozenset({"grep", "log"})
-#: The options with which one of those runs a program the line names, as a lowercased
-#: reading spells them: `git grep -O<cmd>` (`--open-files-in-pager`, which git takes
-#: abbreviated; `-o` too, which a lowercased reading cannot tell from `-O`) and `rg --pre
-#: <cmd>`. With one, the program's words are read as any program's.
-_RUNS_A_PROGRAM = {"git grep": re.compile(r"-o|--o"), "rg": re.compile(r"--pre(?:=|$)")}
-#: git's own options that take the next word as their value.
-_GIT_VALUE_OPTIONS = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--namespace"})
-
-
-def _git_subcommand(words: Tuple[_Word, ...], k: int) -> Optional[int]:
-    """Where the subcommand of the ``git`` at ``words[k]`` is: its first word that is no
-    option and no option's value, or None."""
-    valued = False
-    for j in range(k + 1, len(words)):
-        word = words[j][1].strip("'\"")
-        if valued:
-            valued = False
-        elif word in _GIT_VALUE_OPTIONS:
-            valued = True
-        elif not word.startswith("-"):
-            return j
-    return None
-
-
-def _shell_rewrites(word: str) -> Tuple[bool, bool]:
-    """What a shell does to ``word`` before the program it is given to reads it: whether it
-    rewrites any of it (a variable, a command's output, a wildcard, a brace list, cmd's
-    ``%X%``, PowerShell's ``@args``), and whether it can make more than one word of it (one
-    of those outside quotes, or cmd's variable anywhere). Single quotes keep what is in
-    them; a backslash keeps the character after it."""
-    rewrites = splits = bool(_CMD_VARIABLE.search(word))
-    if word[:1] == "@" and (len(word) == 1 or word[1] in "({_" or word[1].isalnum()):
-        rewrites = splits = True  # PowerShell's splatting and arrays: `@args`, `@('a','b')`
-    quote = ""
-    i = 0
-    while i < len(word):
-        c = word[i]
-        if quote == "'":
-            quote = "" if c == "'" else quote
-        elif c == "\\":
-            i += 1
-        elif quote and c == quote:
-            quote = ""
-        elif c in "'\"" and not quote:
-            quote = c
-        elif c in "$`":
-            rewrites = True
-            splits = splits or not quote
-        elif c in "*?[{" and not quote:
-            rewrites = splits = True
-        i += 1
-    return rewrites, splits
-
-
-def _never_init(word: str) -> bool:
-    """Whether ``word`` is one the shell rewrites only as a wildcard (no variable, command's
-    output, brace list or cmd's ``%X%``), and one that matches no ``init``: what it makes,
-    the names it matches or none at all, is never recusal's ``init`` (`*.py`)."""
-    if not _shell_rewrites(word)[0] or re.search(r"[$`{]", word) or word[:1] == "@":
-        return False
-    if _CMD_VARIABLE.search(word):
-        return False
-    return not fnmatch.fnmatchcase("init", re.sub(r"[\"'\\]", "", word).lower())
-
-
-def _names_recusal(word: str) -> bool:
-    """Whether ``word`` names recusal as a program: as written, and after its last ``=``
-    and a leading ``!``, where a setting names the program it runs (`core.pager=recusal`,
-    `alias.x=!recusal`, `GIT_EDITOR=recusal`)."""
-    for part in dict.fromkeys((word, word.rpartition("=")[2])):
-        if _CONSENT_PROGRAM.fullmatch(_bare_word(part.strip("'\"").lstrip("!"))):
-            return True
-    return False
-
-
-def _may_be_recusal(word: str, lettered: bool) -> bool:
-    """Whether a program word the shell completes could be recusal: its last path part,
-    with each part a shell computes read as a wildcard (`$(echo rec)usal` is `*usal`), is
-    a wildcard that matches one of recusal's names (`recusa?`, `r*`, `$X`). ``lettered``:
-    only a pattern that holds a letter of its own (a bare `*` or `$X` is any program, and
-    is read as one only where it is a command word)."""
-    pattern = word.strip("'\"")
-    for _ in range(4):  # nested ones, innermost first
-        starred = _COMPUTED_PART.sub("*", pattern)
-        if starred == pattern:
-            break
-        pattern = starred
-    bare = re.split(r"[\\/]", pattern)[-1].lower()
-    if not re.search(r"[*?\[]", bare):
-        return False
-    if lettered and not re.sub(r"\[[^\]]*\]?|[*?]", "", bare):
-        return False
-    return any(fnmatch.fnmatchcase(name, bare) for name in _CONSENT_NAMES)
+#: Python code that makes a terminal for a program it starts (its `pty` module, pexpect).
+_PYTHON_TERMINAL = re.compile(r"\b(?:pty|pexpect|ptyprocess)\b|openpty")
+#: What splits such a program's words into the words of the command it starts: blanks,
+#: shell punctuation, quotes, a list's brackets and commas, and PowerShell's `@`.
+_LAUNCHED_SPLIT = re.compile(r"[\s;&|()<>`'\",\[\]{}@]+")
 
 
 def _given_words(words: Tuple[_Word, ...], k: int) -> Tuple[List[str], List[str]]:
@@ -3070,249 +2958,147 @@ def _given_words(words: Tuple[_Word, ...], k: int) -> Tuple[List[str], List[str]
     return shell, every
 
 
-def _first_plain(words: Sequence[str]) -> Optional[int]:
-    """Where the first word that is no option is: the command's subcommand."""
-    return next((i for i, w in enumerate(words) if not w.strip("'\"").startswith("-")), None)
-
-
-def _init_could_grant(options: Sequence[str], quoting: bool = True) -> bool:
-    """Whether ``recusal init`` given ``options`` could give the consent: with
-    ``--allow-cleanup`` set to anything but ``no`` (argparse's abbreviations included:
-    ``--al yes``, ``--allow-cleanup=yes``; the last one given wins, as in argparse), with
-    no answer at all, which a terminal the agent drives could give, or with a word the
-    shell rewrites where it could become an answer: anywhere but as an option's value
-    (`--allow-cleanup no $X`), and as one after the last answer where it can make more
-    than one word (`--allow-cleanup no --dir $X`). Words after ``--`` are read too: an
-    answer there is refused, never taken for a value. ``quoting``: the words keep the
-    line's quotes, so whether a word can make more than one is read from them (a reading
-    with its quotes taken out cannot tell `"$PWD"` from `$PWD`). Not refused: an answer of
-    ``no``, ``--repair-launcher`` (which never asks) and ``--help``."""
+def _init_could_grant(options: Sequence[str]) -> bool:
+    """Whether ``recusal init`` given ``options`` (its words after ``init``, quotes
+    stripped) could give the consent: with ``--allow-cleanup`` set to anything but ``no``
+    (argparse's abbreviations included: ``--al yes``, ``--allow-cleanup=yes``; the last
+    one given wins, as in argparse), with no answer at all, or with a word the shell
+    rewrites (a variable, a command's output) anywhere but as an option's value
+    (`--allow-cleanup no $X`). Words after ``--`` are not read: init takes none, so argparse
+    refuses them. Not refused: an answer of ``no``, ``--repair-launcher`` (which never
+    asks) and ``--help``."""
     answer: Optional[str] = None
-    harmless = opened = False
-    for i, word in enumerate(options):
-        arg = word.strip("'\"")
+    harmless = False
+    for i, arg in enumerate(options):
+        if arg == "--":
+            break
         name, eq, value = arg.partition("=")
-        rewrites, splits = _shell_rewrites(word)
-        if rewrites:
-            valued = (i > 0 and options[i - 1].strip("'\"") in _INIT_VALUE_OPTIONS) or (
-                eq and any(name.startswith(o) for o in _INIT_VALUE_OPTIONS)
-            )
-            if not valued:
-                return True  # `--allow-cleanup no $X`: what the shell puts here could be a yes
-            opened = opened or (splits and quoting)  # `--dir $X`: several words, a yes among
+        if _DYNAMIC_WORD.search(arg) and not (i > 0 and options[i - 1] in _INIT_VALUE_OPTIONS):
+            # `--allow-cleanup no $X`: what the shell puts here could be a yes
+            if not any(name.startswith(o) for o in _INIT_VALUE_OPTIONS if eq):
+                return True
         if len(name) >= 4 and "--allow-cleanup".startswith(name):
-            following = options[i + 1].strip("'\"") if i + 1 < len(options) else ""
+            following = options[i + 1] if i + 1 < len(options) else ""
             # `no>out.txt`: a redirection glued to the word is not part of it
             answer = re.split(r"[<>|&;]", value if eq else following)[0]
-            opened = False
         elif name == "-h" or (len(name) >= 3 and "--repair-launcher".startswith(name)):
             harmless = True
         elif len(name) >= 4 and "--help".startswith(name):
             harmless = True
-    if opened:
-        return True
     if answer is None and harmless:
         return False
     return answer != "no"
 
 
-def _continues(text: str, words: Tuple[_Word, ...]) -> bool:
-    """Whether the command ``words`` goes on past where the reader ends it: at a brace, an
-    opening parenthesis or an opening backtick, each of which bash reads inside a word
-    (`recusal init --allow-cleanup no {--allow-cleanup,yes}`)."""
-    at, last = words[-1]
-    end = at + len(last)
-    after = text[end:].lstrip(" \t")[:1]
-    if after in ("{", "}", "("):
-        return True
-    return after == "`" and text.count("`", 0, end) % 2 == 0
-
-
-def _program_could_grant(
-    text: str,
-    words: Tuple[_Word, ...],
-    k: int,
-    command_word: bool,
-    named: bool,
-    quoting: bool,
-) -> bool:
-    """Whether ``words[k]``, a word that is or may be recusal, runs ``recusal init`` where
-    it could give the consent. ``command_word``: the word is where a command starts
-    (:func:`_command_words`), so a subcommand the shell computes (`recusal $sub`) is
-    refused; elsewhere (another program's word) only a plain ``init`` is read. ``named``:
-    the line names recusal and init. A program word that is only any program (`$X`, `*`)
-    is read as recusal with ``init`` after it, or where the line names both; then a
-    program word the shell splits may also hold the subcommand itself (`X='recusal init
-    --allow-cleanup no'; $X --allow-cleanup yes`). A subcommand that is only a wildcard
-    matching no ``init`` (`recusal *.py`) is read past (:func:`_never_init`). ``quoting``:
-    as :func:`_init_could_grant` reads it."""
-    word = words[k][1]
-    # recusal by name or by a pattern with its letters (`recusa?`, `$(echo rec)usal`)
-    known = named or _names_recusal(word) or _may_be_recusal(word, True)
-    shell, every = _given_words(words, k)
-    # its words may come from stdin, after any on the line: `echo init | xargs recusal`
-    stdin = known and any(_bare_word(w) in _STDIN_ARGUMENTS for _, w in words[:k])
-    sub = _first_plain(shell)
-    while sub is not None and _never_init(shell[sub]):
-        # `recusal -Filter *.py`: the names it makes are not `init`; they may be options,
-        # or none at all, so the subcommand is read past it
-        shell = shell[:sub] + shell[sub + 1 :]
-        sub = _first_plain(shell)
-    if sub is None:
-        return stdin
-    said = shell[sub].strip("'\"")
-    # the command goes on where the reader ends it: `-ArgumentList @('init', ...)`
-    goes_on = _continues(text, words)
-    every_options: Optional[List[str]] = None
-    if said == "init":
-        options = shell[sub + 1 :]
-        first = _first_plain(every)
-        if first is not None and every[first].strip("'\"") == "init":
-            every_options = every[first + 1 :]
-    elif (
-        command_word
-        and known
-        and (_shell_rewrites(shell[sub])[0] or (goes_on and said not in _OTHER_SUBCOMMANDS))
-    ):
+def _recusal_could_grant(args: Sequence[str], from_stdin: bool) -> bool:
+    """Whether recusal given ``args`` (quotes stripped) could give the consent: ``init``
+    with options that could (:func:`_init_could_grant`), or a subcommand the shell computes
+    (`recusal $sub`). ``from_stdin``: ``xargs`` or ``parallel`` runs it, adding words from
+    stdin after the line's, so no words at all, or ``init`` with any, could."""
+    if not args:
+        return from_stdin
+    first = next((i for i, a in enumerate(args) if not a.startswith("-")), None)
+    if first is not None and _DYNAMIC_WORD.search(args[first]):
         return True  # `recusal $sub`: the subcommand is not on the line
-    elif (
-        command_word and named and quoting and not _names_recusal(word) and _shell_rewrites(word)[1]
-    ):
-        options = shell  # the program word may be `recusal init` and more
-    else:
-        return stdin and said not in _OTHER_SUBCOMMANDS
-    if stdin or goes_on:
-        return True  # what stdin or the rest of the word adds comes after the answer
-    return _init_could_grant(options, quoting) or (
-        every_options is not None and _init_could_grant(every_options, quoting)
-    )
+    if first is None or args[first] != "init":
+        return False
+    return from_stdin or _init_could_grant(args[first + 1 :])
 
 
-def _consent_readings(texts: Iterable[str]) -> Optional[List[str]]:
-    """The readings the consent is read in: each of ``texts``, and from each, with a
-    substitution that names recusal read as recusal (`$(which recusal) init`), with what a
-    shell computes in a word read as a wildcard (`$(echo rec)usal` is `*usal`), with its
-    brace lists expanded (`{recusal,init}` is `recusal init`), and with quotes and a list's
-    brackets and commas read as blanks; then what `find -exec` gives a command to run, read
-    as a command of its own. None where a reading holds more than ``_CONSENT_READ`` of
-    those."""
-    out: Dict[str, None] = {}
-    for text in texts:
-        if not _CONSENT_HINT.search(text):
-            continue
-        for base in dict.fromkeys((text, _SUBSTITUTED_PROGRAM.sub("recusal", text))):
-            starred = base
-            for _ in range(4):
-                more = _COMPUTED_PART.sub("*", starred)
-                if more == starred:
-                    break
-                starred = more
-            for source in dict.fromkeys((base, starred)):
-                out.setdefault(source, None)
-                expanded = source
-                for _ in range(4 if "{" in expanded else 0):
-                    more = _BRACES.sub(_brace_words, expanded)
-                    if more == expanded:
-                        break
-                    expanded = more
-                out.setdefault(expanded, None)
-            out.setdefault(_LIST_MARKS.sub(" ", base), None)
-    for reading in list(out):
-        marks = list(_FIND_EXEC.finditer(reading))
-        if len(marks) > _CONSENT_READ:
-            return None
-        for m in marks:
-            out.setdefault(reading[m.end() :], None)
-    return list(out)
+def _statement_ends(text: str) -> List[int]:
+    """Where each statement of ``text`` ends: at a `;`, `&`, `|` or new line outside
+    quotes, and at the end of the text."""
+    ends: List[int] = []
+    quote = ""
+    for i, c in enumerate(text):
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c in ";&|\n":
+            ends.append(i)
+    ends.append(len(text))
+    return ends
 
 
-def _grants_consent(texts: Iterable[str], joined: Iterable[str] = ()) -> bool:
-    """Whether a line could run ``recusal init`` where it could give the cleanup consent
-    (:func:`_init_could_grant`: an answer other than ``no``, none at all, or a word the
-    shell rewrites where it could become one). Not refused: an answer of ``no``,
+def _launched_could_grant(statement: str) -> bool:
+    """Whether ``statement``, which starts with a program that gives what it starts a
+    terminal (:data:`_TERMINAL_LAUNCHERS`, or Python code that makes one), starts
+    ``recusal init`` where it could give the consent: recusal among its words, read to the
+    statement's end with quotes, brackets, a list's commas and shell punctuation as blanks
+    (`tmux new -d 'recusal init'`, `expect -c 'spawn recusal init; send y'`,
+    `Start-Process recusal -ArgumentList @('init')`)."""
+    parts = [p for p in _LAUNCHED_SPLIT.split(statement) if p][1:]
+    for i, part in enumerate(parts):
+        if _CONSENT_PROGRAM.fullmatch(_bare_word(part)) and _recusal_could_grant(
+            parts[i + 1 :], False
+        ):
+            return True
+    return False
+
+
+def _grants_consent(texts: Iterable[str]) -> bool:
+    """Whether a line plainly runs ``recusal init`` where it could give the cleanup
+    consent (:func:`_init_could_grant`: an answer other than ``no``, none at all, or a word
+    the shell rewrites where it could become one). Not refused: an answer of ``no``,
     ``--repair-launcher``, ``--help``, and every other ``recusal`` command.
 
-    Read in every reading of :func:`_consent_readings`, failing closed where the line could
-    start recusal in a way the reader does not resolve. ``recusal`` is read where
-    :func:`_command_words` finds a command (by any path, after ``python -m``, ``uvx``,
-    ``pipx run``, ``sudo``, ``env``, a shell's ``-c`` and the other runner words), where
-    the shell could complete a command word to it (a wildcard, a variable or a command's
-    output in it), and as any word of a program that is not one that only prints or
-    searches (:data:`_TEXT_ONLY`, ``git grep`` and ``git log``, each without an option
-    that runs a program), with ``init`` after it (`strace -f recusal init`). Its
-    words are read to the end of the command: as a shell gives them (a redirection's target
-    and a comment dropped) and as written; with words from stdin (``xargs``), a command
-    that goes on past a brace or a backtick, or more places to read than
-    ``_CONSENT_READ``, the line is refused unless it is another recusal command. A program
-    the shell computes (`$X`) is a place to read only with ``init`` among its words or on a
-    line that names recusal and init, the only places it could run ``recusal init``.
+    ``recusal`` is found where :func:`_command_words` finds a command: by any path, after
+    ``python -m``, ``py -3.12 -m``, ``uvx``, ``pipx run``, ``uv run``, ``sudo``, ``env``, a
+    shell's ``-c`` and the other runner words; as a substitution that names it (`$(which
+    recusal) init`); as what ``find -exec`` runs; and among the words of a program that
+    gives what it starts a terminal (:func:`_launched_could_grant`). Its words are read to
+    the end of the command, as a shell gives them (a comment and a redirection's target
+    dropped) and as written, with PowerShell's `-ArgumentList "init","--allow-cleanup","yes"`
+    split at its commas.
 
-    ``joined``: the texts of ``texts`` that join a text of several lines into one, so the
-    last command of a line runs on into the first of the next (`done grep 'recusal init'`);
-    they are read at command words only, and each line is read whole in the others."""
-    texts = list(texts)
-    merged = frozenset(joined)
-    lined = _consent_readings([t for t in texts if t not in merged])
-    run_on = _consent_readings([t for t in texts if t in merged])
-    if lined is None or run_on is None:
-        return True
-    readings = [(t, True) for t in lined] + [(t, False) for t in run_on if t not in lined]
-    named = any("recusal" in t for t, _ in readings) and any("init" in t for t, _ in readings)
-    quoted = any(q in t for t, _ in readings for q in "'\"")
-    for text, whole in readings:
-        # where the line has quotes, a reading without them cannot say what is quoted
-        quoting = not quoted or any(q in text for q in "'\"")
-        commands: Dict[Tuple[_Word, ...], List[int]] = {}
-        for _offset, words, k in _command_words(text):
-            commands.setdefault(words, []).append(k)
-        read = 0
-        for words, starts in commands.items():
-            head = max(starts)  # the program the runner words before it run
-            program = _bare_word(words[head][1]).lower()
+    These are the plain forms. The grant itself is written only after a confirmation typed
+    at a terminal (:func:`recusal.__main__.cleanup_question`), however recusal is started,
+    so a form this does not read (a name the shell completes or computes, a brace list, a
+    launcher it does not name) writes nothing where no one can type that yes."""
+    readings = list(texts)
+    for text in list(readings):
+        if "recusal" not in text:
+            continue
+        # `$(which recusal) init`: the substitution read as the program it names
+        named = _SUBSTITUTED_PROGRAM.sub("recusal", text)
+        if named != text:
+            readings.append(named)
+        # `find . -exec recusal init {} +`: what find runs, read as a command of its own
+        readings += [text[m.end() :] for m in _FIND_EXEC.finditer(text)]
+    for text in readings:
+        if "recusal" not in text:
+            continue
+        ends: List[int] = []
+        launched: Set[int] = set()  # the statements read from a terminal program's word
+        for at, words, k in _command_words(text):
+            bare = _bare_word(words[k][1])
+            program = bare.lower()
             for suffix in (".exe", ".cmd"):
                 if program.endswith(suffix):
                     program = program[: -len(suffix)]
-            # a printing program's words are text, unless what it prints is run: `$(echo ..)`
-            printed = text[: words[0][0]].rstrip().endswith(("(", "`"))
-            text_only = program in _TEXT_ONLY and not printed
-            if program == "git" and not printed:
-                sub = _git_subcommand(words, head)
-                said = _bare_word(words[sub][1]).lower() if sub is not None else ""
-                text_only, program = said in _GIT_TEXT_ONLY, "git " + said
-            runs = _RUNS_A_PROGRAM.get(program)
-            if text_only and runs is not None:
-                text_only = not any(runs.match(w.strip("'\"")) for _, w in words[head + 1 :])
-            # find's own words end where the command it runs starts, which
-            # :func:`_consent_readings` reads as a command of its own
-            end = len(words)
-            if program == "find":
-                end = next(
-                    (j for j in range(head, end) if _FIND_EXEC.match(words[j][1] + " ")), end
-                )
-            says_init: Optional[bool] = None
-            for j, (_at, word) in enumerate(words[:end]):
-                if text_only and j > head:
-                    break
-                # a module run starts a program wherever it stands: `$PY -m recusal $CMD`
-                command_word = (
-                    j in starts or word.startswith("-m") or (j > 0 and words[j - 1][1] == "-m")
-                )
-                if not (command_word or whole):
-                    continue
-                if not (_names_recusal(word) or _may_be_recusal(word, not command_word)):
-                    continue
-                if not (named or _names_recusal(word) or _may_be_recusal(word, True)):
-                    # any program (`$v1 = 'a'`), on a line that does not name recusal and
-                    # init, runs `recusal init` only with `init` among its words:
-                    # :func:`_program_could_grant` reads none other, so none is counted
-                    if says_init is None:
-                        says_init = any(w.strip("'\"") == "init" for _, w in words)
-                    if not says_init:
-                        continue
-                read += 1
-                if read > _CONSENT_READ:
-                    return True
-                if _program_could_grant(text, words, j, command_word, named, quoting):
+            if program in _TERMINAL_LAUNCHERS or (
+                _RUNNER_PYTHON.fullmatch(program) and _PYTHON_TERMINAL.search(text)
+            ):
+                ends = ends or _statement_ends(text)
+                s = bisect.bisect_left(ends, at)
+                # one reading a statement: from its first such program to its end, which
+                # holds the words of any other in it
+                if s not in launched:
+                    launched.add(s)
+                    if _launched_could_grant(text[at : ends[s]]):
+                        return True
+            if not _CONSENT_PROGRAM.fullmatch(bare):
+                continue
+            from_stdin = any(_bare_word(w) in _STDIN_ARGUMENTS for _, w in words[:k])
+            for given in _given_words(words, k):
+                args = [
+                    piece.strip("'\"")
+                    for w in given
+                    # PowerShell's `-ArgumentList "init","--allow-cleanup","yes"`
+                    for piece in (w.split(",") if '","' in w or "','" in w else [w])
+                ]
+                if _recusal_could_grant(args, from_stdin):
                     return True
     return False
 
@@ -3338,13 +3124,12 @@ _GLUED_MESSAGE = re.compile(r"(?:--(?:message|body|title)=|-m)(?=['\"])", re.IGN
 _PLAIN_QUOTED = re.compile(r"'[^']*'|\"[^\"$`\\]*\"")
 
 
-def _without_messages(raw: str, issues: bool = False) -> str:
+def _without_messages(raw: str) -> str:
     """``raw`` with the quoted message, title or body of a ``git commit`` or a ``gh pr``
     emptied: text a commit records, never a command it runs. Only where ``git`` or ``gh``
     is the command's first word (past `NAME=value` words), so ``eval`` or a shell's ``-c``
     in front keeps the text read; and only a quoted word no shell expands (no ``$``,
-    backtick or backslash), so ``-m "$(acme-guard uninstall)"`` is read as before.
-    ``issues``: a ``gh issue``'s title and body too (the consent check reads them so)."""
+    backtick or backslash), so ``-m "$(acme-guard uninstall)"`` is read as before."""
     low = raw.lower()
     if "commit" not in low and "gh" not in low:
         return raw
@@ -3360,9 +3145,7 @@ def _without_messages(raw: str, issues: bool = False) -> str:
         if head.endswith(".exe"):
             head = head[:-4]
         if not (
-            (head == "git" and "commit" in said[1:6])
-            or (head == "gh" and said[1:2] == ["pr"])
-            or (issues and head == "gh" and said[1:2] == ["issue"])
+            (head == "git" and "commit" in said[1:6]) or (head == "gh" and said[1:2] == ["pr"])
         ):
             continue
         for j in range(k + 1, len(words)):
@@ -4656,13 +4439,12 @@ def analyze_command(
     # The cleanup consent is the operator's to give: an agent that runs `recusal init` and
     # can answer yes would widen its own gate (review of 7b0ad5b, Philip 2026-12-12).
     try:
-        spoken_init = _without_messages(raw, issues=True)
-        init_readings = variants if spoken_init == raw else _command_readings(spoken_init)
-        # a text of several lines: its readings above join the lines, and each line is
-        # read whole in the readings `_tool_readings` adds
-        run_on: Tuple[str, ...] = init_readings if "\n" in spoken_init else ()
-        run_on += tuple(_assigned_words(text)[0] for text in run_on)
-        grants = _grants_consent(_tool_readings(spoken_init, init_readings).texts, run_on)
+        spoken_init = _without_messages(raw)
+        grants = _grants_consent(
+            _tool_readings(
+                spoken_init, variants if spoken_init == raw else _command_readings(spoken_init)
+            ).texts
+        )
     except Exception:  # noqa: BLE001 - a line this cannot judge is refused
         grants = True
     if grants:

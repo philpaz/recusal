@@ -166,8 +166,11 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
     ):
         assert "self_protection" in [f.check for f in policy(tool, args)], args
     # 0.22.1: the forms the note names are refused, by the check each names
-    for command in ("recusal init --allow-cleanup yes # --allow-cleanup no", "$X init"):
-        assert "consent_self_grant" in [f.check for f in policy("Bash", {"command": command})]
+    command = "recusal init --allow-cleanup yes # --allow-cleanup no"
+    assert "consent_self_grant" in [f.check for f in policy("Bash", {"command": command})]
+    # round two (2026-12-13): the grant is guarded where init writes it, and the check reads
+    # plain forms only; `$X init`, refused by the first round, passes again
+    assert policy("Bash", {"command": "$X init"}) == []
     protect = {"version": 1, "protect": ["infra/"]}
     (project / SETTINGS_NAME).write_text(json.dumps(protect), encoding="utf-8")
     assert checks("Bash", {"command": "echo x > $PWD/infra/a.tf"}) == ["settings_protect"]
