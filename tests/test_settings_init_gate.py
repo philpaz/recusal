@@ -30,9 +30,14 @@ def _place(tmp_path):
     return home, project
 
 
-def _ask(home, cwd, gate, command):
+_NO_CWD = object()
+
+
+def _ask(home, cwd, gate, command, started=None):
     """The gate's decision for one Bash call made in ``cwd``: "deny", or "" where it has no
-    opinion (Claude Code's own flow decides), and the refusal's reason."""
+    opinion (Claude Code's own flow decides), and the refusal's reason. ``started``: the
+    folder the gate process starts in, ``cwd`` itself by default; ``cwd`` is sent as the
+    event's own, as written where it is not a path, and not at all where it is _NO_CWD."""
     env = {
         **os.environ,
         "PYTHONPATH": REPO_ROOT,
@@ -40,7 +45,9 @@ def _ask(home, cwd, gate, command):
         "HOME": str(home),
         "USERPROFILE": str(home),
     }
-    event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+    event = {"tool_name": "Bash", "tool_input": {"command": command}}
+    if cwd is not _NO_CWD:
+        event["cwd"] = str(cwd) if isinstance(cwd, os.PathLike) else cwd
     proc = subprocess.run(
         [sys.executable, str(gate)],
         input=json.dumps(event),
@@ -48,7 +55,7 @@ def _ask(home, cwd, gate, command):
         text=True,
         timeout=60,
         env=env,
-        cwd=str(cwd),
+        cwd=str(started if started is not None else cwd),
     )
     assert proc.returncode == 0, proc.stderr
     if not proc.stdout.strip():
@@ -91,6 +98,67 @@ def test_the_root_is_where_the_gate_is_installed_never_the_folder_the_call_runs_
         json.dumps({"version": 1, "refuse": [{"program": "ls", "words": ["x"]}]}), encoding="utf-8"
     )
     assert _ask(home, other, gate, "ls x") == ("", "")
+
+
+def _protected_place(tmp_path):
+    """A project with the init gate, a home file granting `build`, a project file protecting
+    `infra/`, and a `build` folder both at the root and inside `infra`."""
+    home, project = _place(tmp_path)
+    (home / SETTINGS_NAME).write_text(json.dumps(CLEANUP), encoding="utf-8")
+    protect = {"version": 1, "protect": ["infra/"]}
+    (project / SETTINGS_NAME).write_text(json.dumps(protect), encoding="utf-8")
+    (project / "infra" / "build").mkdir()
+    return home, project, project / ".claude" / "hooks" / GATE_FILENAME
+
+
+def test_a_call_is_judged_in_the_event_s_folder_not_the_one_the_gate_started_in(tmp_path):
+    """Review of the shipped 0.22.0, finding 3: the Claude Code gate read a call's relative
+    paths from the folder its process started in, not the event's ``cwd``, as the Codex
+    gate does. Started at the root for a call made in `infra`, a write there was let
+    through and `rm -rf build` was granted as the root's cleanup."""
+    home, project, gate = _protected_place(tmp_path)
+    infra = project / "infra"
+    # made in infra, the gate started at the root: judged in infra
+    decision, reason = _ask(home, infra, gate, "echo x > a.tf", started=project)
+    assert decision == "deny" and "'infra/'" in reason
+    assert _ask(home, infra, gate, "rm -rf build", started=project)[0] == "deny"
+    # made at the root, the gate started in infra: judged at the root
+    assert _ask(home, project, gate, "echo x > a.tf", started=infra) == ("", "")
+    assert _ask(home, project, gate, "rm -rf build", started=infra) == ("", "")
+
+
+@pytest.mark.parametrize("cwd", ["infra", "missing", 5, None], ids=str)
+def test_an_event_whose_cwd_is_not_an_existing_absolute_folder_is_refused(tmp_path, cwd):
+    home, project, gate = _protected_place(tmp_path)
+    where = str(tmp_path / cwd) if cwd == "missing" else cwd
+    decision, reason = _ask(home, where, gate, "ls", started=project)
+    # the gate names the class only (safe_errors): the check of the cwd raised it, not a
+    # move into a folder that is not one
+    assert decision == "deny" and "malformed PreToolUse event" in reason, reason
+    assert "(ValueError)" in reason, reason
+
+
+def test_an_event_without_a_cwd_is_judged_in_the_folder_the_gate_started_in(tmp_path):
+    home, project, gate = _protected_place(tmp_path)
+    assert _ask(home, _NO_CWD, gate, "echo x > a.tf", started=project / "infra")[0] == "deny"
+    assert _ask(home, _NO_CWD, gate, "echo x > a.tf", started=project) == ("", "")
+
+
+def test_a_caller_in_the_same_process_gets_its_own_folder_back(tmp_path, monkeypatch):
+    from recusal.claude_code import run_pretooluse_hook
+    from recusal.settings import settings_policy
+
+    home, project, _gate = _protected_place(tmp_path)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.chdir(project)
+    event = {"tool_name": "Bash", "tool_input": {"command": "echo x > a.tf"}}
+    event["cwd"] = str(project / "infra")
+    out = run_pretooluse_hook(
+        settings_policy(str(project)), stdin=io.StringIO(json.dumps(event)), stdout=io.StringIO()
+    )
+    assert out is not None and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert os.getcwd() == str(project)
 
 
 def test_a_gate_installed_in_the_home_folder_reads_that_file_once_as_the_home_file(tmp_path):

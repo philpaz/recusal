@@ -197,7 +197,42 @@ def run_pretooluse_hook(
     the reason Claude reads and on the record; with ``safe_errors=True`` a stable code and
     the exception's class name stand in for it (``RECUSAL_MALFORMED_EVENT`` for an
     envelope that cannot be read, and :func:`decide`'s codes for the rest).
+
+    The call is judged in the folder it runs in: the event's ``cwd``, which Claude Code
+    sends with every event, as the Codex hook reads it. A relative path in the call is a
+    path under that folder, whatever folder the hook process was started in. An event whose
+    ``cwd`` is not an existing absolute directory is malformed; an event without one is
+    judged in the process's folder. A caller in the same process gets its own folder back.
     """
+    try:
+        caller_cwd: Optional[str] = os.getcwd()
+    except OSError:  # a directory since removed
+        caller_cwd = None
+    try:
+        return _run_hook(
+            policy, allow_on_pass, fail_closed, audit, actor, control, stdin, stdout, safe_errors
+        )
+    finally:
+        # the hook moved into the event's cwd to read its relative paths; a caller in the
+        # same process (a test, a library) gets its own directory back
+        if caller_cwd is not None:
+            try:
+                os.chdir(caller_cwd)
+            except OSError:
+                pass
+
+
+def _run_hook(
+    policy: Policy,
+    allow_on_pass: bool,
+    fail_closed: bool,
+    audit: Optional["AuditLog"],
+    actor: Optional[str],
+    control: Optional[Dict[str, Any]],
+    stdin: Any,
+    stdout: Any,
+    safe_errors: bool,
+) -> Optional[dict]:
     own_stdin = stdin is None
     stdin = stdin if stdin is not None else sys.stdin
     stdout = stdout if stdout is not None else sys.stdout
@@ -229,6 +264,12 @@ def run_pretooluse_hook(
         tool_input = event.get("tool_input", {})
         if not isinstance(tool_input, dict):
             raise ValueError("PreToolUse 'tool_input' is not an object")
+        if "cwd" in event:
+            # where the call runs: a relative path in it means a path under this directory
+            cwd = event["cwd"]
+            if not isinstance(cwd, str) or not os.path.isabs(cwd) or not os.path.isdir(cwd):
+                raise ValueError(f"PreToolUse 'cwd' is not an existing absolute directory: {cwd!r}")
+            os.chdir(cwd)
         tool_name = event["tool_name"]
         # transcript linkage for the audit record: prompt_id is in the documented event
         # shape; tool_use_id is recorded defensively should the event ever carry one.
