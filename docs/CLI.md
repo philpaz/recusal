@@ -168,6 +168,42 @@ the same words. The page is a view of one run, not evidence:
 the log and your own checkpoint are. [`examples/audit_check_html_demo.py`](../examples/audit_check_html_demo.py)
 writes three pages from a synthetic log.
 
+### When the operator is the one you check
+
+The operator runs the gate, writes the log and holds the log's key, so it can sign any
+checkpoint as the log. What tells you more than its word is a witness you run, with a key of
+your own, named with `--witness`. [`tests/test_operator_boundary.py`](../tests/test_operator_boundary.py)
+runs each attempt below against `audit check LOG --checkpoint-file FILE --key LOG-KEY
+--witness WITNESS-KEY`, with ML-DSA-44 keys and the reference witness:
+
+| The operator | What `audit check` gives |
+|---|---|
+| Signs a rewritten history with the log's key, cosigned by no witness, or by a witness whose key you did not give | `witness_missing`, exit 2 |
+| Hands over the checkpoint your witness cosigned beside a log rewritten under it, or with one entry inside it forged and the chain recomputed | `CONFLICT`, exit 1 |
+| Edits an entry inside the checkpoint in place | `BROKEN`, exit 1 |
+| Appends a forged entry after the checkpoint | counted as unwitnessed, never verified; `--call` on it: `not_established`, exit 3 |
+| Writes a cosignature line under your witness's name and key ID that its key did not make, or copies your witness's cosignature from another checkpoint (an earlier size, another history of the same size, another log's) | `signature_failed`, exit 1 |
+| Writes a line under your witness's name by another key | `witness_missing`, exit 2 |
+| Holds entries back from your witness | counted as unwitnessed; past the limit you set with `--max-age`, `OVERDUE` on the first line, exit 2 |
+| Cuts the log below the size your witness cosigned | `SHORT OF CHECKPOINT`, exit 1 |
+| Asks your witness to cosign an older tree, or another history (one log shown to you, another to someone else) | your witness refuses it (409, 400 or 422), keeps the refusal, and cosigns only a tree that extends the last one it cosigned |
+
+What the check cannot show:
+
+- a record the operator never writes;
+- records written, then held back from your witness and left out of the log handed over: only
+  the age of your witness's last cosignature shows them, against a limit you set (`--max-age`);
+- an entry written false when it is appended, then delivered: your witness cosigns the tree it
+  is shown, so the check shows that the history has not changed since, not that an entry is
+  what the gate decided;
+- a witness that colludes with the operator, or cosigns again from a state that holds nothing
+  of the log: it can cosign a rewritten history, which then reads `witnessed`. The command
+  reads one checkpoint, so it does not compare it with another the same witness made;
+- a witness key the operator gave you rather than one you obtained yourself: a witness the
+  operator runs then passes as yours;
+- without `--witness`, the log's own key is the operator vouching for itself: a rewritten
+  history reads `authenticated`, exit 0.
+
 ## `audit repair`
 
 Backs up an incomplete final JSON record, truncates at its framing offset, then
