@@ -161,7 +161,8 @@ around it.
 > **Don't hand-roll the common protections.** The destructive-shell, secret-write, and
 > kill-switch recipes below ship hardened and red-team-tested as one importable policy,
 > `recusal.deny_list.deny_list_policy()` (de-obfuscation, pipe-into-any-interpreter,
-> reverse shells, `cd`/variable indirection, symlink resolution). Use it as your baseline
+> reverse shells, `cd`/variable indirection, symlink resolution), which also refuses reads
+> of credential stores (SSH keys, cloud credentials, tokens). Use it as your baseline
 > and add the domain-specific recipes on top; the recipes below are here to show the shape
 > and to adapt when you need something the ready-made policy does not cover:
 >
@@ -183,7 +184,9 @@ Refuse `rm -rf`, disk wipes, recursive `chmod`, and pipe-to-shell installs befor
 The tested wrapper in [`examples/destructive_shell_policy.py`](../examples/destructive_shell_policy.py)
 uses `recusal.deny_list.deny_list_policy()` so its shell checks stay aligned with
 Recusal's reference policy. Its secret-file and control-path protections remain
-active too. Optional local markers add refusals without replacing those checks.
+active too, and so does its refusal of credential reads (`credential_reads=False` turns
+that off in `deny_list_policy`). Optional local markers add refusals without replacing
+those checks.
 
 ```python
 from examples.destructive_shell_policy import make_policy
@@ -1058,6 +1061,52 @@ outside the agent's write reach. If those cannot establish a trustworthy history
 keep the gate stopped. Changing the external anchor to match damaged local data
 would erase the evidence of loss. This is an operator procedure, not an automatic
 repair service or a concurrent file-recovery tool.
+
+## 25. Read the audit log and report refusals
+
+Use the report example to inspect decisions already recorded by an audited gate. It
+verifies the JSONL file first, then summarizes the total, deny/defer/allow counts,
+refusals by tool and failing check, and distinct control identities. Deferrals and
+allows never contribute to refusal groupings.
+
+This runnable example writes a small audit log and then reads that existing file. In an
+operator workflow, the writer may have run in an earlier process or session:
+
+```python
+from recusal import AuditLog, Finding
+from recusal.claude_code import decide
+from examples.audit_report import report
+
+
+def policy(tool, arguments):
+    if tool == "Write" and arguments.get("path") == "/protected":
+        return [Finding.fail("protected_path", severity="CRITICAL", message="protected path")]
+    return []
+
+
+log = AuditLog("audit.jsonl")
+decide("Write", {"path": "/protected"}, policy, audit=log, surface="example.writer")
+decide("Read", {}, policy, audit=log, surface="example.reader", allow_on_pass=True)
+
+result = report("audit.jsonl")
+if not result["verified"]:
+    print("Audit log needs investigation:", result["problems"])
+else:
+    print(result["summary"])
+```
+
+`report(path, expected_head=(count, last_hash))` also accepts a count and hash recorded
+independently when the log was last trusted. Keep that head somewhere the log writer
+cannot rewrite, as described in recipe 16. Without an external anchor, a valid hash
+chain establishes consistency of the records that remain, but does not prove nobody
+removed entries from the end. Only the independently protected head can establish that
+the file still matches its previously recorded end. The chain is tamper-evident, not
+tamper-proof.
+
+Verification happens before the tolerant reader is called. If strict verification
+fails, the result contains the verifier's problems and has no summary. Run
+`python examples/audit_report.py audit.jsonl` to print the same report from a checkout.
+This example is repository teaching code, not an installed package API.
 
 ---
 

@@ -2,16 +2,15 @@
   <a href="https://recusal.io">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/philpaz/recusal/main/assets/banner-gate-strip.png">
-      <img alt="recusal, deterministic governance for AI agents" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/banner-gate-strip-light.png" width="880">
+      <img alt="recusal: a gate inside your Python agent" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/banner-gate-strip-light.png" width="880">
     </picture>
   </a>
 </p>
 
 # Recusal
 
-**Recusal checks each tool call an AI agent proposes against your policy, and refuses
-the unsafe or unapproved ones before the tool runs. No model makes that decision; your
-policy functions do.**
+**Recusal checks tool calls routed through the gate against your policy; if the policy
+refuses a call, the tool does not run.**
 
 Zero dependencies. Runs beside the tools you already have.
 
@@ -1728,10 +1727,11 @@ Thank you to the people who have made Recusal better:
   [#303](https://github.com/philpaz/recusal/pull/303); and the check that the
   wheel of every adapter installs, runs and type-checks on its minimum Python as well as
   on 3.12, in [#310](https://github.com/philpaz/recusal/pull/310) and
-  [#320](https://github.com/philpaz/recusal/pull/320); and the `recusal audit repair` command
+  [#320](https://github.com/philpaz/recusal/pull/320); the `recusal audit repair` command
   and `recusal audit verify --print-head`, in
   [#365](https://github.com/philpaz/recusal/pull/365) and
-  [#372](https://github.com/philpaz/recusal/pull/372).
+  [#372](https://github.com/philpaz/recusal/pull/372); and the verified refusal report
+  and cookbook recipe 25, in [#422](https://github.com/philpaz/recusal/pull/422).
 - [@noqt](https://github.com/noqt): the weekly lane that smoke-tests each installed adapter
   wheel against the newest framework release, in
   [#268](https://github.com/philpaz/recusal/pull/268).

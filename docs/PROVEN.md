@@ -4,9 +4,10 @@ Recusal isn't only shown on toy inputs. It is built to govern the development of
 repository. A real Claude Code `PreToolUse` hook, [`.claude/hooks/recusal_gate.py`](../.claude/hooks/recusal_gate.py),
 ships with the repo and, once registered (a deliberate step, see below), adjudicates every
 tool call first, so the dangerous ones the policy recognizes, destructive shell commands,
-writes to secret/protected files, and edits that would disable the gate itself, are
-**refused before they run**, even under `bypassPermissions`. Every refusal below is
-reproducible by anyone, registered or not, by piping the exact payload into the hook.
+reads of credential stores, writes to secret/protected files, and edits that would disable
+the gate itself, are **refused before they run**, even under `bypassPermissions`. Every
+refusal below is reproducible by anyone, registered or not, by piping the exact payload
+into the hook.
 
 The governance library is the thing governing its own development. That is the dog food.
 
@@ -16,8 +17,9 @@ The governance library is the thing governing its own development. That is the d
   that wires the repo-protection policy from `recusal.deny_list` (`deny_list_policy()`, the
   installable, unit-tested engine) into `PreToolUse`. That policy refuses `rm -rf` and its
   flag variants, force-push, `reset --hard`, `curl … | sh`, writes to `.env` / `*.pem` /
-  `*.key` and shell redirects to them, and edits to the gate's own settings/hook so an agent
-  can't disable it. It is a substring/regex
+  `*.key` and shell redirects to them, reads of credential stores such as `~/.ssh/id_rsa`,
+  and edits to the gate's own settings/hook so an agent can't disable it. It is a
+  substring/regex
   deny-list, a *baseline*, not a guarantee: an obfuscated command can evade any literal
   matcher, and for a narrow high-stakes channel the refuse-by-default allowlist path fits
   better (neither is "better" in the abstract; the channel decides). What this proves is the
