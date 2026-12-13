@@ -9,12 +9,18 @@ same module."""
 
 import base64
 import hashlib
+import io
+import json
+import threading
 from pathlib import Path
 
 import pytest
 
 from recusal import _signing
+from recusal.__main__ import audit_check_command
+from recusal._atomic import Changed
 from recusal.audit import AuditLog, load
+from recusal.checkpoint import Anchor, check_log
 from recusal.deliver import DeliveryConflict
 from recusal.evidence import Finding, compute_verdict
 from recusal.tlog import (
@@ -25,7 +31,15 @@ from recusal.tlog import (
     parse_checkpoint,
     split_note,
 )
-from recusal.tlog_deliver import Delivered, WitnessError, deliver_checkpoint
+from recusal.tlog_deliver import (
+    Delivered,
+    Record,
+    WitnessError,
+    deliver_and_record,
+    deliver_checkpoint,
+    keep_delivering,
+    read_record,
+)
 from recusal.tlog_witness import TreeWitness
 
 SPIKE_LOG = Path(__file__).parent / "fixtures" / "tlog_spike_audit.jsonl"
@@ -343,3 +357,279 @@ def test_a_signer_is_given_one_way(world):
     with pytest.raises(ValueError, match="not one string"):
         deliver_checkpoint(log, ORIGIN, witness, key_files="log.key")
     assert witness.sent == []
+
+
+# ---- resuming from a record, outside the log's lock (0.23 design, section 10, item 4) --------
+
+
+def _record(world_or_path):
+    return str(Path(world_or_path).parent / "cosigned.checkpoint")
+
+
+def _again(path, submit, record):
+    return deliver_and_record(path, ORIGIN, submit, record, sign=log_sign)
+
+
+def test_the_first_delivery_records_the_cosigned_checkpoint_the_verifier_reads(world):
+    path, witness = world
+    record = _record(path)
+    done = _again(_log(path, 40), witness, record)
+    assert witness.sent == [(0, 40, 0)]
+    text = Path(record).read_text(encoding="utf-8")
+    assert text == done.note + done.cosignature
+    assert read_record(record, ORIGIN) == Record(ORIGIN, 40, done.root, text)
+    # the record is a checkpoint file: the history verified through it
+    check = check_log(str(path), Anchor.c2sp(text))
+    assert (check.history.status, check.history.through) == ("verified", 40)
+
+
+def test_the_next_delivery_starts_from_the_record_in_one_request(world):
+    path, witness = world
+    record = _record(path)
+    _again(_log(path, 40), witness, record)
+    done = _again(_log(path, 65), witness, record)
+    assert witness.sent == [(0, 40, 0), (40, 65, 5)]
+    assert (done.old_size, read_record(record, ORIGIN).size) == (40, 65)
+
+
+def test_a_crash_between_the_witness_s_answer_and_the_record_resumes_from_the_witness(world):
+    """The witness cosigned 65, the record still says 40: the next delivery sends 40, the
+    witness answers 409 with 65, and delivery follows it (its acknowledgment decides)."""
+    path, witness = world
+    record = _record(path)
+    _again(_log(path, 40), witness, record)
+    before = Path(record).read_bytes()
+
+    def answers_then_crashes(body):
+        witness(body)
+        raise RuntimeError("the process stopped here")
+
+    with pytest.raises(RuntimeError):
+        _again(_log(path, 65), answers_then_crashes, record)
+    assert Path(record).read_bytes() == before  # nothing recorded
+    assert witness.witness.latest(ORIGIN).size == 65  # but the witness cosigned
+    done = _again(_log(path, 68), witness, record)
+    assert witness.sent[:2] == [(0, 40, 0), (40, 65, 5)]
+    assert [sent[:2] for sent in witness.sent[2:]] == [(40, 68), (65, 68)]  # 409, followed
+    assert witness.sent[3] == (65, 68, 4)
+    assert (done.old_size, done.size, read_record(record, ORIGIN).size) == (65, 68, 68)
+
+
+def test_a_witness_outage_leaves_the_record_and_the_log_goes_on(world):
+    path, witness = world
+    record = _record(path)
+    _again(_log(path, 40), witness, record)
+    before = Path(record).read_bytes()
+
+    def down(body):
+        raise ConnectionRefusedError("witness unreachable")
+
+    with pytest.raises(ConnectionRefusedError):
+        _again(str(path), down, record)
+    AuditLog(str(path)).append(PASS, action={"tool": "Bash", "command": "during the outage"})
+    assert Path(record).read_bytes() == before and len(load(str(path))) == 41
+    done = _again(str(path), witness, record)  # the witness back: the suffix is covered
+    assert (done.old_size, done.size, read_record(record, ORIGIN).size) == (40, 41, 41)
+
+
+def test_a_retry_with_nothing_new_is_cosigned_again_from_the_record(world):
+    path, witness = world
+    record = _record(path)
+    _again(_log(path, 40), witness, record)
+    again = _again(str(path), witness, record)
+    assert witness.sent == [(0, 40, 0), (40, 40, 0)]
+    assert again.size == 40 and read_record(record, ORIGIN).size == 40
+
+
+def test_a_witness_holding_more_than_the_log_is_a_conflict_and_nothing_is_recorded(world, tmp_path):
+    path, witness = world
+    record = _record(path)
+    _again(_log(path, 65), witness, record)
+    held = Path(record).read_bytes()
+    older = _log(tmp_path / "older.jsonl", 30)
+    with pytest.raises(DeliveryConflict, match="cosigned 65 entries"):
+        _again(older, witness, record)  # the record says 65; the log holds 30: no request
+    fresh = str(tmp_path / "fresh.checkpoint")
+    with pytest.raises(DeliveryConflict, match="cosigned 65 entries"):
+        _again(older, witness, fresh)  # no record: old size 0, and the 409 says 65
+    assert witness.sent == [(0, 65, 0), (0, 30, 0)]
+    assert Path(record).read_bytes() == held and not Path(fresh).exists()
+
+
+def test_a_fork_is_a_conflict_and_the_record_stays(world, tmp_path):
+    path, witness = world
+    record = _record(path)
+    _again(_log(path, 65), witness, record)
+    held = Path(record).read_bytes()
+    with pytest.raises(DeliveryConflict, match="does not extend"):
+        _again(_fork(tmp_path / "fork.jsonl"), witness, record)
+    assert Path(record).read_bytes() == held and witness.witness.latest(ORIGIN).size == 65
+
+
+@pytest.mark.parametrize(
+    "text, why",
+    [
+        ("not a checkpoint\n", "is not a cosigned checkpoint"),
+        (f"{ORIGIN}\n1\n{base64.b64encode(EMPTY_ROOT).decode()}\n", "is not a cosigned checkpoint"),
+        (
+            f"other.example/log\n0\n{base64.b64encode(EMPTY_ROOT).decode()}\n\n{DASH} x AAAAAAAAAAAA\n",
+            "is a checkpoint of other.example/log",
+        ),
+    ],
+)
+def test_a_record_that_is_not_one_sends_nothing(world, text, why):
+    path, witness = world
+    record = _record(path)
+    Path(record).write_text(text, encoding="utf-8", newline="\n")
+    with pytest.raises(ValueError, match=why):
+        _again(_log(path, 40), witness, record)
+    assert witness.sent == [] and Path(record).read_text(encoding="utf-8") == text
+
+
+def test_a_record_another_deliverer_wrote_meanwhile_is_not_overwritten(world):
+    """Two deliverers on one record: the one that read the older record does not write over
+    the newer one (compared with what it read), and says so."""
+    path, witness = world
+    record = _record(path)
+    _again(_log(path, 40), witness, record)
+
+    def other_deliverer_first(body):
+        answer = witness(body)
+        Path(record).write_text("written by the other deliverer\n", encoding="utf-8")
+        return answer
+
+    with pytest.raises(Changed):
+        _again(_log(path, 65), other_deliverer_first, record)
+    assert Path(record).read_text(encoding="utf-8") == "written by the other deliverer\n"
+
+
+def test_delivery_never_holds_the_log_s_lock_while_the_witness_answers(world):
+    """An append while the witness is being asked goes through at once: the deliverer read
+    the file and holds no lock. What it delivers is what it read; the append waits as an
+    unwitnessed suffix."""
+    path, witness = world
+    record = _record(path)
+    _log(path, 40)
+    appended = []
+
+    def slow_witness(body):
+        writer = threading.Thread(
+            target=lambda: appended.append(
+                AuditLog(str(path)).append(PASS, action={"tool": "Bash", "command": "meanwhile"})
+            )
+        )
+        writer.start()
+        writer.join(timeout=10)
+        assert not writer.is_alive() and len(appended) == 1, "the append waited on delivery"
+        return witness(body)
+
+    done = _again(str(path), slow_witness, record)
+    assert done.size == 40 and len(load(str(path))) == 41
+
+
+# ---- rounds at the operator's interval (ruling D-F1) -----------------------------------------
+
+
+def test_each_round_submits_the_head_new_entries_or_none(world):
+    path, witness = world
+    record = _record(path)
+    _log(path, 40)
+    slept, seen = [], []
+    keep_delivering(str(path), ORIGIN, witness, record, every=600, rounds=3, sign=log_sign,
+                    report=seen.append, sleep=slept.append)  # fmt: skip
+    assert witness.sent == [(0, 40, 0), (40, 40, 0), (40, 40, 0)]
+    assert slept == [600, 600] and [d.size for d in seen] == [40, 40, 40]
+
+
+def test_an_outage_is_reported_and_the_next_round_catches_up(world):
+    """Two rounds the witness does not answer; the gate goes on recording meanwhile; the
+    round after covers everything."""
+    path, witness = world
+    record = _record(path)
+    _log(path, 40)
+    up = {"now": True}
+
+    def flaky(body):
+        if not up["now"]:
+            raise ConnectionRefusedError("witness unreachable")
+        return witness(body)
+
+    plan = iter([False, False, True])
+
+    def between(seconds):
+        up["now"] = next(plan)
+        AuditLog(str(path)).append(PASS, action={"tool": "Bash", "command": "still deciding"})
+
+    seen = []
+    keep_delivering(str(path), ORIGIN, flaky, record, every=60, rounds=4, sign=log_sign,
+                    report=seen.append, sleep=between)  # fmt: skip
+    assert [type(o).__name__ for o in seen] == [
+        "Delivered",
+        "ConnectionRefusedError",
+        "ConnectionRefusedError",
+        "Delivered",
+    ]
+    assert seen[-1].size == 43 and read_record(record, ORIGIN).size == 43
+
+
+def test_a_witness_error_is_reported_and_a_conflict_stops_the_rounds(world, tmp_path):
+    path, witness = world
+    record = _record(path)
+    seen = []
+    answers = iter([WitnessAnswer(503, "text/plain", b"busy")])
+
+    def busy_once(body):
+        return next(answers, None) or witness(body)
+
+    keep_delivering(_log(path, 40), ORIGIN, busy_once, record, every=1, rounds=2,
+                    sign=log_sign, report=seen.append, sleep=lambda s: None)  # fmt: skip
+    assert isinstance(seen[0], WitnessError) and seen[0].status == 503
+    assert seen[1].size == 40
+    with pytest.raises(DeliveryConflict):
+        keep_delivering(_log(tmp_path / "older.jsonl", 30), ORIGIN, witness, record, every=1,
+                        rounds=3, sign=log_sign, report=seen.append,
+                        sleep=lambda s: None)  # fmt: skip
+    assert len(seen) == 2
+
+
+@pytest.mark.parametrize("every", [0, -1, True, "60", None])
+def test_the_interval_is_the_operator_s_and_has_no_default(world, every):
+    path, witness = world
+    with pytest.raises(ValueError, match="an interval is a number of seconds above 0"):
+        keep_delivering(_log(path, 40), ORIGIN, witness, _record(path), every=every, rounds=1,
+                        sign=log_sign)  # fmt: skip
+    with pytest.raises(TypeError):
+        keep_delivering(_log(path, 40), ORIGIN, witness, _record(path), rounds=1, sign=log_sign)
+    assert witness.sent == []
+
+
+@needs_signing
+def test_rounds_below_the_customer_s_limit_keep_the_witness_s_time_fresh(keyed, tmp_path):
+    """The witness's cosignature time is its clock's at each round. Rounds every 10 minutes,
+    a customer limit of 15: the record is fresh at every round; the record from two rounds
+    before is overdue. The witness's key is required, so its time dates it (D-F1)."""
+    keys, _, vkeys = keyed
+    clock = {"now": 1797200000}
+    witness = TreeWitness(str(tmp_path / "w2"),
+                          sign=_signing.load_key(str(keys / "w.key"), now=lambda: clock["now"]).sign,
+                          logs={ORIGIN: _signing.trusts([vkeys["log_ml"]])})  # fmt: skip
+    path = _log(tmp_path / "audit.jsonl", 40)
+    record = str(tmp_path / "cosigned.checkpoint")
+    kept = []
+
+    def tick(seconds):
+        kept.append(Path(record).read_text(encoding="utf-8"))
+        clock["now"] += int(seconds)
+
+    keep_delivering(path, ORIGIN, witness.add_checkpoint, record, every=600, rounds=3,
+                    key_files=[str(keys / "log-ml.key")], sleep=tick)  # fmt: skip
+    given = {"keys": [vkeys["log_ml"]], "witnesses": [vkeys["w"]], "max_age": "15m"}
+    for text, status in [(Path(record).read_text(encoding="utf-8"), "fresh"), (kept[0], "overdue")]:
+        cp = tmp_path / f"{status}.checkpoint"
+        cp.write_text(text, encoding="utf-8", newline="\n")
+        out = io.StringIO()
+        code = audit_check_command(path, checkpoint_file=str(cp), as_json=True,
+                                   now=clock["now"] + 30, stdout=out, **given)  # fmt: skip
+        age = json.loads(out.getvalue())["age"]
+        assert (age["status"], age["source"]) == (status, "witness")
+        assert code == (0 if status == "fresh" else 2)
