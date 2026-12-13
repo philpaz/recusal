@@ -127,6 +127,7 @@ def test_json_carries_both_results(tmp_path):
             "the log handed over, would not appear here",
             "witnessed": True,
             "corrected_by": None,
+            "shown": {},
         }
     ]
 

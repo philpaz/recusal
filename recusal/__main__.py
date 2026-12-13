@@ -1020,18 +1020,26 @@ def audit_check_command(
     checkpoint_file: Optional[str] = None,
     call: Optional[str] = None,
     as_json: bool = False,
+    html: Optional[str] = None,
     stdout: Optional[TextIO] = None,
 ) -> int:
     """Check an audit log against a checkpoint the customer fetched from their own witness:
     ``checkpoint`` as ``COUNT:HASH``, or ``checkpoint_file``, a C2SP checkpoint. Exit: 0
     verified (later entries, if any, named as unwitnessed), 1 short, conflict or broken, 2 no
-    checkpoint it can read, 3 verified but the call is provisional or not established.
+    checkpoint it can read (or one it refuses), or an ``html`` file it cannot write, 3
+    verified but a call is provisional or not established.
 
     Two results, never one green "verified": how far the history is verified, and, with
     ``call``, what that verified prefix establishes for the entry with that hash; beside
     them, what is known of the checkpoint (taken as given, or its signatures not checked).
     This renders :func:`recusal.checkpoint.check_log`, which reads the log once, strictly,
-    as ``audit verify`` reads it, and decides everything, the exit code included."""
+    as ``audit verify`` reads it, and decides everything, the exit code included.
+
+    ``html`` also writes the same result as one offline page (``recusal._audit_html``), to a
+    new file only. Without ``call`` the result then lists every entry the checkpoint covers,
+    in the page and in what is printed alike (one result, rendered twice), up to
+    :data:`HTML_CALLS` of them; past that it writes nothing and exits 2, as it does when the
+    file cannot be written."""
     from .checkpoint import Anchor, ExtensionLines, check_log
 
     out = stdout if stdout is not None else sys.stdout
@@ -1058,12 +1066,47 @@ def audit_check_command(
     else:
         why = "give one checkpoint: --checkpoint COUNT:HASH or --checkpoint-file FILE"
         return _fail_closed(why, as_json, out)
-    check = check_log(log_path, anchor, calls=call)
+    if html is None:
+        check = check_log(log_path, anchor, calls=call)
+    else:
+        from ._audit_html import render
+
+        try:
+            page = open(html, "x", encoding="utf-8", newline="\n")
+        except OSError as exc:
+            why = f"cannot write --html {html!r}, a new file: {exc}; nothing written"
+            return _fail_closed(why, as_json, out)
+        written = False
+        try:
+            with page:
+                check = check_log(log_path, anchor, calls=call, covered=call is None)
+                listed = len(check.calls) <= HTML_CALLS
+                if listed:
+                    page.write(render(check))
+            written = listed
+        except OSError as exc:
+            why = f"cannot write --html {html!r}: {exc}; nothing written"
+            return _fail_closed(why, as_json, out)
+        finally:
+            if not written:
+                os.unlink(html)
+        if not written:
+            why = (
+                f"--html lists every entry the checkpoint covers, up to {HTML_CALLS}; this "
+                f"checkpoint covers {len(check.calls)}. Give --call HASH to write one call's "
+                "page; nothing written"
+            )
+            return _fail_closed(why, as_json, out)
     if as_json:
         out.write(json.dumps(check.to_dict(), indent=2, sort_keys=True) + "\n")
     else:
         out.write("".join(line + "\n" for line in check.lines()))
     return check.exit_code
+
+
+#: The most calls ``audit check --html`` lists: the page holds each call the checkpoint covers,
+#: about 2.2 KB apiece (5,000 gate decisions made a page of 11.1 MB, measured 2026-12-13).
+HTML_CALLS = 5000
 
 
 def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
@@ -2577,6 +2620,12 @@ def _run(argv: Optional[List[str]] = None) -> int:
     p_check.add_argument(
         "--json", action="store_true", help="emit the result as JSON instead of text"
     )
+    p_check.add_argument(
+        "--html",
+        metavar="FILE",
+        help="also write the result as one offline HTML page, a new file; without --call it "
+        "lists every entry the checkpoint covers, up to 5000",
+    )
     p_repair = audit_sub.add_parser(
         "repair", help="back up and remove an incomplete final record, then verify"
     )
@@ -2783,6 +2832,7 @@ def _run(argv: Optional[List[str]] = None) -> int:
                 checkpoint_file=args.checkpoint_file,
                 call=args.call,
                 as_json=args.json,
+                html=args.html,
             )
         if args.audit_command == "repair":
             return audit_repair_command(args.log, as_json=args.json)

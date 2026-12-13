@@ -141,6 +141,7 @@ def test_the_json_carries_every_field_and_keeps_the_existing_keys(tmp_path):
             "detail": _allowed("the first entry"),
             "witnessed": True,
             "corrected_by": None,
+            "shown": {},  # the entry's action names no field SHOWN_FIELDS carries
         }
     ]
     assert json.loads(json.dumps(payload)) == payload

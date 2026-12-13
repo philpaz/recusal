@@ -24,7 +24,9 @@ log is "seq K", the entry's own zero-based ``seq``; no message says "entry K".
 
 :func:`check_log` is the one place both are computed for a log file: it reads the file once,
 strictly, and returns one :class:`Check`, which the CLI renders as words
-(:meth:`Check.lines`) or JSON (:meth:`Check.to_dict`) and computes nothing else.
+(:meth:`Check.lines`) or JSON (:meth:`Check.to_dict`), and ``recusal._audit_html`` as one
+offline page; none of them computes anything. Every word of a result is written here
+(:meth:`Check.words`), so no rendering owns a word.
 
 What this does not do: check who signed a checkpoint, or that it came from anyone but the
 operator. A checkpoint is taken as given, and every result says so (:class:`Anchor`'s
@@ -33,7 +35,9 @@ check). The exact-head ``verify(..., expected_head=...)`` in :mod:`recusal.audit
 unchanged."""
 
 import base64
+import bisect
 import hashlib
+import json
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 from .audit import GENESIS, _read_strict, _unreadable, verify
@@ -54,6 +58,8 @@ __all__ = [
     "Anchor",
     "Source",
     "Call",
+    "SHOWN_FIELDS",
+    "Words",
     "Check",
     "check_log",
 ]
@@ -167,25 +173,74 @@ def disposition(
     appear here."""
     if isinstance(through, History):
         if through.status != "verified":
-            return Disposition("not_established", "the history did not verify")
+            return Disposition("not_established", _NOT_VERIFIED)
         count = through.through
     else:
         count = through
-    position = _position(entries, entry_hash)
+    return _dispose(entries, _book(entries), entry_hash, count)[0]
+
+
+_NOT_VERIFIED = "the history did not verify"
+
+
+class _Book(NamedTuple):
+    """One pass over a log: where each hash first appears, and the positions of the refusals
+    that name each entry (``action.supersedes_hash``), in order. Judging every call of a log
+    is then linear, not one scan of the log per call."""
+
+    positions: Dict[str, int]
+    corrections: Dict[str, List[int]]
+
+
+def _book(entries: List[Dict[str, Any]]) -> _Book:
+    positions: Dict[str, int] = {}
+    corrections: Dict[str, List[int]] = {}
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            continue
+        own = entry.get("hash")
+        if isinstance(own, str):
+            positions.setdefault(own, i)
+        action = entry.get("action")
+        named = action.get("supersedes_hash") if isinstance(action, dict) else None
+        if isinstance(named, str) and entry.get("decision") == "FAIL":
+            corrections.setdefault(named, []).append(i)
+    return _Book(positions, corrections)
+
+
+def _correction(book: _Book, entry_hash: str, after: int) -> Optional[int]:
+    """The first refusal after ``after`` that names the entry by its hash."""
+    later = book.corrections.get(entry_hash, [])
+    i = bisect.bisect_right(later, after)
+    return later[i] if i < len(later) else None
+
+
+def _dispose(
+    entries: List[Dict[str, Any]], book: _Book, entry_hash: str, count: int
+) -> Tuple[Disposition, Optional[int], Optional[int]]:
+    """:func:`disposition` over a verified prefix of ``count`` entries, with the call's
+    position and the refusal that names it (``None`` where there is none)."""
+    position = book.positions.get(entry_hash)
     if position is None:
-        return Disposition("not_established", "no entry in this log has that hash")
+        return Disposition("not_established", "no entry in this log has that hash"), None, None
+    correction = _correction(book, entry_hash, position)
+    found = _decide(entries[position].get("decision"), position, correction, count)
+    return found, position, correction
+
+
+def _decide(decision: Any, position: int, correction: Optional[int], count: int) -> Disposition:
+    """The disposition of the call at ``position``, recorded as ``decision``, that the
+    refusal at ``correction`` names, against a checkpoint over ``count`` entries."""
     if position >= count:
         return Disposition(
             "not_established",
             f"the call is seq {position}, past the checkpoint, which covers {_span(0, count)}",
         )
-    correction = _correction(entries, entry_hash, position)
     if correction is not None and correction < count:
         return Disposition(
             "superseded",
             f"seq {correction}, inside the checkpoint, refuses it and names it",
         )
-    decision = entries[position].get("decision")
     if correction is not None:
         return Disposition(
             "provisional",
@@ -214,27 +269,6 @@ def disposition(
             "as a new entry, or left out of the log handed over, would not appear here",
         )
     return Disposition("not_established", f"the entry records no known decision ({decision!r})")
-
-
-def _position(entries: List[Dict[str, Any]], entry_hash: str) -> Optional[int]:
-    for i, entry in enumerate(entries):
-        if isinstance(entry, dict) and entry.get("hash") == entry_hash:
-            return i
-    return None
-
-
-def _correction(entries: List[Dict[str, Any]], entry_hash: str, after: int) -> Optional[int]:
-    """The first later refusal that names the entry by its hash."""
-    for i in range(after + 1, len(entries)):
-        entry = entries[i]
-        action = entry.get("action") if isinstance(entry, dict) else None
-        if (
-            isinstance(action, dict)
-            and action.get("supersedes_hash") == entry_hash
-            and entry.get("decision") == "FAIL"
-        ):
-            return i
-    return None
 
 
 # ---- one result, computed once ---------------------------------------------------------------
@@ -318,8 +352,9 @@ class Call(NamedTuple):
     """What the check establishes for one call: its entry ``hash``, ``position`` in the log
     (``None`` where no entry has it, or the history did not verify), the decision
     ``recorded`` there, the disposition ``status`` and ``detail``, whether the checkpoint
-    covers it (``witnessed``), and the position of the refusal that names it
-    (``corrected_by``)."""
+    covers it (``witnessed``), the position of the refusal that names it
+    (``corrected_by``), and what of the entry's action may be shown beside it (``shown``:
+    pairs of a field's name and its value as JSON text; see :data:`SHOWN_FIELDS`)."""
 
     hash: str
     position: Optional[int]
@@ -328,6 +363,38 @@ class Call(NamedTuple):
     detail: str
     witnessed: bool
     corrected_by: Optional[int]
+    shown: Tuple[Tuple[str, str], ...]
+
+
+#: What of an entry's action a check carries beside a call, and so all a page or the JSON shows
+#: of it: the tool, the entry a refusal names, and the identity of what decided, recorded with
+#: the decision (the ``action.control`` fields ``recusal._adjudicate`` alone writes). Never
+#: the call's arguments. A field is added here, or nowhere.
+SHOWN_FIELDS = (
+    "tool",
+    "supersedes_hash",
+    "control.recusal_version",
+    "control.manifest_sha256",
+    "control.settings_sha256",
+    "control.settings_sources",
+    "control.settings_entries",
+)
+
+
+def _shown(entry: Dict[str, Any]) -> Tuple[Tuple[str, str], ...]:
+    action = entry.get("action")
+    if not isinstance(action, dict):
+        return ()
+    out = []
+    for name in SHOWN_FIELDS:
+        holder: Any = action
+        *within, key = name.split(".")
+        for part in within:
+            holder = holder.get(part) if isinstance(holder, dict) else None
+        value = holder.get(key) if isinstance(holder, dict) else None
+        if value is not None:
+            out.append((name, json.dumps(value, ensure_ascii=True, sort_keys=True)))
+    return tuple(out)
 
 
 _LABELS = {
@@ -341,6 +408,44 @@ _ANCHOR_WORDS = {
     "shows who made it",
     "not_checked": "checked against a checkpoint you supplied; its signatures are not checked",
 }
+_EXIT_WORDS = {
+    0: "the history verified, and no call listed is provisional or not established",
+    1: "the history did not verify: short of the checkpoint, in conflict with it, or broken",
+    2: "no checkpoint the command can read, or one it refuses",
+    3: "the history verified, and a call listed is provisional or not established",
+}
+#: What a check does not cover, said beside every result a page shows.
+_LIMITS = (
+    "Whether a call ran: allowed means the gate let it through and Recusal deferred to the "
+    "host, not that the call ran.",
+    "Anything recorded after the checkpoint: later entries are counted as unwitnessed, never "
+    "verified, and nothing is established for a call among them.",
+    "An entry left out of the log handed over: an entry cut from after the checkpoint cannot "
+    "be seen, which is why the words for each call end at the checkpoint.",
+    "Who made the checkpoint: this release checks no signature, so a checkpoint shows only "
+    "what its source says. Fetch it from your own witness.",
+    "When the checkpoint was made, or how old it is: this release reads no time.",
+    "A call's arguments: beside each call only its tool, the entry a refusal names, and what "
+    "decided it (the recusal version and the policy digests recorded with the decision) are "
+    "carried.",
+)
+
+
+class Words(NamedTuple):
+    """What a check says, in its parts: :meth:`Check.lines` is ``headline``, each problem
+    (indented), ``checkpoint`` and ``calls``, in that order, and the command prints those
+    lines. ``label`` names the history, ``anchor`` what is known of the checkpoint, ``exit``
+    what the exit code means, and ``limits`` what a check does not cover; a page shows each
+    part in its place."""
+
+    label: str
+    headline: str
+    anchor: str
+    problems: Tuple[str, ...]
+    checkpoint: Optional[str]
+    calls: Tuple[str, ...]
+    exit: str
+    limits: Tuple[str, ...]
 
 
 class Check(NamedTuple):
@@ -375,13 +480,27 @@ class Check(NamedTuple):
             "entries": self.source.entries,
             "unwitnessed": history.unwitnessed,
             "problems": list(history.problems),
-            "calls": [dict(call._asdict()) for call in self.calls],
+            "calls": [
+                dict(
+                    call._replace(shown=())._asdict(),
+                    shown={name: json.loads(text) for name, text in call.shown},
+                )
+                for call in self.calls
+            ],
             "exit_code": self.exit_code,
         }
 
     def lines(self) -> List[str]:
         """The words, one line each: the history beside the checkpoint's status, each
         problem, a C2SP checkpoint's origin, size and root, then each call."""
+        words = self.words()
+        out = [words.headline] + [f"  {problem}" for problem in words.problems]
+        if words.checkpoint is not None:
+            out.append(words.checkpoint)
+        return out + list(words.calls)
+
+    def words(self) -> Words:
+        """Every word of this result, in its parts (:class:`Words`)."""
         history, anchor = self.history, self.anchor
         if history.status == "verified":
             n, later = history.through, history.unwitnessed
@@ -394,13 +513,22 @@ class Check(NamedTuple):
                 first += f"; {later} later {noun} ({_span(n, n + later)}) unwitnessed"
         else:
             first = f"{_LABELS[history.status]} - nothing verified"
-        out = [f"{first}; checkpoint {anchor.status} ({_ANCHOR_WORDS[anchor.status]})"]
-        out += [f"  {problem}" for problem in history.problems]
+        checkpoint = None
         if anchor.form == "c2sp":
             root = base64.b64encode(bytes.fromhex(anchor.head)).decode("ascii")
-            out.append(f"checkpoint: C2SP, origin {anchor.origin}, size {anchor.size}, root {root}")
-        out += [f"call {c.hash}: {c.status} - {c.detail}" for c in self.calls]
-        return out
+            checkpoint = (
+                f"checkpoint: C2SP, origin {anchor.origin}, size {anchor.size}, root {root}"
+            )
+        return Words(
+            _LABELS[history.status],
+            f"{first}; checkpoint {anchor.status} ({_ANCHOR_WORDS[anchor.status]})",
+            _ANCHOR_WORDS[anchor.status],
+            tuple(history.problems),
+            checkpoint,
+            tuple(f"call {c.hash}: {c.status} - {c.detail}" for c in self.calls),
+            _EXIT_WORDS.get(self.exit_code, "not an exit code recusal audit check gives"),
+            _LIMITS,
+        )
 
 
 def _against(entries: List[Dict[str, Any]], anchor: Anchor) -> History:
@@ -426,19 +554,22 @@ def _against(entries: List[Dict[str, Any]], anchor: Anchor) -> History:
     return _covered(entries, Checkpoint(anchor.size, anchor.head))
 
 
-def _call(entries: List[Dict[str, Any]], entry_hash: str, history: History) -> Call:
-    found = disposition(entries, entry_hash, history)
-    position = _position(entries, entry_hash) if history.status == "verified" else None
+def _call(entries: List[Dict[str, Any]], book: _Book, entry_hash: str, history: History) -> Call:
+    if history.status != "verified":
+        return Call(entry_hash, None, None, "not_established", _NOT_VERIFIED, False, None, ())
+    found, position, correction = _dispose(entries, book, entry_hash, history.through)
     if position is None:
-        return Call(entry_hash, None, None, found.status, found.detail, False, None)
+        return Call(entry_hash, None, None, found.status, found.detail, False, None, ())
+    entry = entries[position]
     return Call(
         entry_hash,
         position,
-        entries[position].get("decision"),
+        entry.get("decision"),
         found.status,
         found.detail,
         position < history.through,
-        _correction(entries, entry_hash, position),
+        correction,
+        _shown(entry),
     )
 
 
@@ -457,14 +588,23 @@ def _exit_code(history: History, calls: Tuple[Call, ...]) -> int:
     return 0
 
 
-def check_log(path: str, anchor: Anchor, *, calls: Union[None, str, Sequence[str]] = None) -> Check:
+def check_log(
+    path: str,
+    anchor: Anchor,
+    *,
+    calls: Union[None, str, Sequence[str]] = None,
+    covered: bool = False,
+) -> Check:
     """Check the log at ``path`` against ``anchor`` and, for each hash in ``calls`` (one
-    hash, or several), what that establishes for the call. The file is read once, strictly,
-    as ``recusal audit verify`` reads it; every result comes from the entries of that one
-    read. A file that cannot be read is ``broken``."""
+    hash, or several), what that establishes for the call; ``covered`` asks it instead of
+    every entry the checkpoint covers, in order (none where the history did not verify). The
+    file is read once, strictly, as ``recusal audit verify`` reads it; every result comes
+    from the entries of that one read, in one pass however many calls are asked. A file that
+    cannot be read is ``broken``."""
     from . import __version__
 
-    asked = () if calls is None else (calls,) if isinstance(calls, str) else tuple(calls)
+    if covered and calls is not None:
+        raise ValueError("give calls or covered, not both")
     entries: List[Dict[str, Any]] = []
     try:
         read = _read_strict(path)
@@ -479,7 +619,13 @@ def check_log(path: str, anchor: Anchor, *, calls: Union[None, str, Sequence[str
             history = _against(entries, anchor)
         else:
             history = History("broken", 0, 0, list(read.problems))
-    found = tuple(_call(entries, h, history) for h in asked)
+    if covered:
+        count = history.through if history.status == "verified" else 0
+        asked: Tuple[str, ...] = tuple(entry["hash"] for entry in entries[:count])
+    else:
+        asked = () if calls is None else (calls,) if isinstance(calls, str) else tuple(calls)
+    book = _book(entries) if asked else _Book({}, {})
+    found = tuple(_call(entries, book, h, history) for h in asked)
     return Check(
         RESULT_FORMAT,
         __version__,
