@@ -66,10 +66,14 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
         "This release refuses calls 0.22.0 let through",
         "consent with `recusal init` in forms the gate did not read "
         "(`recusal init --allow-cleanup yes # --allow-cleanup no`)",
-        "a project's `protect` entry missed the same folder spelled another way "
+        "`recusal init` now writes that grant only after a yes typed at a terminal, which an "
+        "agent's shell does not give",
+        "A host that gives the agent a terminal it can type into (Codex, for a call that asks "
+        "for one) could answer it; the gate there refuses the plain forms",
+        "A project's `protect` entry missed the same folder spelled another way "
         "(`echo x > $PWD/infra/a.tf`)",
-        "the Claude Code gate judged a call in its own folder, not the one the event names",
-        "A few ordinary lines are refused now too (`$X init`)",
+        "the Claude Code gate read a call's paths for the settings in its own folder, not the "
+        "one the event names",
         "The changelog lists each, and what is still not read",
         # what came with 0.22.0
         "**A settings file, `.recusal.json`** (Beta), in your home folder or at a project's root",
@@ -98,11 +102,13 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
     from recusal.deny_list import deny_list_policy
     from recusal.settings import SETTINGS_NAME, settings_policy
 
-    # the changelog section the note links lists the lines now refused and what is not read
+    # the changelog section the note links says what is not read, and the consent's limit
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     section = changelog.split(f"\n## [{_version()}] - ", 1)[1].split("\n## [", 1)[0]
-    assert "**Ordinary lines now refused that 0.22.0 passed:**" in section
-    assert section.count("**Not read:**") >= 2 and "`$X init`" in section
+    flat_section = " ".join(section.split())
+    assert section.count("**Not read") >= 2 and "**Limit:**" in section
+    assert "only on a `y` or `yes` typed at an interactive terminal" in flat_section
+    assert "Ordinary lines now refused" not in section and "`$X init`" not in section
 
     # each claim through the real policies, in a temporary home folder and project
     home, project = tmp_path / "home", tmp_path / "project"
@@ -148,6 +154,14 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
     found = settings_policy(str(project), home=str(home))("Bash", {"command": "ls"})
     assert [f.check for f in found] == ["settings_error"]
     assert str(project / SETTINGS_NAME) in found[0].message
+    # init writes the grant only after a yes typed at a terminal: here there is none
+    from recusal import __main__ as cli
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setattr("sys.stdin", io.StringIO("y\n"))
+    assert cli.main(["init", "--dir", str(elsewhere), "--allow-cleanup", "yes"]) == 1
+    assert not (home / SETTINGS_NAME).exists()
     # the agent cannot grant the cleanup through init; the operator's "no" sets up a gate
     policy = deny_list_policy()
     assert [f.check for f in policy("Bash", {"command": "recusal init"})] == ["consent_self_grant"]
@@ -175,7 +189,8 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
     (project / SETTINGS_NAME).write_text(json.dumps(protect), encoding="utf-8")
     assert checks("Bash", {"command": "echo x > $PWD/infra/a.tf"}) == ["settings_protect"]
     assert checks("Bash", {"command": "echo x > $PWD/src/a.tf"}) == []
-    # the Claude Code gate judges a call in the event's folder, not the one it started in
+    # the Claude Code gate reads a call's paths for the settings in the event's folder,
+    # not the one it started in, and never moves there
     event = {"tool_name": "Bash", "tool_input": {"command": "echo x > a.tf"}}
     for cwd, decision in ((project / "infra", "deny"), (project, None)):
         out = run_pretooluse_hook(

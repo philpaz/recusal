@@ -93,10 +93,13 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 >
 > This release refuses calls 0.22.0 let through. The agent could give itself the cleanup
 > consent with `recusal init` in forms the gate did not read
-> (`recusal init --allow-cleanup yes # --allow-cleanup no`); a project's `protect` entry
-> missed the same folder spelled another way (`echo x > $PWD/infra/a.tf`); and the Claude Code
-> gate judged a call in its own folder, not the one the event names. A few ordinary lines are
-> refused now too (`$X init`). The changelog lists each, and what is still not read.
+> (`recusal init --allow-cleanup yes # --allow-cleanup no`): `recusal init` now writes that
+> grant only after a yes typed at a terminal, which an agent's shell does not give. A host
+> that gives the agent a terminal it can type into (Codex, for a call that asks for one)
+> could answer it; the gate there refuses the plain forms. A project's `protect` entry
+> missed the same folder spelled another way (`echo x > $PWD/infra/a.tf`), and the Claude
+> Code gate read a call's paths for the settings in its own folder, not the one the event
+> names. The changelog lists each, and what is still not read.
 >
 > The features below came with 0.22.0:
 >
@@ -1168,8 +1171,8 @@ home folder, for every project, and `.recusal.json` at a project's root.
   Codex's own permission checks still decide whether the call runs. `recusal init` asks
   once, at a terminal, whether to write the cleanup entry, and only where the gate it
   leaves reads settings files and has a project root (`--allow-cleanup yes|no` answers
-  it; a `yes` elsewhere still writes it and says that gate does not use it); it never
-  writes the `git clean` one.
+  it, a yes confirmed at the terminal; a confirmed `yes` elsewhere still writes it and says
+  that gate does not use it); it never writes the `git clean` one.
 - **A project's file only tightens.** `protect` names folders a call may not change, and a
   `protect` entry over a cleanup folder wins. It matches the paths a call names, in the
   spellings `SECURITY.md` lists, not every way a program can write into a folder. `refuse`
@@ -1182,14 +1185,18 @@ home folder, for every project, and `.recusal.json` at a project's root.
   either end).
 - **The agent's file and shell edits of it are refused.** A shell line, a file tool or a
   patch that would change either file is refused, like the gate's other control files.
-  Granting cleanup is an operator's act. The gate refuses `recusal init` run by the agent
-  where it could grant (an answer other than `no`, or none, which a terminal the agent
-  drives could give), by any path and through `python -m` and the other launchers, and
-  wherever the line could run it in a form the check cannot resolve;
-  `--allow-cleanup no` sets up a gate without it. Code the agent runs that calls the
-  writer itself is beyond a command check, and so are a script the agent writes and then
-  runs, and `at`: where only an operator may grant, keep the home file where the agent's
-  account cannot write it, and run `init` yourself.
+  Granting cleanup is an operator's act: `recusal init` writes the grant only after a yes
+  typed at a terminal (stdin and stdout both a terminal; on Windows, a console), however it
+  is started. With no terminal it writes nothing and exits 1; for a setup with no one at a
+  terminal, a person adds the entry to the home file by hand (the message names it). The
+  gate also refuses `recusal init` run by the agent where it could grant (an answer other
+  than `no`, or none) in its plain forms: by any path, through `python -m` and the other
+  launchers, and under a program that gives it a terminal (`tmux`, `script`, `expect`,
+  `Start-Process`); `--allow-cleanup no` sets up a gate without it. A host that gives the
+  agent a terminal it can type into (Codex, for a call that asks for one) could answer the
+  confirmation in a form the check does not read. Code the agent runs that calls the
+  writer itself is beyond a command check: where only an operator may grant, keep the home
+  file where the agent's account cannot write it, and run `init` yourself.
 - **The record says what applied.** Where a settings file is in force, each recorded
   decision carries the settings' digest and files and, where an entry changed the decision,
   that entry.
