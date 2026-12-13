@@ -1961,7 +1961,9 @@ own version.
   shell completes or computes, a brace list, a wildcard subcommand, a runner it does not
   name (`coverage`, `pixi`, `rye`, `strace`, git's pager and alias, `rg --pre`), a script
   the agent writes and then runs, and `at`. Code the agent runs that calls the writer
-  itself was already beyond a command check.
+  itself, or that opens a terminal of its own and answers the question (tested on Windows:
+  a script driving `init` through the `winpty` module's console wrote the grant), was
+  already beyond a command check.
 - **A project's `protect` entry reads the same folder however a call spells it.** 0.22.0
   matched a path only as written, and under `"protect": ["infra/"]` let through `echo x >
   $PWD/infra/a.tf` (and `${PWD}`, `$(pwd)`, `` `pwd` ``), a path from the home folder (`~`,
