@@ -1923,8 +1923,12 @@ own version.
   folders are those the Codex gate already read: `.claude`, `.codex` and `.git` anywhere on
   the resolved path (so `.claude/hooks` and `.git/hooks` too), `site-packages`,
   `dist-packages`, a folder named `recusal` that holds neither `.git` nor `pyproject.toml`
-  (the package the gate imports), Codex's own folder (`CODEX_HOME`, or `~/.codex`) and the
-  virtual environment running the gate. Inside one, only these get past the guard to the
+  (the package the gate imports; a folder named `recusal` with no `__init__.py` that keeps
+  a project below it is not the package, so a project kept inside a folder named `recusal`,
+  or a checkout at `.../recusal/recusal`, is a project, on both hosts, while a `.git` planted
+  inside the package does not open it), the folder the running gate imported recusal from,
+  whatever it holds, Codex's own folder
+  (`CODEX_HOME`, or `~/.codex`) and the virtual environment running the gate. Inside one, only these get past the guard to the
   policy: a read-only tool (`Read`, `Grep`, `Glob`, `LS`, `NotebookRead`, `WebFetch`,
   `WebSearch`, `TodoWrite`, `Task`, `Agent`); a `Bash` line that is exactly one `cd`, `pwd`,
   `ls`, `cat`, `head`, `tail` or `grep`; and a `PowerShell` line that is exactly one `cd` or

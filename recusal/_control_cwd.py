@@ -85,14 +85,23 @@ def protected_cwd(cwd: str) -> Optional[str]:
     for part in parts:
         if part.rstrip(". ") in _CONTROL_FOLDERS:
             return f"it runs inside `{part}`"
+    # the folder the running gate imported recusal from, whatever it holds or is named
+    if _within(real, os.path.dirname(os.path.realpath(__file__))):
+        return "it runs inside the recusal package the gate imports"
     folder = real
+    below_top = False
     while True:
         # a folder named recusal is the package (the deny-list protects `recusal/` the same
-        # way), unless it is a project's own top folder: a checkout of recusal itself
-        if os.path.basename(folder).lower() == "recusal" and not any(
-            os.path.exists(os.path.join(folder, top)) for top in (".git", "pyproject.toml")
-        ):
-            return "it runs inside the recusal package the gate imports"
+        # way), unless it is a project's own top folder (a checkout of recusal itself), or a
+        # plain folder (no `__init__.py`) that keeps a project below it: a CI runner checks
+        # a repository named recusal out to `.../recusal/recusal`. The walk goes on to the
+        # root, so a `.git` planted inside the package does not end it there
+        top = any(os.path.exists(os.path.join(folder, mark)) for mark in (".git", "pyproject.toml"))
+        if os.path.basename(folder).lower() == "recusal" and not top:
+            plain = not os.path.exists(os.path.join(folder, "__init__.py"))
+            if not (plain and below_top):
+                return "it runs inside the recusal package the gate imports"
+        below_top = below_top or top
         parent = os.path.dirname(folder)
         if parent == folder:
             break

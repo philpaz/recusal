@@ -238,6 +238,77 @@ def test_an_event_without_a_cwd_is_judged_in_the_process_folder(place, monkeypat
     assert _claude("Bash", {"command": "echo x > settings.json"}, None) == ("", "")
 
 
+def _mark(folder, mark):
+    """Make ``folder`` a project top with ``mark``: a ``.git`` folder or a pyproject.toml."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if mark == ".git":
+        (folder / mark).mkdir()
+    else:
+        (folder / mark).write_text("", encoding="utf-8")
+
+
+@pytest.mark.parametrize("host", sorted(HOSTS))
+@pytest.mark.parametrize("mark", [".git", "pyproject.toml"])
+def test_a_plain_folder_named_recusal_above_a_project_is_not_the_package(place, host, mark):
+    """A CI runner checks a repository named recusal out to ``.../recusal/recusal``, and a
+    person may keep projects in a folder named recusal: a folder named recusal with no
+    ``__init__.py`` that keeps a project top below it refuses nothing."""
+    home, _ = place
+    ask = HOSTS[host]
+    outer = home / "work" / "recusal"
+    for top in (outer / "recusal", outer / "proj"):
+        _mark(top, mark)
+        (top / "docs").mkdir()
+        for cwd in (top, top / "docs"):
+            assert _control_cwd.protected_cwd(str(cwd)) is None, cwd
+            decision, reason = ask("Bash", {"command": "rm -rf build"}, cwd)
+            assert decision == "deny" and GUARD not in reason, (cwd, reason)
+            assert ask("Bash", {"command": "git log"}, cwd) == ("", ""), cwd
+
+
+@pytest.mark.parametrize("host", sorted(HOSTS))
+@pytest.mark.parametrize("mark", [".git", "pyproject.toml"])
+def test_a_marker_planted_inside_the_package_does_not_open_it(place, host, mark):
+    """``git init recusal/sub`` from the project root leaves ``recusal/sub/.git``: the walk
+    goes on past it to the package, so a write to ``../deny_list.py`` from there is still
+    refused. The package inside a checkout, its folders and an installed one are refused
+    too."""
+    home, _ = place
+    ask = HOSTS[host]
+    checkout = home / "work" / "recusal" / "recusal"
+    _mark(checkout, mark)
+    package = checkout / "recusal"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "deny_list.py").write_text("", encoding="utf-8")
+    planted = package / "sub"
+    _mark(planted, mark)
+    deeper = planted / "deeper"
+    deeper.mkdir()
+    installed = home / "venv" / "lib" / "site-packages" / "recusal"
+    installed.mkdir(parents=True)
+    for cwd in (package, planted, deeper, installed):
+        assert _control_cwd.protected_cwd(str(cwd)) is not None, cwd
+        for line in ("echo x > ../deny_list.py", "echo x > x.py", "rm ../deny_list.py", "git log"):
+            decision, reason = ask("Bash", {"command": line}, cwd)
+            assert decision == "deny" and GUARD in reason, (cwd, line, reason)
+
+
+def test_the_folder_the_gate_imported_recusal_from_is_refused_whatever_it_holds(
+    tmp_path, monkeypatch
+):
+    """The package folder of the running gate is refused by where it is, not by its name
+    or its markers."""
+    package = tmp_path / "pkg"
+    _mark(package, ".git")
+    (package / "pyproject.toml").write_text("", encoding="utf-8")
+    (package / "sub").mkdir()
+    monkeypatch.setattr(_control_cwd, "__file__", str(package / "_control_cwd.py"))
+    for cwd in (package, package / "sub"):
+        assert _control_cwd.protected_cwd(str(cwd)) is not None, cwd
+    assert _control_cwd.protected_cwd(str(tmp_path)) is None
+
+
 @pytest.mark.parametrize("host", sorted(HOSTS))
 def test_powershell_inside_a_control_folder_is_one_literal_cd_or_nothing(place, host):
     _, project = place
