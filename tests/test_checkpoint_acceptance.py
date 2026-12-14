@@ -1,4 +1,4 @@
-"""0.23 design, section 6 (`_internal/recusal-023-design-2026-12-12.md`): the acceptance demo.
+"""The 0.23 design, section 6: the acceptance demo.
 
 The operator's side writes the log (the real AuditLog) and delivers it (recusal.deliver) to
 a witness the customer runs (recusal.witness). The customer's side holds only what it

@@ -1,4 +1,4 @@
-"""0.23 design, section 3 (`_internal/recusal-023-design-2026-12-12.md`): delivery is its own
+"""The 0.23 design, section 3: delivery is its own
 step, outside the append path. It reads committed entries from the log file, asks the
 witness how far it has accepted, and submits only what follows. After a restart it resumes
 from the witness's acknowledgment, never from local memory. A witness outage leaves an

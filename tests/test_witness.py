@@ -1,4 +1,4 @@
-"""0.23 design, section 4 (`_internal/recusal-023-design-2026-12-12.md`): the witness signs a
+"""The 0.23 design, section 4: the witness signs a
 checkpoint only for a submission that EXTENDS the last one it accepted for that deployment,
 so its statement shows continuity, not mere receipt. A retry of the same submission gets the
 same statement; a fork, a rewrite, a gap or a replay is refused and the refusal is kept; the

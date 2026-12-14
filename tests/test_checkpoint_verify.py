@@ -1,4 +1,4 @@
-"""0.23 design, section 5 (`_internal/recusal-023-design-2026-12-12.md`): checking a log
+"""The 0.23 design, section 5: checking a log
 against a checkpoint gives TWO results, never one green "verified".
 
 History: how much of the log a checkpoint the customer obtained independently covers
