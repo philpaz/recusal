@@ -128,9 +128,10 @@ def test_the_signing_module_imports_cryptography_only_inside_its_functions():
 @pytest.mark.parametrize("module", MODULES)
 def test_every_module_imports_the_standard_library_alone_but_signing_s_one(module):
     others = _imports(module)[1] - ({"cryptography"} if module == "_signing" else set())
-    # tomllib joined the standard library in 3.11; codex.py imports it under ImportError and
-    # says so in a WARNING, so a 3.10 interpreter's list must not call it a dependency
-    stdlib = set(sys.stdlib_module_names) | {"tomllib"}
+    # tomllib joined the standard library in 3.11; codex.py alone imports it, under ImportError,
+    # and says so in a WARNING, so on 3.9 and 3.10 it is allowed there and nowhere else
+    allowed = {"tomllib"} if module == "codex" else set()
+    stdlib = set(sys.stdlib_module_names) | allowed
     assert others <= stdlib, sorted(others - stdlib)
 
 
