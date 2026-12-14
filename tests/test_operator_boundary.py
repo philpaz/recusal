@@ -77,7 +77,9 @@ Where it runs. From this checkout, the command is ``python -m recusal`` with the
 PYTHONPATH, as the other tests run it, and recusal must be imported from the checkout. For the
 installed-wheel run, this file is copied beside an install and run there with
 ``RECUSAL_INSTALLED_COMMAND`` set to that install's ``recusal`` command: every check runs that
-command, and recusal must be imported from that install."""
+command, and recusal must be imported from that install. tests/test_operator_boundary_installed.py
+does that: it builds the wheel from the checkout, installs it with the witness extra in a new
+environment, and runs this file there."""
 
 import base64
 import html
