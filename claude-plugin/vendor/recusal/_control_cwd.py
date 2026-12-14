@@ -173,8 +173,11 @@ def reads_only(command: object) -> bool:
 
 def moves_only(command: object) -> bool:
     """Whether a PowerShell line is exactly one ``cd`` or ``Set-Location`` with one literal
-    path: the one PowerShell line the guard lets run inside a control folder."""
-    if not isinstance(command, str) or any(ord(c) < 32 and c != "\t" for c in command):
+    path: the one PowerShell line the guard lets run inside a control folder. Only printable
+    ASCII (and a tab) is read: PowerShell also takes the curly single quotes (U+2018 to
+    U+201B) as a quote, so one can close a path a plain ``'`` opened, and it reads other
+    characters past ASCII as dashes and blanks."""
+    if not isinstance(command, str) or any(not " " <= c <= "~" and c != "\t" for c in command):
         return False
     return _POWERSHELL_MOVE.fullmatch(command) is not None
 
