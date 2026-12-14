@@ -1983,17 +1983,18 @@ own version.
 - The guard, through each host's hook function and through the gate `recusal init` writes
   for each host, run as the host runs it with a decoy home folder, from `.claude`, `.git` and
   `.git/hooks`: 7 lines pass (`cd ..`, `pwd`, `ls`, `ls -la`, `cat NOTE.txt`, `grep x
-  NOTE.txt`, `head -n 3 NOTE.txt`) and 35 are refused by the guard, among them `echo x >
+  NOTE.txt`, `head -n 3 NOTE.txt`) and 40 are refused by the guard, among them `echo x >
   settings.json`, `cp x settings.js?n`, `cat NOTE.txt | grep x`, `head -n 3 NOTE.txt; tail
-  -n 3 NOTE.txt`, `git log`, `find . -fls out`, `X=1 cat NOTE.txt` and `cat NOTE.txt &`. From
+  -n 3 NOTE.txt`, `git log`, `find . -fls out`, `X=1 cat NOTE.txt`, `cat NOTE.txt &` and
+  `cat "$(rm settings.json)"`. From
   the project root the same `echo x > settings.json` is not refused by the guard.
   `cat .codex/auth.json` is refused by `credential_read` after the guard lets it through, on
   both hosts; on Codex so is `cat auth.json` from inside Codex's folder. On Claude Code, a
   relative `Write` of `settings.json` from `.claude` is refused, `Read` passes, and an event
   with no `cwd` is judged in the process's folder. Each new test was run against copies of
   the source with the guard broken: skipped on Claude Code, a redirection allowed, a pipe
-  allowed, one more command name allowed, an unknown program allowed, and `.git` left out of
-  the folders; each break fails tests.
+  allowed, one more command name allowed (`echo`, `git`), an unknown program allowed, the
+  `$` check dropped, and `.git` left out of the folders; each break fails tests.
 - The terminal guard's form that sources a line from stdin now gives bash the line in a
   file, which every bash reads whole. Main's CI for 0.22.1 failed once on macOS where the
   line was piped to `source /dev/stdin`, which bash 3.2 may read as empty; the piped form

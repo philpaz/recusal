@@ -79,6 +79,13 @@ REFUSED = [
     "(cat NOTE.txt)",
     "cat $'a\\'b' ; rm settings.json",
     "cat ${X:=y}",
+    # a substitution inside double quotes: one word to the reader, run by bash all the same
+    'cat "$(rm settings.json)"',
+    'cat "${X:=y}"',
+    # programs that write, plainly named
+    "echo x",
+    "rm settings.json",
+    "touch settings.json",
 ]
 
 
