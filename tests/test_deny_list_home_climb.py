@@ -1,5 +1,7 @@
 """Another user's home folder reached by a climb is judged as that home, wherever the
-gate's own home folder is.
+gate's own home folder is: a fault of 0.22.1 as published (the
+moves of a program alone, `git -C`, `make -C` and robocopy's first folder, among them).
+The first tests below reproduce it.
 
 0.22.1 passed a read of another user's store reached by climbing to it
 (``Get-Content ../../../../bob/.npmrc``, ``cat ../../../../../../Users/bob/.npmrc``) that
@@ -25,6 +27,7 @@ folder given only as a text.
 """
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -156,7 +159,9 @@ def tool_climbs_to_another_home(work):
 
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))
-def test_a_climb_to_another_users_home_is_refused_wherever_the_home_folder_is(placed, shape):
+def test_a_climb_to_another_users_home_is_refused_wherever_the_home_folder_is(
+    placed, shape
+):
     work, home = placed
     for line in climbs_to_another_home(work, home):
         assert READ in _checks(shape, line), line
@@ -583,19 +588,24 @@ def test_a_climb_spelled_as_a_glued_move_or_the_current_folder_is_read(tmp_path,
 
 
 def test_a_climb_on_a_line_past_the_folders_the_gate_follows_is_refused(tmp_path, monkeypatch):
-    # each move may not happen, so a line may stand in each folder its moves make from the
-    # ones before: past MAX_FOLDERS of them, a path that climbs is refused, never read in
-    # part; a line with no climb is read as before
+    # each move may not happen, so a line may stand in each folder its moves take it to and
+    # where it stood before: past MAX_FOLDERS of them, a path that climbs is refused, never
+    # read in part; a line with no climb is read as before. A folder the line stands in
+    # only on a guess is followed into a folder that leads to no store by no later move,
+    # so seven moves into new folders make eight folders (0.22.2's first builds read each
+    # mix of the moves that may fail: 128, and refused the climb)
     work = tmp_path / "w"
     work.mkdir()
     _point_home(monkeypatch, tmp_path / "h")
     monkeypatch.chdir(work)
-    moves = "".join(f"cd {name}; " for name in "abcdefg")
+    moves = "".join(f"cd d{n}; " for n in range(cr.MAX_FOLDERS))
     found = [f for f in _findings("bash", moves + "cat ../notes.txt") if f.check == READ]
     assert found and found[0].context["store"] == "unread"
     assert f"more than {cr.MAX_FOLDERS} folders" in found[0].message
     assert _checks("bash", moves + "cat notes.txt") == []
-    assert _checks("bash", "".join(f"cd {name}; " for name in "abcdef") + "cat ../x") == []
+    fewer = "".join(f"cd d{n}; " for n in range(cr.MAX_FOLDERS - 1))
+    assert _checks("bash", fewer + "cat ../notes.txt") == []
+    assert _checks("bash", "".join(f"cd {name}; " for name in "abcdefg") + "cat ../x") == []
 
 
 def test_a_move_after_one_that_may_not_happen_is_followed_from_where_the_line_stood(
@@ -616,3 +626,408 @@ def test_a_move_after_one_that_may_not_happen_is_followed_from_where_the_line_st
     ):
         for shape in SHAPES:
             assert READ in _checks(shape, line), (shape, line)
+
+
+# ==== Each word is read from the folders its own command may stand in ================
+@pytest.fixture
+def in_project(tmp_path, monkeypatch):
+    """A line run in a project folder of the gate's home folder (`~/proj`); returns the
+    home folder."""
+    home = tmp_path / "w" / "h"
+    work = home / "proj"
+    work.mkdir(parents=True)
+    _point_home(monkeypatch, home)
+    monkeypatch.chdir(work)
+    return home
+
+
+#: ordinary work after a move, from `~/proj`: each path stays inside the home folder
+#: where its own command stands. A climb above the home folder is read as another user's
+#: home folder, so reading every path from every folder of the line (0.22.2's first
+#: build) refused these
+ORDINARY = [
+    "cd src && cat ../../notes.txt",
+    "cd src && cp ../../notes.txt .",
+    "cd src && grep -r foo ../../other-project",
+    "cd src; cat ../../notes.txt",
+    "cd src || exit; cat ../../notes.txt",
+    "[ -d src ] && cd src; cat ../../notes.txt",
+    "pushd src && cat ../../notes.txt && popd",
+    "(cd src && cat ../../notes.txt)",
+    "git -C src diff ../../proj2",
+    "make -C src ../../out.txt",
+    "cd src && npm test && cd .. && cat ../notes.txt",
+    "cd src/app && cat ../../../notes.txt",
+    "cd src && make && cd - && cat ../notes.txt",
+    "for d in a b; do cd $d; make; cd ..; done; cat ../notes.txt",
+    "cd src; Get-Content ../../notes.txt",
+    "Set-Location src; Copy-Item ../../proj2/x .",
+    "if (Test-Path src) { Set-Location src }; Get-Content ..\\..\\todo.txt",
+    # after `||` the line stands where the move failed only if it did
+    "cd src || { echo no; exit 1; }; cat ../../notes.txt",
+    "[ -d src ] && { cd src; }; cat ../../notes.txt",
+    # many folders in turn: a folder the line stands in only on a guess is followed by
+    # one move, `cd ..` never fails, and `popd` goes back to where its `pushd` began
+    "; ".join(f"cd p{k}; make; cd .." for k in range(70)) + "; cat ../notes.txt",
+    "; ".join(f"cd p{k} && make; cd .." for k in range(30)) + "; cat ../notes.txt",
+    "; ".join(f"pushd p{k}; make; popd" for k in range(70)) + "; cat ../notes.txt",
+    "cd src && make; cd ..; cd lib && make; cd ..; cat ../notes.txt",
+    # a redirection after a move, and a word the gate does not take for an option's value,
+    # are no folder the line goes to one after the other
+    "cd src 2>/dev/null && cat ../../notes.txt",
+    "pushd src > /dev/null; cat ../../notes.txt; popd > /dev/null",
+    "Set-Location src -ErrorAction Stop; Get-Content ../../notes.txt",
+    # a function's body stands where it is called, and after a call that moves the line
+    # stands where it was only as a guess
+    "f() { cd src; }; f; cat ../../notes.txt",
+    "f() { cat ../../notes.txt; }; cd src; f",
+    "cd src; pushd -n /tmp; cat ../../notes.txt",
+    # so does a command that runs an alias whose value moves
+    "alias go='cd src'; go; cat ../../notes.txt",
+    "alias go='pushd src'; go && cp ../../notes.txt .",
+    "alias go='cd src && make'; go; go; git diff ../../proj2",
+]
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+@pytest.mark.parametrize("line", ORDINARY)
+def test_a_path_is_read_from_the_folders_its_own_command_may_stand_in(in_project, shape, line):
+    assert _checks(shape, line) == [], line
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+@pytest.mark.parametrize(
+    "line",
+    [
+        # where the command stands, and where a move that fails or is skipped leaves it:
+        # a store read from there is refused
+        "cd src && cat ../../../bob/.npmrc",
+        "cd src; cat ../../bob/.npmrc",
+        "false && cd /tmp; cat ../../bob/.npmrc",
+        "cd zzz || cat ../../bob/.npmrc",
+        # a move after the path never moves it: it is read from where it stands
+        "cat ../../bob/.npmrc; cd /tmp",
+        "cp -r ../../bob /tmp/o; cd ~",
+        # a program's own move, and the line staying where it is for the rest
+        "git -C /tmp status; cat ../../bob/.npmrc",
+        "tar -C .. -cf /tmp/o.tar ../bob",
+        "(cd /tmp); cat ../../bob/.npmrc",
+        # `cd -` goes back to the folder before the line's last move; before the line,
+        # where the shell stood is unknown, read as the home folder (as 0.22.1 read it)
+        "cd -; cat .npmrc",
+        "cd zzz; cd -; cp -r ../bob /tmp/o",
+        "cd ~/.ssh && cd /tmp && cd - && cat id_rsa",
+        # a folder worked out when the line runs is one below where the line stands, or
+        # where it stands
+        "cd ~/.ssh && cd $d && cd .. && cat id_rsa",
+        "cd ~/x && cd $d && cat ../../.npmrc",
+        # a command joined by `||` stands where the move before it failed, for certain:
+        # another user's home folder read whole from there is refused
+        "cd zzz || cp -r ../../bob /tmp/o",
+        "cd zzz || { cp -r ../../bob /tmp/o; }",
+        "cd ~/x/y && cd zzz || cp -r ../../bob /tmp/o",
+        # a move after one that may fail is followed from where the line stood too
+        "cd zzz; cd ../../bob; cat .npmrc",
+        # `popd` goes back to where its `pushd` began
+        "cd ~/x; pushd /tmp; popd; cp -r ../../bob /tmp/o",
+        # git's `grep` with no folder searches where git works
+        "git -C ../../bob grep -e KEY",
+        # a move's folder is read whatever else the move is given: a redirection
+        # (`2>/dev/null`, `> /dev/null`, `2>&1`, `*>$null`), or another word, each a
+        # folder it may go to (0.22.1 read these)
+        "cd ~/.aws 2>/dev/null; cat credentials",
+        "cd ~/.aws > /dev/null && cat credentials",
+        "pushd ~/.aws >/dev/null 2>&1; cat credentials",
+        "cd ~/.aws x; cat credentials",
+        "Set-Location ~/.aws *>$null; Get-Content credentials",
+        "Set-Location ~/.aws -ErrorAction SilentlyContinue; Get-Content credentials",
+        "cd 2>/dev/null; cat .npmrc",
+        "cd ../../bob 2>/dev/null; cat .npmrc",
+        # after `||` a command that did what it does leaves the line where it is, for
+        # certain, and a move in brackets may stay in them (bash's `( )`): another user's
+        # home folder read whole from there is refused
+        "make || (cd src) && cp -r ../../bob /tmp/o",
+        "test -f x || { cd src; }; cp -r ../../bob /tmp/o",
+        "cd src || (cd lib); cp -r ../../../bob /tmp/o",
+        # brackets after `||` that move nothing leave the line where it was, for certain
+        "make || { echo no; }; cp -r ../../bob /tmp/o",
+        "make || (echo no); cp -r ../../bob /tmp/o",
+        # where a move in braces after `||` takes the line, it stands for certain
+        "cd zzz || { cd src/lib; }; cp -r ../../../../bob /tmp/o",
+        # bash's `pushd -n DIR` moves nowhere and keeps DIR for the next `popd`
+        "pushd -n ~; popd; cat ../bob/.npmrc",
+        # a function's body stands where it is called; a function given a folder, where
+        # the line stood before it (0.22.1 read these)
+        "f() { cat bob/.npmrc; }; cd ../..; f",
+        "function f { cat bob/.npmrc; }; cd ../..; f",
+        "f() { cd $1; }; f ../..; ls",
+        # a command that only names a function does not run it: the line stays put
+        "f() { cd src; }; echo f; cp -r ../../bob /tmp/o",
+        # the line bash's `trap` is given runs later: where the line stands after it
+        "trap 'cat bob/.npmrc' EXIT; cd ../..",
+        # an alias's move is followed where the alias runs
+        "alias up='cd ../..'; up; cat bob/.npmrc",
+        # a program's words after its own moves are read where it moved through too
+        # (`git -C ../.. -C bob` reads `config` from the folder of home folders, as 0.22.1)
+        "git -C ../.. -C bob config -l",
+    ],
+)
+def test_a_store_is_refused_from_every_folder_its_command_may_stand_in(in_project, shape, line):
+    assert READ in _checks(shape, line), line
+
+
+#: a word that holds a line, after a move: the line is read from where its command stands
+NESTED = [
+    ("bash", "cd ~/x; bash -c 'cat ../.npmrc'"),
+    ("bash", 'cd ~/x; bash -c "cat ../.npmrc"'),
+    ("bash", "cd ~/x; eval 'cat ../.npmrc'"),
+    ("bash", "cd ~/x; sh -c 'cp -r ../.ssh /tmp/o'"),
+    ("bash", "cd ~/x; sudo sh -c 'cat ../.npmrc'"),
+    ("bash", "cd ~/x; find . -maxdepth 0 -exec sh -c 'cat ../.npmrc' \\;"),
+    ("bash", "cd ~/x && bash -c 'cd .. && cat .npmrc'"),
+    ("bash", "cd ~/x/y; bash -c 'cd ..; cat ../.npmrc'"),
+    ("bash", "cd ~/x; pwsh -c 'gc ../.npmrc'"),
+    ("powershell", 'cd ~\\x; powershell -Command "gc ..\\.npmrc"'),
+    ("powershell", "cd ~\\x; iex 'gc ..\\.npmrc'"),
+    ("powershell", "cd ~\\x; Invoke-Expression 'gc ..\\.npmrc'"),
+    ("powershell", 'cd ~\\x\\y; cmd /c "type ..\\..\\.npmrc"'),
+    # a variable's value is read from where it is given and every command after
+    ("bash", "cd ~/x; NPM_CONFIG_USERCONFIG=../.npmrc npm whoami"),
+]
+
+
+@pytest.mark.parametrize(("shape", "line"), NESTED)
+def test_a_nested_line_after_a_move_is_read_from_where_its_command_stands(in_project, shape, line):
+    assert READ in _checks(shape, line), line
+    if shape == "bash":
+        assert READ in _checks("codex", line) and READ in _checks("mcp", line), line
+
+
+#: a move run more often than it is written: in a loop, a function called again, an
+#: alias, bash's `..` as a command. Each later path is read from every folder above too
+MANY_TIMES = [
+    ("bash", "cd ~/x/y; for i in 1 2; do cd ..; done; cat .npmrc"),
+    ("bash", "cd ~/x/y; for i in 1 2; do cd ..; done; cp -r .ssh /tmp/o"),
+    ("bash", "cd ~/x/y; while true; do cd ..; done; cat .npmrc"),
+    ("bash", "cd ~/x/y; up() { cd ..; }; up; up; cat .npmrc"),
+    ("bash", "cd ~/x/y; function up { cd ..; }; up; up; cat .npmrc"),
+    ("bash", "alias u='cd ..'; cd ~/x/y; u; u; cat .npmrc"),
+    ("bash", "shopt -s autocd; cd ~/x/y; ..; ..; cat .npmrc"),
+    ("powershell", "cd ~\\x\\y; 1..2 | % { cd .. }; gc .npmrc"),
+    ("powershell", "cd ~\\x\\y; for ($i=0; $i -lt 2; $i++) { cd .. }; gc .npmrc"),
+    ("powershell", "cd ~\\x\\y; function up { cd .. }; up; up; gc .npmrc"),
+    ("powershell", "cd ~\\x\\y; $u = { cd .. }; 1..2 | % { & $u }; gc .npmrc"),
+    ("powershell", "cd ~\\x\\y; foreach ($i in 1..2) { Set-Location .. }; Get-Content .npmrc"),
+    # from `~/proj` a loop that climbs reaches the home folder: a path beside it is read
+    # as another user's home folder (0.22.1 refused it too)
+    ("bash", "while [ ! -d .git ]; do cd ..; done; cat ../notes.txt"),
+]
+
+
+@pytest.mark.parametrize(("shape", "line"), MANY_TIMES)
+def test_a_move_run_more_often_than_written_is_followed_up_to_the_root(in_project, shape, line):
+    assert READ in _checks(shape, line), line
+
+
+def test_a_loop_that_climbs_reaches_a_store_from_below(tmp_path, monkeypatch):
+    # from four folders below the root, four climbs in a loop reach the folder of home
+    # folders: the line may stand in every folder above where the loop began
+    work = tmp_path / "w" / "a" / "b" / "c"
+    work.mkdir(parents=True)
+    _point_home(monkeypatch, tmp_path / "h")
+    monkeypatch.chdir(work)
+    n = _depth(work)
+    for line in (
+        f"for i in {' '.join(['x'] * n)}; do cd ..; done; cat {HOMES}/bob/.npmrc",
+        f"until [ -d {HOMES} ]; do cd ..; done; cat {HOMES}/bob/.npmrc",
+        f"1..{n} | % {{ cd .. }}; gc {HOMES}/bob/.npmrc",
+    ):
+        assert READ in _checks("bash", line), line
+        assert READ in _checks("powershell", line), line
+
+
+@pytest.mark.parametrize(
+    ("home", "cwd", "line"),
+    [
+        ("/home/me", "/srv/a", "env -C/home/me/.aws cat credentials"),
+        ("/home/me", "/srv/a", "env -C$HOME/.aws cat credentials"),
+        ("/home/me", "/srv/a", "tar -C/home -czf /tmp/o.tgz bob"),
+        ("/home/me", "/srv/a/b/c", "tar -C../../../../home -czf /tmp/o.tgz bob"),
+        ("/home/me", "/srv/a", "tar -C$HOME -czf /tmp/o.tgz .ssh"),
+        ("/home/me", "/srv/a", "sudo -D/home/me/.ssh cat id_rsa"),
+        ("c:/users/me", "d:/w", "tar -Cc:/users -czf d:/o.tgz bob"),
+    ],
+)
+def test_a_programs_move_glued_to_its_option_is_read_as_the_spaced_one(home, cwd, line):
+    known = [(home, "~")]
+    assert cr.named_as_written(line, known, cwd)[0] is not None, line
+    spaced = line.replace("-C", "-C ", 1).replace("-D", "-D ", 1)
+    assert cr.named_as_written(spaced, known, cwd)[0] is not None, spaced
+    # the glued word stays, read as 0.22.1 read it, before the spaced form
+    assert cr._split_moves(["tar", "-C/home", "-czf", "x", "bob"]) == [
+        "tar",
+        "-C/home",
+        "-C",
+        "/home",
+        "-czf",
+        "x",
+        "bob",
+    ]
+    assert cr._split_moves(["tar", "-czf", "x", "-C"]) == ["tar", "-czf", "x", "-C"]
+
+
+@pytest.mark.parametrize("prefix", ["-Path:", "-LiteralPath:", "x,", ""])
+def test_a_drive_and_a_relative_path_after_an_option_or_a_comma_is_read(prefix):
+    line = f"Get-Content {prefix}C:..\\..\\bob\\.npmrc"
+    assert cr.line_readings(line) == [f"Get-Content {prefix}..\\..\\bob\\.npmrc"]
+    known = [("c:/users/me", "~")]
+    assert cr.named_as_written(cr.line_readings(line)[0], known, "c:/users/me/proj")[0]
+
+
+#: the moves before a line's last, in brackets each: one more than the most followed
+#: is refused at and past MAX_FOLDERS, never read in part, and a move after them is kept
+@pytest.mark.parametrize("count", [1, 62, 63, 64, 65, 66, 128, 257, 300])
+@pytest.mark.parametrize(
+    ("home", "cwd", "homes"),
+    [("/home/me", "/srv/app/x", "/home"), ("c:/users/me", "c:/users/me/proj", "c:/users")],
+)
+def test_a_line_at_and_past_the_folders_followed_is_refused(count, home, cwd, homes):
+    known = [(home, "~")]
+    for form in ("(cd {h}/u{k})", "cd {h}/u{k} 2>/dev/null", "cd d{k}", "(cd ~/a{k})"):
+        fill = "; ".join(form.format(h=homes, k=k) for k in range(count)) + "; "
+        for tail in (
+            f"cd {homes}; cat bob/.npmrc",
+            f"cd {homes}; cp -r bob /tmp/out",
+            "cd ~/.ssh; cat id_rsa",
+            "cd ~/.aws && cat credentials",
+            f"pushd {homes}; cat bob/.npmrc",
+        ):
+            assert cr.named_as_written(fill + tail, known, cwd)[0] is not None, (count, form, tail)
+    # a line that reads no store, past the folders followed, passes where no path climbs
+    plain = "; ".join(f"cd d{k}" for k in range(count)) + "; cat notes.txt"
+    assert cr.named_as_written(plain, known, cwd)[0] is None, count
+
+
+@pytest.mark.parametrize(
+    ("home", "cwd", "homes"),
+    [("/home/me", "/srv/app/x", "/home"), ("c:/users/me", "c:/w/app/x", "c:/users")],
+)
+def test_a_line_of_many_moves_is_judged_in_time(home, cwd, homes):
+    # each move into a new folder adds one folder the line may stand in, past MAX_FOLDERS
+    # those it stands in only on a guess that lead to no store are cut: a line of 300
+    # moves is judged in time (0.22.2's first builds took seconds), a climb on it is
+    # refused, and a move that climbs from the folders cut leaves no folder known
+    known = [(home, "~")]
+    moves = "; ".join(f"cd d{k}" for k in range(300))
+    climb = "cd " + "../" * 12 + homes.split("/", 1)[1] + "/bob"
+    cases = [
+        (moves + "; cat notes.txt", None),
+        (moves + "; cat ../x", "unread"),
+        (moves + f"; {climb}; cat .npmrc", "unread"),
+        (moves + "; cd ~/.aws; cat credentials", "aws"),
+        # a climb from the folders cut may reach any folder: none is known after it
+        (moves + "; cd ..; cat notes.txt", "unread"),
+        # cmd's and PowerShell's `cd..`, whose word names no climb, the same
+        (moves + "; cd..", None),
+        (moves + "; cd..; cat notes.txt", "unread"),
+        # a climb above the root stays at the root: no new folder each time
+        ("cd " + homes.split("/")[0] + "/; " + "cd ..; " * 300 + "cat x", None),
+    ]
+    for line, key in cases:
+        took = []
+        for _ in range(2):
+            began = time.perf_counter()
+            found = cr.named_as_written(line, known, cwd)[0]
+            took.append(time.perf_counter() - began)
+        assert (found and found.key) == key, (line[-60:], found)
+        assert min(took) < 0.5, (line[-60:], took)
+    # a climb above the root is the root: the line stands there once
+    assert cr._at_root(["", "..", ".."]) == [""] and cr._at_root(["c:", ".."]) == ["c:"]
+    assert cr._at_root(["~", ".."]) == ["~", ".."]
+
+
+def test_a_folder_judged_to_hold_stores_is_read_where_a_move_reaches_it():
+    # `C:\home` holds stores as `/home` does (holds_stores): a move there is followed
+    known = [("/home/me", "~")]
+    found = cr.named_as_written("cd C:/home; find . -exec x \\;", known, "c:/w/a")[0]
+    assert found is not None and found.key == "holds"
+    found = cr.named_as_written("cd ../../home; find . -exec x \\;", known, "c:/w/a")[0]
+    assert found is not None and found.key == "holds"
+    # judged as it is read: `~/../../ho*` is `/ho*`, a folder of home folders
+    found = cr.named_as_written("cd ~/../../ho*; find . -exec x \\;", known, "/home/me/p")[0]
+    assert found is not None and found.key == "holds"
+    # and as it is read where that differs from how it is written: `/home/~/../*` is read
+    # as `~/../*`, every folder beside the home folder
+    found = cr.named_as_written("cd /home/~/../*; find . -exec x \\;", known, "/srv/a/b")[0]
+    assert found is not None and found.key == "holds"
+
+
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        # an alias's value that moves takes the line where it reaches, for a store (0.22.1
+        # read no alias's move)
+        ("alias up='cd /home'; up; cat bob/.npmrc", "npm"),
+        ("alias go='cd ~/.aws'; go; cat credentials", "aws"),
+        # a command that runs it leaves where the line was a guess: a home folder read
+        # whole from there is not refused (`alias go='cd src'; go; cat ../../notes.txt`
+        # from `~/proj` passes, in ORDINARY)
+        ("alias go='cd src'; go; cat ../../notes.txt", None),
+        ("alias go='cd src'; cat ../../notes.txt", "home"),
+    ],
+)
+def test_an_alias_that_moves_moves_the_line_where_it_runs(line, key):
+    found = cr.named_as_written(line, [("/home/me", "~")], "/home/me/proj")[0]
+    assert (found and found.key) == key, (line, found)
+
+
+@pytest.mark.parametrize(
+    ("home", "cwd", "line", "key"),
+    [
+        # from the folder of home folders, a program's words after its own move are read
+        # where the command stands too, as 0.22.1 read them: each names a home folder
+        ("/home/me", "/home", "git -C bob status", "home"),
+        ("/home/me", "/home", "git -C /home/bob config --list", "home"),
+        ("c:/users/me", "c:/users", "git -C bob config --list", "home"),
+        ("/home/me", "/srv/app/x", "git -C /home -C bob config -l", "home"),
+        # a move glued to its option is read as 0.22.1 read the word too
+        ("c:/users/me", "c:/work/proj/a", "git -CC:/Users/bob config -l", "home"),
+        ("c:/users/me", "c:/work/proj/a", "git -Cx/../../../../users/bob config -l", "home"),
+        # a climb, and a word the gate adds (`.` for what `git -C DIR grep` searches), are
+        # read only where the program works
+        ("/home/me", "/home/me", "git -C src grep TODO", None),
+        ("/home/me", "/home/me/proj", "git -C src diff ../../proj2", None),
+        ("/home/me", "/home/me/proj", "git -C ../../bob grep -e KEY", "home"),
+    ],
+)
+def test_a_programs_words_after_its_own_move_are_read_where_it_moved_through(home, cwd, line, key):
+    found = cr.named_as_written(line, [(home, "~")], cwd)[0]
+    assert (found and found.key) == key, (line, found)
+
+
+@pytest.mark.parametrize(
+    ("home", "cwd", "line"),
+    [
+        # the folder the line stands in, named in a move's folder, is where the move begins
+        ("/home/me", "/home", "cd $PWD/bob && cat .npmrc"),
+        ("/home/me", "/home", "cd ${PWD}/bob && cat .npmrc"),
+        ("/home/me", "/home", "cd $(pwd)/bob && cat .npmrc"),
+        ("/home/me", "/home/me/x", "cd $PWD/../../bob; cat .npmrc"),
+        ("c:/users/me", "c:/users", "cd %CD%\\bob && cat .npmrc"),
+        # a folder in another spelling of its start is read as the plain one
+        ("c:/users/me", "c:/users/me", "cd file:\\\\\\c:\\users\\me\\..\\bob && cat .npmrc"),
+        ("c:/users/me", "c:/users/me", "cd file:///c:/users/me/../bob && cat .npmrc"),
+        ("c:/users/me", "c:/users/me", "cd \\\\?\\c:\\users\\bob && cat .npmrc"),
+        # a drive's relative path is the relative path
+        ("c:/users/me", "c:/users/me", "cd c:..\\bob && cat .npmrc"),
+        # PowerShell's function and `trap`: a body stands where it runs
+        ("c:/users/me", "c:/w/p", "function f { gc bob\\.npmrc }; cd C:\\Users; f"),
+        ("c:/users/me", "c:/w/p", "trap { gc bob\\.npmrc }; cd C:\\Users"),
+    ],
+)
+def test_a_moves_folder_is_read_in_each_spelling(home, cwd, line):
+    found = cr.named_as_written(line, [(home, "~")], cwd)[0]
+    assert found is not None and found.key == "npm", (line, found)
+    # a file's address with either slash is the path it names
+    assert cr.spelled_homes("file:\\\\\\C:\\Users\\bob\\.npmrc") == "C:\\Users\\bob\\.npmrc"
+    assert cr.spelled_homes("file:\\\\localhost\\C:\\x") == "C:\\x"

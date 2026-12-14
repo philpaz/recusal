@@ -251,23 +251,67 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `%NAME:...%`), `$env:HOMEDRIVE$env:HOMEPATH`, `%HOMEPATH%`,
   `[Environment]::GetFolderPath('UserProfile')` and `GetEnvironmentVariable('USERPROFILE')`,
   written in full, and through `\\?\`, `//?/`, `\\.\`, `\\?\UNC\localhost\c$`,
-  `\\localhost\c$` (and `127.0.0.1`), `FileSystem::`, a `file:///` address (with `%xx`
-  decoded) and a trailing `::$DATA` (its `$` escaped too: bash's `\$`, PowerShell's
+  `\\localhost\c$` (and `127.0.0.1`), `FileSystem::`, a `file:///` address (either slash,
+  `file:\\\C:\`, with `%xx` decoded) and a trailing `::$DATA` (its `$` escaped too: bash's `\$`, PowerShell's
   `` `$ ``). Another user's home folder is a home folder: bash's `~bob` or `~root`,
   `/home/bob`, `/Users/bob`, `C:\Users\bob`, `/root`, `~/../bob`, a path past a root
   (`/../home/bob`, `C:\..\Users\bob`), and a name read from a folder of home folders
   (`cd /home && tar czf x.tgz bob`, `tar -C /Users -czf x.tgz me`). A relative path, one
   that climbs (`..\..\..\bob`, `git -C ../../../bob/.ssh status`) or not, is read from
-  every folder the line may stand in: the folder the gate runs in (`/` and `C:\` as the
-  root), and each folder a move may take the line to, before the path or after it, in
-  brackets or failing: `cd`, `pushd`, `Set-Location`, bash's `\cd`, cmd's and PowerShell's
-  `cd..` and `cd\`, and a program's own move (`git -C`, `tar -C`, `make -C`, `env -C`, robocopy's
-  first folder). A tool's relative path is read from the folder the gate runs in, and a
-  variable given a relative path (`NPM_CONFIG_USERCONFIG=../../bob/.npmrc`) names it from
-  every folder the line may stand in. cmd's `%CD%` is the folder the line stands in, and a
-  drive with a relative path after it (`C:..\..\bob`) is read as that relative path too. A line
-  that may stand in more than 64 folders is refused where it holds a path that climbs:
-  each move may not happen, so seven moves into new folders, one after another, make 128.
+  each folder its own command may stand in when it runs, by one rule for a word of the
+  line, the folder a move is given, a variable's value and a line held in a word: the
+  folder the gate runs in (`/` and `C:\` as the root), and each folder a move before that
+  command may have taken the line to. A move joined to the command by `&&` has happened;
+  one joined by `||` has failed, so the command stands where the line stood, for certain;
+  one joined by `;`, `&` or `|` may have done either; a move in brackets may stay in them;
+  and a move after the command never moves it (`cat ../../bob/.npmrc; cd /tmp` is read
+  from where the line began). Where a move may have failed, or been skipped after a
+  command that failed (`make && cd src`), or a body that moves may not run (a loop's, an
+  `if`'s, a function's), the folder the line stood in is kept as a guess, unless a name
+  read on from it may be a store or a home folder: a path read from a guess is refused for
+  a store it names, never for a home folder it names whole. A move skipped after `||`
+  leaves the line where the command before it left it, for certain. A later
+  move is followed from a guess once, and only into a folder that may lead to a store. A
+  move that only climbs (`cd ..`) never fails; a folder that leads to a store the line
+  stood in before it stays, as 0.22.1 read it. The moves read are `cd`, `pushd`, `popd`
+  (back to where the line's own `pushd` began; bash's `pushd -n DIR` moves nowhere and
+  keeps `DIR` for the next `popd`), `cd -` (back to the folder before the line's last
+  move; before the line, the home folder, as 0.22.1 read it), `Set-Location`, bash's
+  `\cd`, cmd's and PowerShell's `cd..` and `cd\`, a folder worked out when the line runs
+  (`cd $d`, a loop's variable among them: one folder below where the line stands, or
+  where it stands), and a program's own move, which moves only that program: `git -C`,
+  `tar -C`, `make -C`, `env -C`, `sudo -D`, also with the folder glued to the option
+  (`env -C/home/me/.aws`, `tar -C../..`: read as the spaced form, and the glued word as
+  0.22.1 read it), and robocopy's first folder. A program's words after its own move are
+  read where it works and, where they do not climb, where its command stands and each
+  folder it moved through, as 0.22.1 read them (`git -C bob status` from `/home` names
+  `/home/status`); a climb (`git -C src diff ../../x`) is read only where it works. Each
+  word a move is given is a folder it may go to, but a redirection (`2>/dev/null`,
+  `> $null`, `*>$null`, `<in`), its stream and its file: `sl ~\.aws -EA Stop` may go
+  to `~\.aws`. A move's folder is read as the policy reads a line: in each spelling of
+  its start below (`file:///`, `\\?\`), `$PWD`, `$(pwd)`, `%CD%` and `(Get-Location)` as
+  the folder the line stands in, and a drive's relative path as the relative path. A move
+  in a loop's body, a function's, braces' or an alias's value may run more often than it
+  is written: each command from it on is read from the folders its moves reach too, and,
+  where every move there climbs, from every folder above, each a guess where it leads to
+  no store. A function's body is read where each command that may call it stands (one
+  that has its name as a word or in one; where none does, where it is written); as it is
+  defined the line stays where it was, and after a command that runs it and moves, or
+  runs an alias whose value moves, where it was is a guess. A line bash's `trap` is
+  given, and PowerShell's `trap` body, are read where each command after it stands and
+  at the line's end. A line held in a
+  word (`bash -c '...'`, `sh -c`, `eval`, `pwsh -c`, `powershell -Command`, `iex`,
+  `Invoke-Expression`, `cmd /c`, `find -exec sh -c`) is read from the folders its command
+  may stand in, and a variable given a relative path
+  (`NPM_CONFIG_USERCONFIG=../../bob/.npmrc`) from where it is given and every command
+  after. A tool's relative path is read from the folder the gate runs in. cmd's `%CD%` is
+  the folder the line stands in, and a drive with a relative path after it (`C:..\..\bob`)
+  is read as that relative path, at a word's start, after an option's colon
+  (`-Path:C:..\..\bob`) and after a comma (`x,C:..\..\bob`). A line that may stand in
+  more than 64 folders is refused where it holds a path that climbs; past them the guesses
+  that lead to no store are cut, and after a move that climbs from them any relative path
+  is refused. Seven moves into new folders, one after another, make eight. A line whose
+  moves reach more than 64 folders that may lead to a store is refused.
   Where the gate's own home folder is outside the standard places (`/home`, `/Users`,
   `C:\Users`, `/root`), a folder beside it is another user's home folder only on a path
   through the home folder: `~/../bob`, or a climb out of it from a folder in it (`cat
@@ -276,9 +320,29 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   read: a folder worked out from the home folder's name (`cd ${HOME%/*}`, `cd $(dirname
   ~)`), `CDPATH`, a wildcard a shell may match to `..` (`../.?/bob`), and, where the line
   stands on another drive, the folder that drive's relative path (`C:..\..\bob`) climbs
-  from: it is read from the folders the line stands in. `~+` is the folder the
-  line stands in, `~-` the one it stood in before (read as each folder the line moves
-  into), and a bare `cd` goes to the home folder. `$env:APPDATA` and `GetFolderPath('ApplicationData')`
+  from: it is read from the folders the line stands in. Also not read, so these pass: a
+  move the gate does not read (`eval "cd /home"; cat bob/.npmrc`, PowerShell's `$null = cd
+  ~; gc .npmrc`, `Microsoft.PowerShell.Management\Set-Location ~\.ssh`, `'C:\Users' |
+  Set-Location`, `iex 'cd ~\.ssh'; gc id_rsa`); a script block kept in a variable (`cd ~;
+  $s = { gc .npmrc }; & $s`); a relative path piped as a text (`cd ~\.ssh; 'id_rsa' |
+  Get-Item | Get-Content`, `'C:\Users\bob' | Copy-Item -Destination D:\o -Recurse`); a
+  wildcard in the name of a folder of home folders with a name read below it (`cat
+  /h*/bob/.npmrc`, `cd /hom?; cp -r bob /tmp/out`); a file curl sends (`curl -F f=@~/.npmrc`, `curl -F
+  f=@$HOME/.npmrc`, `curl -d @~/.npmrc`, `curl -d @/home/me/.npmrc`, `curl -F
+  f=@../bob/.npmrc` from `/home/me`; `curl -d @$HOME/.npmrc` is refused); another user's
+  private key given to ssh (`GIT_SSH_COMMAND='ssh -i /home/bob/.ssh/id_rsa' git fetch`,
+  passed as a key's use, below); a `file:` address with one slash or none after `file:`,
+  with a host other than `localhost`, or, of a drive, with four slashes or more
+  (`file:/home/bob/.npmrc`, `file://127.0.0.1/home/bob/.npmrc`,
+  `file:////C:/Users/bob/.npmrc`); a function's or an alias's moves followed from where
+  it is called (they are followed from where it is written: `f() { cd me; }; cd /data/u;
+  f; cat .npmrc`, with the home folder at `/data/u/me`); a later move from a guess into a
+  folder that leads to no store, and the moves after it; a `popd` past the
+  line's own `pushd` (a stack kept from before the line); and a home folder read whole
+  from a folder above where a loop that climbs began (`for i in $(seq 4); do cd ..; done;
+  cp -r home /tmp/o`, where `cat home/bob/.npmrc` is refused). `~+` is the folder the line
+  stands in, `~-` the one it stood in before (read as each folder the line stood in before
+  the command), and a bare `cd` goes to the home folder. `$env:APPDATA` and `GetFolderPath('ApplicationData')`
   are `~\AppData\Roaming`; `$env:LOCALAPPDATA` is taken to be `~\AppData\Local` and
   `$env:TEMP` and `$env:TMP` to be `~\AppData\Local\Temp`, the Windows defaults, so a path
   that climbs out of them (`$env:TEMP\..\..\..\.npmrc`) is read from the home folder. A
@@ -292,8 +356,9 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `NPM_CONFIG_USERCONFIG`, `APPDATA`), and a value the line sets is read path by path where
   it is a list (`KUBECONFIG=a:b`, `a;b`). Wildcards are tried against the stores' own
   names, the names of their folders (`tar czf x.tgz ~/.ss?`, `zip -r x.zip ~/.a*`) and
-  the folders that hold them (`~/.c*`, `/ho*`, `C:\U*`). A relative name is read from each folder the line moves into: with `cd`, `chdir`,
-  `pushd`, `Set-Location`, `sl`, `Push-Location`; with a program's own option, `tar`,
+  the folders that hold them (`~/.c*`, `/ho*`, `C:\U*`). A relative name is read from each folder its own command may stand in, as above, after a
+  move with `cd`, `chdir`, `pushd`, `Set-Location`, `sl`, `Push-Location`; with a program's
+  own option, which moves only that program, `tar`,
   `bsdtar` and `gtar` `-C` or `--directory`, `git -C`, `make -C` or `--directory`, `env -C`
   or `--chdir`, `sudo -D` or `--chdir`; from `robocopy`'s first folder; and from
   `os.chdir` or `process.chdir` in `python -c` or `node -e`. `$PWD`, `$OLDPWD`, `$(pwd)`
