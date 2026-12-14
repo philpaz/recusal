@@ -946,6 +946,99 @@ def test_a_line_of_many_moves_is_judged_in_time(home, cwd, homes):
     assert cr._at_root(["~", ".."]) == ["~", ".."]
 
 
+@pytest.mark.parametrize(
+    ("home", "cwd", "homes"),
+    [("/home/me", "/srv/app/x", "/home"), ("c:/users/me", "c:/w/app/x", "c:/users")],
+)
+def test_a_line_of_many_moves_is_decided_by_where_its_last_moves_go(home, cwd, homes):
+    # the decisions of the timed test above, untimed: past the folders followed, a climb
+    # from the folders cut (`cd ..`, and cmd's and PowerShell's `cd..`) leaves no folder
+    # known, and a climb above the root stays at the root
+    known = [(home, "~")]
+    moves = "; ".join(f"cd d{k}" for k in range(300))
+    for climb in ("cd ..", "cd.."):
+        found = cr.named_as_written(f"{moves}; {climb}; cat notes.txt", known, cwd)[0]
+        assert found is not None and found.key == "unread", climb
+    root = "cd " + homes.split("/")[0] + "/; " + "cd ..; " * 300 + "cat x"
+    assert cr.named_as_written(root, known, cwd)[0] is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [("cd a; " * 681)[:4096], "; ".join(f"cd d{k}" for k in range(300)), "cd a/a/a/a; " * 300],
+)
+@pytest.mark.parametrize(
+    ("home", "cwd"),
+    [("/home/me", "/srv/app/x"), ("c:/users/me", "c:/w/app/x"), ("/home/me", "/home/me/proj")],
+)
+def test_a_line_of_many_moves_does_work_in_proportion_to_its_moves(home, cwd, line, monkeypatch):
+    # counted, not timed: a line of moves into new folders is followed once per command.
+    # The folders the line stood in before each move are followed only for a `cd -`,
+    # where the line has stood is merged only where a move back or `~-` reads it, and a
+    # folder's parts are searched for a wildcard only where it is as long as a folder a
+    # wildcard may name (this fix's first build did each of these again at each command,
+    # and judged `cd a; ` written 681 times in close to half a second)
+    counts = {"judged": 0, "merged": 0, "searched": 0}
+    leads_in, merged, glob = cr._leads_in, cr._merged, cr._GLOB
+
+    def counted_leads_in(roots):
+        leading = leads_in(roots)
+
+        def counted(folder):
+            counts["judged"] += 1
+            return leading(folder)
+
+        return counted
+
+    def counted_merged(*sets):
+        counts["merged"] += sum(len(places) for places in sets)
+        return merged(*sets)
+
+    class Glob:
+        def search(self, text):
+            counts["searched"] += 1
+            return glob.search(text)
+
+    monkeypatch.setattr(cr, "_leads_in", counted_leads_in)
+    monkeypatch.setattr(cr, "_merged", counted_merged)
+    monkeypatch.setattr(cr, "_GLOB", Glob())
+    moves = line.count("cd ")
+    assert cr.named_as_written(line, [(home, "~")], cwd)[0] is None
+    assert counts["judged"] < 30 * moves, counts
+    assert counts["merged"] < 30 * moves, counts
+    assert counts["searched"] < moves, counts
+    # a `cd -` after them still goes back to where the line stood before its last move
+    back = line.rstrip("; ") + "; cd ~/.aws; cd /tmp; cd -; cat credentials"
+    found = cr.named_as_written(back, [(home, "~")], cwd)[0]
+    assert found is not None and found.key == "aws"
+
+
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        ("cd /tmp; cat ~-/credentials; cd ~/.aws", None),
+        ("cd /tmp; cd ~/.aws; cd /srv; cat ~-/credentials", "aws"),
+        ("cd ~/.aws; cd /tmp; cat ~-/credentials", "aws"),
+    ],
+)
+def test_the_folder_before_the_last_move_is_one_the_line_stood_in_before_it(line, key):
+    # `~-` is read from the folders the line stood in before the command that names it,
+    # never from one a later move reaches
+    found = cr.named_as_written(line, [("/home/me", "~")], "/srv/x")[0]
+    assert (found and found.key) == key, (line, found)
+
+
+def test_a_wildcard_names_a_folder_that_holds_stores_only_as_long_as_that_folder():
+    # a wildcard is looked for only in a path as long as a folder it may name
+    # (holds_stores): `~/.conf*`, `~/AppD*/R*` and `/ho*` hold stores, a folder under
+    # each does not
+    holds = (cr.HOLDS_KEY, cr.HOLDS_WHAT)
+    for parts in (["~", ".conf*"], ["~", "appd*", "r?aming"], ["", "ho*"], ["c:", "u*"]):
+        assert cr.holds_stores(parts) == holds, parts
+    for parts in (["~", ".conf*", "nvim"], ["~", "appd*", "local"], ["", "ho*", "me"]):
+        assert cr.holds_stores(parts) is None, parts
+
+
 def test_a_folder_judged_to_hold_stores_is_read_where_a_move_reaches_it():
     # `C:\home` holds stores as `/home` does (holds_stores): a move there is followed
     known = [("/home/me", "~")]

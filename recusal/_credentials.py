@@ -800,6 +800,9 @@ def _holders() -> FrozenSet[Tuple[str, ...]]:
 #: the folders under a home folder that hold a store's folder or file: every item of one
 #: is taken to hold credential stores, as every item of a home folder is
 HOLDERS = _holders()
+#: how many parts each of :data:`HOLDERS` has: a path of any other length is none of them,
+#: wildcards or not (:func:`_wild_equal`)
+_HOLDER_LENGTHS = frozenset(len(holder) for holder in HOLDERS)
 #: folders that hold home folders, written in full: every item of one holds every user's
 #: stores (`/home`, `/Users`, `C:\Users`; WSL's `/mnt/c/Users` is read as `C:\Users`)
 _HOMES_FOLDERS = re.compile(r"(?:|[a-z]:)/(?:home|users)")
@@ -1657,6 +1660,11 @@ def _whole_folder(parts: Sequence[str]) -> List[str]:
     return core
 
 
+def _any_wild(parts: Sequence[str]) -> bool:
+    """Whether a part of a path holds a wildcard."""
+    return any(_GLOB.search(part) for part in parts)
+
+
 def holds_stores(parts: Sequence[str]) -> Optional[Tuple[str, str]]:
     """The key and the words for a folder that holds credential stores, given whole or as
     every item in it (wildcards after it: ``~/*``, ``~/.config/*``): a home folder; a
@@ -1668,11 +1676,14 @@ def holds_stores(parts: Sequence[str]) -> Optional[Tuple[str, str]]:
         return None
     if core == [HOME]:
         return HOME_KEY, HOME_WHAT
-    wild = any(_GLOB.search(part) for part in core)
+    # a wildcard matters only where the path has as many parts as a folder it may name:
+    # each part is looked at only then, never for each folder of a long walk down
     if core[0] == HOME:
         above = len(core) > 1 and all(part == ".." for part in core[1:])
         held = tuple(core) in HOLDERS or (
-            wild and any(_wild_equal(core, holder) for holder in HOLDERS)
+            len(core) in _HOLDER_LENGTHS
+            and _any_wild(core)
+            and any(_wild_equal(core, holder) for holder in HOLDERS)
         )
         return (HOLDS_KEY, HOLDS_WHAT) if above or held else None
     if is_root(core):
@@ -1680,7 +1691,7 @@ def holds_stores(parts: Sequence[str]) -> Optional[Tuple[str, str]]:
     written = "/".join(core)
     if _HOMES_FOLDERS.fullmatch(written):
         return HOLDS_KEY, HOLDS_WHAT
-    if wild and len(core) == 2 and (core[0] == "" or _DRIVE_PART.match(core[0])):
+    if len(core) == 2 and _any_wild(core) and (core[0] == "" or _DRIVE_PART.match(core[0])):
         # a wildcard that names a folder of home folders (`/ho*`, `C:\U*`)
         if any(_wild_equal(core[1:], (name,)) for name in ("home", "users")):
             return HOLDS_KEY, HOLDS_WHAT
@@ -4348,7 +4359,9 @@ class _Stands:
         #: runs only where the one before failed, so stands there for certain
         self.failed_sure: Places = begin
         self.before: Places = begin  # where the last command stood
-        self.seen: Places = dict(begin)
+        #: where the line has stood: where it began and where each command left it, in
+        #: line order, merged only where a move back or `~-` reads them (:meth:`seen_of`)
+        self.seen: List[Places] = [begin]
         # where the line stood before its last move (`cd -` goes there), kept as where it
         # stands is: before the line, where the shell stood, unknown: the home folder, as
         # 0.22.1 read `cd -`
@@ -4377,8 +4390,14 @@ class _Stands:
         self.upward = False
         self.lost = False
         self.stood: List[Places] = [begin] * count
-        #: where the line stood before each command, and where that one stands
-        self.seen_before: List[Tuple[Places, Places]] = [(begin, begin)] * count
+        #: where the line stood before each command (how many of :attr:`seen`), and where
+        #: that one stands
+        self.seen_before: List[Tuple[int, Places]] = [(1, begin)] * count
+        #: how each command moves the line (:func:`_line_move`)
+        moves = [_line_move(command) for command in commands]
+        #: whether a command goes to the folder the line stood in before its last move
+        #: (`cd -`): the folders before each move (:attr:`prev`) are followed only then
+        self.backs = any(kind == "prev" for kind, _ in moves)
         for k in range(count):
             join: Optional[str] = joins[k]
             for kind, value in lead[k]:
@@ -4389,11 +4408,11 @@ class _Stands:
                 join = ";"
             here = self._enter(join)
             stood = self._enter(join, sure=True) if join == "||" else here
-            prev = self._pick(join, *self.prev)
+            prev = self._pick(join, *self.prev) if self.backs else {}
             self.stood[k] = stood
-            self.seen_before[k] = (self.seen, stood)
+            self.seen_before[k] = (len(self.seen), stood)
             calls = self._calls(command)
-            self._run(command, join, here, prev, assigned, stood)
+            self._run(command, moves[k], join, here, prev, assigned, stood)
             for body, runs in calls:
                 self._call(body, stood, runs)
             program = command[0].lower() if command else ""
@@ -4466,7 +4485,8 @@ class _Stands:
     def seen_of(self, k: int) -> Places:
         """Where the line may have stood by the ``k``-th command: what it names as the
         folder it stood in before (``$OLDPWD``, ``~-``) is one of them."""
-        return _merged(*self.seen_before[k])
+        count, stood = self.seen_before[k]
+        return _merged(*self.seen[:count], stood)
 
     def _go(self, here: Places, folders: Sequence[str]) -> Tuple[Places, bool]:
         """Where a move given ``folders`` takes the line from ``here``, and whether it
@@ -4550,6 +4570,7 @@ class _Stands:
     def _run(
         self,
         command: Sequence[str],
+        move: Tuple[str, List[str]],
         join: Optional[str],
         here: Places,
         prev: Places,
@@ -4557,8 +4578,9 @@ class _Stands:
         stood: Places,
     ) -> None:
         """A command that stands in ``here`` (``stood``: as it is read, with no folder a
-        guess for a failure where it is joined by `||`)."""
-        kind, folders = _line_move(command)
+        guess for a failure where it is joined by `||`), and moves the line as ``move``
+        says (:func:`_line_move`)."""
+        kind, folders = move
         ok = failed = here
         climbing = False
         if kind == "keep":
@@ -4576,7 +4598,7 @@ class _Stands:
             else:
                 # another move back (`popd +1`, `cd $OLDPWD`, a `popd` past the line's own
                 # `pushd`): to any folder the line stood in
-                ok, failed = _merged(self.seen, here), self._unsure(here)
+                ok, failed = _merged(*self.seen, here), self._unsure(here)
                 if _program(command) in _PUSHES:
                     self.pushed = None  # `pushd` with no folder turns the stack
         elif folders:
@@ -4599,7 +4621,7 @@ class _Stands:
         # reached); if it failed, or moved nothing, as it was
         moved_from = (_merged(here, ok) if kind == "many" else here) if kind else prev
         self._join_prev(join, moved_from, prev, prev)
-        self.seen = _merged(self.seen, ok)
+        self.seen.append(ok)
         self.before = here
         if command and command[0].lower() == "alias":
             # an alias's value that moves (`alias up='cd ..'`) moves wherever it is run
@@ -4649,7 +4671,7 @@ class _Stands:
         if kind == "open" or (kind == "kw" and value in ("while", "until", "do")):
             entry = self._enter(join) if here is None else here
             inside = self._enter(join, sure=True) if here is None and join == "||" else entry
-            began = self._pick(join if here is None else ";", *self.prev)
+            began = self._pick(join if here is None else ";", *self.prev) if self.backs else {}
             body = -1
             if kind == "kw" or value == "{" or name:
                 kept = "function" if name else value

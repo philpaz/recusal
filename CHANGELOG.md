@@ -2161,7 +2161,7 @@ own version.
   file, which every bash reads whole. Main's CI for 0.22.1 failed once on macOS where the
   line was piped to `source /dev/stdin`, which bash 3.2 may read as empty; the piped form
   runs where bash is 4 or newer.
-- The climb, the folders a relative path is read from, and the loop words, in 718 new tests.
+- The climb, the folders a relative path is read from, and the loop words, in 733 new tests.
   Thirteen climbing lines (twenty where the folder lies under `C:\Users`) are refused with
   the home folder above, beside and below the folder the line runs in and far from it, as a
   line of Claude Code's Bash and PowerShell tools, of the Codex gate and of another tool's
@@ -2179,7 +2179,12 @@ own version.
   line past 64 folders is refused, and the same line without the climb passes; after 1, 62
   to 66, 128, 257 and 300 moves (in brackets or not, into home folders or new folders), a
   line that then reads a store or names another user's home folder is refused, and one
-  that reads `notes.txt` without a climb passes. 32 lines of ordinary work after a move (a
+  that reads `notes.txt` without a climb passes. A line of 300 to 681 moves into new
+  folders is followed with work in proportion to its moves, counted: the folders judged,
+  the places merged and the parts searched for a wildcard (this release's first build
+  did each again at each command, and judged `cd a; ` written 681 times in close to half
+  a second); a `cd -` after them still goes back, and `~-` is read only from where the
+  line stood before the command that names it. 32 lines of ordinary work after a move (a
   relative read or write that stays in the home folder where its own command stands, after
   `&&`, `;`, `||`, brackets, `pushd`, `cd -`, a loop, a function, an alias, a program's own
   move and a redirection) pass in each shape, and 42 lines are refused from each folder
@@ -2249,7 +2254,12 @@ own version.
   moves leaving the line where it was for certain; a trap's line read where the trap
   stands, and PowerShell's `trap` body not read later; git's `grep` read as searching its
   folder again; a move's folder not read in each spelling; and a `file:` address with
-  backslashes not read. The PowerShell build tests' folder has a
+  backslashes not read. So does each of eight breaks of the work counted for a line of
+  many moves: the folders before each move followed with no `cd -` on the line, or not
+  followed with one; where the line has stood merged again at each command, or `~-` read
+  from folders a later move reaches; a wildcard searched for in every folder, or not looked
+  for in a folder that holds stores; and each command read with another's move. The
+  PowerShell build tests' folder has a
   home folder of its own and lies ten folders down: with the folder where it was, three of
   them fail on this fix, as a climb in them reaches `C:\Users`.
 
