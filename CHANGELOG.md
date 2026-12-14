@@ -2043,6 +2043,25 @@ own version.
   file, which every bash reads whole. Main's CI for 0.22.1 failed once on macOS where the
   line was piped to `source /dev/stdin`, which bash 3.2 may read as empty; the piped form
   runs where bash is 4 or newer.
+- The climb and the loop words, in 81 new tests. Thirteen climbing lines (twenty where the
+  folder lies under `C:\Users`) are refused with the home folder above, beside and below the
+  folder the line runs in and far from it, as a line of Claude Code's Bash and PowerShell
+  tools, of the Codex gate and of another tool's command, and four such paths given to a tool;
+  seven lines that climb and name no store pass there. From a home folder in its standard
+  place (`C:\Users\u`, `/home/u`, `/root`) and with the home folder far from the line, seven
+  lines (eleven under `C:\Users`) and two tool paths are refused. A climb out of the home
+  folder to a folder beside it stays refused. Four loop lines 0.22.1 refused pass in each
+  shape, and six loops over a store are still refused. Over a corpus of climbs of every depth,
+  moves, copies, `~` and `$HOME` and tool paths, with the home folder in six places, 11,077
+  decisions on Windows paths and 7,371 on POSIX paths: no line 0.22.1 refused passes now.
+  Each new test was run against copies of the source with the fix broken: the join's reading
+  of a path under a folder read as `~` dropped, a `..` at a root kept, the climb from where a
+  folder is written or from `~` dropped, a name above `~/..` not read, a written path's climb
+  not read, a climb above a root not read as holding home folders, a tool's path joined as
+  text, and a loop's variable, its `in`, or `select` read again; each break fails tests. The
+  PowerShell build tests' folder has a home folder of its own and lies ten folders down: with
+  the folder where it was, three of them fail on this fix, as a climb in them reaches
+  `C:\Users`.
 
 ## [0.22.1] - 2026-12-13
 
