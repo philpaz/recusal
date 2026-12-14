@@ -46,7 +46,8 @@ How old a C2SP checkpoint is (:class:`Age`; 0.23 sign-off, blocker 4.4, and ruli
 read from a signed time that verifies under a key the reader gave, against a clock that is
 named (this computer's, or a time the caller gave), and the words say whose time it is: the
 cosignature of each witness the reader required (``--witness``; the oldest of them, since all
-have confirmed the checkpoint only as of then), or with none required, the log's own
+have confirmed the checkpoint only as of then, unless one is dated ahead of the clock, which
+establishes no age), or with none required, the log's own
 signature, which the words call the operator's claim (sign-off, ruling 1: "The log's own
 ``0x06`` signature carries a timestamp from the operator's clock. It is the operator's
 claim."). A freshness limit is the reader's to set (``--max-age``); none is set by
@@ -626,13 +627,20 @@ def _age(anchor: "Anchor", limit: Optional[int], now: Optional[float]) -> Age:
     says (0.23 ruling D-F1). With a limit, a checkpoint no verified time dates is
     ``overdue``: nothing shows it within the limit. So is one whose signed time is ahead of
     the clock: one of the two clocks is wrong, so no age is established, and no allowance is
-    made (0.23 sign-off review 2, section 6, item 2)."""
+    made (0.23 sign-off review 2, section 6, item 2). Where several witnesses are required,
+    every one's cosignature must be within the limit: one dated ahead of the clock is the one
+    judged and named, however recent the others (sign-off review 3, change 1), as the oldest
+    is where none is ahead."""
     dated = _dated_by(anchor)
     if dated is None:
         status = "no_limit" if limit is None else "overdue"
         return Age(status, None, None, None, limit, None, None, None)
     source, signer, signed = dated
     clock, read = ("system", int(time.time())) if now is None else ("given", int(now))
+    if source == "witness":  # every required cosignature verified and carries a time
+        ahead = max(anchor.required, key=lambda r: r.time or 0)
+        if ahead.time is not None and ahead.time > read:
+            signer, signed = ahead.name, ahead.time
     seconds = read - signed
     if limit is None:
         status = "no_limit"
@@ -854,14 +862,15 @@ def _undated(anchor: "Anchor") -> str:
     return "no log signature with a time verifies under a key you gave"
 
 
-def _confirmed_by(anchor: "Anchor") -> str:
-    """Which of the witnesses required dates the checkpoint, in words."""
+def _confirmed_by(anchor: "Anchor", age: Age) -> str:
+    """Which of the witnesses required dates the checkpoint, in words: the oldest
+    cosignature, or, where one is dated ahead of the clock, that one (:func:`_age`)."""
     n = len(anchor.required)
-    return (
-        "the witness you required"
-        if n == 1
-        else f"the oldest cosignature of the {n} witnesses you required"
-    )
+    if n == 1:
+        return "the witness you required"
+    if age.seconds is not None and age.seconds < 0:
+        return f"one of the {n} witnesses you required, its cosignature dated ahead of the clock"
+    return f"the oldest cosignature of the {n} witnesses you required"
 
 
 def _old(seconds: int, clock: Optional[str]) -> str:
@@ -891,8 +900,8 @@ def _age_words(age: Age, anchor: "Anchor") -> Optional[str]:
         return f"age: no signed time dates {entries}: {_undated(anchor)}; {limit}"
     old = _old(age.seconds, age.clock)
     if age.source == "witness":
-        said = f"{age.signer}, {_confirmed_by(anchor)}, confirmed {entries} at {_when(age.signed)}"
-        said += f" {_SOURCE_WORDS[age.source]}"
+        said = f"{age.signer}, {_confirmed_by(anchor, age)}, confirmed {entries}"
+        said += f" at {_when(age.signed)} {_SOURCE_WORDS[age.source]}"
     else:
         said = f"{age.signer} signed {entries} at {_when(age.signed)}, {_SOURCE_WORDS[age.source]}"
     return f"age: {said}: {old}, which read {_when(age.now)}; {limit}"
@@ -914,7 +923,7 @@ def _overdue_words(age: Age, anchor: "Anchor") -> str:
         )
     else:
         if age.source == "witness":
-            said = f"{age.signer}, {_confirmed_by(anchor)}, confirmed {entries}"
+            said = f"{age.signer}, {_confirmed_by(anchor, age)}, confirmed {entries}"
         else:
             said = (
                 f"{age.signer} signed {entries} in the log's own signature (its operator's claim)"

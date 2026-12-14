@@ -450,6 +450,57 @@ def test_with_two_witnesses_required_the_oldest_cosignature_dates_it(tmp_path, k
 
 
 @needs_signing
+def test_with_two_witnesses_required_one_dated_ahead_of_the_clock_is_overdue(tmp_path, keys):
+    """Sign-off review 3, change 1 (its probe E3): two witnesses required, one cosignature 20
+    seconds old and the other 30 days ahead of the clock, --max-age 60m, read fresh, exit 0:
+    the oldest was the only one judged. Every witness required must be within the limit, and
+    a time ahead of the clock establishes no age: overdue, exit 2, the witness that is ahead
+    named, whichever of the two it is. Where neither is ahead, the oldest dates it, as
+    before."""
+    path, entries = _log(tmp_path, [PASS] * 5)
+    for w1, w2, ahead in [
+        (NOW - 20, NOW + 30 * 86400, "customer.example/w2"),
+        (NOW + 30 * 86400, NOW - 20, "customer.example/w1"),
+    ]:
+        cp = tmp_path / f"cp-{ahead[-2:]}"
+        cp.write_bytes(_sign(keys, _text(entries), log=NOW - 20, w1=w1, w2=w2).encode("utf-8"))
+        given = {"keys": _vkeys(keys, "log"), "witnesses": _vkeys(keys, "w1", "w2"), "now": NOW}
+        code, out = _run(path, cp, max_age="60m", **given)
+        lines = out.splitlines()
+        assert code == 2, out
+        assert lines[0] == (
+            f"OVERDUE: {ahead}, one of the 2 witnesses you required, its cosignature dated "
+            "ahead of the clock, confirmed the first 5 entries (seq 0 to 4), 30 days (2592000 "
+            "seconds) ahead of the time given, so no age within the limit you set (--max-age), "
+            "60 minutes (3600 seconds) is established: freshness not established"
+        )
+        assert lines[1].startswith("VERIFIED: the first 5 of 5 entries (seq 0 to 4); ")
+        assert lines[-1].endswith(
+            "OVERDUE, freshness not established: a signed time ahead of the clock establishes "
+            "no age"
+        )
+        code, raw = _run(path, cp, max_age="60m", as_json=True, **given)
+        age = json.loads(raw)["age"]
+        assert (age["status"], age["signer"], age["seconds"], code) == (
+            "overdue",
+            ahead,
+            -30 * 86400,
+            2,
+        )
+        # without a limit nothing is judged; the age says which witness is ahead
+        code, out = _run(path, cp, **given)
+        assert code == 0 and out.splitlines()[-1].startswith(f"age: {ahead}, one of the 2 ")
+    # the control: both in the past, within the limit: the oldest dates it, fresh
+    cp = tmp_path / "cp-past"
+    cp.write_bytes(_sign(keys, _text(entries), log=NOW, w1=NOW - 20, w2=NOW - 40).encode())
+    code, out = _run(path, cp, max_age="60m", **given)
+    assert code == 0 and out.splitlines()[-1].startswith(
+        "age: customer.example/w2, the oldest cosignature of the 2 witnesses you required, "
+    )
+    assert out.splitlines()[-1].endswith(": fresh")
+
+
+@needs_signing
 def test_a_missing_witness_dates_nothing_even_where_another_verified(tmp_path, keys):
     path, entries = _log(tmp_path, [PASS])
     note = _sign(keys, _text(entries), log=NOW, w1=NOW)
