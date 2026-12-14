@@ -168,7 +168,7 @@ def test_keys_the_command_made_carry_a_checkpoint_to_witnessed(tmp_path, capsys)
         str(tmp_path / "audit.jsonl"), LOG, witness.add_checkpoint, key_files=[keys["log"][0]]
     )
     checkpoint = tmp_path / "cosigned.checkpoint"
-    checkpoint.write_text(done.note + done.cosignature, encoding="utf-8", newline="\n")
+    checkpoint.write_bytes((done.note + done.cosignature).encode("utf-8"))
     out = io.StringIO()
     code = audit_check_command(str(tmp_path / "audit.jsonl"), checkpoint_file=str(checkpoint),
                                keys=[keys["log"][1]], witnesses=[keys["w"][1]], as_json=True,

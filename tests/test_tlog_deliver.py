@@ -480,7 +480,7 @@ def test_a_fork_is_a_conflict_and_the_record_stays(world, tmp_path):
 def test_a_record_that_is_not_one_sends_nothing(world, text, why):
     path, witness = world
     record = _record(path)
-    Path(record).write_text(text, encoding="utf-8", newline="\n")
+    Path(record).write_bytes(text.encode("utf-8"))
     with pytest.raises(ValueError, match=why):
         _again(_log(path, 40), witness, record)
     assert witness.sent == [] and Path(record).read_text(encoding="utf-8") == text
@@ -626,7 +626,7 @@ def test_rounds_below_the_customer_s_limit_keep_the_witness_s_time_fresh(keyed, 
     given = {"keys": [vkeys["log_ml"]], "witnesses": [vkeys["w"]], "max_age": "15m"}
     for text, status in [(Path(record).read_text(encoding="utf-8"), "fresh"), (kept[0], "overdue")]:
         cp = tmp_path / f"{status}.checkpoint"
-        cp.write_text(text, encoding="utf-8", newline="\n")
+        cp.write_bytes(text.encode("utf-8"))
         out = io.StringIO()
         code = audit_check_command(path, checkpoint_file=str(cp), as_json=True,
                                    now=clock["now"] + 30, stdout=out, **given)  # fmt: skip

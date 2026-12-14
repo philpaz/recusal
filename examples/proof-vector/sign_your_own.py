@@ -75,9 +75,9 @@ def sign_your_own(folder: Path) -> int:
         witness = TreeWitness.from_key_file(state, witness_file, logs={ORIGIN: [log_vkey]})
         done = deliver_checkpoint(path, ORIGIN, witness.add_checkpoint, key_files=[log_file])
     cosigned = folder / "checkpoint.cosigned"
-    cosigned.write_text(done.note + done.cosignature, encoding="utf-8", newline="\n")
-    (folder / "log.vkey").write_text(log_vkey + "\n", encoding="utf-8", newline="\n")
-    (folder / "witness.vkey").write_text(witness_vkey + "\n", encoding="utf-8", newline="\n")
+    cosigned.write_bytes((done.note + done.cosignature).encode("utf-8"))
+    (folder / "log.vkey").write_bytes((log_vkey + "\n").encode("utf-8"))
+    (folder / "witness.vkey").write_bytes((witness_vkey + "\n").encode("utf-8"))
     print(
         f"wrote {folder}: audit.jsonl ({done.size} gate decisions), checkpoint.cosigned, "
         "log.vkey, witness.vkey"
