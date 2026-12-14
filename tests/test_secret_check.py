@@ -2107,7 +2107,8 @@ def test_a_shell_is_given_the_sandbox_and_nothing_of_the_real_home(tmp_path, mon
     assert set(env) == {"SystemRoot", "PATH", "PATHEXT", "TEMP", "TMP", modules} | set(sandbox)
     # the modules PowerShell ships with, first: a start does not read the machine's others
     assert env[modules] == sc.bc.powershell_modules(shell)
-    assert env[modules].split(os.pathsep)[0] == os.path.join(os.path.dirname(shell), "Modules")
+    # read as a prefix, not split: off Windows the stand-in path holds a drive letter's colon
+    assert env[modules].startswith(os.path.join(os.path.dirname(shell), "Modules") + os.pathsep)
     assert {name: env[name] for name in sandbox} == sandbox
     assert env["TEMP"] == env["TMP"] == str(box / "home" / "AppData" / "Local" / "Temp")
     assert env["PATHEXT"] == ".COM;.EXE"

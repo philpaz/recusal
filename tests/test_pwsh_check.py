@@ -1338,18 +1338,21 @@ def test_powershell_gets_the_line_whole_and_only_the_sandbox(tmp_path, monkeypat
     assert Path(env["HOME"]) == box / pc.HOME_FOLDER
 
 
-def test_a_sandboxed_powershell_is_given_its_own_modules_first():
+def test_a_sandboxed_powershell_is_given_its_own_modules_first(monkeypatch):
     # Windows PowerShell puts the folder all users share ahead of its own unless the path
     # names it already, so the path names it, after its own; PowerShell 7 adds its folders
-    # itself and is given its own alone. The machine's other folders are on neither
+    # itself and is given its own alone. The machine's other folders are on neither. The
+    # folders hold no drive letter, so the path splits on this system's separator here too
+    files = os.path.join(os.sep, "pf")
+    monkeypatch.setenv("ProgramFiles", files)
     for program in ("powershell.exe", "PowerShell.EXE", "powershell"):
-        shell = os.path.join("X:" + os.sep, "ps", program)
+        shell = os.path.join(os.sep, "ps", program)
         own, shared = pc.bc.powershell_modules(shell).split(os.pathsep)
-        assert own == os.path.join("X:" + os.sep, "ps", "Modules")
-        assert shared.endswith(os.path.join("WindowsPowerShell", "Modules")) and shared != own
+        assert own == os.path.join(os.sep, "ps", "Modules")
+        assert shared == os.path.join(files, "WindowsPowerShell", "Modules")
     for program in ("pwsh.exe", "pwsh"):
-        shell = os.path.join("X:" + os.sep, "seven", program)
-        assert pc.bc.powershell_modules(shell) == os.path.join("X:" + os.sep, "seven", "Modules")
+        shell = os.path.join(os.sep, "seven", program)
+        assert pc.bc.powershell_modules(shell) == os.path.join(os.sep, "seven", "Modules")
 
 
 @needs_shell
