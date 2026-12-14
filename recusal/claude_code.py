@@ -87,6 +87,7 @@ from ._adjudicate import (  # noqa: F401, re-exported: the public path is this m
     identity_getter,
 )
 from ._adjudicate import decide as _decide_impl
+from ._control_cwd import guard_finding
 from .codex import patch_files
 from .evidence import Finding, compute_verdict
 from .settings import call_folder
@@ -155,6 +156,11 @@ def _runtime_context(event: dict) -> Dict[str, str]:
     return out
 
 
+#: The finding a call refused by the control-folder guard carries
+#: (:func:`recusal._control_cwd.guard_finding`): made from inside a folder that controls the
+#: gate, and not a read the guard lets run there. The Codex hook's is ``codex_protected_cwd``.
+_PROTECTED_CWD = "claude_code_protected_cwd"
+
 #: A Windows long-path or device prefix: `\\?\`, `\\.\`, `\??\`.
 _FOLDER_PREFIX = re.compile(r"^[\\/](?:[\\/][?.]|\?\?)[\\/]")
 
@@ -222,6 +228,15 @@ def run_pretooluse_hook(
     (a relative audit log, a relative manifest, the deny-list's own controls), stay where
     the process started, as in 0.22.0. An event whose ``cwd`` is not an existing absolute
     directory is malformed; an event without one is judged in the process's folder.
+
+    Before any policy, in every posture, the hook refuses a call made from inside a folder
+    that controls the gate (``.claude``, ``.codex``, ``.git`` and the rest that
+    :func:`recusal._control_cwd.protected_cwd` names), judged in that same folder: Claude
+    Code keeps the folder a ``cd`` moved its shell to, and a bare ``settings.json`` there is
+    ``.claude/settings.json``. Only a read-only tool, and a ``Bash`` line that is exactly
+    one ``cd``, ``pwd``, ``ls``, ``cat``, ``head``, ``tail`` or ``grep``, or a
+    ``PowerShell`` line that is one ``cd`` or ``Set-Location`` to a literal path, gets past
+    it, to the policy. The finding is ``claude_code_protected_cwd``.
     """
     own_stdin = stdin is None
     stdin = stdin if stdin is not None else sys.stdin
@@ -283,10 +298,22 @@ def run_pretooluse_hook(
             input_sha256, refused = _bind_input(
                 tool_input, fail_closed=fail_closed, safe_errors=safe_errors
             )
+        # the folder the call runs in, taken once: the event's, else the process's. The
+        # guard and the settings (call_folder) judge the call in this same folder. The
+        # guard is asked before any policy, in every posture
+        here = folder if folder is not None else os.getcwd()
+        guard = guard_finding(_PROTECTED_CWD, event["tool_name"], tool_input, here)
         if refused is not None:
             decision, reason, verdict = refused
+        elif guard is not None:
+            verdict = compute_verdict([guard])
+            decision = "deny"
+            reason = (
+                f"Recusal refused `{event['tool_name']}` [{verdict.decision.value}]: "
+                f"{verdict.reasons()}"
+            )
         else:
-            with call_folder(folder):
+            with call_folder(here):
                 decision, reason, verdict = _adjudicate(
                     event["tool_name"],
                     tool_input,
