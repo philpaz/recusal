@@ -2048,9 +2048,9 @@ otherwise.
 - `tests/test_proof_vector.py` (13 tests) runs the three commands of
   `examples/proof-vector/README.md` at the clock its `expected/` folder was made at, and
   compares what they print.
-- The fixes that reviews of this release's build asked for, and the test of the README's note,
-  were each tested against copies of the source broken on purpose: 74 breaks, and each fails
-  a test written for it.
+- The fixes made while this release's build was reviewed and tested, and the test of the
+  README's note, were each tested against copies of the source broken on purpose: 74
+  breaks, and each fails a test written for it.
 
 ## [0.22.2] - 2026-12-14
 
