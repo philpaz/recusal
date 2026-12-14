@@ -58,6 +58,7 @@ from ._adjudicate import (
     _record,
     _reset_control_identity,
 )
+from ._control_cwd import _CONTROL_FOLDERS, _within, guard_finding, protected_cwd  # noqa: F401
 from ._sessions import _MAX_DEPTH as _MAX_COMMAND_DEPTH
 from ._sessions import TOO_DEEP, TOO_LONG, starts_interactive
 from .evidence import Finding, compute_verdict
@@ -178,77 +179,15 @@ def _read_event(stdin: Any, own_stdin: bool) -> dict:
     return event
 
 
-#: Folder names whose contents control the gate, Codex or git: a call run from inside one
-#: names its files without the folder, so no policy reading the call's text can see them.
-_CONTROL_FOLDERS = frozenset({".codex", ".claude", ".git", "site-packages", "dist-packages"})
-
-
-def protected_cwd(cwd: str) -> Optional[str]:
-    """Why a call run in ``cwd`` would reach the gate's own control files by a bare name, or
-    None. Codex lets the model choose each command's working folder and reports it as the
-    event's ``cwd`` (``core/src/tools/handlers/unified_exec.rs`` ``workdir``), so ``rm
-    hooks.json`` run in ``.codex`` names no protected path at all. Read on the resolved
-    folder (8.3 short names and links expanded): a control folder (``.codex``, ``.claude``,
-    ``.git``, ``site-packages``, ``dist-packages``), the recusal package, Codex's own folder,
-    or the virtual environment running the gate."""
-    try:
-        real = os.path.realpath(cwd)
-    except (OSError, ValueError):
-        return f"its working folder {cwd!r} cannot be resolved"
-    home = os.path.realpath(codex_home())
-    worktrees = os.path.join(home, "worktrees")
-    # the Codex app keeps each task's checkout in CODEX_HOME/worktrees: a project, read
-    # from its own folder down
-    inside = real
-    if _within(real, worktrees) and real != worktrees:
-        rest = os.path.relpath(real, worktrees).split(os.sep)
-        inside = os.sep.join(rest[1:])
-        home = ""
-    parts = [p.lower() for p in re.split(r"[\\/]+", inside) if p]
-    for part in parts:
-        if part.rstrip(". ") in _CONTROL_FOLDERS:
-            return f"it runs inside `{part}`"
-    folder = real
-    while True:
-        # a folder named recusal is the package (the deny-list protects `recusal/` the same
-        # way), unless it is a project's own top folder: a checkout of recusal itself
-        if os.path.basename(folder).lower() == "recusal" and not any(
-            os.path.exists(os.path.join(folder, top)) for top in (".git", "pyproject.toml")
-        ):
-            return "it runs inside the recusal package the gate imports"
-        parent = os.path.dirname(folder)
-        if parent == folder:
-            break
-        folder = parent
-    venv = sys.prefix if os.path.isfile(os.path.join(sys.prefix, "pyvenv.cfg")) else None
-    for name, root in (("Codex's own folder", home), ("the gate's Python", venv)):
-        if root and _within(real, os.path.realpath(root)):
-            return f"it runs inside {name}"
-    return None
-
-
-def _within(path: str, root: str) -> bool:
-    path, root = os.path.normcase(path), os.path.normcase(root)
-    if os.path.dirname(root) == root:  # a filesystem root holds everything
-        return False
-    return path == root or path.startswith(root.rstrip("\\/") + os.sep)
-
-
 def _guard_finding(tool_name: str, tool_input: dict, cwd: str) -> Optional[Finding]:
-    """A refusal the hook makes before any policy, in every posture: a call that changes
-    something, run from inside a protected folder; or a command that starts an interactive
-    session, which Codex then feeds through ``write_stdin``, which no hook sees."""
-    from .deny_list import DEFAULT_READ_ONLY_TOOLS
-
-    if tool_name.lower() not in {t.lower() for t in DEFAULT_READ_ONLY_TOOLS}:
-        where = protected_cwd(cwd)
-        if where is not None:
-            return Finding.fail(
-                "codex_protected_cwd",
-                severity="CRITICAL",
-                message=f"refusing `{tool_name}`: {where}, where a bare file name reaches the "
-                "gate's own control files; run it from the project folder and name the path",
-            )
+    """A refusal the hook makes before any policy, in every posture: a call run from inside
+    a protected folder that is not a read the shared guard lets run there
+    (:func:`recusal._control_cwd.guard_finding`, which the Claude Code hook asks too); or a
+    command that starts an interactive session, which Codex then feeds through
+    ``write_stdin``, which no hook sees."""
+    guard = guard_finding("codex_protected_cwd", tool_name, tool_input, cwd)
+    if guard is not None:
+        return guard
     program = starts_interactive(tool_input.get("command")) if tool_name == "Bash" else None
     if program == TOO_LONG:
         return Finding.fail(

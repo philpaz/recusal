@@ -62,8 +62,18 @@ def test_the_opening_counts_the_adapters_that_exist():
 def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatch):
     flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
     for claim in (
+        # what 0.22.2 refuses that 0.22.1 let through, and what it lets through
+        "The Claude Code gate refuses a call made from inside a folder that controls it",
+        "Claude Code keeps the folder a `cd` moved its shell to, so after `cd .claude` the call "
+        "`echo x > settings.json` writes `.claude/settings.json`, and 0.22.1 let it through",
+        "both gates now pass only a read-only tool, or a shell line that is `cd`, `pwd`, `ls`, "
+        "`cat`, `head`, `tail` or `grep` alone (in PowerShell, one `cd` or `Set-Location`), on "
+        "to the policy, and refuse the rest; the agent leaves with `cd ..`",
+        "The Codex gate shares this guard, so it now lets those lines through where it refused "
+        "them",
+        "The changelog says what is still not read",
         # what 0.22.1 refuses that 0.22.0 let through
-        "This release refuses calls 0.22.0 let through",
+        "0.22.1 refused calls 0.22.0 let through",
         "consent with `recusal init` in forms the gate did not read "
         "(`recusal init --allow-cleanup yes # --allow-cleanup no`)",
         "`recusal init` now writes that grant only after a yes typed at a terminal, which an "
@@ -102,9 +112,13 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
     from recusal.deny_list import deny_list_policy
     from recusal.settings import SETTINGS_NAME, settings_policy
 
-    # the changelog section the note links says what is not read, and the consent's limit
+    # the changelog section the note links says what is not read and the guard's limits;
+    # 0.22.1's says what is not read, and the consent's limit
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     section = changelog.split(f"\n## [{_version()}] - ", 1)[1].split("\n## [", 1)[0]
+    assert "**Not read:**" in section and "**Limits:**" in section
+    assert "lets through a read or a move alone inside a control folder" in section
+    section = changelog.split("\n## [0.22.1] - ", 1)[1].split("\n## [", 1)[0]
     flat_section = " ".join(section.split())
     assert section.count("**Not read") >= 2 and "**Limit:**" in section
     assert "only on a `y` or `yes` typed at an interactive terminal" in flat_section
@@ -201,6 +215,36 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
         said = out and out["hookSpecificOutput"]["permissionDecision"]
         assert said == decision, (cwd, out)
         assert os.getcwd() == str(project)
+    # 0.22.2: from inside `.claude` the bare write is refused by both hooks, a read alone
+    # passes, and from the project root the guard refuses nothing
+    from recusal import codex
+
+    monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    (project / ".claude").mkdir()
+    write = {"command": "echo x > settings.json"}
+
+    def claude(cwd, tool_input):
+        event = {"tool_name": "Bash", "tool_input": tool_input, "cwd": str(cwd)}
+        out = run_pretooluse_hook(
+            policy, stdin=io.StringIO(json.dumps(event)), stdout=io.StringIO()
+        )
+        return out and out["hookSpecificOutput"]["permissionDecision"]
+
+    def codex_code(cwd, tool_input):
+        event = dict(hook_event_name="PreToolUse", tool_name="Bash", tool_input=tool_input)
+        return codex.run_codex_hook(
+            policy,
+            stdin=io.StringIO(json.dumps(dict(event, cwd=str(cwd)))),
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        )
+
+    for cwd, refused in ((project / ".claude", True), (project, False)):
+        assert claude(cwd, write) == ("deny" if refused else None), cwd
+        assert codex_code(cwd, write) == (2 if refused else 0), cwd
+    for line in ("cd ..", "ls", "cat x"):
+        assert claude(project / ".claude", {"command": line}) is None, line
+        assert codex_code(project / ".claude", {"command": line}) == 0, line
 
 
 def test_every_place_says_the_adapters_are_on_pypi_and_installs_them_by_name():

@@ -89,9 +89,18 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.22.1**
+> **New with 0.22.2**
 >
-> This release refuses calls 0.22.0 let through. The agent could give itself the cleanup
+> The Claude Code gate refuses a call made from inside a folder that controls it. Claude
+> Code keeps the folder a `cd` moved its shell to, so after `cd .claude` the call `echo x >
+> settings.json` writes `.claude/settings.json`, and 0.22.1 let it through. Inside `.claude`,
+> `.codex`, `.git` and the other control folders, both gates now pass only a read-only tool,
+> or a shell line that is `cd`, `pwd`, `ls`, `cat`, `head`, `tail` or `grep` alone (in
+> PowerShell, one `cd` or `Set-Location`), on to the policy, and refuse the rest; the agent
+> leaves with `cd ..`. The Codex gate shares this guard, so it now lets
+> those lines through where it refused them. The changelog says what is still not read.
+>
+> 0.22.1 refused calls 0.22.0 let through. The agent could give itself the cleanup
 > consent with `recusal init` in forms the gate did not read
 > (`recusal init --allow-cleanup yes # --allow-cleanup no`): `recusal init` now writes that
 > grant only after a yes typed at a terminal, which an agent's shell does not give. A host
@@ -123,10 +132,10 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 > `--allow-cleanup no`. Move it aside and run `recusal init` again for a gate that reads
 > settings files.
 >
-> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.22.1
-> differs from 0.22.0 in the deny-list's reading of `recusal init`, the settings file's
-> `protect` check and grants, and the Claude Code hook's folder. The full list is
-> in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0221---2026-12-13).
+> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.22.2
+> differs from 0.22.1 in the control-folder guard both hooks share (`recusal/_control_cwd.py`)
+> and the Claude Code and Codex hooks that ask it. The full list is
+> in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0222---2026-12-14).
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -682,8 +691,10 @@ its hooks off (`--disable hooks`, `codex_hooks=false`, `--ignore-user-config`, t
 bypass, another `CODEX_HOME`, or `HOME` on Linux and macOS, set for the Codex the same line
 starts), or saving `CODEX_HOME` for later sessions (`setx`, the user's environment,
 `launchctl setenv`). Codex lets the model choose each command's working folder, so
-a call that can write, run inside `.codex`, `.git`, `site-packages`, Codex's folder or another
-protected folder, is refused in either posture: there a bare `hooks.json` names a control file.
+a call run inside `.codex`, `.git`, `site-packages`, Codex's folder or another protected
+folder is refused in either posture, unless it is a read-only tool or a shell line that is
+exactly one `cd`, `pwd`, `ls`, `cat`, `head`, `tail` or `grep`: there a bare `hooks.json`
+names a control file. The Claude Code gate shares this guard.
 Starting an interactive shell or
 interpreter (a bare `bash`, `python3 -`, `pwsh`, `tmux`, `docker exec -it`) is refused in
 either posture: when the call asks for a terminal, Codex keeps the program open and sends it
@@ -1566,7 +1577,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.22.1   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.22.2   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl
