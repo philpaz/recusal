@@ -253,11 +253,30 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   written in full, and through `\\?\`, `//?/`, `\\.\`, `\\?\UNC\localhost\c$`,
   `\\localhost\c$` (and `127.0.0.1`), `FileSystem::`, a `file:///` address (with `%xx`
   decoded) and a trailing `::$DATA` (its `$` escaped too: bash's `\$`, PowerShell's
-  `` `$ ``). Another user's home folder is a home folder however it is reached, wherever
-  the gate's own home folder is: bash's `~bob` or `~root`, `/home/bob`, `/Users/bob`,
-  `C:\Users\bob`, `/root`, `~/../bob`, a climb to it (`..\..\..\bob`, `cd ../../../bob`)
-  or past a root (`/../home/bob`, `C:\..\Users\bob`), and a name read from a folder of home folders
-  (`cd /home && tar czf x.tgz bob`, `tar -C /Users -czf x.tgz me`). `~+` is the folder the
+  `` `$ ``). Another user's home folder is a home folder: bash's `~bob` or `~root`,
+  `/home/bob`, `/Users/bob`, `C:\Users\bob`, `/root`, `~/../bob`, a path past a root
+  (`/../home/bob`, `C:\..\Users\bob`), and a name read from a folder of home folders
+  (`cd /home && tar czf x.tgz bob`, `tar -C /Users -czf x.tgz me`). A relative path, one
+  that climbs (`..\..\..\bob`, `git -C ../../../bob/.ssh status`) or not, is read from
+  every folder the line may stand in: the folder the gate runs in (`/` and `C:\` as the
+  root), and each folder a move may take the line to, before the path or after it, in
+  brackets or failing: `cd`, `pushd`, `Set-Location`, bash's `\cd`, cmd's and PowerShell's
+  `cd..` and `cd\`, and a program's own move (`git -C`, `tar -C`, `make -C`, `env -C`, robocopy's
+  first folder). A tool's relative path is read from the folder the gate runs in, and a
+  variable given a relative path (`NPM_CONFIG_USERCONFIG=../../bob/.npmrc`) names it from
+  every folder the line may stand in. cmd's `%CD%` is the folder the line stands in, and a
+  drive with a relative path after it (`C:..\..\bob`) is read as that relative path too. A line
+  that may stand in more than 64 folders is refused where it holds a path that climbs:
+  each move may not happen, so seven moves into new folders, one after another, make 128.
+  Where the gate's own home folder is outside the standard places (`/home`, `/Users`,
+  `C:\Users`, `/root`), a folder beside it is another user's home folder only on a path
+  through the home folder: `~/../bob`, or a climb out of it from a folder in it (`cat
+  ../../bob/.npmrc` from `~/x`); written in full (`/data/bob`), or reached from the folder
+  above the home folder or from a folder beside it, it is a folder like any other. Not
+  read: a folder worked out from the home folder's name (`cd ${HOME%/*}`, `cd $(dirname
+  ~)`), `CDPATH`, a wildcard a shell may match to `..` (`../.?/bob`), and, where the line
+  stands on another drive, the folder that drive's relative path (`C:..\..\bob`) climbs
+  from: it is read from the folders the line stands in. `~+` is the folder the
   line stands in, `~-` the one it stood in before (read as each folder the line moves
   into), and a bare `cd` goes to the home folder. `$env:APPDATA` and `GetFolderPath('ApplicationData')`
   are `~\AppData\Roaming`; `$env:LOCALAPPDATA` is taken to be `~\AppData\Local` and

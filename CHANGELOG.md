@@ -1913,8 +1913,9 @@ keeps the folder a `cd` moved its shell to: observed on Claude Code 2.1.346, aft
 there writes `.claude/settings.json` and names no protected path. 0.22.1 let it through, and
 said so. The Codex gate now asks the same guard, and so lets through a read or a move alone
 where it refused it before. The credential rule now refuses another user's home folder
-reached by a climb, which 0.22.1 let through, and no longer reads a loop's own words as
-paths. **Existing projects:** nothing to repair. The gates `recusal init`
+reached by a climb, and reads a relative path from every folder the line may stand in, where
+0.22.1 let both through, and no longer reads a loop header's own words as paths. **Existing
+projects:** nothing to repair. The gates `recusal init`
 writes for Claude Code and Codex, and the plugin, call these hooks, so they use the guard once
 the package is upgraded. The plugin's vendored copy is regenerated. Each adapter stays on its
 own version.
@@ -1990,13 +1991,44 @@ own version.
   fault: a path joined to a folder in the home folder was not read for another user's home
   folder; a `..` at a root was not read as the system reads it (`C:\..\x` is `C:\x`, `/../x`
   is `/x`); a name above `~/..` was read as no place; and a climb above a home folder outside
-  its standard place was read only from the standard place. Every path is now climbed in one
-  function, for a shell line and a tool's path alike: a `..` at a root stays there, and a
-  climb above the home folder, or above a store's folder a variable moved, is read both from
-  where that folder is written in full and from a home folder in its standard place
-  (`C:\Users\me`, `/home/me`). **Cost:** where the home folder is not in its standard place,
-  a climb of two folders or more above it that then names `Users\<name>` or `home/<name>` is
-  read as that user's home folder, as `~/../../Users/bob` is.
+  its standard place was read only from the standard place. 0.22.1 also let such a climb
+  through where the line moves somewhere else too, after the path, in brackets or by a
+  program's own move: `cat ../../../bob/.npmrc; cd /tmp`, `(cd /tmp); cat
+  ../../../bob/.npmrc`, `git -C /tmp status; cat ../../../bob/.npmrc`; and where the climb is
+  given to a program's own move (`git -C ../../../bob/.ssh status`, `make -C
+  ../../../bob/.ssh`, `robocopy ..\..\..\bob D:\out /E`). Where the gate ran in `/`, it let a relative path to
+  another user's home folder through on a shell line (`cat home/bob/.npmrc`, `cd ..; cat
+  home/bob/.npmrc`, `cp -r home/bob /tmp/x`). It let through, too, a variable
+  given a relative path (`NPM_CONFIG_USERCONFIG=../../bob/.npmrc npm whoami`), cmd's
+  `%CD%\..`, a drive with a relative path after it (`type C:..\..\bob\.npmrc`), PowerShell's
+  and cmd's `cd..` and `cd\`, and bash's `\cd`. A `..` is now read in one function
+  (`_climbed`), and the folders a relative path is read from in one more (`read_from`), for
+  a shell line's word, a move's folder, a variable's value and a tool's path alike: a `..` at
+  a root stays there; a relative path is read from every folder the line may stand in, the
+  one the gate runs in (`/` read as the root) and each a move may take it to, before the path
+  or after it, in brackets or failing; and a climb above the home folder, or above a store's
+  folder a variable moved, is read both from where that folder is written in full and from a
+  home folder in its standard place (`C:\Users\me`, `/home/me`).
+
+  **Cost:**
+  - Where the home folder is not in its standard place, a climb of two folders or more above
+    it that then names `Users\<name>` or `home/<name>` is read as that user's home folder, as
+    `~/../../Users/bob` is. A folder beside such a home folder is another user's home folder
+    only on a path through the home folder (`~/../bob`, or a climb out of it from a folder in
+    it); written in full, or reached from the folder above the home folder or from a folder
+    beside it, it is a folder like any other, as 0.22.1 read it.
+  - A relative path is read from every folder the line may stand in, not only from where its
+    own command runs: from `~/x`, `env -C sub cat ../.npmrc` and `tar -C a -C ../.ssh -czf x
+    .` are refused, though each reads in `~/x`.
+  - A line that may stand in more than 64 folders is refused where it holds a path that
+    climbs: each move may not happen, so seven `cd`s into new folders, one after another,
+    then `cat ../notes.txt`, is refused. Without the climb it is read as before.
+
+  **Not read:** a folder worked out from the home folder's name (`cd ${HOME%/*}` or `cd
+  $(dirname ~)`, then `cat bob/.npmrc`), `CDPATH`, a wildcard a shell may match to `..`
+  (`cat ../.?/bob/.npmrc`), and, where the line stands on another drive, the folder that
+  drive's relative path climbs from: it is read from the folders the line stands in. 0.22.1
+  let these through too.
 - **A loop's own words are no longer read as paths.** 0.22.1 read the variable a loop names
   and the `in` after it as files the line names: `for f in ...`, bash's `select f in ...` and
   PowerShell's `foreach ($f in ...)`. In a folder of home folders or a store's folder this
@@ -2005,7 +2037,13 @@ own version.
   and `cd C:\Users; foreach ($f in 'a') { Write-Host $f }` (naming `in`). 0.22.1 had it. The
   first two now pass. A loop's items are read as before: `cd /home; for f in bob; do cp -r
   $f /tmp/out; done` is refused, now naming `bob`, and the `foreach` line is still refused,
-  now naming its item `a`, a name read in `C:\Users`.
+  now naming its item `a`, a name read in `C:\Users`. Only a variable's name where the
+  header places it is passed over (after the loop's first word, or, for PowerShell's
+  `foreach` in another loop's braces, a `$name`): any other word between a loop's word and an
+  `in` is read as a path, as 0.22.1 read it (`for f in for ~/.npmrc in; do ...; done`, `for
+  ~/.npmrc in a; do cat x; done`). A loop whose variable is named as a store's file now
+  passes where it reads another file: `cd ~/.ssh; for id_rsa in x; do cat $id_rsa; done`
+  reads `~/.ssh/x`, and 0.22.1 refused it for the name `id_rsa`.
 
 ### Changed
 
@@ -2020,7 +2058,8 @@ own version.
   it lives in the shared module now.
 - **What the docs say.** `SECURITY.md` no longer says the Claude Code gate lets a bare write
   through from inside `.claude` or `.git`, and states the limits above; it and the README
-  say what the Codex gate lets through inside a control folder.
+  say what the Codex gate lets through inside a control folder. `SECURITY.md` says from which
+  folders a relative path is read, and what the credential rule does not read.
 
 ### Tested
 
@@ -2043,25 +2082,49 @@ own version.
   file, which every bash reads whole. Main's CI for 0.22.1 failed once on macOS where the
   line was piped to `source /dev/stdin`, which bash 3.2 may read as empty; the piped form
   runs where bash is 4 or newer.
-- The climb and the loop words, in 81 new tests. Thirteen climbing lines (twenty where the
-  folder lies under `C:\Users`) are refused with the home folder above, beside and below the
-  folder the line runs in and far from it, as a line of Claude Code's Bash and PowerShell
-  tools, of the Codex gate and of another tool's command, and four such paths given to a tool;
-  seven lines that climb and name no store pass there. From a home folder in its standard
-  place (`C:\Users\u`, `/home/u`, `/root`) and with the home folder far from the line, seven
-  lines (eleven under `C:\Users`) and two tool paths are refused. A climb out of the home
-  folder to a folder beside it stays refused. Four loop lines 0.22.1 refused pass in each
-  shape, and six loops over a store are still refused. Over a corpus of climbs of every depth,
-  moves, copies, `~` and `$HOME` and tool paths, with the home folder in six places, 11,077
-  decisions on Windows paths and 7,371 on POSIX paths: no line 0.22.1 refused passes now.
-  Each new test was run against copies of the source with the fix broken: the join's reading
-  of a path under a folder read as `~` dropped, a `..` at a root kept, the climb from where a
-  folder is written or from `~` dropped, a name above `~/..` not read, a written path's climb
-  not read, a climb above a root not read as holding home folders, a tool's path joined as
-  text, and a loop's variable, its `in`, or `select` read again; each break fails tests. The
-  PowerShell build tests' folder has a home folder of its own and lies ten folders down: with
-  the folder where it was, three of them fail on this fix, as a climb in them reaches
-  `C:\Users`.
+- The climb, the folders a relative path is read from, and the loop words, in 338 new tests.
+  Thirteen climbing lines (twenty where the folder lies under `C:\Users`) are refused with
+  the home folder above, beside and below the folder the line runs in and far from it, as a
+  line of Claude Code's Bash and PowerShell tools, of the Codex gate and of another tool's
+  command, and four such paths given to a tool; seven lines that climb and name no store pass
+  there. From a home folder in its standard place (`C:\Users\u`, `/home/u`, `/root`) and with
+  the home folder far from the line, seven lines (eleven under `C:\Users`) and two tool paths
+  are refused. A climb out of the home folder to a folder beside it stays refused. 38 lines
+  refused with a home folder written in full (24 of bash, 11 of PowerShell, three tool
+  paths), among them a move before the path or after it, in brackets or failing, `git -C`,
+  `robocopy` and a variable's value, are refused with it climbed to, under `~`, with
+  backslashes and climbed past the root, for the gate's own home folder and another user's,
+  from one folder down, seven down and the root: 228 tests. With the gate in `/` and `C:\`,
+  relative paths of a line and of a tool are read from the root; `cd..`, `cd\`, `\cd`,
+  `%CD%`, a drive's relative path and a move after one that fails are read; a climb on a
+  line past 64 folders is refused, and the same line without the climb passes. Six loop
+  lines 0.22.1 refused pass in each shape, and 21 loops are still refused: over a store or
+  another user's home folder, over every item of a store's folder, `$(ls)` or a list there,
+  with a body that reads a store, and with a path where a loop's variable stands or between
+  a loop's word and an `in`. Over a corpus of climbs of every depth, moves on
+  either side of the path, in brackets and failing, a program's own moves, copies, `~` and
+  `$HOME`, variables' values, loop lines and tool paths, with the home folder in six places
+  and the gate in the root, 40,589 decisions on Windows paths and 26,771 on POSIX paths: the
+  only lines 0.22.1 refused that pass now are eleven in each place, loops whose variable is
+  named as a store's file and that read another file. Over a matrix of acts on another
+  user's home folder by each spelling of its path, with the home folder and the gate's folder
+  placed 21 ways (`/` and `C:\` among them), 179,176 decisions, and 2,279 hand-written lines,
+  loops among them: none 0.22.1 refused passes. Where the full policy refuses an act with
+  the path written in full there, the spellings that still pass are curl's `-F name=@file`
+  (every spelling but the one written in full; 0.22.1 let them through too), a `file:`
+  address written with backslashes, which 0.22.1 did not read either, and a tool's path
+  holding `$PWD` or `%CD%`, read as a folder of that name. Each new test was run against copies of
+  the source with the fix broken: the join's reading of a path under a folder read as `~`
+  dropped, a `..` at a root kept, the climb from where a folder is written or from `~`
+  dropped, a name above `~/..` not read, a written path's climb not read, a climb above a
+  root not read as holding home folders, a tool's path joined as text, a loop's variable,
+  its `in`, or `select` read again, a loop's variable passed over at any place or as any
+  word, a relative path read only from folders that lead to a store, the folder the gate
+  runs in or a folder a move reaches left out, `/` read as no folder, a tool's relative path
+  or a variable's value not read from the folders, no cap, and `cd..`, `%CD%` and a drive's
+  relative path not read; each break fails tests. The PowerShell build tests' folder has a
+  home folder of its own and lies ten folders down: with the folder where it was, three of
+  them fail on this fix, as a climb in them reaches `C:\Users`.
 
 ## [0.22.1] - 2026-12-13
 
