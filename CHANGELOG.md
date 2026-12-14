@@ -1959,6 +1959,11 @@ own version.
     `site-packages`, `dist-packages` and the gate's virtual environment. Claude Code keeps
     the folder a `cd` moved its shell to, so after a `cd` into one of these the Claude Code
     gate now refuses there too.
+  - A folder named `recusal` that holds no `__init__.py`, `.git` or `pyproject.toml` is
+    not refused when a project's top folder (one holding `.git` or `pyproject.toml`) lies
+    below it on the path. A package always holds `__init__.py`, removing it from the project
+    folder is a refused write, and the package the running gate imported is refused by where
+    it is, whatever it holds.
   - Claude Code's `PowerShell` tool was not observed with the guard, so inside a control
     folder it gets past the guard only with one `cd` or `Set-Location` to a literal path
     written in printable ASCII, so a path with a letter past ASCII is refused there.
