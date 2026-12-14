@@ -1328,12 +1328,58 @@ def test_powershell_gets_the_line_whole_and_only_the_sandbox(tmp_path, monkeypat
     ]
     assert said[5:] == ["True"]
     env = pc.shell_env(SHELL, box)
-    windows = {"USERPROFILE", "SystemRoot", pc.CACHE_VAR} if os.name == "nt" else set()
+    modules = pc.bc.MODULES_VAR
+    windows = {"USERPROFILE", "SystemRoot", pc.CACHE_VAR, modules} if os.name == "nt" else set()
     assert set(env) == {"PATH", "HOME"} | windows
     if os.name == "nt":
         # PowerShell's own cache of its modules is kept nowhere: not in the sandbox
         assert env[pc.CACHE_VAR] == "nul"
+        assert env[modules] == pc.bc.powershell_modules(SHELL)
     assert Path(env["HOME"]) == box / pc.HOME_FOLDER
+
+
+def test_a_sandboxed_powershell_is_given_its_own_modules_first(monkeypatch):
+    # Windows PowerShell puts the folder all users share ahead of its own unless the path
+    # names it already, so the path names it, after its own; PowerShell 7 adds its folders
+    # itself and is given its own alone. The machine's other folders are on neither. The
+    # folders hold no drive letter, so the path splits on this system's separator here too
+    files = os.path.join(os.sep, "pf")
+    monkeypatch.setenv("ProgramFiles", files)
+    for program in ("powershell.exe", "PowerShell.EXE", "powershell"):
+        shell = os.path.join(os.sep, "ps", program)
+        own, shared = pc.bc.powershell_modules(shell).split(os.pathsep)
+        assert own == os.path.join(os.sep, "ps", "Modules")
+        assert shared == os.path.join(files, "WindowsPowerShell", "Modules")
+    for program in ("pwsh.exe", "pwsh"):
+        shell = os.path.join(os.sep, "seven", program)
+        assert pc.bc.powershell_modules(shell) == os.path.join(os.sep, "seven", "Modules")
+
+
+@needs_shell
+@pytest.mark.skipif(os.name != "nt", reason="the module path is set on Windows")
+def test_powershell_looks_in_its_own_modules_first_and_not_in_the_machines(tmp_path, monkeypatch):
+    # a folder the machine's path could name: the sandboxed PowerShell is not given it
+    elsewhere = tmp_path / "installed-by-someone"
+    elsewhere.mkdir()
+    monkeypatch.setenv(pc.bc.MODULES_VAR, str(elsewhere))
+    box = tmp_path / "box"
+    pc.build_sandbox(box)
+    script = _SAY + (
+        "Say $env:PSModulePath; Say (Get-Command Set-Content).Source; "
+        "Say (Get-Command Get-Content).Source"
+    )
+    out, timed_out = pc.run_shell(SHELL, script, box, 120)
+    assert not timed_out
+    path, *sources = [answer for tag, answer in pc.read_answers(out)]
+    folders = [os.path.normcase(f) for f in path.split(os.pathsep) if f]
+    own = os.path.normcase(os.path.join(os.path.dirname(SHELL), "Modules"))
+    assert own in folders and os.path.normcase(str(elsewhere)) not in folders
+    if VERSION.startswith("Windows PowerShell"):
+        # its own folder first, and nothing but what it was given
+        given = pc.shell_env(SHELL, box)[pc.bc.MODULES_VAR].split(os.pathsep)
+        assert folders == [os.path.normcase(f) for f in given] and folders[0] == own
+    # the commands the lines use are found there
+    assert sources == ["Microsoft.PowerShell.Management"] * 2
 
 
 @needs_shell

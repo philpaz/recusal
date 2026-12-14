@@ -752,6 +752,34 @@ def bash_env(bash: str, box: Path) -> Dict[str, str]:
     return env
 
 
+#: where PowerShell looks for modules. ``pwsh_check`` and ``secret_check`` both set it, to
+#: ``powershell_modules``, which is why it is kept here
+MODULES_VAR = "PSModulePath"
+
+
+def powershell_modules(shell: str) -> str:
+    """The ``PSModulePath`` a sandboxed PowerShell is given: the folder of the modules it
+    ships with (``Modules`` beside the program), first.
+
+    A sandboxed PowerShell keeps no cache of what its modules export, or keeps it in a
+    sandbox that is new with every line. So on every start it works out again what the
+    modules on its path export, folder by folder in the order of the path, until it finds
+    the command a line names. Left unset, the path is the machine's: every folder of
+    modules installed there, most of them ahead of PowerShell's own. The lines use only
+    commands PowerShell ships with, so its own folder is put first and the machine's
+    other folders are left out.
+
+    Windows PowerShell puts the folder shared by all users
+    (``%ProgramFiles%\\WindowsPowerShell\\Modules``) ahead of its own unless the path
+    already names it, so here the path names it, after its own. PowerShell 7 adds its
+    folders itself and is given its own alone."""
+    own = os.path.join(os.path.dirname(shell), "Modules")
+    if not os.path.basename(shell).lower().startswith("powershell"):
+        return own
+    files = os.environ.get("ProgramFiles") or r"C:\Program Files"
+    return os.pathsep.join([own, os.path.join(files, "WindowsPowerShell", "Modules")])
+
+
 def _kill_tree(proc: "subprocess.Popen[bytes]") -> None:
     if os.name == "nt":
         subprocess.run(
