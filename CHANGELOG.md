@@ -1915,7 +1915,8 @@ that the log signs with ML-DSA-44, with Ed25519 as an opt-in second line, and th
 you run cosigns. `recusal key generate` makes the keys, and a reference witness and a step
 that delivers each checkpoint to it are in the package, for one process. Built and tested: 25
 new test files with 898 tests; among them the operator's attempts against a witness you run
-(26 tests), run again against a wheel that a test builds and installs; and a proof vector
+(26 tests), run again against a wheel that a test builds and installs, which a CI job of its
+own runs on Linux, macOS and Windows with a skip counted as a failure; and a proof vector
 anyone can check by hand (`examples/proof-vector`), which 13 tests run. The kernel still has
 no runtime dependencies and supports Python 3.9: signing, and checking a signature, need
 `pip install "recusal[witness]"` (`cryptography` 48.0.0 or later). **Existing projects:**
@@ -2020,7 +2021,8 @@ regenerated. Each adapter stays on its own version.
   with the witness extra in a new virtual environment, and runs those 26 tests there, with
   recusal imported from the install and from nowhere else; with
   `RECUSAL_REQUIRE_INSTALLED_WHEEL=1` a wheel it cannot build or install fails it, where it
-  is otherwise skipped.
+  is otherwise skipped. The `operator-boundary-installed` CI job runs it so, on
+  `ubuntu-latest`, `macos-latest` and `windows-latest`.
 - Signatures are held to answers made outside this code: the signed-note specification's own
   example key and note; Go's documented example Ed25519 key, which gives its documented
   verifier key, and a key file recusal writes is the line Go's code builds from the same seed
