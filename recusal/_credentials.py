@@ -2806,6 +2806,7 @@ def _named(
     folders: Dict[Tuple[str, ...], None] = {}
     places: Dict[Tuple[str, ...], None] = {tuple(start): None} if start else {}
     crowded = False
+    judged: Dict[Tuple[str, ...], None] = {}  # each folder a move reaches is judged once
     roots = _roots(known)
     if start and (leads(_read(start, roots)) is not None or _above(start, roots)):
         folders[tuple(start)] = None
@@ -2836,11 +2837,15 @@ def _named(
                         if not chain:
                             reached.append(parts)
                     for folder in reached:
-                        if tuple(folder) not in places:
+                        key = tuple(folder)
+                        if key not in places:
                             if len(places) < MAX_FOLDERS:
-                                places[tuple(folder)] = None
+                                places[key] = None
                             else:
                                 crowded = True
+                        if key in judged:
+                            continue
+                        judged[key] = None
                         read = _read(folder, roots)
                         store = leads(read)
                         if store is None:
