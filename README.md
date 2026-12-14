@@ -89,11 +89,23 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.22.2**
+> **New with 0.23.0**
 >
-> The Claude Code gate refuses a call made from inside a folder that controls it. Claude
-> Code keeps the folder a `cd` moved its shell to, so after `cd .claude` the call `echo x >
-> settings.json` writes `.claude/settings.json`, and 0.22.1 let it through. Inside `.claude`,
+> `recusal audit check` lets someone other than the operator check an audit log. It reads the
+> log against a checkpoint you hold and gives two results, never one: how far the history is
+> verified, and, for a call (`--call`), what that verified part shows. The checkpoint is a
+> `COUNT:HASH` you kept, or a C2SP checkpoint that the log signs with ML-DSA-44 and a witness
+> you run cosigns; `recusal key generate` makes the keys. With `--witness` and your witness's
+> key the checkpoint is `witnessed` where that cosignature verifies; where it does not, the
+> first line says `NOT WITNESSED` or `SIGNATURE FAILED`, and no call is allowed or refused.
+> Exit 0 with `VERIFIED` does not mean a witness of yours saw the history: beside a checkpoint
+> with no signature, or one that only the log's key signed, the words after the semicolon say
+> which it is. Signing and checking a signature need `pip install "recusal[witness]"`; the
+> kernel still has no dependencies. The changelog says what the check cannot show.
+>
+> With 0.22.2, the Claude Code gate refuses a call made from inside a folder that controls
+> it. Claude Code keeps the folder a `cd` moved its shell to, so after `cd .claude` the call
+> `echo x > settings.json` writes `.claude/settings.json`, and 0.22.1 let it through. Inside `.claude`,
 > `.codex`, `.git` and the other control folders, both gates now pass only a read-only tool,
 > or a shell line that is `cd`, `pwd`, `ls`, `cat`, `head`, `tail` or `grep` alone (in
 > PowerShell, one `cd` or `Set-Location`), on to the policy, and refuse the rest; the agent
@@ -132,10 +144,13 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 > `--allow-cleanup no`. Move it aside and run `recusal init` again for a gate that reads
 > settings files.
 >
-> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.22.2
-> differs from 0.22.1 in the control-folder guard both hooks share (`recusal/_control_cwd.py`)
-> and the Claude Code and Codex hooks that ask it. The full list is
-> in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0222---2026-12-14).
+> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.23.0
+> differs from 0.22.2 in the modules behind `audit check` and `key generate`
+> (`checkpoint`, `tlog`, `tlog_witness`, `tlog_deliver`, `witness`, `deliver`, `_signing`,
+> `_audit_html` and `_atomic`), the command line that adds the two commands, the audit log's
+> reader, which gives `audit check` the log's bytes and entries from one read, and the
+> cleanup grant, now written by the shared atomic write. The full list is
+> in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0230---2026-12-14).
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -1578,7 +1593,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.22.2   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.23.0   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl

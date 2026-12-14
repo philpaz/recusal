@@ -7,8 +7,11 @@ packaged version says otherwise, or when a page stops saying the adapters are on
 PyPI. The links in it are followed by ``tests/test_markdown_links.py``.
 """
 
+import io
 import re
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -63,7 +66,8 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
     flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
     for claim in (
         # what 0.22.2 refuses that 0.22.1 let through, and what it lets through
-        "The Claude Code gate refuses a call made from inside a folder that controls it",
+        "With 0.22.2, the Claude Code gate refuses a call made from inside a folder that "
+        "controls it",
         "Claude Code keeps the folder a `cd` moved its shell to, so after `cd .claude` the call "
         "`echo x > settings.json` writes `.claude/settings.json`, and 0.22.1 let it through",
         "both gates now pass only a read-only tool, or a shell line that is `cd`, `pwd`, `ls`, "
@@ -112,10 +116,10 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
     from recusal.deny_list import deny_list_policy
     from recusal.settings import SETTINGS_NAME, settings_policy
 
-    # the changelog section the note links says what is not read and the guard's limits;
-    # 0.22.1's says what is not read, and the consent's limit
+    # 0.22.2's changelog section says what is not read and the guard's limits; 0.22.1's
+    # says what is not read, and the consent's limit
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    section = changelog.split(f"\n## [{_version()}] - ", 1)[1].split("\n## [", 1)[0]
+    section = changelog.split("\n## [0.22.2] - ", 1)[1].split("\n## [", 1)[0]
     assert "**Not read:**" in section and "**Limits:**" in section
     assert "lets through a read or a move alone inside a control folder" in section
     section = changelog.split("\n## [0.22.1] - ", 1)[1].split("\n## [", 1)[0]
@@ -245,6 +249,78 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
     for line in ("cd ..", "ls", "cat x"):
         assert claude(project / ".claude", {"command": line}) is None, line
         assert codex_code(project / ".claude", {"command": line}) == 0, line
+
+
+def test_what_the_note_says_0_23_0_adds_is_what_the_command_does(tmp_path, capsys):
+    """0.23.0's paragraph, each claim held to the code: two results from one checkpoint, exit
+    0 with VERIFIED beside a checkpoint with no signature and the words after the semicolon
+    saying so, the lines a witness that did not confirm leads with, the two commands, the
+    extra, and the kernel's dependencies. The witness path itself is the operator boundary's
+    (tests/test_operator_boundary.py), run through an installed wheel too."""
+    flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
+    for claim in (
+        "`recusal audit check` lets someone other than the operator check an audit log",
+        "It reads the log against a checkpoint you hold and gives two results, never one: how "
+        "far the history is verified, and, for a call (`--call`), what that verified part shows",
+        "The checkpoint is a `COUNT:HASH` you kept, or a C2SP checkpoint that the log signs with "
+        "ML-DSA-44 and a witness you run cosigns; `recusal key generate` makes the keys",
+        "With `--witness` and your witness's key the checkpoint is `witnessed` where that "
+        "cosignature verifies; where it does not, the first line says `NOT WITNESSED` or "
+        "`SIGNATURE FAILED`, and no call is allowed or refused",
+        "Exit 0 with `VERIFIED` does not mean a witness of yours saw the history: beside a "
+        "checkpoint with no signature, or one that only the log's key signed, the words after "
+        "the semicolon say which it is",
+        'Signing and checking a signature need `pip install "recusal[witness]"`; the kernel '
+        "still has no dependencies",
+        "The changelog says what the check cannot show",
+    ):
+        assert claim in flat, claim
+
+    from recusal.__main__ import audit_check_command, main
+    from recusal.audit import AuditLog, load
+    from recusal.checkpoint import _ANCHOR_WORDS, _LEADS
+    from recusal.evidence import Finding, compute_verdict
+
+    # the changelog section the note links states the limit the note gives, and what the
+    # check cannot show
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    section = changelog.split(f"\n## [{_version()}] - ", 1)[1].split("\n## [", 1)[0]
+    flat_section = " ".join(section.split())
+    assert "**Limits:**" in section and "### Tested" in section
+    assert "**Exit 0 with `VERIFIED` does not mean a witness of yours saw the history.**" in (
+        flat_section
+    )
+    assert "What the check cannot show:" in flat_section
+
+    # two results from a COUNT:HASH: the history, and the call; exit 0, VERIFIED, and after
+    # the semicolon the words that say nothing shows who made the checkpoint
+    path = str(tmp_path / "audit.jsonl")
+    log = AuditLog(path)
+    for i in range(3):
+        log.append(compute_verdict([Finding.ok("ok")]), action={"call": i})
+    entries = load(path)
+    out = io.StringIO()
+    code = audit_check_command(
+        path, checkpoint=f"2:{entries[1]['hash']}", call=entries[0]["hash"], stdout=out
+    )
+    lines = out.getvalue().splitlines()
+    assert code == 0, lines
+    assert lines[0] == (
+        "VERIFIED: the first 2 of 3 entries (seq 0 to 1); 1 later entry (seq 2) unwitnessed; "
+        f"checkpoint as_given ({_ANCHOR_WORDS['as_given']})"
+    ), lines[0]
+    assert "nothing shows who made it" in _ANCHOR_WORDS["as_given"]
+    assert "nothing shows a witness of yours saw it" in _ANCHOR_WORDS["authenticated"]
+    assert any(line.startswith("call ") and "allowed" in line for line in lines[1:]), lines
+    assert sorted(_LEADS.values()) == ["NOT WITNESSED", "SIGNATURE FAILED"]
+
+    # the commands, the extra, and no runtime dependency
+    with pytest.raises(SystemExit) as done:
+        main(["key", "generate", "--help"])
+    assert done.value.code == 0 and "--out" in capsys.readouterr().out
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "\ndependencies = []" in pyproject
+    assert '\nwitness = ["cryptography>=48.0.0"]\n' in pyproject
 
 
 def test_every_place_says_the_adapters_are_on_pypi_and_installs_them_by_name():
