@@ -1928,7 +1928,10 @@ own version.
   policy: a read-only tool (`Read`, `Grep`, `Glob`, `LS`, `NotebookRead`, `WebFetch`,
   `WebSearch`, `TodoWrite`, `Task`, `Agent`); a `Bash` line that is exactly one `cd`, `pwd`,
   `ls`, `cat`, `head`, `tail` or `grep`; and a `PowerShell` line that is exactly one `cd` or
-  `Set-Location` with one literal path. A `Bash` line is refused where it chains commands
+  `Set-Location` with one literal path, written in printable ASCII only (PowerShell also
+  reads the curly single quotes as a quote, so `cd 'a<U+2019>;Set-Content settings.json x
+  #'` runs a second command; found by a review of the first build of this release, and
+  refused). A `Bash` line is refused where it chains commands
   (`;`, `&&`, `||`, `|`, a new line), holds a `<` or a `>` anywhere (a redirection, a
   here-doc or here-string, a process substitution), a command substitution (`$(...)`, a
   backquote), a `$` not followed by a variable's name or a quote (`${...}`, `$((...))`), a
@@ -1953,7 +1956,8 @@ own version.
     the folder a `cd` moved its shell to, so after a `cd` into one of these the Claude Code
     gate now refuses there too.
   - Claude Code's `PowerShell` tool was not observed with the guard, so inside a control
-    folder it gets past the guard only with one `cd` or `Set-Location` to a literal path.
+    folder it gets past the guard only with one `cd` or `Set-Location` to a literal path
+    written in printable ASCII, so a path with a letter past ASCII is refused there.
   - The guard reads the line as written: an alias or a function the agent's shell defines
     under one of the seven names runs in its place.
 

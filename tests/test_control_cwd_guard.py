@@ -260,6 +260,31 @@ def test_powershell_inside_a_control_folder_is_one_literal_cd_or_nothing(place, 
         assert decision == "deny" and GUARD in reason, (line, reason)
 
 
+#: PowerShell reads each of these as a single quote, so one closes a path a plain ' opened
+#: (Windows PowerShell 5.1 ran the second command of `cd 'a<U+2019>;Write-Output X #'`).
+CURLY_QUOTES = ["\u2018", "\u2019", "\u201a", "\u201b"]
+
+#: PowerShell lines the guard refuses for holding a character past printable ASCII.
+POWERSHELL_PAST_ASCII = [f"cd 'a{q};Set-Content settings.json x #'" for q in CURLY_QUOTES] + [
+    "cd \u2013PassThru ..",
+    "cd ..\u200b",
+    "Set-Location 'caf\u00e9'",
+]
+
+
+@pytest.mark.parametrize("host", sorted(HOSTS))
+@pytest.mark.parametrize("folder", FOLDERS)
+@pytest.mark.parametrize("line", POWERSHELL_PAST_ASCII)
+def test_a_powershell_line_past_printable_ascii_is_refused_inside_a_control_folder(
+    place, host, folder, line
+):
+    _, project = place
+    decision, reason = HOSTS[host](
+        "PowerShell", {"command": line}, project / folder, policy=lambda t, i: []
+    )
+    assert decision == "deny" and GUARD in reason, (line, reason)
+
+
 def test_the_codex_record_keeps_its_finding_and_names_the_guard(place):
     from recusal.audit import AuditLog
 
@@ -371,6 +396,11 @@ def test_the_installed_gate_passes_a_read_alone_and_refuses_the_rest(
     for line in REFUSED:
         decision, reason = _installed(
             host, home, project, cwd, "Bash", {"command": line}, codex_python
+        )
+        assert decision == "deny" and GUARD in reason, (host, folder, line, reason)
+    for line in POWERSHELL_PAST_ASCII:
+        decision, reason = _installed(
+            host, home, project, cwd, "PowerShell", {"command": line}, codex_python
         )
         assert decision == "deny" and GUARD in reason, (host, folder, line, reason)
 
