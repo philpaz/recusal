@@ -947,12 +947,28 @@ def verdict_command(
     return _emit_verdict(verdict, as_json, out)
 
 
-def _parse_expect_head(text: str) -> Tuple[int, str]:
+#: ``audit check --checkpoint``: a count in the digits 0 to 9, a colon, and an entry's hash as
+#: recusal writes it, 64 lowercase hex digits.
+_COUNT_HASH = re.compile(r"([0-9]+):([0-9a-f]{64})")
+
+
+def _parse_expect_head(text: str, *, strict: bool = False) -> Tuple[int, str]:
     """Parse an external head anchor formatted ``COUNT:HASH``.
 
     Space around it is dropped: a head saved to a file on Windows ends in a carriage return
     that a shell's ``$(cat head.txt)`` keeps.
+
+    ``strict`` is ``audit check --checkpoint``'s form: the count in the digits 0 to 9 alone
+    and the hash 64 lowercase hex digits, else ``ValueError``, so that a mistyped checkpoint
+    is a usage error, never read as a log in conflict with it, nor as another count (0.23
+    sign-off, 4.7; sign-off review 2, B3). ``audit verify --expect-head`` keeps the form it
+    shipped with in 0.22.0.
     """
+    if strict:
+        found = _COUNT_HASH.fullmatch(text.strip())
+        if found is None:
+            raise ValueError("its count is not the digits 0 to 9, or its hash not 64 lowercase hex")
+        return int(found.group(1)), found.group(2)
     count_text, sep, head = text.strip().partition(":")
     if not sep or not count_text.isdigit() or not head:
         raise ValueError(f"--expect-head must be COUNT:HASH, got {text!r}")
@@ -1113,11 +1129,14 @@ def audit_check_command(
             )
             return _fail_closed(why, as_json, out)
         try:
-            anchor = Anchor.count_hash(*_parse_expect_head(checkpoint))
-        except ValueError:
-            return _fail_closed(
-                f"--checkpoint must be COUNT:HASH, got {checkpoint!r}", as_json, out
+            anchor = Anchor.count_hash(*_parse_expect_head(checkpoint, strict=True))
+        except ValueError as exc:
+            why = (
+                "--checkpoint must be COUNT:HASH (the count in the digits 0 to 9, a colon, and "
+                "the last entry's hash as 64 lowercase hex digits; for a count of 0, the genesis "
+                f"hash, 64 zeros), got {checkpoint!r}: {exc}"
             )
+            return _fail_closed(why, as_json, out)
     elif checkpoint_file is not None and checkpoint is None:
         flag = "--key" if keys else "--witness"
         try:

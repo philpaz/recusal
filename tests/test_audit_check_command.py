@@ -89,6 +89,57 @@ def test_a_malformed_checkpoint_is_an_error_exit_2(tmp_path, bad):
     assert code == 2 and "COUNT:HASH" in out
 
 
+#: Checkpoints mistyped from the right one, ``3:`` and the hash of seq 2 (``{h}``; ``{H}`` in
+#: capitals, ``{h63}`` one digit short): the sign-off review 2's runs P2a, P2b and P2c (B3),
+#: then their kin. Each read as a CONFLICT (exit 1), or as the count it looks like (exit 0).
+MISTYPED = [
+    "3:not-a-hash",  # P2a: CONFLICT before
+    "3:{H}",  # P2b: the right hash in capitals, CONFLICT before
+    "\u0663:{h}",  # P2c: an Arabic-Indic three, VERIFIED before
+    "\uff13:{h}",  # a fullwidth three
+    "3:{h}0",  # a digit too many
+    "3:{h63}",  # one too few
+    "+3:{h}",
+    "0x3:{h}",
+    "3:{h}:{h}",
+    "0:{h}",  # no entries, and not the genesis hash: CONFLICT before
+]
+
+
+@pytest.mark.parametrize("typed", MISTYPED)
+def test_a_mistyped_checkpoint_is_a_usage_error_never_a_verdict(tmp_path, typed):
+    """0.23 sign-off, 4.7, and sign-off review 2, B3: the count is the digits 0 to 9 and the
+    hash 64 lowercase hex digits, else exit 2 as a usage error. Its first line and its JSON are
+    those of a run that failed closed (``FAIL (failed closed)``, ``failed_closed``), never a
+    result's: exit 2 is shared with a checkpoint whose witness did not confirm it, and the
+    first line and the JSON tell them apart."""
+    path, entries = _log(tmp_path, [PASS] * 5)
+    h = entries[2]["hash"]
+    given = typed.format(h=h, H=h.upper(), h63=h[:63])
+    code, out = _check(path, given)
+    assert code == 2, out
+    assert out.startswith("FAIL (failed closed) - --checkpoint must be COUNT:HASH (the count in ")
+    assert out.count("\n") == 1 and f"got {given!r}" in out
+    code, out = _check(path, given, as_json=True)
+    payload = json.loads(out)
+    assert code == 2 and payload["exit_code"] == 2 and payload["failed_closed"] is True
+    assert set(payload) == {"decision", "failed_closed", "message", "exit_code"}  # no headline
+    # the control: typed right, with space and a carriage return around it, it verifies
+    code, out = _check(path, f" 3:{h}\r\n")
+    assert code == 0 and out.startswith("VERIFIED: the first 3 of 5 entries (seq 0 to 2); ")
+
+
+def test_the_library_refuses_a_count_hash_that_is_not_one(tmp_path):
+    from recusal.checkpoint import Anchor
+
+    path, entries = _log(tmp_path, [PASS])
+    h = entries[0]["hash"]
+    for size, head in ((1, h.upper()), (1, "not-a-hash"), (1, h[:63]), (1, None), (0, h)):
+        with pytest.raises(ValueError):
+            Anchor.count_hash(size, head)
+    assert Anchor.count_hash(1, h).head == h and Anchor.count_hash(0, GENESIS).size == 0
+
+
 def test_a_call_reports_its_disposition_from_the_verified_prefix(tmp_path):
     path, entries = _log(tmp_path, [PASS])
     log = AuditLog(path)

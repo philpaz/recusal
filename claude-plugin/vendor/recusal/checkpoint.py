@@ -79,7 +79,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 from ._signing import ML_DSA_44, Signature, check_note, read_keys
-from .audit import GENESIS, _read_strict, verify
+from .audit import _HEX64, GENESIS, _read_strict, verify
 from .tlog import Tree, entry_leaves, parse_checkpoint, split_note
 
 __all__ = [
@@ -458,9 +458,16 @@ class Anchor(NamedTuple):
 
     @classmethod
     def count_hash(cls, size: int, head: str) -> "Anchor":
-        """A ``COUNT:HASH`` checkpoint, taken as given."""
+        """A ``COUNT:HASH`` checkpoint, taken as given. ``head`` is an entry's hash as recusal
+        writes it, 64 lowercase hex digits, and the genesis hash where ``size`` is 0; anything
+        else raises ``ValueError``, so that a mistyped checkpoint is never read as a log in
+        conflict with it (0.23 sign-off, 4.7; sign-off review 2, B3)."""
         if not isinstance(size, int) or isinstance(size, bool) or size < 0:
             raise ValueError(f"a checkpoint's count is a whole number of entries, not {size!r}")
+        if not isinstance(head, str) or _HEX64.fullmatch(head) is None:
+            raise ValueError(f"a checkpoint's hash is 64 lowercase hex digits, not {head!r}")
+        if size == 0 and head != GENESIS:
+            raise ValueError("a checkpoint of no entries names the genesis hash, 64 zeros")
         return cls("count_hash", size, head, None, "as_given", ())
 
     @classmethod
