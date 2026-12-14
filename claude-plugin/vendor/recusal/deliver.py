@@ -1,6 +1,6 @@
 """Delivering a log's committed entries to a witness, outside the append path.
 
-0.23 design, section 3 (`_internal/recusal-023-design-2026-12-12.md`, a draft for review).
+Added in 0.23 as a reference. A C2SP checkpoint's delivery is :mod:`recusal.tlog_deliver`.
 The gate's append path is not touched: delivery is a separate step that reads the log file,
 asks the witness how far it has accepted (``latest``), and submits only the entries after
 that. It keeps no state of its own, so after a restart it resumes from the witness's

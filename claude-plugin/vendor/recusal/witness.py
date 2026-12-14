@@ -1,6 +1,6 @@
 """A witness that signs a checkpoint only for a history that extends the last one it accepted.
 
-0.23 design, section 4 (`_internal/recusal-023-design-2026-12-12.md`, a draft for review).
+Added in 0.23 as a reference. A C2SP checkpoint's witness is :mod:`recusal.tlog_witness`.
 A service that signs whatever head it is sent proves it received those bytes. This one
 keeps, per deployment, the last checkpoint it accepted, and signs a new one only when the
 submitted entries continue that chain: every link and every hash recomputed with the audit

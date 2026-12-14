@@ -739,7 +739,7 @@ def test_the_witness_s_cosignature_copied_from_another_checkpoint_fails(scene, c
 
 
 _OVERDUE = re.compile(
-    rf"OVERDUE: {re.escape(WITNESS)}, the witness you required, confirmed the first 6 entries "
+    rf"OVERDUE: {re.escape(WITNESS)}, the witness you required, cosigned the checkpoint of the first 6 entries "
     r"\(seq 0 to 5\), 61 minutes( [0-9]+ seconds?)? \([0-9]+ seconds\) old by this computer's "
     r"clock, past the limit you set \(--max-age\), 60 minutes \(3600 seconds\): freshness not "
     r"established"

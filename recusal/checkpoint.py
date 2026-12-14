@@ -54,8 +54,9 @@ claim."). A freshness limit is the reader's to set (``--max-age``); none is set 
 default ("no freshness limit configured"). With one, a checkpoint is ``fresh`` or
 ``overdue``; overdue still verifies the history, and freshness is not established (exit 2).
 Where the history verified and the checkpoint is overdue, the first line says so (ruling
-D-B1): it leads with OVERDUE, who confirmed the entries covered, how old that is and the
-limit, and the history's own line follows it unchanged (:attr:`Check.headline`).
+D-B1): it leads with OVERDUE, who cosigned the checkpoint of the entries covered, how old
+that is and the limit, and the history's own line follows it unchanged
+(:attr:`Check.headline`).
 
 Where a witness the reader required (``--witness``) did not confirm the checkpoint, that
 leads instead (ruling D-H1, applying D-W1): the first line says NOT WITNESSED
@@ -914,7 +915,7 @@ def _age_words(age: Age, anchor: "Anchor") -> Optional[str]:
         return f"age: no signed time dates {entries}: {_undated(anchor)}; {limit}"
     old = _old(age.seconds, age.clock)
     if age.source == "witness":
-        said = f"{age.signer}, {_confirmed_by(anchor, age)}, confirmed {entries}"
+        said = f"{age.signer}, {_confirmed_by(anchor, age)}, cosigned the checkpoint of {entries}"
         said += f" at {_when(age.signed)} {_SOURCE_WORDS[age.source]}"
     else:
         said = f"{age.signer} signed {entries} at {_when(age.signed)}, {_SOURCE_WORDS[age.source]}"
@@ -937,7 +938,9 @@ def _overdue_words(age: Age, anchor: "Anchor") -> str:
         )
     else:
         if age.source == "witness":
-            said = f"{age.signer}, {_confirmed_by(anchor, age)}, confirmed {entries}"
+            said = (
+                f"{age.signer}, {_confirmed_by(anchor, age)}, cosigned the checkpoint of {entries}"
+            )
         else:
             said = (
                 f"{age.signer} signed {entries} in the log's own signature (its operator's claim)"

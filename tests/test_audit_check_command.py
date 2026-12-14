@@ -1,7 +1,7 @@
 """0.23 design, section 3.4: the one verifier command the customer runs.
 
 ``recusal audit check LOG --checkpoint COUNT:HASH [--call HASH] [--json]``: the checkpoint is
-the one the customer fetched from their own witness. Two results, never one green
+one the customer supplies. Two results, never one green
 "verified": how far the history is verified (exit 0 only for verified, with any later
 entries named as unwitnessed), and, for a call, what that verified prefix establishes. The
 log is read strictly, as ``audit verify`` reads it: an unreadable line is a break, never

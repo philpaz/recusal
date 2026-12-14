@@ -145,7 +145,7 @@ def test_the_customer_s_witness_required_and_present_is_witnessed_exit_0_green(t
         "gave, time 1797121126 (2026-12-13T00:18:46Z)"
     )
     assert lines[5] == (
-        f"age: {W_ML}, the witness you required, confirmed the first 31 entries (seq 0 to 30) "
+        f"age: {W_ML}, the witness you required, cosigned the checkpoint of the first 31 entries (seq 0 to 30) "
         "at time 1797121126 (2026-12-13T00:18:46Z) in its cosignature: 10 minutes (600 "
         "seconds) old by the time given, which read time 1797121726 (2026-12-13T00:28:46Z); no "
         "freshness limit configured"
@@ -444,8 +444,8 @@ def test_with_two_witnesses_required_the_oldest_cosignature_dates_it(tmp_path, k
         assert anchor.status == "witnessed"
         assert (check.age.signer, check.age.seconds) == (signer, seconds)
         assert check.words().age.startswith(
-            f"age: {signer}, the oldest cosignature of the 2 witnesses you required, confirmed "
-            "the first entry (seq 0) at "
+            f"age: {signer}, the oldest cosignature of the 2 witnesses you required, "
+            "cosigned the checkpoint of the first entry (seq 0) at "
         )
 
 
@@ -470,7 +470,7 @@ def test_with_two_witnesses_required_one_dated_ahead_of_the_clock_is_overdue(tmp
         assert code == 2, out
         assert lines[0] == (
             f"OVERDUE: {ahead}, one of the 2 witnesses you required, its cosignature dated "
-            "ahead of the clock, confirmed the first 5 entries (seq 0 to 4), 30 days (2592000 "
+            "ahead of the clock, cosigned the checkpoint of the first 5 entries (seq 0 to 4), 30 days (2592000 "
             "seconds) ahead of the time given, so no age within the limit you set (--max-age), "
             "60 minutes (3600 seconds) is established: freshness not established"
         )
@@ -543,9 +543,10 @@ def test_the_witness_offline_61_minutes_against_a_60_minute_limit(tmp_path, keys
     assert code == 2  # freshness not established
     # D-B1: the first line says OVERDUE, in the scenario's order; the history follows it
     overdue = (
-        "OVERDUE: customer.example/w1, the witness you required, confirmed the first 100 "
-        "entries (seq 0 to 99), 61 minutes (3660 seconds) old by the time given, past the "
-        "limit you set (--max-age), 60 minutes (3600 seconds): freshness not established"
+        "OVERDUE: customer.example/w1, the witness you required, cosigned the checkpoint of "
+        "the first 100 entries (seq 0 to 99), 61 minutes (3660 seconds) old by the time "
+        "given, past the limit you set (--max-age), 60 minutes (3600 seconds): freshness not "
+        "established"
     )
     assert lines[0] == overdue
     assert lines[1].startswith(
@@ -553,7 +554,7 @@ def test_the_witness_offline_61_minutes_against_a_60_minute_limit(tmp_path, keys
         "unwitnessed; checkpoint witnessed ("
     )
     age = (
-        "age: customer.example/w1, the witness you required, confirmed the first 100 entries "
+        "age: customer.example/w1, the witness you required, cosigned the checkpoint of the first 100 entries "
         "(seq 0 to 99) at time 1797196340 (2026-12-13T21:12:20Z) in its cosignature: 61 "
         "minutes (3660 seconds) old by the time given, which read time 1797200000 "
         "(2026-12-13T22:13:20Z); the limit you set (--max-age), 60 minutes (3600 seconds): "

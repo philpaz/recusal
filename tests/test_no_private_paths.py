@@ -26,19 +26,9 @@ ROOT = Path(__file__).resolve().parents[1]
 #: backslash escaped once (as JSON and a Python string write it), then the notes' prefix.
 PRIVATE = re.compile(rb"_internal(?:/|\\{1,2})recusal-")
 
-#: The only files that may still name one. recusal/witness.py and recusal/deliver.py, and
-#: the plugin's vendored copies of them, cite the 0.23 design by its private path on their
-#: third line; whether those two modules ship waits on the owner's ruling. This list is
-#: emptied when the owner rules on those modules: each file here must still name the path
-#: (below), so the list cannot outlive the reason for it.
-ALLOWED = frozenset(
-    {
-        "recusal/witness.py",
-        "recusal/deliver.py",
-        "claude-plugin/vendor/recusal/witness.py",
-        "claude-plugin/vendor/recusal/deliver.py",
-    }
-)
+# No file may name one. recusal/witness.py and recusal/deliver.py, and the plugin's copies of
+# them, were allowed to until the owner ruled that they ship with the path removed (0.23, review
+# 3, round 4); none is allowed now.
 
 #: What a walk of the tree passes over: folders a checkout never tracks.
 _UNTRACKED_DIRS = {
@@ -103,14 +93,10 @@ def _naming() -> Tuple[str, int, Set[str], List[str]]:
     return how, read, hits, lines
 
 
-def test_no_file_names_a_private_path_but_the_two_held_modules():
+def test_no_file_names_a_private_path():
     how, read, hits, lines = _naming()
     assert read > 100, f"{how} found only {read} files to read under {ROOT}"
-    named = [line for line in lines if line.split(":", 1)[0] not in ALLOWED]
-    assert named == [], f"a private path, found by {how}: {named}"
-    # each file allowed still names one, where it is present: the list empties with them
-    present = {path for path in ALLOWED if (ROOT / path).is_file()}
-    assert present <= hits, f"allowed, but no longer naming a private path: {present - hits}"
+    assert hits == set() and lines == [], f"a private path, found by {how}: {lines}"
 
 
 def test_the_pattern_finds_either_separator_and_nothing_else():

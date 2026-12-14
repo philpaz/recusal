@@ -1047,7 +1047,8 @@ def audit_check_command(
     now: Optional[float] = None,
     stdout: Optional[TextIO] = None,
 ) -> int:
-    """Check an audit log against a checkpoint the customer fetched from their own witness:
+    """Check an audit log against a checkpoint the customer supplies (it counts as their
+    witness's only when checked with ``witnesses`` and that witness's key):
     ``checkpoint`` as ``COUNT:HASH``, or ``checkpoint_file``, a C2SP checkpoint whose
     signatures are checked against ``keys`` (verifier key strings, ``--key``) and
     ``witnesses``, the witnesses the customer requires (``--witness``), each of whose
@@ -2838,23 +2839,26 @@ def _run(argv: Optional[List[str]] = None) -> int:
     )
     p_check = audit_sub.add_parser(
         "check",
-        help="check a log against a checkpoint from your own witness: how far it is "
-        "verified, and what that shows for a call (exit 0 verified, 1 not, 2 error, a "
-        "signed checkpoint not checked, or one overdue under --max-age, 3 a call provisional "
-        "or not established)",
+        help="check a log against a checkpoint you supply: how far it is verified, and what "
+        "that shows for a call (exit 0 verified, which says a witness of yours saw it only "
+        "where the checkpoint is witnessed; 1 not; 2 error, a signed checkpoint not checked, a "
+        "witness you required missing, or overdue under --max-age; 3 a call provisional or "
+        "not established)",
     )
     p_check.add_argument("log", help="path to the JSONL audit log")
     p_check_anchor = p_check.add_mutually_exclusive_group(required=True)
     p_check_anchor.add_argument(
         "--checkpoint",
         metavar="COUNT:HASH",
-        help="the checkpoint you fetched from your witness yourself",
+        help="a checkpoint you supply, as a count and the last entry's hash; it carries no "
+        "signature, so nothing shows who made it",
     )
     p_check_anchor.add_argument(
         "--checkpoint-file",
         metavar="FILE",
-        help="a C2SP checkpoint (tlog-checkpoint) you fetched from your witness yourself; "
-        "a signed one exits 2 unless --key checks its log's signature",
+        help="a C2SP checkpoint (tlog-checkpoint) you supply; a signed one exits 2 unless "
+        "--key checks its log's signature, and it counts as your witness's only when it is "
+        "checked with --witness and that witness's key",
     )
     p_check.add_argument(
         "--key",

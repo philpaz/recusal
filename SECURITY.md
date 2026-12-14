@@ -550,6 +550,18 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   test. File-backed appends support concurrent processes through an inter-process lock
   (`<path>.lock`); the in-memory `entries` mirror remains process-local, so under concurrency
   verify the file, not one process's mirror.
+- **`recusal audit check` checks a log against a checkpoint you supply, and exit 0 with
+  `VERIFIED` does not mean a witness of yours saw the history.** (0.23.0.) Beside an
+  `as_given` checkpoint (a `COUNT:HASH`, or a C2SP checkpoint with no signature) or an
+  `authenticated` one (its log's signature verifies under a key you gave, and no witness was
+  required), the history reads `VERIFIED` and the command exits 0; the qualifier after the
+  semicolon says which it is. Only `witnessed`, with `--witness` and that witness's key, says
+  a witness of yours cosigned it: the command cannot tell where a checkpoint came from. Even
+  witnessed, the check does not show a record the operator never writes, records held back
+  from your witness and left out of the log handed over, an entry written false and then
+  delivered, or a witness that colludes with the operator, and a witness key the operator gave
+  you passes as yours. [`docs/CLI.md`](docs/CLI.md#when-the-operator-is-the-one-you-check)
+  gives each attempt with what the command shows.
 - **Verify the artifacts you install.** The releases carry build provenance naming the
   reusable builder workflow, Sigstore signature bundles, and PyPI's own PEP 740 attestation.
   [`docs/VERIFY.md`](docs/VERIFY.md) is the procedure, with a negative control for each check
@@ -626,7 +638,7 @@ deny-list engine, which lives in the installable package as `recusal.deny_list`
 | **Data exfiltration** | Egress-allowlist policy refuses outbound calls to non-allowlisted destinations (recipe). | Define the allowlist. |
 | **Wrong-subject write** | Subject-guard policy: a write must target the session's active subject (the signature recipe; a real catch in `docs/PROVEN.md`). | Bind the active subject per turn. |
 | **Runaway loop / cost** | Tiered action-budget policy (recipe). | The hook is per-call; persist the counter. |
-| **Tampering with the audit record** | Hash-chained log detects an edit or reorder of any entry with a surviving successor; `sinks=[...]` mirrors every committed entry to an external holder (a sink failure fails the append closed), `verify_on_open=True` refuses to extend a file that fails verification, and `expected_head=(count, hash)` refuses truncation, tail-suffix rewrite, and forged appends. | Every anchoring control is opt-in, and an anchor is only as good as the place you keep it: without one, a truncated tail is still a self-consistent chain. The digest is unkeyed, and the in-memory mirror is per-process. |
+| **Tampering with the audit record** | Hash-chained log detects an edit or reorder of any entry with a surviving successor; `sinks=[...]` mirrors every committed entry to an external holder (a sink failure fails the append closed), `verify_on_open=True` refuses to extend a file that fails verification, and `expected_head=(count, hash)` refuses truncation, tail-suffix rewrite, and forged appends. `recusal audit check` checks a log against a checkpoint you supply, which a witness you run can cosign (`--witness`). | Every anchoring control is opt-in, and an anchor is only as good as the place you keep it: without one, a truncated tail is still a self-consistent chain. The digest is unkeyed, and the in-memory mirror is per-process. Exit 0 with `VERIFIED` from `audit check` does not mean a witness of yours saw the history: only `witnessed` does. |
 | **Supply chain (CI)** | Every third-party action in every workflow is pinned to an immutable commit SHA (a moving tag is a rug-pull surface), zizmor audits the workflow files as a blocking CI check, the release workflow reruns the full gate at the exact release commit before building, the build and its provenance attestation run in the reusable `build-dist.yml` workflow (the documented SLSA Build L3 pattern; verify with `--signer-workflow`), and the release artifacts are Sigstore-signed in CI with the bundles attached to the GitHub Release (publish fails closed behind signing). Signed, exactly: the built sdist and wheel plus GitHub's generated tag `.tar.gz` and `.zip` source archives, keylessly, at the release boundary. Only the built sdist and wheel receive build-provenance attestations and publish to PyPI. Not signed: anything at runtime - the runtime is stdlib-pure and verifies no signatures; manifests and audit logs are hash-integrity artifacts, not signed ones. | The SHAs are updated deliberately, by hand, when an action is upgraded; a same-repo reusable workflow is as isolated as the repository's own change controls. |
 
 The through-line: the design gives you an **independent, deterministic seam that fails

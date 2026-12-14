@@ -2007,6 +2007,9 @@ regenerated. Each adapter stays on its own version.
   one takes the process's default mode where it was owner-only (0600) on POSIX; a read-only
   one is refused (`recusal init: cleanup not written: ... is read-only`, exit 1). The check
   that the file did not change while the grant was being added is as before.
+- **What the docs say.** `SECURITY.md` states the limit above, what the check cannot show,
+  and `audit check` beside the audit log's other anchors; `docs/CLI.md` has the command's
+  reference, and states the limit beside its exit codes.
 
 ### Tested
 
@@ -2028,8 +2031,9 @@ regenerated. Each adapter stays on its own version.
 - `tests/test_proof_vector.py` (13 tests) runs the three commands of
   `examples/proof-vector/README.md` at the clock its `expected/` folder was made at, and
   compares what they print.
-- The fixes that reviews of this release's build asked for were each tested against copies of
-  the source broken on purpose: 48 breaks, and each fails a test written for it.
+- The fixes that reviews of this release's build asked for, and the test of the README's note,
+  were each tested against copies of the source broken on purpose: 61 breaks, and each fails
+  a test written for it.
 
 ## [0.22.2] - 2026-12-14
 

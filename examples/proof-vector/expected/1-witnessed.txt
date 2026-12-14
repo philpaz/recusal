@@ -3,4 +3,4 @@ checkpoint: C2SP, origin acme.example/recusal-audit/v1/agents-pq, size 31, root 
 signature by acme.example/recusal-audit/v1/agents-pq, key ID 690e874c: ML-DSA-44, log, verified, time 1797121126 (2026-12-13T00:18:46Z)
 signature by customer.example/witness-mldsa, key ID 37cfd0b3: ML-DSA-44, cosigner, verified, time 1797121126 (2026-12-13T00:18:46Z)
 witness required, customer.example/witness-mldsa, key ID 37cfd0b3: cosigned it, verified under the key you gave, time 1797121126 (2026-12-13T00:18:46Z)
-age: customer.example/witness-mldsa, the witness you required, confirmed the first 31 entries (seq 0 to 30) at time 1797121126 (2026-12-13T00:18:46Z) in its cosignature: 61 minutes (3660 seconds) old by the time given, which read time 1797124786 (2026-12-13T01:19:46Z); no freshness limit configured
+age: customer.example/witness-mldsa, the witness you required, cosigned the checkpoint of the first 31 entries (seq 0 to 30) at time 1797121126 (2026-12-13T00:18:46Z) in its cosignature: 61 minutes (3660 seconds) old by the time given, which read time 1797124786 (2026-12-13T01:19:46Z); no freshness limit configured
