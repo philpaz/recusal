@@ -42,7 +42,8 @@ def git_bash() -> Optional[str]:
     git = shutil.which("git")
     if git is None:
         return None
-    for top in Path(git).resolve().parents[:3]:  # Git\cmd\git.exe, Git\mingw64\bin\git.exe
+    # Git\cmd\git.exe, Git\mingw64\bin\git.exe; a list, as slicing parents is 3.10 and later
+    for top in list(Path(git).resolve().parents)[:3]:
         for candidate in (top / "bin" / "bash.exe", top / "usr" / "bin" / "bash.exe"):
             if candidate.is_file():
                 return str(candidate)
