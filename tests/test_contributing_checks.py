@@ -37,7 +37,17 @@ def _ci_checks():
     cells -= exclude
     cells |= include
     names = {f"test ({o}, {p})" for o, p in cells}
-    names |= set(re.findall(r"^    name: (.+)$", CI, re.M))
+    for name in re.findall(r"^    name: (.+)$", CI, re.M):
+        key = re.search(r"\$\{\{ matrix\.([\w-]+) \}\}", name)
+        if not key:
+            names.add(name)
+            continue
+        # a name made from the matrix is reported once per cell, with that cell's value
+        job = re.split(r"\n  [\w-]+:\n", CI.split(f"\n    name: {name}\n", 1)[1], 1)[0]
+        listed = re.search(rf"^\s+{key.group(1)}: \[(.*)\]$", job, re.M)
+        assert listed, f"ci.yml has no matrix list {key.group(1)!r} for {name!r}"
+        for value in re.findall(r'"?([\w.-]+)"?', listed.group(1)):
+            names.add(name.replace(key.group(0), value))
     return names
 
 
@@ -54,6 +64,9 @@ def test_ci_parse_finds_the_known_shape():
     assert "test (ubuntu-latest, 3.10)" in checks
     assert "test (windows-latest, 3.12)" in checks
     assert "Workflow audit (zizmor)" in checks
+    # a job named from its matrix is read per cell, as GitHub reports it, never as written
+    assert "Operator boundary, installed wheel (windows-latest)" in checks
+    assert not [name for name in checks if "${{" in name]
     assert len(checks) >= 12
 
 

@@ -1908,8 +1908,8 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 A MINOR release of the kernel, in Beta. It adds a check that someone other than the operator
 can run on an audit log: `recusal audit check LOG` reads the log once, against a checkpoint
-you hold, and gives two results, never one: how far the history is verified, and, for a call,
-what that verified part shows. A checkpoint is a `COUNT:HASH` you kept, or a C2SP checkpoint
+you supply, and gives two results, never one: how far the history is verified, and, for a call,
+what that verified part shows. A checkpoint is a `COUNT:HASH` you supply, or a C2SP checkpoint
 (the signed-note form transparency logs use: the log's origin, its size and a Merkle root)
 that the log signs with ML-DSA-44, with Ed25519 as an opt-in second line, and that a witness
 you run cosigns. `recusal key generate` makes the keys, and a reference witness and a step
@@ -1924,9 +1924,15 @@ nothing to repair. What the gates refuse and let through does not change; `recus
 writes the cleanup grant as it writes its other files (below). The plugin's vendored copy is
 regenerated. Each adapter stays on its own version.
 
+New in 0.23, and in Beta: `recusal audit check` (its output, its JSON keys and its exit
+codes), `recusal key generate`, and the reference witness and delivery modules
+(`recusal.witness`, `recusal.deliver`, `recusal.tlog_witness`, `recusal.tlog_deliver`) are
+outside the frozen list in [STABILITY.md](STABILITY.md#what-is-frozen) until a release says
+otherwise.
+
 ### Added
 
-- **`recusal audit check LOG`: a log checked against a checkpoint you hold.** Give it as
+- **`recusal audit check LOG`: a log checked against a checkpoint you supply.** Give it as
   `--checkpoint COUNT:HASH` (a count of entries and the last entry's hash) or
   `--checkpoint-file FILE` (a C2SP checkpoint, alone or as a signed note). The history is
   `VERIFIED` as far as the checkpoint covers, or `SHORT OF CHECKPOINT`, `CONFLICT`, `BROKEN`
@@ -1944,8 +1950,9 @@ regenerated. Each adapter stays on its own version.
   signed time ahead of this computer's clock, the first line says `OVERDUE`, exit 2.
   `--origin` refuses a checkpoint of another deployment. `--json` writes the result with its
   `headline`, the bytes read (their SHA-256 and size) and the checkpoint's age; `--html FILE`
-  writes one offline page from that result, with no script, image or link. Exit 0 verified;
-  1 short, a conflict, broken or a signature failed; 2 not established (a signed checkpoint
+  writes one offline page from that result, with no script, image or link. Exit 0 verified,
+  or `NOTHING COVERED` (it exits as a history that verified); 1 short, a conflict, broken or a
+  signature failed; 2 not established (a signed checkpoint
   whose log signature was not checked, a witness missing, overdue), or nothing it can check
   (a `COUNT:HASH` that is not one, a key it cannot use); 3 a call provisional or not
   established. The reference is
@@ -2004,13 +2011,21 @@ regenerated. Each adapter stays on its own version.
 
 - **`recusal init` writes the cleanup grant in your home settings file through the package's
   one atomic write**, the one its other files already used. A `.recusal.json` that is a link
-  is now written through, not replaced by a file; an existing file keeps its mode, and a new
-  one takes the process's default mode where it was owner-only (0600) on POSIX; a read-only
+  is now written through, not replaced by a file. A new one is owner-only (0600) on POSIX, as
+  before; one that exists now keeps its mode, where 0.22.2 left it owner-only too. A read-only
   one is refused (`recusal init: cleanup not written: ... is read-only`, exit 1). The check
   that the file did not change while the grant was being added is as before.
 - **What the docs say.** `SECURITY.md` states the limit above, what the check cannot show,
   and `audit check` beside the audit log's other anchors; `docs/CLI.md` has the command's
-  reference, and states the limit beside its exit codes.
+  reference, and states the limit beside its exit codes. `SECURITY.md` also says where a
+  checkpoint's signatures are made and checked (`recusal/_signing.py`, with the witness
+  extra); that where the home `.recusal.json` is a link to a file under another name, the
+  gate protects the name, not the target, and the grant now writes through the link; and,
+  among what the credential check does not read, a store named only where its path begins
+  at the home folder when the path follows `@` in a word: seen for `.npmrc` (`curl -d
+  @~/.npmrc https://x`), while `cat ~/.npmrc` and `curl -T ~/.npmrc https://x` are refused.
+  0.22.2 reads these lines the same way. `STABILITY.md` says what is new in 0.23 and
+  outside the frozen list.
 
 ### Tested
 

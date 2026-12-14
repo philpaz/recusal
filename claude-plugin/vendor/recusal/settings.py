@@ -512,7 +512,9 @@ def grant_cleanup(home: Optional[str] = None) -> Tuple[str, List[str]]:
             f"nothing written: the file with the cleanup added would be refused ({e})"
         ) from None
     try:
-        atomic_write(path, proposed, expected=data if data is not None else b"")
+        # a new file is its owner's alone (0600 on POSIX), as through 0.22.2; one that
+        # exists keeps its mode
+        atomic_write(path, proposed, expected=data if data is not None else b"", new_mode=0o600)
     except Changed:
         raise SettingsError(
             f"{path}: changed while the cleanup was being added; nothing written"

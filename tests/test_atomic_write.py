@@ -166,3 +166,64 @@ def test_the_chain_witness_store_is_written_whole_or_not_at_all(tmp_path, monkey
         witness._write(str(target), '{"two": 2}')
     assert target.read_text(encoding="utf-8") == '{"one": 1}'
     assert sorted(p.name for p in target.parent.iterdir()) == ["d.json"]
+
+
+def _home_with(tmp_path, name, mode=None):
+    """A home folder for the cleanup consent: empty, or holding a settings file of ``mode``."""
+    from recusal.settings import SETTINGS_NAME
+
+    home = tmp_path / name
+    home.mkdir()
+    if mode is not None:
+        held = home / SETTINGS_NAME
+        held.write_text('{"version": 1}\n', encoding="utf-8")
+        os.chmod(str(held), mode)
+    return str(home)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes; Windows keeps only the write bit")
+def test_the_cleanup_consent_makes_a_new_home_file_owner_only_and_keeps_one_that_exists(tmp_path):
+    """Through 0.22.2 ``recusal init`` wrote the cleanup consent through ``mkstemp``, so a new
+    home settings file was its owner's alone (0600). The shared write made a new one with the
+    process's default mode until the consent asked for 0600 (``new_mode``). A new file is 0600
+    under the usual umask and under none; one that exists keeps its mode (0644 stays 0644);
+    and a writer that asks no mode still gets the process's default, as before."""
+    from recusal.settings import grant_cleanup
+
+    old = os.umask(0o022)
+    try:
+        for umask in (0o022, 0o000):
+            os.umask(umask)
+            path, added = grant_cleanup(_home_with(tmp_path, f"new-{umask:o}"))
+            assert added and os.stat(path).st_mode & 0o777 == 0o600, (umask, path)
+        os.umask(0o022)
+        path, added = grant_cleanup(_home_with(tmp_path, "held", mode=0o644))
+        assert added and os.stat(path).st_mode & 0o777 == 0o644, path
+        # the other writers ask no mode: a new file takes the process's default
+        plain = tmp_path / "plain.json"
+        atomic_write(str(plain), "{}\n")
+        assert plain.stat().st_mode & 0o777 == 0o644
+    finally:
+        os.umask(old)
+
+
+def test_the_cleanup_consent_asks_mode_0600_on_every_platform(monkeypatch, tmp_path):
+    """The mode asked for the cleanup consent's file is pinned here, where every platform runs
+    it; the mode a new file gets, and that one that exists keeps its own, are pinned on POSIX
+    above. A writer that asks no mode makes its file without ``os.open``."""
+    from recusal import _atomic
+    from recusal.settings import grant_cleanup
+
+    asked = []
+    real = os.open
+
+    def recording(path, flags, mode=0o777):
+        asked.append(mode)
+        return real(path, flags, mode)
+
+    monkeypatch.setattr(_atomic.os, "open", recording)
+    grant_cleanup(_home_with(tmp_path, "new"))
+    grant_cleanup(_home_with(tmp_path, "held", mode=0o644))
+    assert asked == [0o600, 0o600]
+    atomic_write(str(tmp_path / "plain.json"), "{}\n")
+    assert asked == [0o600, 0o600]

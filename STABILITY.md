@@ -44,6 +44,11 @@ attached to it.
    the perimeter as a MINOR addition with the kernel byte-identical to 0.8.0 (pinned by
    test), and it is held to the same freeze from here on.
 
+New in 0.23, and in Beta: `recusal audit check` (its output, its JSON keys and its exit
+codes), `recusal key generate`, and the reference witness and delivery modules
+(`recusal.witness`, `recusal.deliver`, `recusal.tlog_witness`, `recusal.tlog_deliver`) are
+outside the frozen list above until a release says otherwise.
+
 The kernel's byte pin moved once, in 0.12.4, for a fix: a `Finding` built with a string
 severity, an unknown level, or a non-bool `passed` folded as a PASS, because the fold
 compared the enum by identity and read the outcome by truthiness. The fold rule for valid

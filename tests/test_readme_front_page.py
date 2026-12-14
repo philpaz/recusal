@@ -260,9 +260,9 @@ def test_what_the_note_says_0_23_0_adds_is_what_the_command_does(tmp_path, capsy
     flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
     for claim in (
         "`recusal audit check` lets someone other than the operator check an audit log",
-        "It reads the log against a checkpoint you hold and gives two results, never one: how "
+        "It reads the log against a checkpoint you supply and gives two results, never one: how "
         "far the history is verified, and, for a call (`--call`), what that verified part shows",
-        "The checkpoint is a `COUNT:HASH` you kept, or a C2SP checkpoint that the log signs with "
+        "The checkpoint is a `COUNT:HASH` you supply, or a C2SP checkpoint that the log signs with "
         "ML-DSA-44 and a witness you run cosigns; `recusal key generate` makes the keys",
         "With `--witness` and your witness's key the checkpoint is `witnessed` where that "
         "cosignature verifies; where it does not, the first line says `NOT WITNESSED` or "

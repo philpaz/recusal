@@ -92,9 +92,9 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 > **New with 0.23.0**
 >
 > `recusal audit check` lets someone other than the operator check an audit log. It reads the
-> log against a checkpoint you hold and gives two results, never one: how far the history is
+> log against a checkpoint you supply and gives two results, never one: how far the history is
 > verified, and, for a call (`--call`), what that verified part shows. The checkpoint is a
-> `COUNT:HASH` you kept, or a C2SP checkpoint that the log signs with ML-DSA-44 and a witness
+> `COUNT:HASH` you supply, or a C2SP checkpoint that the log signs with ML-DSA-44 and a witness
 > you run cosigns; `recusal key generate` makes the keys. With `--witness` and your witness's
 > key the checkpoint is `witnessed` where that cosignature verifies; where it does not, the
 > first line says `NOT WITNESSED` or `SIGNATURE FAILED`, and no call is allowed or refused.
@@ -148,8 +148,9 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 > differs from 0.22.2 in the modules behind `audit check` and `key generate`
 > (`checkpoint`, `tlog`, `tlog_witness`, `tlog_deliver`, `witness`, `deliver`, `_signing`,
 > `_audit_html` and `_atomic`), the command line that adds the two commands, the audit log's
-> reader, which gives `audit check` the log's bytes and entries from one read, and the
-> cleanup grant, now written by the shared atomic write. The full list is
+> reader, which gives `audit check` the log's bytes and entries from one read, the cleanup
+> grant, now written by the shared atomic write, and `codex.py`, whose `init` now imports
+> that write from `_atomic` (one line). The full list is
 > in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0230---2026-12-14).
 
 <p align="center">
@@ -1404,7 +1405,7 @@ applies it at each stage of a `G0`-`G8` release decision.
 | `recusal.settings` | the settings file, `.recusal.json` (Beta): `settings_policy(project_root)` is the default deny-list with the settings in force applied |
 | `recusal.mcp` · `recusal.mcp_fetch` | MCP tool and server-instruction integrity: pin supported source templates, observed server instructions, and complete tool declarations; refuse represented drift (`diff_observation`); enforce approved runtime tool names at call time (pure kernel); collect a live catalog over stdio (fetcher, the one module that spawns a process). Full boundary statement: [`docs/MCP.md`](https://github.com/philpaz/recusal/blob/main/docs/MCP.md) |
 | `recusal.audit` | tamper-evident, hash-chained log of every verdict |
-| `recusal.tlog` · `recusal.checkpoint` · `recusal.tlog_deliver` · `recusal.tlog_witness` | the audit log as a C2SP transparency log: its Merkle tree and checkpoints (`Tree`, `checkpoint_text`, `parse_checkpoint`); `check_log`, the check `recusal audit check` runs of a log against a checkpoint you hold; delivery of each checkpoint to a witness, with a record of what it cosigned (`deliver_checkpoint`, `deliver_and_record`, `keep_delivering`); and `TreeWitness`, a reference witness for one process. `TreeWitness.from_key_file(folder, key_file, logs={origin: [verifier keys]})` builds one that cosigns with a key file `recusal key generate` made. Signing, and checking a signature, need `pip install "recusal[witness]"` |
+| `recusal.tlog` · `recusal.checkpoint` · `recusal.tlog_deliver` · `recusal.tlog_witness` | the audit log with C2SP checkpoints: its Merkle tree and checkpoints (`Tree`, `checkpoint_text`, `parse_checkpoint`); `check_log`, the check `recusal audit check` runs of a log against a checkpoint you supply; delivery of each checkpoint to a witness, with a record of what it cosigned (`deliver_checkpoint`, `deliver_and_record`, `keep_delivering`); and `TreeWitness`, a reference witness for one process. `TreeWitness.from_key_file(folder, key_file, logs={origin: [verifier keys]})` builds one that cosigns with a key file `recusal key generate` made. Signing, and checking a signature, need `pip install "recusal[witness]"` |
 | `recusal.classify` | deterministic failure classifier + router |
 | `recusal.gates` | staged `G0`-`G8` release-gate adjudication, `compute_verdict` at each checkpoint |
 
