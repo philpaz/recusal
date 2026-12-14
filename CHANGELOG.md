@@ -2185,6 +2185,15 @@ own version.
   per-call variable replaced by one plain slot per policy. Two new tests share one policy
   between two threads, held together inside the policy call, and between two asyncio tasks
   in one thread; each fails under that change.
+- **The checkers' PowerShell.** `tools/pwsh_check.py` and `tools/secret_check.py` now give
+  the PowerShell they run a `PSModulePath`: the folder of the modules it ships with, first,
+  and none of the other folders the machine's path names. Their PowerShell keeps no cache of
+  what modules export, so each start worked that out again for the folders on the machine's
+  path, in that path's order. On this project's Windows CI job the tests that start a real
+  PowerShell took about 88 percent of a two-hour run, and one line's probe passed its 30
+  seconds twice in the run for this release's merge. Neither checker's lines or figures
+  change: `pwsh_check` with one seed gives the same report before and after (120 lines, 88
+  protected writes, 88 refused).
 
 ## [0.22.0] - 2026-12-12
 
