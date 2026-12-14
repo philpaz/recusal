@@ -418,9 +418,18 @@ def test_a_kept_021_gate_with_the_flag_writes_and_says_this_gate_does_not_use_it
 REFUSAL = "needs a person at a terminal"
 
 
+def _bash_major(bash):
+    """The major version of ``bash``, read from the bash itself."""
+    ran = subprocess.run(
+        [bash, "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True, timeout=60
+    )
+    return int(ran.stdout.strip())
+
+
 def _forms(python, project):
     """Each way of starting `recusal init --allow-cleanup yes` the review named: (name,
-    argv, the line given on stdin or None, the environment's additions)."""
+    argv, the line given on stdin, a file whose bytes stdin is, or None, the environment's
+    additions)."""
     words = ["init", "--dir", str(project), "--allow-cleanup", "yes"]
     line = "recusal " + " ".join(f'"{w}"' for w in words)
     forms = [
@@ -442,13 +451,22 @@ def _forms(python, project):
     ]
     bash = installed_recusal.git_bash()
     if bash is not None:
+        # the line in a file bash's stdin is: `source /dev/stdin` reads the whole file on
+        # every bash. On a pipe, bash 3.2 (macOS) may read nothing, as main's CI run for
+        # ad7d47c did once, so the piped form runs only where bash is 4 or newer
+        held = project / "line.sh"
+        held.write_text(line + "\n", encoding="utf-8")
+        forms += [("a line bash sources from stdin", [bash, "-c", "source /dev/stdin"], held, {})]
+        if _bash_major(bash) >= 4:
+            forms += [
+                (
+                    "a line piped to source /dev/stdin",
+                    [bash, "-c", f"printf '%s\\n' '{line}' | source /dev/stdin"],
+                    None,
+                    {},
+                )
+            ]
         forms += [
-            (
-                "a line piped to source /dev/stdin",
-                [bash, "-c", f"printf '%s\\n' '{line}' | source /dev/stdin"],
-                None,
-                {},
-            ),
             (
                 "a bash alias",
                 [bash, "-c", f"shopt -s expand_aliases\nalias r=recusal\nr {line[8:]}"],
@@ -485,16 +503,18 @@ def test_however_recusal_is_started_with_no_terminal_yes_writes_no_grant(home, t
         project = tmp_path / f"project{k}"
         project.mkdir()
         name, argv, line, extra = _forms(python, project)[k]
-        r = subprocess.run(
-            argv,
-            input=line,
-            stdin=None if line is not None else subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            env=installed_recusal.environment(home, **extra),
-            cwd=str(project),
-            timeout=120,
-        )
+        held = line if isinstance(line, Path) else None
+        with open(held, "rb") if held is not None else open(os.devnull, "rb") as source:
+            r = subprocess.run(
+                argv,
+                input=None if held is not None else line,
+                stdin=source if held is not None or line is None else None,
+                capture_output=True,
+                text=True,
+                env=installed_recusal.environment(home, **extra),
+                cwd=str(project),
+                timeout=120,
+            )
         said = r.stdout + r.stderr
         # recusal ran (its gate is written) and refused the grant, naming why
         assert (project / ".claude" / "hooks" / cli.GATE_FILENAME).is_file(), (name, said)
