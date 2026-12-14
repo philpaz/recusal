@@ -314,6 +314,15 @@ def test_a_climb_above_a_folder_read_as_home_goes_from_where_it_is(known, work, 
     assert ["~", ".npmrc"] in cr._joined(work, climb, cr._roots(known))
 
 
+def test_a_path_under_a_folder_read_as_home_is_read_for_another_users_home():
+    # the 0.22.1 miss at its source: a joined path that came to lie under a folder read as
+    # `~` was given back as it lay there (`~/../bob/.npmrc`), never read for another user's
+    # home folder as `~/../bob/.npmrc` written is
+    roots = [(("~",), ["~"])]
+    assert cr._read(["~", "..", "bob", ".npmrc"], roots) == ["~", ".npmrc"]
+    assert cr._joined(["~", "a"], ["..", "..", "bob", ".npmrc"], roots) == [["~", ".npmrc"]]
+
+
 @pytest.mark.parametrize(
     "parts", [["c:", ".."], ["", ".."], ["~", "..", ".."], ["~", "..", "..", ".."]]
 )
