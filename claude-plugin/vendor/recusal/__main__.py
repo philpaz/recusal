@@ -2830,8 +2830,8 @@ def _run(argv: Optional[List[str]] = None) -> int:
         "--max-age",
         metavar="DURATION",
         help="a freshness limit you set, digits and a unit, s, m, h or d; none by default. "
-        "Past it by this computer's clock, or with no signed time that verifies, the "
-        "checkpoint is overdue: exit 2, freshness not established",
+        "Past it by this computer's clock, ahead of that clock, or with no signed time that "
+        "verifies, the checkpoint is overdue: exit 2, freshness not established",
     )
     p_check.add_argument(
         "--origin",

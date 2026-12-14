@@ -131,7 +131,7 @@ ANCHOR_STATUSES = (
 #: under the key given, failed, or is missing (no line by its name and key ID).
 REQUIRED_STATUSES = ("verified", "failed", "missing")
 #: How a checkpoint's age stands against a limit the reader set: none set, within it, or past
-#: it (or no verified time shows it within it).
+#: it (or no verified time shows it within it, or its signed time is ahead of the clock).
 AGE_STATUSES = ("no_limit", "fresh", "overdue")
 #: Whose signed time dates a checkpoint: the log's own signature (its operator's claim), or,
 #: where the reader required witnesses, their cosignatures (0.23 ruling D-F1).
@@ -622,7 +622,9 @@ def _age(anchor: "Anchor", limit: Optional[int], now: Optional[float]) -> Age:
     """How old ``anchor`` is, against ``limit`` (seconds) and the clock (``now``, or this
     computer's where it is ``None``), as :class:`Age` describes, dated as :func:`_dated_by`
     says (0.23 ruling D-F1). With a limit, a checkpoint no verified time dates is
-    ``overdue``: nothing shows it within the limit."""
+    ``overdue``: nothing shows it within the limit. So is one whose signed time is ahead of
+    the clock: one of the two clocks is wrong, so no age is established, and no allowance is
+    made (0.23 sign-off review 2, section 6, item 2)."""
     dated = _dated_by(anchor)
     if dated is None:
         status = "no_limit" if limit is None else "overdue"
@@ -633,7 +635,7 @@ def _age(anchor: "Anchor", limit: Optional[int], now: Optional[float]) -> Age:
     if limit is None:
         status = "no_limit"
     else:
-        status = "fresh" if seconds <= limit else "overdue"
+        status = "fresh" if 0 <= seconds <= limit else "overdue"
     return Age(status, source, signer, signed, limit, clock, read, seconds)
 
 
@@ -880,6 +882,8 @@ def _age_words(age: Age, anchor: "Anchor") -> Optional[str]:
         limit = "no freshness limit configured"
     else:
         verdict = "fresh" if age.status == "fresh" else "OVERDUE, freshness not established"
+        if age.status != "fresh" and age.seconds is not None and age.seconds < 0:
+            verdict += ": a signed time ahead of the clock establishes no age"
         limit = f"the limit you set (--max-age), {_duration(age.limit)}: {verdict}"
     if age.source is None or age.signed is None or age.now is None or age.seconds is None:
         return f"age: no signed time dates {entries}: {_undated(anchor)}; {limit}"
@@ -913,7 +917,10 @@ def _overdue_words(age: Age, anchor: "Anchor") -> str:
             said = (
                 f"{age.signer} signed {entries} in the log's own signature (its operator's claim)"
             )
-        said += f", {_old(age.seconds, age.clock)}, past {limit}"
+        if age.seconds < 0:  # one of the two clocks is wrong: no age is established
+            said += f", {_old(age.seconds, age.clock)}, so no age within {limit} is established"
+        else:
+            said += f", {_old(age.seconds, age.clock)}, past {limit}"
     return f"OVERDUE: {said}: freshness not established"
 
 

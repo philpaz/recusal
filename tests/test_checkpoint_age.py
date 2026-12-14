@@ -369,11 +369,32 @@ def test_a_log_line_by_a_key_not_given_gives_no_time(tmp_path, keys):
 
 @needs_signing
 def test_a_time_ahead_of_the_clock_is_said_to_be(tmp_path, keys):
+    """A signed time ahead of the clock shows that one of the two clocks is wrong, so no age
+    is established: under a limit it is overdue, exit 2, never fresh (0.23 sign-off review 2,
+    section 6, item 2: its run P10 read a cosignature 30 days ahead as fresh, exit 0). No
+    allowance is made; a time equal to the clock's reading is 0 seconds old, and fresh."""
     path, entries = _log(tmp_path, [PASS])
     note = _sign(keys, _text(entries), log=NOW + 5)
     check = check_log(path, Anchor.c2sp(note, _vkeys(keys, "log")), max_age=60, now=NOW)
-    assert (check.age.status, check.age.seconds) == ("fresh", -5)
-    assert ": 5 seconds ahead of the time given, which read time 1797200000 " in (check.words().age)
+    assert (check.age.status, check.age.seconds, check.exit_code) == ("overdue", -5, 2)
+    assert (check.headline, check.history.status) == ("overdue", "verified")
+    assert check.words().age.endswith(
+        ": 5 seconds ahead of the time given, which read time 1797200000 (2026-12-13T22:13:20Z); "
+        "the limit you set (--max-age), 1 minute (60 seconds): OVERDUE, freshness not "
+        "established: a signed time ahead of the clock establishes no age"
+    )
+    assert check.lines()[0] == (
+        f"OVERDUE: {ORIGIN} signed the first entry (seq 0) in the log's own signature (its "
+        "operator's claim), 5 seconds ahead of the time given, so no age within the limit you "
+        "set (--max-age), 1 minute (60 seconds) is established: freshness not established"
+    )
+    # without a limit, the age is said and nothing is judged
+    check = check_log(path, Anchor.c2sp(note, _vkeys(keys, "log")), now=NOW)
+    assert (check.age.status, check.exit_code) == ("no_limit", 0)
+    # a time equal to the clock's reading: 0 seconds old, within the limit
+    note = _sign(keys, _text(entries), log=NOW)
+    check = check_log(path, Anchor.c2sp(note, _vkeys(keys, "log")), max_age=60, now=NOW)
+    assert (check.age.status, check.age.seconds, check.exit_code) == ("fresh", 0, 0)
 
 
 @needs_signing
