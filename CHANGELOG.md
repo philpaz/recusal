@@ -1904,6 +1904,101 @@ adapter is a separate distribution on PyPI under its own version and tag.
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
 
+## [0.22.2] - 2026-12-14
+
+A PATCH release of the kernel. The Claude Code gate now refuses a call made from inside a
+folder that controls it, through one guard the Claude Code and Codex hooks share. Claude Code
+keeps the folder a `cd` moved its shell to: observed on Claude Code 2.1.346, after `cd
+.claude` every later event's `cwd` is the project's `.claude`, so `echo x > settings.json`
+there writes `.claude/settings.json` and names no protected path. 0.22.1 let it through, and
+said so. The Codex gate now asks the same guard, and so lets through a read or a move alone
+where it refused it before. **Existing projects:** nothing to repair. The gates `recusal init`
+writes for Claude Code and Codex, and the plugin, call these hooks, so they use the guard once
+the package is upgraded. The plugin's vendored copy is regenerated. Each adapter stays on its
+own version.
+
+### Fixed
+
+- **The Claude Code gate refuses a call made from inside a folder that controls it.** The
+  folders are those the Codex gate already read: `.claude`, `.codex` and `.git` anywhere on
+  the resolved path (so `.claude/hooks` and `.git/hooks` too), `site-packages`,
+  `dist-packages`, a folder named `recusal` that holds neither `.git` nor `pyproject.toml`
+  (the package the gate imports), Codex's own folder (`CODEX_HOME`, or `~/.codex`) and the
+  virtual environment running the gate. Inside one, only these get past the guard to the
+  policy: a read-only tool (`Read`, `Grep`, `Glob`, `LS`, `NotebookRead`, `WebFetch`,
+  `WebSearch`, `TodoWrite`, `Task`, `Agent`); a `Bash` line that is exactly one `cd`, `pwd`,
+  `ls`, `cat`, `head`, `tail` or `grep`; and a `PowerShell` line that is exactly one `cd` or
+  `Set-Location` with one literal path. A `Bash` line is refused where it chains commands
+  (`;`, `&&`, `||`, `|`, a new line), holds a `<` or a `>` anywhere (a redirection, a
+  here-doc or here-string, a process substitution), a command substitution (`$(...)`, a
+  backquote), a `$` not followed by a variable's name or a quote (`${...}`, `$((...))`), a
+  parenthesis or a brace outside quotes, or an `&` outside quotes; and where its command word is not one of the seven
+  names written plainly: `\cat`, `"cat"`, `command cat`, `builtin cd`, `X=1 cat`,
+  `/bin/cat`, `$X` and `c?t` are refused. Its arguments may hold wildcards and variables:
+  these commands only read. The line is read with the deny-list's own command reader and
+  word splitter, and a line the two read differently is refused. Everything else is
+  refused, and the agent leaves the folder with `cd ..`. The guard runs before the policy,
+  in every posture, in the event's folder, or the process's where the event names none:
+  the folder the settings judge the call in. A call it lets through is still judged by the
+  policy: `cat .codex/auth.json` is refused by `credential_read`, as before. The finding is
+  `claude_code_protected_cwd`. Codex records keep `codex_protected_cwd`, which they already
+  carry, so each host's record names its own check.
+
+  **Limits:**
+  - Inside such a folder the Claude Code gate refuses every tool outside the read-only list:
+    `Write` and `Edit` even with an absolute path to a file elsewhere, MCP tools, `Skill`,
+    and the plan and question tools. The agent leaves with `cd ..` first.
+  - The folders include any folder named `recusal` without `.git` or `pyproject.toml`,
+    `site-packages`, `dist-packages` and the gate's virtual environment. Claude Code keeps
+    the folder a `cd` moved its shell to, so after a `cd` into one of these the Claude Code
+    gate now refuses there too.
+  - Claude Code's `PowerShell` tool was not observed with the guard, so inside a control
+    folder it gets past the guard only with one `cd` or `Set-Location` to a literal path.
+  - The guard reads the line as written: an alias or a function the agent's shell defines
+    under one of the seven names runs in its place.
+
+  **Not read:** the Claude Code gate reads a credential store's name as the call writes it,
+  not from the event's folder. Inside Codex's folder, `cat auth.json` gets past the guard and
+  is not refused (`cat .codex/auth.json` is), nor is `cat .credentials.json` inside
+  `~/.claude`. 0.22.1 let these through too. The Codex gate moves into the call's folder, and
+  refuses `cat auth.json` there.
+
+### Changed
+
+- **The Codex gate lets through a read or a move alone inside a control folder.** This is a
+  change of behaviour on a shipped hook. 0.22.1 refused every call but a read-only tool
+  inside `.codex`, `.git` and the other control folders. With the shared guard, a `Bash` line
+  that is exactly one `cd`, `pwd`, `ls`, `cat`, `head`, `tail` or `grep`, as above, now gets
+  past the guard there and is judged by the policy. Every other call there is refused as
+  before, with the same `codex_protected_cwd` finding and `decided_by: "gate:codex_protected_cwd"`
+  on the record; the refusal's text now says what runs there. Refusing an interactive
+  session stays the Codex gate's alone. `recusal.codex.protected_cwd` is still importable;
+  it lives in the shared module now.
+- **What the docs say.** `SECURITY.md` no longer says the Claude Code gate lets a bare write
+  through from inside `.claude` or `.git`, and states the limits above; it and the README
+  say what the Codex gate lets through inside a control folder.
+
+### Tested
+
+- The guard, through each host's hook function and through the gate `recusal init` writes
+  for each host, run as the host runs it with a decoy home folder, from `.claude`, `.git` and
+  `.git/hooks`: 7 lines pass (`cd ..`, `pwd`, `ls`, `ls -la`, `cat NOTE.txt`, `grep x
+  NOTE.txt`, `head -n 3 NOTE.txt`) and 35 are refused by the guard, among them `echo x >
+  settings.json`, `cp x settings.js?n`, `cat NOTE.txt | grep x`, `head -n 3 NOTE.txt; tail
+  -n 3 NOTE.txt`, `git log`, `find . -fls out`, `X=1 cat NOTE.txt` and `cat NOTE.txt &`. From
+  the project root the same `echo x > settings.json` is not refused by the guard.
+  `cat .codex/auth.json` is refused by `credential_read` after the guard lets it through, on
+  both hosts; on Codex so is `cat auth.json` from inside Codex's folder. On Claude Code, a
+  relative `Write` of `settings.json` from `.claude` is refused, `Read` passes, and an event
+  with no `cwd` is judged in the process's folder. Each new test was run against copies of
+  the source with the guard broken: skipped on Claude Code, a redirection allowed, a pipe
+  allowed, one more command name allowed, an unknown program allowed, and `.git` left out of
+  the folders; each break fails tests.
+- The terminal guard's form that sources a line from stdin now gives bash the line in a
+  file, which every bash reads whole. Main's CI for 0.22.1 failed once on macOS where the
+  line was piped to `source /dev/stdin`, which bash 3.2 may read as empty; the piped form
+  runs where bash is 4 or newer.
+
 ## [0.22.1] - 2026-12-13
 
 A PATCH release of the kernel. A review of the shipped 0.22.0 found calls the gate let
@@ -2024,7 +2119,8 @@ own version.
   The Claude Code gate judges its own control paths as the call names them, not from the
   event's folder, so a call made from inside `.claude` or `.git` that names a bare file
   (`echo x > settings.json` with the event's `cwd` in `.claude`) is not refused; the Codex
-  gate refuses a writing call made inside those folders.
+  gate refuses a writing call made inside those folders. (0.22.2 refuses such a call on
+  Claude Code too; see its entry.)
 - **A grant is on the record only where it let the call through.** With a home file granting
   `build` and a project `refuse` entry for `rm build`, 0.22.0 denied `rm -rf build` and its
   record's `settings_entries` named both entries, as though the grant had changed the
