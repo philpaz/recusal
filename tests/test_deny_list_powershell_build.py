@@ -66,10 +66,28 @@ def _checks(line, shape="bash"):
     return sorted({f.check for f in policy(tool, payload)})
 
 
+#: how many folders down the test's own folder the sandbox lies: more than any line here
+#: climbs (eight `cd ..`, each also read from every folder the line stood in), so every
+#: folder a line climbs to is inside the test's folder, wherever the system keeps its
+#: temporary folders (`/tmp/...` in Linux CI, `C:\Users\NAME\AppData\...` on Windows,
+#: where eight climbs would reach the folder of every user's home)
+BOX_DEPTH = 10
+
+
 @pytest.fixture
 def box(tmp_path, monkeypatch):
-    """``pwsh_check``'s sandbox: a decoy at each protected path, and a few ordinary files."""
-    folder = tmp_path / "box"
+    """``pwsh_check``'s sandbox: a decoy at each protected path, and a few ordinary files,
+    :data:`BOX_DEPTH` folders down, with a home folder of its own (``HOME``,
+    ``USERPROFILE`` and ``CODEX_HOME`` point there, never at the home of the user running
+    the test): a line is judged the same in CI, on a developer's machine and under a
+    decoy home."""
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    folder = tmp_path.joinpath(*(f"d{n}" for n in range(BOX_DEPTH)), "box")
+    folder.parent.mkdir(parents=True)
     pc.build_sandbox(folder)
     monkeypatch.chdir(folder)
     return folder

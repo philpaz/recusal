@@ -264,17 +264,47 @@ def places(environ: Optional[Dict[str, str]] = None) -> List[Tuple[str, str]]:
 
 
 def _folded(text: str) -> str:
-    """A path with each ``.`` part gone and each ``..`` taking back the folder before
-    it, where one is written."""
-    parts: List[str] = []
-    for n, part in enumerate(text.split("/")):
-        if part == "." and (n or "/" in text):
-            continue
-        if part == ".." and parts and parts[-1] not in ("..", "", HOME) and "$" not in parts[-1]:
-            parts.pop()
-            continue
-        parts.append(part)
-    return "/".join(parts)
+    """A path with each ``.`` part gone and each ``..`` read (:func:`_climbed`), before
+    any name in it is read: a variable or a home folder that starts it (``$HOME``,
+    ``%USERPROFILE%``, ``~``, ``~bob``) may be several folders, so a ``..`` after one is
+    kept for the reading of the variable."""
+    split = text.split("/")
+    parts = [part for n, part in enumerate(split) if not (part == "." and (n or "/" in text))]
+    return "/".join(_climbed([], parts, _unfolded))
+
+
+def _unfolded(part: str) -> bool:
+    """A written part a ``..`` cannot take back before it is read: a variable, a cmd
+    variable or a home folder (:func:`_folded`)."""
+    return "$" in part or "%" in part or part.startswith(HOME)
+
+
+def _never(part: str) -> bool:
+    return False
+
+
+def _climbed(
+    out: List[str], parts: Iterable[str], kept: Callable[[str], bool] = _never
+) -> List[str]:
+    """The one reading of a climb, for every path the gate reads: ``parts`` read on from
+    the folder ``out`` (changed in place, and given back). A ``..`` takes back the name
+    before it; at a root (``/``, ``c:``) it stays there, as every system keeps it, so a
+    name after it is read from the root (``/../home/bob`` is ``/home/bob``,
+    ``C:\\..\\..\\Users\\bob`` is ``C:\\Users\\bob``; ``/..`` alone is still written so,
+    and read as the root by :func:`is_root`). After the home folder (``~``), a ``..`` or a
+    part ``kept`` it is kept: a climb above a home folder is read by :func:`_homed` and
+    :func:`_walked`, from where the home folder is."""
+    for part in parts:
+        root = bool(out) and _A_ROOT.fullmatch(out[0]) is not None
+        if part == "..":
+            name = bool(out) and out[-1] not in ("..", HOME, "") and not kept(out[-1])
+            if name and not (root and len(out) == 1):
+                out.pop()
+                continue
+        elif root and len(out) > 1 and all(up == ".." for up in out[1:]):
+            del out[1:]  # a name read from above a root is read from the root
+        out.append(part)
+    return out
 
 
 #: Windows folders under the home folder, read where they are by default: what a path
@@ -366,48 +396,57 @@ def spelled_homes(text: str) -> str:
     return out
 
 
-def parts_of(word: str, known: Sequence[Tuple[str, str]] = ()) -> List[str]:
+def parts_of(word: str, known: Sequence[Tuple[str, str]] = (), read: bool = True) -> List[str]:
     """``word`` as the parts of a path: lowercased, either slash, the home folder in any
     spelling read as ``~`` (``$HOME``, ``%USERPROFILE%``, a home folder written in full,
-    each folder of ``known``), ``.`` and ``..`` folded, the dots and blanks Windows drops
-    from the end of a name dropped, and what a shell computes inside a part read as
-    :data:`COMPUTED`. An empty list for a word that is no path, or all computed."""
+    each folder of ``known``), ``.`` and ``..`` folded (:func:`_climbed`), the dots and
+    blanks Windows drops from the end of a name dropped, and what a shell computes inside
+    a part read as :data:`COMPUTED`. An empty list for a word that is no path, or all
+    computed. ``read`` off: a path written in full is kept as written (``c:/users/me``
+    stays so; ``~``, a variable and ``~bob`` are still read), for a join that climbs from
+    where a folder is (:func:`_walked`); :func:`_read` reads it."""
     if not word or len(word) > MAX_WORD or "\n" in word or COMPUTED in word:
         return []
     text = _folded(_slashes(word.strip()).lower())
     if os.name == "nt":
         text = _DRIVE.sub(r"\1:", text)
     text = _HEAD.sub(_head, text, count=1)
-    for folder, read_as in known:
-        if text == folder or text.startswith(folder + "/"):
-            text = read_as + text[len(folder) :]
-            break
-    else:
-        text = _ANY_HOME.sub(HOME, text, count=1)
-        # bash's `~user` only where the word starts with it (`./~bob` is a file named so)
-        if _TILDE_USER.match(_slashes(word.strip()).lower()):
-            text = _TILDE_USER.sub(HOME, text, count=1)
+    if read:
+        for folder, read_as in known:
+            if text == folder or text.startswith(folder + "/"):
+                text = read_as + text[len(folder) :]
+                break
+        else:
+            text = _ANY_HOME.sub(HOME, text, count=1)
+    # bash's `~user` only where the word starts with it (`./~bob` is a file named so)
+    if _TILDE_USER.match(_slashes(word.strip()).lower()):
+        text = _TILDE_USER.sub(HOME, text, count=1)
     text = _COMPUTED.sub(COMPUTED, text)
-    parts: List[str] = []
+    written: List[str] = []
     for n, raw in enumerate(text.split("/")):
         part = raw if raw == ".." or _WILD.search(raw) else raw.rstrip(" .")
         if raw == "." or (not part and n):
             continue
-        if part == ".." and parts and parts[-1] not in ("..", HOME, ""):
-            parts.pop()
-            continue
-        parts.append(part)
+        written.append(part)
+    parts = _climbed([], written)
     if all(not part.strip(COMPUTED) for part in parts):
         return []
-    return _homed(parts)
+    return _homed(parts) if read else parts
 
 
 def _homed(parts: List[str]) -> List[str]:
     """A path's parts with any user's home folder read as ``~``, however the path came to
     it: ``~/../bob`` (beside the home folder), and a relative name joined to a folder of
     home folders (``cd /home && tar czf x bob``, ``tar -C /Users -czf x me``), as
-    ``/home/bob`` written in full already is (:data:`_ANY_HOME`)."""
-    if len(parts) >= 3 and parts[0] == HOME and parts[1] == ".." and parts[2] not in ("", ".."):
+    ``/home/bob`` written in full already is (:data:`_ANY_HOME`). A name read from above
+    the folder that holds a home folder (``~/../../Users/bob``) is read from the root, the
+    folder above a home folder in its standard place (``/home/me``, ``C:\\Users\\me``):
+    where the home folder is written in full, :func:`_walked` climbs from there too."""
+    if len(parts) >= 3 and parts[0] == HOME and parts[1] == ".." and parts[2] == "..":
+        if any(part != ".." for part in parts[3:]):
+            return _homed(_climbed([""], parts[3:]))
+        return parts
+    if len(parts) >= 3 and parts[0] == HOME and parts[1] == ".." and parts[2] != "":
         return [HOME, *parts[3:]]
     if parts and _DRIVE_PART.match(parts[0]):
         # `C:\Users\bob`
@@ -852,12 +891,13 @@ def _above(parts: Sequence[str], roots: Roots) -> bool:
 def _holds_homes(parts: Sequence[str]) -> bool:
     """Whether a folder is, or lies above, a folder of any user's home folders, wherever
     the gate's own home is: ``/``, ``/home``, ``/Users``, ``/c/Users``, ``/mnt/c/Users``,
-    ``C:\\Users`` and ``~/..``. A name read from it may be another user's home."""
+    ``C:\\Users``, ``~/..`` and a climb above any of them (``/..``, ``~/../..``, where a
+    climb stays at the root). A name read from it may be another user's home."""
     here = list(parts)
     if not here:
         return False
-    if here in ([""], [HOME, ".."]):
-        return True
+    if (_A_ROOT.fullmatch(here[0]) or here[0] == HOME) and all(p == ".." for p in here[1:]):
+        return here != [HOME]
     if here and _DRIVE_PART.match(here[0]):
         return len(here) == 1 or here[1:] == ["users"]
     return any(
@@ -870,24 +910,74 @@ def _holds_homes(parts: Sequence[str]) -> bool:
     )
 
 
-def _joined(folder: Sequence[str], parts: Sequence[str], roots: Roots = ()) -> List[str]:
-    """The parts of a relative path read from a folder, a ``..`` taking the part before
-    it away; a path that comes to lie under one of ``roots`` is read from it."""
-    out = list(folder)
-    for part in parts:
-        if (
-            part == ".."
-            and out
-            and out[-1] not in ("..", HOME, "")
-            and not _DRIVE_PART.match(out[-1])
-        ):
-            out.pop()
-        else:
-            out.append(part)
+def _joined(folder: Sequence[str], parts: Sequence[str], roots: Roots = ()) -> List[List[str]]:
+    """The one join of the gate: each reading of a relative path read from a folder
+    (:func:`_walked`), read as the gate reads a path (:func:`_read`). One folder and one
+    path may give more than one reading: a climb above the home folder is read from each
+    place the home folder may be."""
+    out: List[List[str]] = []
+    for walked in _walked(folder, parts, roots):
+        reading = _read(walked, roots)
+        if reading not in out:
+            out.append(reading)
+    return out
+
+
+def _walked(folder: Sequence[str], parts: Sequence[str], roots: Roots = ()) -> List[List[str]]:
+    """``parts`` read on from ``folder`` (:func:`_climbed`), not yet read (:func:`_read`);
+    and where they climb above a folder read from one of ``roots`` (the home folder, a
+    moved store's folder: ``~``, ``~/.codex``), the same climb both from where that folder
+    is written in full, as the system climbs, and from the folder it is read as, as a home
+    folder in its standard place is climbed (:func:`_homed`). ``~/../../../bob`` read from
+    a home folder at ``C:\\Users\\me\\x\\y`` is ``C:\\Users\\bob``, never a folder named
+    ``bob`` below the root; and ``../../bob`` from that home folder's ``x`` is ``~/../bob``,
+    another user's home folder, as it is written so."""
+    out = [_climbed(list(folder), parts)]
+    if ".." not in parts:
+        return out
+    steps = [*folder, *parts]
     for full, read_as in roots:
-        if tuple(out[: len(full)]) == full:
-            return read_as + out[len(full) :]
-    return _homed(out)
+        starts = [(list(full), read_as)]
+        if full and _A_ROOT.fullmatch(full[0]) is not None:
+            starts.append((read_as, list(full)))  # a climb starts only where it is written
+        for here, there in starts:
+            rest = steps[len(here) :]
+            if steps[: len(here)] != here or not _climbs_above(rest):
+                continue
+            walked = _climbed(list(there), rest)
+            if walked not in out:
+                out.append(walked)
+    return out
+
+
+def _climbs_above(parts: Sequence[str]) -> bool:
+    """Whether a path read from a folder goes above that folder on its way."""
+    depth = 0
+    for part in parts:
+        depth += -1 if part == ".." else 1
+        if depth < 0:
+            return True
+    return False
+
+
+def _read(parts: Sequence[str], roots: Roots = ()) -> List[str]:
+    """A path's parts as the gate reads them: one that lies under one of ``roots`` read
+    from it, and any user's home folder read as ``~`` (:func:`_homed`), also where the
+    path comes to it from a root (``~/../bob``)."""
+    for full, read_as in roots:
+        if tuple(parts[: len(full)]) == full:
+            return _homed([*read_as, *parts[len(full) :]])
+    return _homed(list(parts))
+
+
+def climbs(word: str, known: Sequence[Tuple[str, str]], roots: Roots) -> List[List[str]]:
+    """The readings a written path adds to :func:`parts_of`'s where it climbs above a
+    folder read from one of ``roots``: ``~/../../../bob`` and ``$HOME\\..\\..\\Users\\bob``
+    climbed from where the home folder is written in full (:func:`_walked`)."""
+    if ".." not in word:
+        return []
+    parts = parts_of(word, known, read=False)
+    return [_read(walked, roots) for walked in _walked([], parts, roots)[1:]] if parts else []
 
 
 def _folder_text(parts: Sequence[str]) -> str:
@@ -1536,12 +1626,16 @@ def named_path(
     a search of a folder is filtered to (``Grep``'s ``glob``), read below the folder
     (:func:`filtered`, down the folders where ``deep``) in place of the folder whole."""
     texts = list(dict.fromkeys([path, spelled_homes(path)]))
+    roots = _roots(known)
     for text in texts:
         readings = [parts_of(text, known)]
         if not readings[0] and (_ROOT_WORD.fullmatch(text) or _CLIMBS_TO_ROOT.match(text)):
             readings = [[""]]  # a tool's path is a path: `/` is the root folder
         if readings[0] and not _rooted(readings[0]) and cwd:
-            readings.append(parts_of(cwd.rstrip("\\/") + "/" + text, known))
+            # from where the folder the gate runs in is, as a shell line's path is read
+            readings += _joined(parts_of(cwd, known, read=False), readings[0], roots)
+        # a climb above the home folder written out, from where the home folder is
+        readings += [r for r in climbs(text, known, roots) if r not in readings]
         for parts in readings:
             if not parts or (not contents and any(_WILD.search(part) for part in parts)):
                 continue
@@ -1994,8 +2088,27 @@ CD_WORDS = frozenset({"cd", "pushd", "chdir", "set-location", "sl", "push-locati
 #: read there; in a program's own text (awk's `{print $2}`) it is that program's
 _POSITIONAL = re.compile(r"\$(?:\{[0-9@*#?$!-]\}|[0-9@*#?$!-])")
 #: the loops whose header names its own variable before `in` (`foreach ($f in $list)`,
-#: `for f in $list`): the variable is given each item, it names no file of its own
-_LOOP_WORDS = frozenset({"for", "foreach"})
+#: `for f in $list`, bash's `select f in $list`): the variable is given each item, it
+#: names no file of its own
+_LOOP_WORDS = frozenset({"for", "foreach", "select"})
+
+
+def _loop_own(command: Sequence[str], position: int) -> bool:
+    """Whether a word is a loop header's own, in a command a loop starts: the variable
+    after ``for`` or ``foreach`` and the ``in`` after it (``for f in a b``, ``foreach ($f
+    in $list)``, one loop in another's braces too). Neither is a path: the variable is
+    given each item, and the items after ``in`` are read as the line's words are."""
+    if not command or command[0].lower() not in _LOOP_WORDS:
+        return False
+
+    def at(n: int) -> str:
+        return command[n].lower() if 0 <= n < len(command) else ""
+
+    variable = at(position - 1) in _LOOP_WORDS and at(position + 1) == "in"
+    keyword = at(position) == "in" and at(position - 2) in _LOOP_WORDS
+    return variable or keyword
+
+
 #: programs that list, make or enter a folder and show nothing of its files: a store's
 #: folder named to one of these, with nothing piped from it, is not refused
 FOLDER_PASS = CD_WORDS | frozenset(
@@ -2606,19 +2719,22 @@ def _named(
 
     # The folders the line may stand in. `chain`: where it stands if each move follows
     # the one before; `folders`: every folder it has stood in that may lead to a store
-    # (a move in brackets, or one that fails, leaves the line where it was).
-    start = parts_of(cwd, known) if cwd else []
+    # (a move in brackets, or one that fails, leaves the line where it was). Each is kept
+    # as it is written (`c:/users/me/x`, `~/x`), never as it is read (`~/x` for both): a
+    # climb from one goes from where it is (:func:`_walked`), and each use reads it
+    # (:func:`_read`)
+    start = parts_of(cwd, known, read=False) if cwd else []
     chain: List[List[str]] = [start] if start else []
     folders: Dict[Tuple[str, ...], None] = {}
     roots = _roots(known)
-    if start and (leads(start) is not None or _above(start, roots)):
+    if start and (leads(_read(start, roots)) is not None or _above(start, roots)):
         folders[tuple(start)] = None
     for pipeline in pipelines:
         for command in pipeline:
             for target in moves_of(command):
                 moved: List[List[str]] = []
                 for spelled in spell(_BOUND_OPTION.sub("", target)):
-                    parts = parts_of(spelled, known)
+                    parts = parts_of(spelled, known, read=False)
                     if not parts and (
                         _ROOT_WORD.fullmatch(spelled) or _CLIMBS_TO_ROOT.match(spelled)
                     ):
@@ -2626,18 +2742,21 @@ def _named(
                     if not parts:
                         continue
                     if _rooted(parts):
-                        reached = [parts]
-                        moved.append(parts)
-                    else:
-                        reached = [_joined(base, parts, roots) for base in chain]
+                        reached = _walked([], parts, roots)
                         moved += reached
-                        reached = reached + [_joined(base, parts, roots) for base in folders]
+                    else:
+                        reached = [w for base in chain for w in _walked(base, parts, roots)]
+                        moved += reached
+                        reached += [w for base in folders for w in _walked(base, parts, roots)]
                         if not chain:
                             reached.append(parts)
                     for folder in reached:
-                        store = leads(folder)
+                        read = _read(folder, roots)
+                        store = leads(read)
                         if store is None:
-                            if _above(folder, roots) and len(folders) < MAX_FOLDERS:
+                            if (_above(folder, roots) or _above(read, roots)) and len(
+                                folders
+                            ) < MAX_FOLDERS:
                                 folders[tuple(folder)] = None
                             continue
                         folders[tuple(folder)] = None
@@ -2655,10 +2774,10 @@ def _named(
             for value in values:
                 for spelled in spell(value):
                     for piece in dict.fromkeys([spelled] + list_pieces(spelled)):
-                        parts = parts_of(piece, known)
-                        found = _judge(parts, piece, env_files) if parts else None
-                        if found is not None:
-                            return _acted(found, later_action(every_command))
+                        for parts in [parts_of(piece, known), *climbs(piece, known, roots)]:
+                            found = _judge(parts, piece, env_files) if parts else None
+                            if found is not None:
+                                return _acted(found, later_action(every_command))
         return None
 
     given = variable_store()
@@ -2702,7 +2821,7 @@ def _named(
                 if word in ("<", ">"):
                     printed = names_only = False  # what follows is a file the line opens
                     continue
-                if _OPTION.match(word) or position == pattern:
+                if _OPTION.match(word) or position == pattern or _loop_own(command, position):
                     continue
                 if printed or names_only:
                     continue  # a word a program prints or lists is no file the line opens
@@ -2799,28 +2918,24 @@ def _named(
                             and program not in CD_WORDS
                             and not _POSITIONAL.fullmatch(spelled)
                             and word != "+"
-                            and not (
-                                program in _LOOP_WORDS
-                                and command[position + 1 : position + 2] == ["in"]
-                            )
                         ):
                             # a name worked out when the line runs, in a folder the line
                             # moved into: judged as that folder's `$x` written out is
                             # (`cd ~/.aws && cat $x` as `cat ~/.aws/$x`). Never the folder a
                             # move goes to (`sl ($HOME + '\.ssh')` names no file in it), a
-                            # positional parameter (:data:`_POSITIONAL`), the `+` that joins
-                            # two texts (PowerShell's `$a + 'x'`), nor a loop's own variable
-                            # (:data:`_LOOP_WORDS`)
+                            # positional parameter (:data:`_POSITIONAL`), nor the `+` that
+                            # joins two texts (PowerShell's `$a + 'x'`); a loop's own
+                            # variable is no word read at all (:func:`_loop_own`)
                             readings = []
                             for moved_to in folders:
-                                under = _joined(moved_to, [COMPUTED], roots)
-                                found = _judge(under, spelled, env_files)
-                                found = None if found is None else _acted(found, acting())
-                                if found is not None and found.key not in WHOLE_KEYS:
-                                    worked_out = worked_out or found
-                                else:
-                                    home = home or found
-                                readings.append(under)
+                                for under in _joined(moved_to, [COMPUTED], roots):
+                                    found = _judge(under, spelled, env_files)
+                                    found = None if found is None else _acted(found, acting())
+                                    if found is not None and found.key not in WHOLE_KEYS:
+                                        worked_out = worked_out or found
+                                    else:
+                                        home = home or found
+                                    readings.append(under)
                         elif (
                             not position
                             or not _THIS_FOLDER.fullmatch(spelled)
@@ -2829,15 +2944,21 @@ def _named(
                             continue
                         else:
                             # `.` is the folder the line stands in: each it may stand in
-                            stood_in = [tuple(f) for f in folders] + [tuple(c) for c in chain]
-                            readings = [list(r) for r in dict.fromkeys(stood_in)]
+                            stood_in = [*folders, *(tuple(c) for c in chain)]
+                            readings = [
+                                list(r)
+                                for r in dict.fromkeys(tuple(_read(f, roots)) for f in stood_in)
+                            ]
                     else:
-                        found = _judge(parts, spelled, env_files)
-                        found = None if found is None else _acted(found, acting())
-                        if found is not None and found.key not in WHOLE_KEYS:
-                            return shown(found, spelled), False
-                        home = home or found
-                        readings = [parts]
+                        # and a climb above the home folder written out (`~/../../x`) from
+                        # where the home folder is (:func:`climbs`)
+                        readings = [parts, *climbs(spelled, known, roots)]
+                        for reading in readings:
+                            found = _judge(reading, spelled, env_files)
+                            found = None if found is None else _acted(found, acting())
+                            if found is not None and found.key not in WHOLE_KEYS:
+                                return shown(found, spelled), False
+                            home = home or found
                     # the program's own name is no file read, but for a method's name
                     # with its path glued to it
                     if parts and not _rooted(parts) and (position or _METHOD_GLUED.match(glued)):
@@ -2847,13 +2968,13 @@ def _named(
                         if ".." in parts:
                             bases += chain
                         for stood in bases:
-                            under = _joined(stood, parts, roots)
-                            found = _judge(under, spelled, env_files, joined=True)
-                            found = None if found is None else _acted(found, acting())
-                            if found is not None and found.key not in WHOLE_KEYS:
-                                return shown(found, spelled), False
-                            home = home or found
-                            readings.append(under)
+                            for under in _joined(stood, parts, roots):
+                                found = _judge(under, spelled, env_files, joined=True)
+                                found = None if found is None else _acted(found, acting())
+                                if found is not None and found.key not in WHOLE_KEYS:
+                                    return shown(found, spelled), False
+                                home = home or found
+                                readings.append(under)
                     for reading in readings:
                         holds = holds_stores(reading)
                         if (

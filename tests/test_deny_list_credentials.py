@@ -556,8 +556,8 @@ def test_a_relative_path_is_read_from_a_folder_above_the_home_folder(home, monke
     assert cr._above(cr.parts_of(str(home.parent), known), roots)
     assert not cr._above(["x", "y"], roots) and not cr._above([], ())
     above = cr.parts_of(str(home.parent), known)
-    assert cr._joined(above, ["home", ".npmrc"], roots) == ["~", ".npmrc"]
-    assert cr._joined(above, ["other", ".npmrc"], roots) == above + ["other", ".npmrc"]
+    assert cr._joined(above, ["home", ".npmrc"], roots) == [["~", ".npmrc"]]
+    assert cr._joined(above, ["other", ".npmrc"], roots) == [above + ["other", ".npmrc"]]
 
 
 def test_a_variable_is_read_as_each_of_its_values_in_every_pairing():
@@ -1144,14 +1144,19 @@ def test_the_folders_a_line_moves_into_are_followed_in_order(home):
         "cd " + "; cd ".join(f"d{n}" for n in range(300)) + "; cat credentials",
     ):
         assert bash(line) == [], line
-    assert cr._joined(["~", "a"], ["..", ".aws", "x"]) == ["~", ".aws", "x"]
+    # each join gives one reading here: no folder is known (no `roots`) for a climb above
+    # the home folder to be read from where it is written in full as well
+    assert cr._joined(["~", "a"], ["..", ".aws", "x"]) == [["~", ".aws", "x"]]
     # beside the home folder is another user's home folder: read as one (`~/../bob`)
-    assert cr._joined(["~"], ["..", "x"]) == ["~"]
-    assert cr._joined(["~"], ["..", "x", ".npmrc"]) == ["~", ".npmrc"]
-    assert cr._joined(["~"], ["..", ".."]) == ["~", "..", ".."]
-    assert cr._joined(["c:"], ["..", "x"]) == ["c:", "..", "x"]
-    assert cr._joined([""], ["..", "x"]) == ["", "..", "x"]
-    assert cr._joined(["a", ".."], ["..", "x"]) == ["a", "..", "..", "x"]
+    assert cr._joined(["~"], ["..", "x"]) == [["~"]]
+    assert cr._joined(["~"], ["..", "x", ".npmrc"]) == [["~", ".npmrc"]]
+    assert cr._joined(["~"], ["..", ".."]) == [["~", "..", ".."]]
+    # a `..` at a root stays there, as every system keeps it (`C:\..\x` is `C:\x`, as
+    # `ntpath.normpath` and `posixpath.normpath` read it); these two once kept the `..`
+    # and read `x` as no name of the root's (a climb past the root passed: 0.22.1)
+    assert cr._joined(["c:"], ["..", "x"]) == [["c:", "x"]]
+    assert cr._joined([""], ["..", "x"]) == [["", "x"]]
+    assert cr._joined(["a", ".."], ["..", "x"]) == [["a", "..", "..", "x"]]
     for folder in (["~"], ["~", ".aws"], ["~", ".aws", "sso", "cache", "x"], ["x", ".ssh"]):
         assert cr.leads(folder) is not None, folder
     assert cr.leads(["~", ".config"]).key == "gcloud-adc"

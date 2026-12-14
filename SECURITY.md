@@ -255,7 +255,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   decoded) and a trailing `::$DATA` (its `$` escaped too: bash's `\$`, PowerShell's
   `` `$ ``). Another user's home folder is a home folder however it is reached, wherever
   the gate's own home folder is: bash's `~bob` or `~root`, `/home/bob`, `/Users/bob`,
-  `C:\Users\bob`, `/root`, `~/../bob`, and a name read from a folder of home folders
+  `C:\Users\bob`, `/root`, `~/../bob`, a climb to it (`..\..\..\bob`, `cd ../../../bob`)
+  or past a root (`/../home/bob`, `C:\..\Users\bob`), and a name read from a folder of home folders
   (`cd /home && tar czf x.tgz bob`, `tar -C /Users -czf x.tgz me`). `~+` is the folder the
   line stands in, `~-` the one it stood in before (read as each folder the line moves
   into), and a bare `cd` goes to the home folder. `$env:APPDATA` and `GetFolderPath('ApplicationData')`

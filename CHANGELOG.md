@@ -1912,7 +1912,9 @@ keeps the folder a `cd` moved its shell to: observed on Claude Code 2.1.346, aft
 .claude` every later event's `cwd` is the project's `.claude`, so `echo x > settings.json`
 there writes `.claude/settings.json` and names no protected path. 0.22.1 let it through, and
 said so. The Codex gate now asks the same guard, and so lets through a read or a move alone
-where it refused it before. **Existing projects:** nothing to repair. The gates `recusal init`
+where it refused it before. The credential rule now refuses another user's home folder
+reached by a climb, which 0.22.1 let through, and no longer reads a loop's own words as
+paths. **Existing projects:** nothing to repair. The gates `recusal init`
 writes for Claude Code and Codex, and the plugin, call these hooks, so they use the guard once
 the package is upgraded. The plugin's vendored copy is regenerated. Each adapter stays on its
 own version.
@@ -1975,6 +1977,35 @@ own version.
   is not refused (`cat .codex/auth.json` is), nor is `cat .credentials.json` inside
   `~/.claude`. 0.22.1 let these through too. The Codex gate moves into the call's folder, and
   refuses `cat auth.json` there.
+- **Another user's home folder reached by a climb is refused.** 0.22.1 refused `Get-Content
+  C:\Users\bob\.npmrc` and let the same file through when a line climbed to it from a folder
+  in the gate's own home folder: `Get-Content ..\..\..\bob\.npmrc`, `cd ..\..\..\bob;
+  Get-Content .npmrc`, bash's `cat ../../../bob/.npmrc` and `cd ../../../bob && cat .npmrc`,
+  a copy of the whole folder (`cp -r ../../../bob /tmp/out`), and `cd ..` repeated until the
+  line stands in `C:\Users`, then `Get-Content bob\.npmrc`. Wherever the home folder was, it
+  also let through a climb past the root (`cat /../home/bob/.npmrc`, `Get-Content
+  C:\..\Users\bob\.npmrc`, and more `..` than the folder is deep), a climb above the home
+  folder written out (`cat ~/../../Users/bob/.npmrc`, `type %USERPROFILE%\..\bob\.npmrc`),
+  and the same paths given to a file tool (`Read`). 0.22.1 had all of these. The readings at
+  fault: a path joined to a folder in the home folder was not read for another user's home
+  folder; a `..` at a root was not read as the system reads it (`C:\..\x` is `C:\x`, `/../x`
+  is `/x`); a name above `~/..` was read as no place; and a climb above a home folder outside
+  its standard place was read only from the standard place. Every path is now climbed in one
+  function, for a shell line and a tool's path alike: a `..` at a root stays there, and a
+  climb above the home folder, or above a store's folder a variable moved, is read both from
+  where that folder is written in full and from a home folder in its standard place
+  (`C:\Users\me`, `/home/me`). **Cost:** where the home folder is not in its standard place,
+  a climb of two folders or more above it that then names `Users\<name>` or `home/<name>` is
+  read as that user's home folder, as `~/../../Users/bob` is.
+- **A loop's own words are no longer read as paths.** 0.22.1 read the variable a loop names
+  and the `in` after it as files the line names: `for f in ...`, bash's `select f in ...` and
+  PowerShell's `foreach ($f in ...)`. In a folder of home folders or a store's folder this
+  refused a line for them: `cd /home; for f in "$@"; do echo "$f"; done` (naming `f`), `cd
+  ~/.config; for gh in a b; do echo $gh; done` (naming `gh`, read as the GitHub CLI's folder)
+  and `cd C:\Users; foreach ($f in 'a') { Write-Host $f }` (naming `in`). 0.22.1 had it. The
+  first two now pass. A loop's items are read as before: `cd /home; for f in bob; do cp -r
+  $f /tmp/out; done` is refused, now naming `bob`, and the `foreach` line is still refused,
+  now naming its item `a`, a name read in `C:\Users`.
 
 ### Changed
 
