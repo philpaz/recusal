@@ -376,6 +376,62 @@ def test_with_a_witness_required_its_time_dates_it_never_the_log_s(tmp_path, key
 
 
 @needs_signing
+def test_a_checkpoint_that_covers_no_entry_of_a_log_that_holds_some_says_so(tmp_path, keys):
+    """0.23 sign-off review 2, section 6, item 3 (its runs P6 and P15): a checkpoint of size
+    0, cosigned by the witness required, over a log of 5 entries read "VERIFIED: the first 0
+    of 5 entries; 5 later entries (seq 0 to 4) unwitnessed; checkpoint witnessed", fresh, exit
+    0: every word true, and the headline a pass over a log of which nothing is covered. It now
+    says NOTHING COVERED, in the words, the JSON's headline, the page's title and the
+    history's box, and neither the history nor the age is green. The exit code is as for any
+    history that verified: 0 with no call listed. An empty log against the same checkpoint is
+    VERIFIED, green, as before."""
+    path, _ = _log(tmp_path, [PASS] * 5)
+    cp = tmp_path / "c0"
+    cp.write_bytes(_sign(keys, _text([]), log=NOW - 60, w1=NOW - 60).encode("utf-8"))
+    given = {"keys": _vkeys(keys, "log"), "witnesses": _vkeys(keys, "w1")}
+    given.update(max_age="1h", now=NOW)
+    page = tmp_path / "page.html"
+    code, out = _run(path, cp, html_path=page, **given)
+    lines = out.splitlines()
+    assert code == 0, out
+    assert lines[0].startswith(
+        "NOTHING COVERED: the first 0 of 5 entries; 5 later entries (seq 0 to 4) unwitnessed; "
+        "checkpoint witnessed ("
+    )
+    assert not any(line.startswith(("VERIFIED", "OVERDUE")) for line in lines)
+    assert any(line.startswith("age: ") and line.endswith(": fresh") for line in lines)
+    code, raw = _run(path, cp, as_json=True, **given)
+    result = json.loads(raw)
+    assert (result["headline"], result["status"], result["through"], code) == (
+        "nothing_covered",
+        "verified",
+        0,
+        0,
+    )
+    text = page.read_text(encoding="utf-8")
+    assert "<title>recusal audit check: NOTHING COVERED, checkpoint witnessed</title>" in text
+    assert _box(text, "pending", "NOTHING COVERED") and _box(text, "pending", "age fresh")
+    assert '<b data-field="headline">nothing_covered</b>' in text
+    # past the limit, OVERDUE leads (ruling D-B1), exit 2, and the history follows as before
+    later = dict(given, now=NOW + 7200)
+    code, out = _run(path, cp, **later)
+    lines = out.splitlines()
+    assert code == 2 and lines[0].startswith("OVERDUE: customer.example/w1, ")
+    assert lines[1].startswith("NOTHING COVERED: the first 0 of 5 entries; ")
+    code, raw = _run(path, cp, as_json=True, **later)
+    assert (json.loads(raw)["headline"], code) == ("overdue", 2)
+    # the control: an empty log against the same checkpoint covers all it holds: VERIFIED
+    empty = tmp_path / "empty.jsonl"
+    empty.write_bytes(b"")
+    page = tmp_path / "empty.html"
+    code, out = _run(str(empty), cp, html_path=page, **given)
+    assert code == 0
+    assert out.startswith("VERIFIED: the first 0 of 0 entries; checkpoint witnessed (")
+    text = page.read_text(encoding="utf-8")
+    assert _box(text, "pass", "VERIFIED") and _box(text, "pass", "age fresh")
+
+
+@needs_signing
 def test_with_two_witnesses_required_the_oldest_cosignature_dates_it(tmp_path, keys):
     path, entries = _log(tmp_path, [PASS])
     for w1, w2, signer, seconds in [

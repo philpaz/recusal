@@ -409,6 +409,7 @@ def test_the_colours_are_the_sites_verdict_colours():
         "no_limit": "pending",
         "fresh": "pass",
         "overdue": "retry",
+        "nothing_covered": "pending",
     }
 
 
@@ -491,6 +492,10 @@ def test_an_overdue_checkpoint_is_never_green():
     assert state("fresh", "not_checked") == "pending"
     assert state("overdue", "witnessed") == "retry"
     assert state("overdue", "authenticated") == "retry"
+    # a checkpoint that covers no entry of a log that holds some: neither box green
+    assert state("verified", "witnessed", "fresh", "nothing_covered") == "pending"
+    assert state("fresh", "witnessed", headline="nothing_covered") == "pending"
+    assert state("verified", "witnessed", "fresh", "verified") == "pass"
 
 
 # ---- signatures checked against a key given (recusal[witness]) --------------------------------

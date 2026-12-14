@@ -660,10 +660,16 @@ def test_every_place_in_a_message_is_a_seq(tmp_path):
     assert found["not_established"] == (
         "the call is seq 8, past the checkpoint, which covers seq 0 to 6"
     )
-    # the genesis checkpoint covers no entry, and one entry is one seq
+    # the genesis checkpoint covers no entry, and says so, never VERIFIED (sign-off review 2,
+    # section 6, item 3); one entry is one seq
     empty = check_log(path, Anchor.count_hash(0, GENESIS), calls=entries[0]["hash"])
     assert empty.lines()[0].startswith(
-        "VERIFIED: the first 0 of 9 entries; 9 later entries (seq 0 to 8) unwitnessed; "
+        "NOTHING COVERED: the first 0 of 9 entries; 9 later entries (seq 0 to 8) unwitnessed; "
+    )
+    assert (empty.headline, empty.history.status, empty.exit_code) == (
+        "nothing_covered",
+        "verified",
+        3,
     )
     assert empty.calls[0].detail == "the call is seq 0, past the checkpoint, which covers no entry"
     one = check_log(path, _head(entries, 8), calls=entries[8]["hash"])

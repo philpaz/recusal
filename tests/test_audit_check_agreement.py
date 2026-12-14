@@ -234,6 +234,8 @@ def _cases(tmp_path):
             ["--checkpoint-file", str(plain), "--max-age", "24h", "--origin", ORIGIN],
             [],
         ),
+        # the genesis checkpoint over a log that holds entries: nothing covered, exit 0
+        ("nothing covered", mixed, ["--checkpoint", f"0:{'0' * 64}"], []),
     ]
 
 
@@ -433,7 +435,11 @@ def test_the_runs_reach_every_status_and_the_tables_name_exactly_those(runs):
     assert reached["age"] == set(AGE_STATUSES) - KEYED["age"]
     assert reached["headline"] == set(HEADLINE_STATUSES) - KEYED["headline"]
     assert reached["exits"] == {0, 1, 2, 3}
-    assert set(HEADLINE_STATUSES) == set(HISTORY_STATUSES) | {"witness_missing", "overdue"}
+    assert set(HEADLINE_STATUSES) == set(HISTORY_STATUSES) | {
+        "witness_missing",
+        "overdue",
+        "nothing_covered",
+    }
     assert set(HEADLINE_STATUSES) <= set(_audit_html.STATES)
     assert set(_audit_html.STATES) == set(
         HISTORY_STATUSES
@@ -442,6 +448,7 @@ def test_the_runs_reach_every_status_and_the_tables_name_exactly_those(runs):
         + SIGNATURE_STATUSES
         + REQUIRED_STATUSES
         + AGE_STATUSES
+        + HEADLINE_STATUSES
     )
     assert set(checkpoint._REQUIRED_WORDS) == set(REQUIRED_STATUSES)
     assert set(checkpoint._LABELS) == set(HISTORY_STATUSES)
@@ -628,6 +635,9 @@ def _title(page):
 #: (ruling D-H1), by the headline; and the history's label then, where it verified.
 LEADS = {"witness_missing": "NOT WITNESSED", "signature_failed": "SIGNATURE FAILED"}
 MATCHED = "MATCHES CHECKPOINT"
+#: The history's label where it verified against a checkpoint that covers no entry of a log
+#: that holds some (0.23 sign-off review 2, section 6, item 3).
+NOTHING = "NOTHING COVERED"
 
 
 def _body(page):
@@ -653,14 +663,22 @@ def test_the_words_the_json_and_the_page_lead_with_one_headline(runs, frozen_run
             (anchor if anchor == "signature_failed" else "witness_missing") if unconfirmed else None
         )
         overdue = result["status"] == "verified" and result["age"]["status"] == "overdue"
-        expected = led or ("overdue" if overdue else result["status"])
-        assert result["headline"] == expected, name
+        nothing = result["status"] == "verified" and result["through"] == 0 < result["entries"]
+        expected = led or ("overdue" if overdue else "nothing_covered" if nothing else None)
+        assert result["headline"] == (expected or result["status"]), name
         assert _Text(page).fields["headline"] == result["headline"], name
         matched = led is not None and result["status"] == "verified"
-        label = MATCHED if matched else checkpoint._LABELS[result["status"]]
+        label = MATCHED if matched else NOTHING if nothing else checkpoint._LABELS[result["status"]]
         boxes, at, heads = _boxes(page), (led is not None) + overdue, []
         assert words[at].startswith(f"{label}: ") and "OVERDUE" not in words[at], name
         assert boxes[at][1:] == (label, html.escape(words[at])), name
+        if nothing:  # every word true, none of it a pass: no line says VERIFIED, nor green
+            reached.add("nothing_covered")
+            assert not any(line.startswith("VERIFIED") for line in words), name
+            assert boxes[at][0] == "pending", name
+            assert result["exit_code"] == (3 if result["calls"] else 0), name
+        else:
+            assert NOTHING not in [tag for _, tag, _ in boxes], name
         assert not any(line.startswith("VERIFIED") for line in words) or led is None, name
         if led is not None:
             reached.add(led)
@@ -689,7 +707,8 @@ def test_the_words_the_json_and_the_page_lead_with_one_headline(runs, frozen_run
             assert "OVERDUE" not in [tag for _, tag, _ in boxes], name
         heads += [] if label in heads else [label]
         assert _title(page) == f"recusal audit check: {', '.join(heads)}, checkpoint {anchor}", name
-    assert reached == ({"witness_missing", "signature_failed"} if SIGNING else set())
+    keyed = {"witness_missing", "signature_failed"} if SIGNING else set()
+    assert reached == {"nothing_covered"} | keyed
 
 
 def _run(runs, name):

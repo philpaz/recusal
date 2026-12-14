@@ -22,8 +22,9 @@ Content-Security-Policy that lets it fetch nothing, so it reads the same anywher
 it tells no one. Every value is HTML-escaped. Colour is never the only signal: each coloured
 state carries its status in words. The history is green only beside a checkpoint whose
 log signature was checked and that every witness the reader required cosigned
-(``witnessed``, 0.23 ruling D-W1), and that is not overdue; beside any other it is neutral,
-with the same words. Where a witness the reader required did not confirm the checkpoint,
+(``witnessed``, 0.23 ruling D-W1), that is not overdue and that covers some entry of the log
+(its history line then says NOTHING COVERED); beside any other it is neutral, with the same
+words. Where a witness the reader required did not confirm the checkpoint,
 nothing on the page is green (D-H1). The page names the log by its file name and SHA-256, never by
 its folders. The look is recusal.io's: its palette, and Newsreader,
 Inter and IBM Plex Mono where installed, with the site's fallbacks."""
@@ -62,6 +63,7 @@ STATES = {
     "no_limit": "pending",
     "fresh": "pass",
     "overdue": "retry",
+    "nothing_covered": "pending",
 }
 
 #: Calls listed with their details open; past this many, each opens on its own.
@@ -164,12 +166,21 @@ def _state(status: str, quiet: bool = False) -> str:
 WITNESSED = "witnessed"
 
 
-def _history_state(status: str, anchor_status: str, age_status: str = "no_limit") -> str:
+#: The headline beside which neither the history nor the age is green: a checkpoint that covers
+#: no entry of a log that holds some (0.23 sign-off review 2, section 6, item 3).
+NOTHING_COVERED = "nothing_covered"
+
+
+def _history_state(
+    status: str, anchor_status: str, age_status: str = "no_limit", headline: str = ""
+) -> str:
     """The history box's colour (and the age box's): as :data:`STATES` gives it, except that
-    green stands only beside a witnessed checkpoint that is not overdue; elsewhere the box
-    is neutral, its words unchanged."""
+    green stands only beside a witnessed checkpoint that is not overdue and covers some entry
+    (the headline is not :data:`NOTHING_COVERED`); elsewhere the box is neutral, its words
+    unchanged."""
     state = _state(status)
-    if state == "pass" and (anchor_status != WITNESSED or age_status == "overdue"):
+    neutral = anchor_status != WITNESSED or age_status == "overdue" or headline == NOTHING_COVERED
+    if state == "pass" and neutral:
         return "pending"
     return state
 
@@ -277,7 +288,7 @@ def _age_box(check: "Check", line: Any) -> List[str]:
     age = check.age
     out = []
     if line is not None:
-        state = _history_state(age.status, check.anchor.status)
+        state = _history_state(age.status, check.anchor.status, headline=check.headline)
         out.append(
             f'<div class="verdict" data-state="{_e(state)}">'
             f'<span class="tag">age {_e(age.status)}</span><p class="words">{_e(line)}</p></div>'
@@ -383,7 +394,7 @@ def render(check: "Check") -> str:
         *_witness_box(check, words.witness_label, words.witness),
         *_overdue_box(words.overdue),
         f'<div class="verdict" data-state="'
-        f'{_e(_history_state(history.status, anchor.status, check.age.status))}">'
+        f'{_e(_history_state(history.status, anchor.status, check.age.status, check.headline))}">'
         f'<span class="tag">{_e(words.label)}</span><p class="words">{_e(words.history)}</p></div>',
     ]
     if words.problems:

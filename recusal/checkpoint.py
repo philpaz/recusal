@@ -143,9 +143,11 @@ CLOCKS = ("system", "given")
 #: required did not confirm the checkpoint (0.23 ruling D-H1: "The JSON `headline` carries
 #: "witness_missing" or "signature_failed""); else ``overdue`` where the history verified and
 #: the checkpoint is past the limit the reader set (ruling D-B1: "when `--max-age` is exceeded,
-#: the FIRST line must say OVERDUE"); and otherwise the history's status. The history's own
-#: status is unchanged.
-HEADLINE_STATUSES = HISTORY_STATUSES + ("witness_missing", "overdue")
+#: the FIRST line must say OVERDUE"); else ``nothing_covered`` where the history verified
+#: against a checkpoint of no entries while the log holds some, so that a pass is never read
+#: over a log of which nothing is covered (0.23 sign-off review 2, section 6, item 3); and
+#: otherwise the history's status. The history's own status is unchanged.
+HEADLINE_STATUSES = HISTORY_STATUSES + ("witness_missing", "overdue", "nothing_covered")
 
 #: The origin recusal writes (0.23 ruling D-S1): ``<domain>/recusal-audit/v1/<deployment>``.
 _DEPLOYMENT = re.compile(r".+/recusal-audit/v1/([^/]+)")
@@ -930,6 +932,18 @@ def _is_overdue(history: History, age: Age) -> bool:
     return history.status == "verified" and age.status == "overdue"
 
 
+#: The history's label where it verified against a checkpoint that covers no entry of a log
+#: that holds some: every word true, and none of it a pass.
+_NOTHING_COVERED = "NOTHING COVERED"
+
+
+def _covers_nothing(history: History) -> bool:
+    """Whether the history verified against a checkpoint of no entries while the log holds
+    some (0.23 sign-off review 2, section 6, item 3): the history's line then says NOTHING
+    COVERED, never VERIFIED. An empty log against a checkpoint of no entries is VERIFIED."""
+    return history.status == "verified" and history.through == 0 and history.unwitnessed > 0
+
+
 def _required_words(r: Required) -> str:
     """One witness the reader required, in words: who, and what became of it."""
     line = f"witness required, {r.name}, key ID {r.key_id}: {_REQUIRED_WORDS[r.status]}"
@@ -1075,13 +1089,18 @@ class Check(NamedTuple):
         checkpoint, whatever the history (ruling D-H1: an operator-signed history never
         headlines as VERIFIED); else ``overdue`` where the history verified and the checkpoint
         is past the limit the reader set, so that a reader of the first line sees it (ruling
-        D-B1); otherwise the history's status. A history that did not verify leads with its
-        own status otherwise, as it exits 1 whatever the age."""
+        D-B1); else ``nothing_covered`` where the history verified against a checkpoint of no
+        entries while the log holds some; otherwise the history's status. A history that did
+        not verify leads with its own status otherwise, as it exits 1 whatever the age. The
+        exit code does not follow ``nothing_covered``: as for any history that verified, it is
+        0 where no call listed is unsettled."""
         led = _led_by(self.anchor)
         if led is not None:
             return led
         if _is_overdue(self.history, self.age):
             return "overdue"
+        if _covers_nothing(self.history):
+            return "nothing_covered"
         return self.history.status
 
     def to_dict(self) -> Dict[str, Any]:
@@ -1140,6 +1159,8 @@ class Check(NamedTuple):
         history, anchor = self.history, self.anchor
         led = _led_by(anchor)
         label = _MATCHED if led is not None and history.status == "verified" else None
+        if label is None and _covers_nothing(history):
+            label = _NOTHING_COVERED
         if history.status == "verified":
             n, later = history.through, history.unwitnessed
             total = n + later
@@ -1148,6 +1169,8 @@ class Check(NamedTuple):
                 first += f" ({_span(0, n)})"
             if label is None:
                 first = f"VERIFIED: {first}"
+            elif label == _NOTHING_COVERED:  # every word true, and none of it a pass
+                first = f"{label}: {first}"
             else:  # D-H1: what it matches, never the reader's own verdict
                 verb = "matches" if n == 1 else "match"
                 first = f"{label}: {first} {verb} {_matching(anchor)}"
