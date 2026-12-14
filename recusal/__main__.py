@@ -2535,6 +2535,49 @@ CLEANUP_QUESTION = (
 )
 
 
+def cleanup_entry() -> str:
+    """The home file's cleanup grant as JSON, the entry ``recusal init`` writes: what a
+    person adds to the ``allow`` list of the home ``.recusal.json`` by hand, for a setup
+    where no one can answer at a terminal."""
+    from .settings import CLEANUP_FOLDERS
+
+    return json.dumps({"rule": "destructive_command", "remove": list(CLEANUP_FOLDERS)})
+
+
+def _console(fd: int) -> bool:
+    """Whether descriptor ``fd`` is a Windows console."""
+    try:
+        import ctypes
+        import importlib
+
+        handle = importlib.import_module("msvcrt").get_osfhandle(fd)
+        mode = ctypes.c_ulong()
+        kernel32 = getattr(ctypes, "windll").kernel32  # Windows only
+        return bool(kernel32.GetConsoleMode(ctypes.c_void_p(handle), ctypes.byref(mode)))
+    except (ImportError, OSError, AttributeError, ValueError):
+        return False
+
+
+def _is_terminal(stream: Any) -> bool:
+    """Whether ``stream`` is a terminal a person types into. On Windows the null device
+    answers ``isatty()`` too, as every character device does, so there a stream with a
+    descriptor must also be a console. A stream with no descriptor of its own is one a
+    caller in this process made, read by its ``isatty()``."""
+    isatty = getattr(stream, "isatty", None)
+    try:
+        if not callable(isatty) or not isatty():
+            return False
+    except (OSError, ValueError):
+        return False
+    if os.name != "nt":
+        return True
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return True
+    return _console(fd)
+
+
 def cleanup_question(
     code: int,
     posture: str,
@@ -2547,19 +2590,27 @@ def cleanup_question(
     gate: Optional[Tuple[str, Optional[str]]] = None,
 ) -> int:
     """After init has written a gate (``code`` 0), ask once whether to allow routine
-    cleanup, unless ``answer`` ("yes" or "no", from ``--allow-cleanup``) already says. It
-    is asked only at a terminal: anywhere else nothing is asked and nothing is written. An
-    allowlist gate does not read settings files, so it is not asked.
+    cleanup. The grant is written only after a confirmation typed at a terminal: stdin and
+    stdout both a terminal (:func:`_is_terminal`), the question asked there and a yes read
+    back. ``answer`` is ``--allow-cleanup``'s: ``no`` writes nothing and asks nothing;
+    ``yes`` asks for that confirmation, and where stdin and stdout are not both a terminal
+    writes nothing and returns 1, saying the grant needs a person at a terminal and the
+    entry a person can add by hand (:func:`cleanup_entry`). With no answer, anywhere but a
+    terminal nothing is asked and nothing is written. This holds however the program was
+    started: every way to run ``recusal init`` reaches this function. An allowlist gate
+    does not read settings files, so it is not asked.
 
     ``gate`` is the installed gate and the project root it uses, as init leaves them. The
     question is asked only where that gate uses the grant (:func:`cleanup_unused_by`): a
     gate kept from before 0.22, a custom gate or one with no project root is not asked, and
-    the home file is left as it is. ``--allow-cleanup yes`` there still writes the grant,
-    for provisioning, and says plainly that this gate does not use it and that it applies
-    to every other project whose gate does. Returns init's code, or 1 when the answer was
-    yes and the home file could not be written."""
+    the home file is left as it is. ``--allow-cleanup yes`` there still asks, for
+    provisioning, and on a yes writes the grant and says plainly that this gate does not
+    use it and that it applies to every other project whose gate does. Returns init's
+    code, or 1 when the answer was yes and the grant was not written for want of a
+    terminal or could not be written."""
     from .settings import (
         CLEANUP_FOLDERS,
+        SETTINGS_NAME,
         SettingsError,
         cleanup_unused_by,
         grant_cleanup,
@@ -2588,21 +2639,30 @@ def cleanup_question(
     if unused is not None and answer != "yes":
         stdout.write(f"Routine cleanup not asked: {unused}. Home settings unchanged.\n")
         return code
-    if answer is None:
-        interactive = all(
-            callable(getattr(s, "isatty", None)) and s.isatty() for s in (stdin, stdout)
-        )
-        if not interactive:
+    if answer == "no":
+        stdout.write("Nothing written. Home settings unchanged.\n")
+        return code
+    # the grant is the operator's to give: written only on a yes typed at a terminal, so a
+    # program that starts init with its input and output piped (an agent's shell) cannot
+    if not all(_is_terminal(s) for s in (stdin, stdout)):
+        if answer is None:
             stdout.write(
                 "Routine cleanup not asked (not at a terminal). Home settings unchanged. "
-                "To allow it: recusal init --allow-cleanup yes\n"
+                "To allow it: run recusal init --allow-cleanup yes at a terminal\n"
             )
             return code
-        stdout.write(CLEANUP_QUESTION)
-        stdout.flush()
-        reply = stdin.readline().strip().lower()
-        answer = "yes" if reply in ("y", "yes") else "no"
-    if answer != "yes":
+        stderr.write(
+            "recusal init: the cleanup grant was not written: it needs a person at a "
+            "terminal to confirm it, and stdin and stdout are not both a terminal. The gate "
+            "is set up; home settings unchanged. For a setup with no one at a terminal, a "
+            'person adds this entry to the "allow" list of '
+            f"{os.path.join(folder, SETTINGS_NAME)} by hand: {cleanup_entry()}\n"
+        )
+        return 1
+    stdout.write(CLEANUP_QUESTION)
+    stdout.flush()
+    reply = stdin.readline().strip().lower()
+    if reply not in ("y", "yes"):
         stdout.write("Nothing written. Home settings unchanged.\n")
         return code
     try:
@@ -2729,10 +2789,11 @@ def _run(argv: Optional[List[str]] = None) -> int:
         "--allow-cleanup",
         choices=["yes", "no"],
         default=None,
-        help="answer the one-time cleanup question without being asked: yes writes an "
-        "allow entry for build, dist and node_modules to .recusal.json in your home folder "
-        "(a recursive rm of those folders directly under a project root); no writes "
-        "nothing. Without it, init asks only when run at a terminal",
+        help="answer the one-time cleanup question: yes asks you to confirm at a terminal, "
+        "then writes an allow entry for build, dist and node_modules to .recusal.json in "
+        "your home folder (a recursive rm of those folders directly under a project root); "
+        "with stdin and stdout not both a terminal, yes writes nothing and exits 1. no "
+        "writes nothing. Without it, init asks only when run at a terminal",
     )
 
     p_verdict = sub.add_parser(

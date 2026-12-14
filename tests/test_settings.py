@@ -161,9 +161,13 @@ def test_the_exception_waives_only_the_delete_refusal_never_another_check(place,
     plain = settings_policy(str(project), home=str(tmp_path / "nowhere"))
     assert [f.check for f in plain("Bash", {"command": "rm -rf build"})] == ["destructive_command"]
     assert policy("Bash", {"command": "rm -rf build"}) == []
-    # where another check also refuses the allowed line, that refusal stays
+    # where another check also refuses the allowed line, that refusal stays, and the grant,
+    # which changes no decision there, waives nothing (review of 0.22.0, finding 5)
     guarded = settings_policy(str(project), protected_paths=DEFAULT_PROTECTED_PATHS + ("build",))
-    assert [f.check for f in guarded("Bash", {"command": "rm -rf build"})] == ["self_protection"]
+    assert [f.check for f in guarded("Bash", {"command": "rm -rf build"})] == [
+        "destructive_command",
+        "self_protection",
+    ]
 
 
 def test_a_protected_folder_below_the_cleanup_folder_keeps_the_cleanup_refused(place):
@@ -319,17 +323,20 @@ def test_a_caller_cannot_write_the_settings_provenance(place, tmp_path):
     assert control["settings_entries"] == [f"allow remove build ({home / SETTINGS_NAME})"]
 
 
-def test_two_calls_at_once_under_different_settings_each_record_their_own(place, tmp_path):
+def test_two_calls_at_once_under_different_settings_each_record_their_own(
+    place, tmp_path, monkeypatch
+):
     home, one, two = place
     _write(home, CLEANUP)
     _write(two, {"version": 1, "protect": ["build/"]})
+    # both calls are inside their policies before either is recorded (review of 0.22.0,
+    # finding 10: meeting only before the call, one slot shared by both policies could pass)
+    _held_inside_the_policy(monkeypatch, threading.Barrier(2))
     policies = {"one": settings_policy(str(one)), "two": settings_policy(str(two))}
     logs = {name: AuditLog(str(tmp_path / f"{name}.jsonl")) for name in policies}
-    start = threading.Barrier(2)
     out = {}
 
     def ask(name):
-        start.wait()
         # the same line under each project's settings, at the same moment
         out[name] = decide(
             "Bash", {"command": "rm -rf build"}, policies[name], audit=logs[name], surface="test"
@@ -350,6 +357,63 @@ def test_two_calls_at_once_under_different_settings_each_record_their_own(place,
     assert first["settings_entries"] == [f"allow remove build ({home / SETTINGS_NAME})"]
     assert "settings_entries" not in second
     assert first["settings_sha256"] != second["settings_sha256"]
+
+
+def _held_inside_the_policy(monkeypatch, meet):
+    """Every settings policy built after this waits at ``meet`` inside each call, after it
+    has started the call's record and before it writes an entry to it: two calls at once
+    are then both inside the policy before either is recorded."""
+    from recusal import deny_list
+
+    real = deny_list.deny_list_policy
+
+    def held(**options):
+        inner = real(**options)
+
+        def policy(tool_name, tool_input):
+            found = inner(tool_name, tool_input)
+            meet.wait(timeout=60)
+            return found
+
+        return policy
+
+    monkeypatch.setattr(deny_list, "deny_list_policy", held)
+
+
+def test_two_calls_at_once_through_one_policy_each_record_their_own_entry(
+    place, tmp_path, monkeypatch
+):
+    """Review of the shipped 0.22.0, finding 10: the test above gives each thread its own
+    policy, so it passed with the per-call variable replaced by one plain slot per policy.
+    Here one policy judges two calls at once, in two threads held together inside the
+    policy call: one granted by the home file, one refused by the project's protect entry.
+    Each record names its own call's entry and no other."""
+    home, project, _other = place
+    _write(home, CLEANUP)
+    path = _write(project, PROTECT)
+    _held_inside_the_policy(monkeypatch, threading.Barrier(2))
+    shared = settings_policy(str(project))
+    calls = {
+        "grant": ("Bash", {"command": "rm -rf build"}),
+        "protect": ("Write", {"file_path": "infra/a.tf", "content": "x"}),
+    }
+    logs = {name: AuditLog(str(tmp_path / f"{name}.jsonl")) for name in calls}
+    out = {}
+
+    def ask(name):
+        tool, tool_input = calls[name]
+        out[name] = decide(tool, tool_input, shared, audit=logs[name], surface="test")[0]
+
+    threads = [threading.Thread(target=ask, args=(name,)) for name in calls]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert out == {"grant": "defer", "protect": "deny"}
+    grant = load(logs["grant"].path)[-1]["action"]["control"]["settings_entries"]
+    protect = load(logs["protect"].path)[-1]["action"]["control"]["settings_entries"]
+    assert grant == [f"allow remove build ({home / SETTINGS_NAME})"]
+    assert protect == [f"protect 'infra/' ({path})"]
 
 
 REFUSE = {
@@ -438,6 +502,104 @@ def test_a_refuse_entry_that_cannot_be_read_refuses_every_call(place, entry, say
     assert str(path) in found[0].message and says in found[0].message
 
 
+@pytest.mark.parametrize(
+    "entry, says",
+    [
+        ("inf*", "no wildcard or brace"),
+        ("*", "no wildcard or brace"),
+        ("infra/*.tf", "no wildcard or brace"),
+        ("in?ra/", "no wildcard or brace"),
+        ("[i]nfra/", "no wildcard or brace"),
+        ("{infra,ops}/", "no wildcard or brace"),
+        (" infra", "no blank at either end"),
+        ("infra ", "no blank at either end"),
+        ("infra /live", "no blank at either end"),
+        ("infra/\tlive", "no blank at either end"),
+    ],
+)
+def test_a_protect_entry_that_would_protect_nothing_refuses_every_call(place, entry, says):
+    """Review of the shipped 0.22.0, finding 8: an entry is matched as written, name by
+    name, so a wildcard, a brace list or a stray blank protected no folder, and the file
+    was taken as protecting one (`touch infra/x` passed under `inf*`). The file is refused,
+    naming the entry's place, as any entry that cannot be read is."""
+    _home, project, _other = place
+    (project / "infra").mkdir()
+    path = _write(project, {"version": 1, "protect": ["ok/", entry]})
+    found = settings_policy(str(project))("Bash", {"command": "touch infra/x"})
+    assert [f.check for f in found] == ["settings_error"]
+    assert f"{path}: protect[1]" in found[0].message and says in found[0].message
+
+
+@pytest.mark.parametrize(
+    "entry",
+    ["$PWD/infra", "infra/$X", "%TEMP%/x", "infra\u0000", "in\nfra", "infra/\x7f"],
+    ids=repr,
+)
+def test_a_protect_entry_with_a_variable_or_a_control_character_refuses_every_call(place, entry):
+    """Review of fix-0.22.1: these loaded and protected no folder, a variable being matched
+    as written and no folder name the gate reads holding a control character."""
+    _home, project, _other = place
+    path = _write(project, {"version": 1, "protect": ["ok/", entry]})
+    found = settings_policy(str(project))("Bash", {"command": "ls"})
+    assert [f.check for f in found] == ["settings_error"]
+    assert f"{path}: protect[1]" in found[0].message and "no variable" in found[0].message
+
+
+#: Entries no Windows folder can have, or that name one by a name not its own: they loaded
+#: and protected nothing there (review of fix-0.22.1). Elsewhere each is a folder's name.
+NOT_ON_WINDOWS = [
+    "CON",
+    "nul/",
+    "aux.d/x",
+    "COM1.txt",
+    "lpt\u00b9",
+    "...",
+    "infra/../",
+    "in|fra/",
+    'in"fra/',
+    "infra</",
+    "infra>/",
+    "INFRA~1",
+    "src/INFRA~12/",
+]
+
+
+@pytest.mark.parametrize("entry", NOT_ON_WINDOWS, ids=repr)
+def test_an_entry_no_windows_folder_can_have_refuses_every_call_there(place, entry):
+    _home, project, _other = place
+    path = _write(project, {"version": 1, "protect": [entry]})
+    found = settings_policy(str(project))("Bash", {"command": "ls"})
+    if os.name == "nt" or entry == "infra/../":
+        assert [f.check for f in found] == ["settings_error"], entry
+        assert f"{path}: protect[0]" in found[0].message
+    else:
+        assert found == [], entry
+
+
+@pytest.mark.parametrize("system", ["nt", "posix"])
+def test_the_windows_names_are_errors_on_windows_only(monkeypatch, system):
+    from recusal import settings
+
+    monkeypatch.setattr(settings.os, "name", system)
+    for entry in [e for e in NOT_ON_WINDOWS if e != "infra/../"]:
+        if system == "nt":
+            with pytest.raises(SettingsError, match="Windows can hold"):
+                settings._protect_of("f", [entry])
+        else:
+            assert settings._protect_of("f", [entry])[0][0] == entry
+    # names Windows can hold load on both
+    for entry in ["infra", "a.b/c d/", ".github/workflows/", "console/", "nul1", "comx"]:
+        assert settings._protect_of("f", [entry])[0][0] == entry
+
+
+def test_a_protect_entry_with_a_blank_or_dot_inside_a_name_is_read(place):
+    _home, project, _other = place
+    _write(project, {"version": 1, "protect": ["my infra/", ".github/", "a.b/c d/"]})
+    policy = settings_policy(str(project))
+    assert policy("Bash", {"command": "ls"}) == []
+    assert "settings_protect" in [f.check for f in policy("Bash", {"command": "touch a.b/c\\ d/x"})]
+
+
 GIT_CLEAN = {"version": 1, "allow": [{"rule": "destructive_command", "git": ["clean -fdx"]}]}
 
 
@@ -454,6 +616,37 @@ def test_git_clean_is_allowed_only_by_its_own_entry_and_on_the_record(place, tmp
     assert _run(settings_policy(str(project)), "rm -rf build", log)[0] == "deny"
     _write(home, CLEANUP)
     assert _run(settings_policy(str(project)), "git clean -fdx", log)[0] == "deny"
+
+
+@pytest.mark.parametrize(
+    "allow, command, refuse",
+    [
+        (CLEANUP, "rm -rf build", {"program": "rm", "words": ["build"]}),
+        (GIT_CLEAN, "git clean -fdx", {"program": "git", "words": ["clean"]}),
+    ],
+)
+def test_a_grant_is_on_the_record_only_where_it_let_the_call_through(
+    place, tmp_path, allow, command, refuse
+):
+    """Review of the shipped 0.22.0, finding 5: with a home grant and a project refuse
+    entry for the same call, the call was refused and the record named both entries, as
+    though the grant had changed the decision. Only the entry that refused it is named,
+    and the refusal the grant would have waived stays among the failures."""
+    home, project, _other = place
+    _write(home, allow)
+    path = _write(project, {"version": 1, "refuse": [refuse]})
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    decision, ran, entry = _run(settings_policy(str(project)), command, log)
+    assert decision == "deny" and ran == []
+    label = f"{refuse['program']} {refuse['words'][0]}"
+    assert entry["action"]["control"]["settings_entries"] == [f"refuse {label} ({path})"]
+    checks = [f["check"] for f in entry["failures"]]
+    assert "settings_refuse" in checks and "destructive_command" in checks
+    # the same grant with nothing else refusing is on the record, and lets the call through
+    _write(project, {"version": 1})
+    decision, ran, entry = _run(settings_policy(str(project)), command, log)
+    assert decision != "deny" and ran == [command]
+    assert entry["action"]["control"]["settings_entries"][0].startswith("allow ")
 
 
 @pytest.mark.parametrize(
@@ -520,6 +713,24 @@ def test_git_clean_is_refused_with_no_root_outside_it_or_over_a_protected_folder
     # run inside a folder the protected one is not in, it is allowed
     os.chdir(project / "build")
     assert settings_policy(str(project))("Bash", {"command": "git clean -fdx"}) == []
+
+
+def test_git_clean_is_judged_in_the_folder_the_host_names_for_the_call(place):
+    """The Claude Code hook names the event's cwd for the call (round two of fix-0.22.1):
+    `git clean` is judged there, not in the process's folder."""
+    from recusal.settings import call_folder
+
+    home, project, _other = place
+    _write(home, GIT_CLEAN)
+    _write(project, {"version": 1, "protect": ["src/generated"]})
+    policy = settings_policy(str(project))
+    os.chdir(project)  # the process over the protected folder, the call in build
+    with call_folder(str(project / "build")):
+        assert policy("Bash", {"command": "git clean -fdx"}) == []
+    os.chdir(project / "build")  # the process in build, the call at the root
+    with call_folder(str(project)):
+        found = policy("Bash", {"command": "git clean -fdx"})
+    assert "settings_protect" in [f.check for f in found]
 
 
 PROTECT = {"version": 1, "protect": ["infra/", ".github/workflows/"]}
@@ -662,6 +873,266 @@ def test_a_write_after_a_cd_is_read_from_the_folder_it_cds_into(place):
 
 
 @pytest.mark.parametrize(
+    "tool, tool_input",
+    [
+        ("Bash", {"command": "echo x > $PWD/infra/a.tf"}),
+        ("Bash", {"command": "echo x > ${PWD}/infra/a.tf"}),
+        ("Bash", {"command": 'echo x > "$(pwd)/infra/a.tf"'}),
+        ("Bash", {"command": "echo x > $(pwd)/infra/a.tf"}),
+        ("Bash", {"command": "echo x > `pwd`/infra/a.tf"}),
+        ("Bash", {"command": "cd $PWD/infra && touch a"}),
+        ("Bash", {"command": "rm -rf $PWD"}),
+        ("Bash", {"command": "echo x > $HOME/../one/infra/a.tf"}),
+        ("Write", {"file_path": "infra./a.tf", "content": "x"}),
+        ("Bash", {"command": "echo x > 'infra '/a.tf"}),
+        ("Bash", {"command": "cd infra. && touch a"}),
+        # found by a review of fix-0.22.1 (2026-12-13)
+        ("Bash", {"command": "echo x > $( pwd )/infra/a.tf"}),
+        ("Bash", {"command": "echo x > $(pwd -P)/infra/a.tf"}),
+        ("Bash", {"command": "echo x > $(pwd -L)/infra/a.tf"}),
+        ("Bash", {"command": "echo x > `pwd -P`/infra/a.tf"}),
+        ("Bash", {"command": "echo x > ~+/infra/a.tf"}),
+        ("Bash", {"command": "echo x > ${PWD%/}/infra/a.tf"}),
+        ("Bash", {"command": "echo x > ${PWD:-.}/infra/a.tf"}),
+        ("Bash", {"command": "echo x > $(realpath .)/infra/a.tf"}),
+        ("Bash", {"command": "echo x > $(cd . && pwd)/infra/a.tf"}),
+        ("Bash", {"command": 'Set-Content "$(Get-Location)\\infra\\a.tf" x'}),
+        ("Bash", {"command": 'Set-Content "$($PWD.Path)\\infra\\a.tf" x'}),
+        ("Bash", {"command": "Set-Content -Path:infra\\a.tf -Value x"}),
+        ("Bash", {"command": "Set-Content -LiteralPath:infra\\a.tf x"}),
+        ("Bash", {"command": "Out-File -FilePath:infra\\a.tf"}),
+        ("Bash", {"command": 'cmd /c "echo x > %CD%\\infra\\a.tf"'}),
+        ("Bash", {"command": "Set-Content Microsoft.PowerShell.Core\\FileSystem::infra\\a.tf x"}),
+        ("Bash", {"command": "Set-Content FileSystem::infra\\a.tf x"}),
+        ("Bash", {"command": "echo x > infra::$INDEX_ALLOCATION/a.tf"}),
+        ("Bash", {"command": "echo x > infra:$i30:$INDEX_ALLOCATION/a.tf"}),
+        ("Bash", {"command": "touch infra:a.tf"}),
+    ],
+)
+def test_other_spellings_of_a_protected_path_are_read_as_it(place, tool, tool_input):
+    """Review of the shipped 0.22.0, finding 2: a protected path spelled from the call's
+    folder (`$PWD`, `$(pwd)`), from the home folder (`$HOME`), or with the trailing dot or
+    blank Windows drops from a name, was let through. Each is read as the deny-list reads
+    its own controls."""
+    _home, project, _other = place
+    (project / "infra").mkdir()
+    _write(project, PROTECT)
+    found = settings_policy(str(project))(tool, tool_input)
+    assert "settings_protect" in [f.check for f in found], (tool, tool_input)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cd; cd one/infra && touch a.tf", "cd\ncd one/infra\ntouch a.tf", "CD; cd one/infra; touch a"],
+)
+def test_a_bare_cd_moves_into_the_home_folder(place, monkeypatch, command):
+    """Review of fix-0.22.1: a bare `cd` moves into the home folder (bash, zsh, PowerShell 7),
+    and the folder a line moved into after it was read from the call's folder instead."""
+    _home, project, _other = place
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(project.parent))  # the project is home/one
+    (project / "infra").mkdir()
+    _write(project, PROTECT)
+    policy = settings_policy(str(project))
+    assert "settings_protect" in [f.check for f in policy("Bash", {"command": command})]
+    # without the bare cd, the same words name one/one/infra, which is not protected
+    without = command.split(";", 1)[1] if ";" in command.split("\n")[0] else command[3:]
+    assert policy("Bash", {"command": without}) == [], without
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drive letters and long paths are Windows names")
+@pytest.mark.parametrize("form", ["git bash", "long path"])
+def test_windows_spellings_of_a_protected_path_are_read_as_it(place, form):
+    _home, project, _other = place
+    (project / "infra").mkdir()
+    _write(project, PROTECT)
+    root = str(project)
+    if form == "git bash":
+        # Git Bash and WSL write C:\x as /c/x
+        posix = "/" + root[0].lower() + root[2:].replace("\\", "/")
+        tool, tool_input = "Bash", {"command": f"echo x > {posix}/infra/a.tf"}
+    else:
+        tool, tool_input = "Write", {"file_path": "\\\\?\\" + root + "\\infra\\a.tf"}
+    found = settings_policy(root)(tool, tool_input)
+    assert "settings_protect" in [f.check for f in found], tool_input
+
+
+def test_a_folder_moved_into_from_the_one_before_is_read_where_it_is(place):
+    _home, project, _other = place
+    _write(project, {"version": 1, "protect": ["a/b/c/"]})
+    policy = settings_policy(str(project))
+    found = policy("Bash", {"command": "cd a && cd b && cd c && echo x > f"})
+    assert "settings_protect" in [f.check for f in found]
+    assert policy("Bash", {"command": "cd a && cd b && echo x > f"}) == []
+    assert policy("Bash", {"command": "cd a; cd ..; cd b; cd c; echo x > f"}) == []
+
+
+@pytest.mark.parametrize("folder", ["$PWD/infra", "$(pwd)/infra", "$HOME/../one/infra"])
+def test_a_folder_moved_into_by_another_spelling_is_read_where_it_is(place, folder):
+    _home, project, _other = place
+    _write(project, {"version": 1, "protect": ["infra/live/"]})
+    policy = settings_policy(str(project))
+    found = policy("Bash", {"command": f"cd {folder} && echo x > live/a.tf"})
+    assert "settings_protect" in [f.check for f in found], folder
+    assert policy("Bash", {"command": f"cd {folder} && echo x > test/a.tf"}) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo $PWD > notes.txt",
+        "cd $PWD && touch src/a.py",
+        "echo x > src/infra./a",
+        "echo x > $HOME/notes.txt",
+        "cd; ls",
+        "cd; echo x > notes.txt",
+        "cd; cd ../one/src && touch a.py",
+        "echo x > ~+/src/a.py",
+        "echo x > ${PWD%/}/src/a.py",
+        "echo x > $( pwd )/src/a.py",
+        "Set-Content -Path:src\\a.py x",
+        "Set-Content FileSystem::src\\a.py x",
+        "echo x > src::$INDEX_ALLOCATION/a.py",
+        "echo x > $(mktemp -d)/infra/a.tf",
+        'cmd /c "echo x > %CD%\\src\\a.py"',
+    ],
+)
+def test_the_same_spellings_beside_a_protected_folder_are_not_refused(place, command):
+    _home, project, _other = place
+    _write(project, PROTECT)
+    assert settings_policy(str(project))("Bash", {"command": command}) == [], command
+
+
+@pytest.mark.parametrize("entry", ["Infra/", "infra./"])
+def test_an_entry_written_with_capitals_protects_the_folder_however_it_is_spelled(place, entry):
+    # Windows drops a trailing dot from a name, so `infra.` is the folder `infra` there
+    _home, project, _other = place
+    _write(project, {"version": 1, "protect": [entry]})
+    policy = settings_policy(str(project))
+    for command in ("echo x > infra/a.tf", "echo x > INFRA/a.tf", "cd Infra && touch a"):
+        assert "settings_protect" in [f.check for f in policy("Bash", {"command": command})]
+
+
+#: 64 protect entries, as a project file a cloned repository ships may hold
+MANY = {"version": 1, "protect": [f"p{i}/" for i in range(63)] + ["infra/"]}
+
+
+def _words(n):
+    return " ".join(f"w{i}" for i in range(n))
+
+
+#: 64 folders, each moved into from the one before: as deep, and as many, as a call may hold
+NESTED = "".join(f"cd d{i};" for i in range(64))
+FOLDERS = "moves into more than 64 folders"
+
+
+@pytest.mark.parametrize(
+    "doc, command, says",
+    [
+        # the review's two lines: 14 s and 176 s on 0.22.0; refused past the folders bound
+        (PROTECT, "cd a && " * 500 + "echo x > y", FOLDERS),
+        (MANY, "cd a;" * 816 + "rm -rf ~", FOLDERS),
+        # one folder moved into 600 times, and ten folders each 40 times: past the bound
+        (PROTECT, "cd a;" * 600 + "touch " + _words(60), FOLDERS),
+        (PROTECT, "".join(f"cd a{i};" for i in range(10)) * 40 + "touch x", FOLDERS),
+        # 64 nested folders, 180 words, 64 entries: just under the joins bound, read
+        (MANY, NESTED + "touch " + _words(180), None),
+        # one folder moved into and out of 32 times, with 500 words: read once per folder
+        (PROTECT, "cd a; cd ..;" * 32 + "touch " + _words(500), None),
+        # each of 1,500 words the same: each word read once, in all readings
+        (PROTECT, "cd a;cd b;cd c;cd d;cd e;cd f;touch " + "x " * 1500, None),
+    ],
+)
+def test_a_long_line_is_judged_reading_a_bounded_number_of_paths(
+    place, monkeypatch, doc, command, says
+):
+    """Review of the shipped 0.22.0, finding 4: the protect check joined every word of every
+    reading with every folder a line moves into and read each against every entry, so one
+    4,000-character line took 14 s with one entry and 176 s with 64; a host that lets a
+    timed-out hook's call through would have let it through. The bound is counted, not
+    timed: each path read is one normalisation and one compare per entry, and a count does
+    not move with the machine, so this cannot flake. On 0.22.0 the count passes the bound
+    within the first line, and the check stops there. No line names a protected path: each
+    is passed by the protect check, or refused naming the bound it passes."""
+    from recusal import settings
+    from recusal.deny_list import _MAX_JOINED
+
+    _home, project, _other = place
+    _write(project, doc)
+    real = settings._relative_ci
+    read = []
+
+    def counted(target, root):
+        read.append(target)
+        if len(read) > _MAX_JOINED:
+            raise AssertionError(f"the protect check read more than {_MAX_JOINED} paths")
+        return real(target, root)
+
+    monkeypatch.setattr(settings, "_relative_ci", counted)
+    found = settings_policy(str(project))("Bash", {"command": command})
+    protect = [f.message for f in found if f.check == "settings_protect"]
+    assert protect == ([] if says is None else [protect[0]]) and len(read) <= _MAX_JOINED
+    assert says is None or says in protect[0]
+
+
+def test_lines_past_the_folders_bound_are_refused_naming_it(place):
+    _home, project, _other = place
+    _write(project, PROTECT)
+    policy = settings_policy(str(project))
+    assert policy("Bash", {"command": NESTED + "touch x"}) == []
+    over = "".join(f"cd d{i};" for i in range(65)) + "touch x"
+    found = policy("Bash", {"command": over})
+    assert [f.check for f in found] == ["settings_protect"] and FOLDERS in found[0].message
+    # the bound is the call's: two lines under it, together over it
+    half = "".join(f"cd d{i};" for i in range(40)) + "touch x"
+    assert policy("Bash", {"command": half}) == []
+    twice = {"steps": [{"command": half}, {"command": half.replace("cd d", "cd f")}]}
+    found = policy("mcp__shell__run", twice)
+    assert [f.check for f in found] == ["settings_protect"] and FOLDERS in found[0].message
+
+
+def test_a_line_past_the_bound_is_refused_naming_it_with_the_entries_on_the_record(place, tmp_path):
+    from recusal.deny_list import _MAX_JOINED
+
+    _home, project, _other = place
+    path = _write(project, PROTECT)
+    # 40 nested folders (80 to read from) and 420 words: more joins than the bound, and no
+    # protected path
+    over = "".join(f"cd e{i};" for i in range(40)) + "touch " + _words(420)
+    # the same folders and 300 words: under the bound, and passed
+    under = "".join(f"cd e{i};" for i in range(40)) + "touch " + _words(300)
+    policy = settings_policy(str(project))
+    assert policy("Bash", {"command": under}) == []
+    # the bound is the call's: two lines under it, together over it
+    part = "".join(f"cd e{i};" for i in range(20)) + "touch " + _words(420)
+    assert policy("Bash", {"command": part}) == []
+    twice = {"steps": [{"command": part}, {"command": part.replace("cd e", "cd f")}]}
+    found = policy("mcp__shell__run", twice)
+    assert [f.check for f in found] == ["settings_protect"]
+    assert f"joins more than {_MAX_JOINED} words" in found[0].message
+    found = policy("Bash", {"command": over})
+    assert [f.check for f in found] == ["settings_protect"]
+    assert f"joins more than {_MAX_JOINED} words" in found[0].message
+    assert str(path) in found[0].message
+    log = AuditLog(str(tmp_path / "audit.jsonl"))
+    decision, ran, entry = _run(settings_policy(str(project)), over, log)
+    assert decision == "deny" and ran == []
+    assert entry["action"]["control"]["settings_entries"] == [
+        f"protect 'infra/' ({path})",
+        f"protect '.github/workflows/' ({path})",
+    ]
+
+
+def test_a_line_longer_than_the_deny_list_reads_is_refused_by_the_protect_check_too(place):
+    _home, project, _other = place
+    path = _write(project, PROTECT)
+    found = settings_policy(str(project))("Bash", {"command": "echo " + "x " * 2100 + "> y"})
+    protect = [f for f in found if f.check == "settings_protect"]
+    assert len(protect) == 1 and "longer than 4096 characters" in protect[0].message
+    assert str(path) in protect[0].message
+
+
+@pytest.mark.parametrize(
     "tool, key",
     [("Write", "file_path"), ("Edit", "file_path"), ("Bash", "command")],
 )
@@ -753,6 +1224,38 @@ def test_two_policies_judging_in_the_same_thread_keep_their_own_entries(place, t
     assert "settings_entries" not in two["action"]["control"]
     assert one["action"]["control"]["settings_sha256"] == first.settings.sha256
     assert two["action"]["control"]["settings_sha256"] == second.settings.sha256
+
+
+def test_two_tasks_judging_through_one_policy_in_the_same_thread_keep_their_own_entries(
+    place,
+):
+    """Review of the shipped 0.22.0, finding 10: the test above uses two policies, so it
+    passed with the per-call variable replaced by one plain slot per policy. Here two
+    asyncio tasks in one thread share one policy, and each reads its call's entries only
+    after the other task has judged its own call."""
+    import asyncio
+
+    home, project, _other = place
+    _write(home, CLEANUP)
+    path = _write(project, PROTECT)
+    shared = settings_policy(str(project))
+
+    async def ask(tool_name, tool_input, mine, theirs):
+        shared(tool_name, tool_input)
+        mine.set()
+        await theirs.wait()  # the other task judges its call before this one reads
+        return shared.get_control_identity().get("settings_entries")
+
+    async def both():
+        protect_done, grant_done = asyncio.Event(), asyncio.Event()
+        return await asyncio.gather(
+            ask("Write", {"file_path": "infra/a.tf", "content": "x"}, protect_done, grant_done),
+            ask("Bash", {"command": "rm -rf build"}, grant_done, protect_done),
+        )
+
+    protect, grant = asyncio.run(both())
+    assert protect == [f"protect 'infra/' ({path})"]
+    assert grant == [f"allow remove build ({home / SETTINGS_NAME})"]
 
 
 def test_a_snapshot_built_from_lists_holds_no_list_that_could_change_it():
