@@ -757,6 +757,10 @@ _LIMITS = (
     "words name: the log's own signature is its operator's claim. A recent time does not show "
     "that no newer checkpoint exists: that needs a source for the witness's latest state "
     "other than the checkpoint handed over.",
+    "Records held back from your witness and left out of the log handed over: nothing shows "
+    "them, not even the age. An operator that holds entries back can have your witness cosign "
+    "the old head again, freshly, so a fresh cosignature shows your witness was asked "
+    "recently, not that it was shown everything.",
     "A call's arguments: beside each call only its tool, the entry a refusal names, and what "
     "decided it (the recusal version and the policy digests recorded with the decision) are "
     "carried.",

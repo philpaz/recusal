@@ -120,7 +120,8 @@ The clock is read only where a signed time
 verified, and the JSON's `age` names it (`clock`: `system`) with its reading (`now`). A
 checkpoint may travel with the log; a recent time in it does not show that no newer checkpoint
 exists, which needs a source for the witness's latest state other than the checkpoint handed
-over. Its
+over, nor that your witness was shown every entry: an operator can have the old head cosigned
+again. Its
 argument is the path to the log. The log is read once, as `audit verify` reads it: a line it
 cannot read is a broken log, and every result comes from that one read. Entries after the
 checkpoint are named as unwitnessed, never verified. A history short of the checkpoint verifies
@@ -168,7 +169,9 @@ lets it fetch nothing, so opening it tells no one. Every value in it is escaped.
   left out of the log handed over, who made the checkpoint unless its log's signature
   verifies under a key you gave, that a witness of yours saw it unless you required that
   witness, how old it is beyond the signed time named (the log's own
-  time is its operator's claim), whether a newer checkpoint exists, and arguments;
+  time is its operator's claim), whether a newer checkpoint exists, records held back from
+  your witness and left out of the log handed over (a fresh cosignature shows your witness
+  was asked recently, not that it was shown everything), and arguments;
 - the bytes judged (the log's file name, SHA-256 and size; never the folders it is in, here,
   in the JSON or in what is printed) and the command that gives the result again from the
   log and the checkpoint you hold;
@@ -202,15 +205,17 @@ runs each attempt below against `audit check LOG --checkpoint-file FILE --key LO
 | Appends a forged entry after the checkpoint | counted as unwitnessed, never verified; `--call` on it: `not_established`, exit 3 |
 | Writes a cosignature line under your witness's name and key ID that its key did not make, or copies your witness's cosignature from another checkpoint (an earlier size, another history of the same size, another log's) | `SIGNATURE FAILED` first, naming your witness: the checkpoint is refused whole, nothing verified; `signature_failed`, exit 1 |
 | Writes a line under your witness's name by another key | `NOT WITNESSED` first, as above; `witness_missing`, exit 2 |
-| Holds entries back from your witness | counted as unwitnessed; past the limit you set with `--max-age`, `OVERDUE` on the first line, exit 2 |
+| Holds entries back from your witness | counted as unwitnessed where they are in the log handed over; `--max-age` shows only how long ago your witness last cosigned (`OVERDUE` on the first line, exit 2, once that is past your limit), and an operator that holds entries back can still have the old head cosigned again, freshly, which then reads `fresh` |
 | Cuts the log below the size your witness cosigned | `SHORT OF CHECKPOINT`, exit 1 |
 | Asks your witness to cosign an older tree, or another history (one log shown to you, another to someone else) | your witness refuses it (409, 400 or 422), keeps the refusal, and cosigns only a tree that extends the last one it cosigned |
 
 What the check cannot show:
 
 - a record the operator never writes;
-- records written, then held back from your witness and left out of the log handed over: only
-  the age of your witness's last cosignature shows them, against a limit you set (`--max-age`);
+- records written, then held back from your witness and left out of the log handed over:
+  nothing shows them. A fresh cosignature shows your witness was asked recently, not that it
+  was shown everything: the operator can have the old head cosigned again. `--max-age` shows
+  them only where nothing has been cosigned since, as in an outage;
 - an entry written false when it is appended, then delivered: your witness cosigns the tree it
   is shown, so the check shows that the history has not changed since, not that an entry is
   what the gate decided;

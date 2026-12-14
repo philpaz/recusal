@@ -18,7 +18,9 @@ the JSON's; across the two, the words and the JSON are one result but for the cl
 statuses, led by NOT WITNESSED or SIGNATURE FAILED, then OVERDUE, as the JSON's ``headline``
 says (rulings D-H1 and D-B1). Each case's statuses and exit code are asserted exactly. The
 witness's clock is set 61 minutes behind this computer's, so its cosignatures
-read as 61 minutes old, as they would to a customer checking 61 minutes after they were made.
+read as 61 minutes old, as they would to a customer checking 61 minutes after they were made;
+where a case moves an hour on, the witness's clock is set to this computer's
+(:attr:`Scene.behind`).
 
 (a) The operator controls the log signer.
 
@@ -47,9 +49,10 @@ read as 61 minutes old, as they would to a customer checking 61 minutes after th
 
 (c) Dropping or holding back records.
 
-- Entries withheld from the witness are counted as unwitnessed; with ``--max-age`` below the
-  age of the witness's last cosignature, the first line says OVERDUE, exit 2 (rulings D-F1
-  and D-B1).
+- Entries withheld from the witness, in the log handed over, are counted as unwitnessed; where
+  nothing has been cosigned since (an outage, or an operator that stopped delivering), with
+  ``--max-age`` below the age of the witness's last cosignature, the first line says OVERDUE,
+  exit 2 (rulings D-F1 and D-B1).
 - The log cut below the size the witness cosigned: ``short``, exit 1.
 - A rollback: the witness refuses an older tree (409 with its own size, or 400), keeps the
   refusal, and next cosigns only a tree that extends the last one it cosigned (422 otherwise).
@@ -60,8 +63,11 @@ Limits, stated, each asserted as it stands, so a change that claims more must ch
 file:
 
 - A record the operator never writes: no checkpoint saw it.
-- Records written, then held back from the witness and left out of the log handed over: only
-  the age of the last cosignature shows them, against a limit the customer sets.
+- Records written, then held back from the witness and left out of the log handed over:
+  nothing shows them. Where nothing has been cosigned since, the age of the last cosignature
+  passes a limit the customer sets; but the operator can have the witness cosign the old head
+  again, freshly, and then the check reads fresh, exit 0 (sign-off review 2, B4). A fresh
+  cosignature shows the witness was asked recently, not that it was shown everything.
 - An entry written false when it is appended, then delivered: the witness cosigns the tree it
   is shown. The check shows that the history has not changed since then, not that an entry is
   what the gate decided.
@@ -359,6 +365,8 @@ class Scene:
 
     def __init__(self, folder: Path, keys: Keys) -> None:
         self.folder, self.keys = folder, keys
+        #: How far behind this computer's clock the witnesses' clocks are, in seconds.
+        self.behind = BEHIND
         self.log = folder / "audit.jsonl"
         self.record = folder / "operator-record.checkpoint"
         self.witness = self.witness_at("customer-witness")
@@ -371,9 +379,9 @@ class Scene:
         self.checkpoint = self.fetch("fetched.checkpoint")
 
     def witness_at(self, folder: str, holder: str = "witness") -> TreeWitness:
-        """A witness in ``folder`` with the key of ``holder``, its clock :data:`BEHIND`,
-        trusting each of the operator's log keys for its log."""
-        signer = _signing.load_key(self.keys.file(holder), now=lambda: time.time() - BEHIND)
+        """A witness in ``folder`` with the key of ``holder``, its clock :attr:`behind`
+        (:data:`BEHIND` at first), trusting each of the operator's log keys for its log."""
+        signer = _signing.load_key(self.keys.file(holder), now=lambda: time.time() - self.behind)
         trusted = {o: _signing.trusts([self.keys.vkeys[k]]) for o, k in LOG_KEY.items()}
         return TreeWitness(str(self.folder / folder), sign=signer.sign, logs=trusted)
 
@@ -743,7 +751,13 @@ def _aged(seen: Seen) -> None:
     assert BEHIND <= age["seconds"] < BEHIND + 120
 
 
-def test_records_withheld_from_the_witness_stay_unwitnessed_and_the_checkpoint_ages(scene):
+def test_records_withheld_stay_unwitnessed_and_with_nothing_cosigned_since_the_checkpoint_ages(
+    scene,
+):
+    """The four later decisions are in the log handed over, never delivered, and nothing has
+    been cosigned since (an outage, or an operator that stopped delivering): they are counted
+    as unwitnessed, and the witness's last cosignature ages past the limit. Where the operator
+    has the old head cosigned again, it does not age: see the limit below (B4)."""
     _append(scene.log, LATER, 6)  # never delivered
     later = "VERIFIED: the first 6 of 10 entries (seq 0 to 5); 4 later entries (seq 6 to 9) "
     seen = scene.check(scene.log)
@@ -843,7 +857,10 @@ def test_limit_a_record_the_operator_never_writes_is_not_seen(scene):
     assert recorded == [command for _, command in HONEST]
 
 
-def test_limit_records_held_back_and_left_out_of_the_log_handed_over_show_only_as_age(scene):
+def test_limit_records_held_back_and_left_out_with_nothing_cosigned_since_show_only_as_age(scene):
+    """Held back and left out of the log handed over, with nothing cosigned since (an outage,
+    or an operator that stopped delivering): only the age of the witness's last cosignature
+    shows anything, against a limit the customer sets."""
     _append(scene.log, LATER, 6)  # never delivered, and not handed over
     handed = scene.handed("handed-over.jsonl", scene.lines()[:6])
     seen = scene.check(handed)
@@ -852,6 +869,44 @@ def test_limit_records_held_back_and_left_out_of_the_log_handed_over_show_only_a
     _expect(seen, status="verified", anchor="witnessed", code=2, through=6)
     _aged(seen)
     assert _OVERDUE.fullmatch(seen.words[0]), seen.words[0]
+
+
+#: What the page says a check does not cover, of records held back (sign-off review 2, B4).
+HELD_BACK = (
+    "Records held back from your witness and left out of the log handed over: nothing shows "
+    "them, not even the age. An operator that holds entries back can have your witness cosign "
+    "the old head again, freshly, so a fresh cosignature shows your witness was asked "
+    "recently, not that it was shown everything."
+)
+
+
+def test_limit_records_held_back_and_left_out_while_the_old_head_is_cosigned_again_show_nowhere(
+    scene,
+):
+    """Sign-off review 2, B4 (its run RUN-H): the operator holds four decisions back from the
+    witness and from the log handed over, and an hour on has the customer's witness cosign the
+    six entries it already cosigned. The witness does, freshly (recusal.tlog_witness: "The same
+    size with the same root is cosigned again, freshly"). The customer fetches that checkpoint
+    from their own witness and checks the six entries handed over with a one-hour limit:
+    VERIFIED, witnessed, fresh, exit 0. Nothing in the result shows the four; the page says
+    so among what the check does not cover. ``--max-age`` shows how long ago the witness last
+    cosigned, not that it was shown every entry."""
+    _append(scene.log, LATER, 6)  # never delivered, and not handed over
+    handed = scene.handed("handed-over.jsonl", scene.lines()[:6])
+    scene.behind = 0  # an hour on: the witness's clock reads this computer's
+    done = scene.deliver(scene.witness, handed)
+    assert (done.old_size, done.size) == (6, 6)  # the old head, cosigned again
+    seen = scene.check(handed, scene.fetch("fetched-again.checkpoint"), max_age="60m")
+    _expect(seen, status="verified", anchor="witnessed", code=0, through=6,
+            signatures=[LOG_OK, WITNESS_OK],
+            first="VERIFIED: the first 6 of 6 entries (seq 0 to 5); checkpoint witnessed (")  # fmt: skip
+    age = seen.result["age"]
+    assert (age["status"], age["source"], age["signer"]) == ("fresh", "witness", WITNESS)
+    assert 0 <= age["seconds"] < 120  # cosigned again just now
+    assert seen.result["headline"] == "verified" and seen.result["unwitnessed"] == 0
+    assert not any(line.startswith("OVERDUE") for line in seen.words)
+    assert len(scene.lines()) == 10  # the operator's own log holds the four as well
+    assert f"<li>{html.escape(HELD_BACK)}</li>" in seen.page
 
 
 def test_limit_an_entry_written_false_and_delivered_is_witnessed_as_written(scene):

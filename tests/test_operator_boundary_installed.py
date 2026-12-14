@@ -87,14 +87,15 @@ ATTEMPTS: Dict[str, Tuple[str, ...]] = {
         "test_the_witness_s_cosignature_copied_from_another_checkpoint_fails",
     ),
     "(c) dropping or holding back records": (
-        "test_records_withheld_from_the_witness_stay_unwitnessed_and_the_checkpoint_ages",
+        "test_records_withheld_stay_unwitnessed_and_with_nothing_cosigned_since_the_checkpoint_ages",
         "test_a_log_cut_below_the_witnessed_size_is_short",
         "test_the_witness_refuses_a_rollback_and_cosigns_next_only_what_extends",
         "test_a_split_view_is_refused_by_the_one_witness",
     ),
     "limits, stated": (
         "test_limit_a_record_the_operator_never_writes_is_not_seen",
-        "test_limit_records_held_back_and_left_out_of_the_log_handed_over_show_only_as_age",
+        "test_limit_records_held_back_and_left_out_with_nothing_cosigned_since_show_only_as_age",
+        "test_limit_records_held_back_and_left_out_while_the_old_head_is_cosigned_again_show_nowhere",
         "test_limit_an_entry_written_false_and_delivered_is_witnessed_as_written",
         "test_limit_a_witness_that_colludes_cosigns_a_rewritten_history",
         "test_limit_a_witness_key_handed_over_by_the_operator_passes_as_the_customer_s",

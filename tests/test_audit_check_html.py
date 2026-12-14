@@ -667,7 +667,7 @@ def test_the_page_says_what_the_check_does_not_cover(tmp_path):
     path, entries = _log(tmp_path, [PASS])
     _, _, page = _page(tmp_path, path, "--checkpoint", _head(entries, 1))
     words = check_log(path, Anchor.count_hash(1, entries[0]["hash"])).words()
-    assert len(words.limits) == 6
+    assert len(words.limits) == 7
     for limit in words.limits:
         assert f"<li>{html.escape(limit)}</li>" in page
 
