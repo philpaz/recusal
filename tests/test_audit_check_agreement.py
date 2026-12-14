@@ -832,7 +832,7 @@ def test_each_call_beside_a_witness_that_did_not_confirm_is_not_established(tmp_
                             "seq 0 to 5"),
         ("not_established", f"{reason}, and no entry in this log has that hash"),
     ]  # fmt: skip
-    kept = ("position", "recorded", "witnessed", "corrected_by", "shown")
+    kept = ("position", "recorded", "covered", "corrected_by", "shown")
     for found, held in zip(check.calls, control.calls):
         assert [getattr(found, k) for k in kept] == [getattr(held, k) for k in kept]
     assert (check.headline, check.exit_code, control.exit_code) == ("witness_missing", 2, 3)

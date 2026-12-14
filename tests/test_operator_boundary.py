@@ -637,7 +637,7 @@ def test_an_entry_forged_after_the_witnessed_prefix_is_unwitnessed_never_witness
             first="VERIFIED: the first 6 of 7 entries (seq 0 to 5); 1 later entry (seq 6) "
             "unwitnessed; checkpoint witnessed (")  # fmt: skip
     call = seen.result["calls"][0]
-    assert (call["status"], call["position"], call["witnessed"]) == ("not_established", 6, False)
+    assert (call["status"], call["position"], call["covered"]) == ("not_established", 6, False)
     assert seen.words[-1] == (
         f"call {forged}: not_established: the call is seq 6, past the checkpoint, which covers "
         "seq 0 to 5"

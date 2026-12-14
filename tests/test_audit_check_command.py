@@ -125,7 +125,7 @@ def test_json_carries_both_results(tmp_path):
             "(Recusal deferred to the host), not that it ran, and no refusal inside the "
             "checkpoint names it. A correction recorded after the checkpoint, or left out of "
             "the log handed over, would not appear here",
-            "witnessed": True,
+            "covered": True,
             "corrected_by": None,
             "shown": {},
         }

@@ -635,17 +635,19 @@ class Source(NamedTuple):
 class Call(NamedTuple):
     """What the check establishes for one call: its entry ``hash``, ``position`` in the log
     (``None`` where no entry has it, or the history did not verify), the decision
-    ``recorded`` there, the disposition ``status`` and ``detail``, whether the checkpoint
-    covers it (``witnessed``), the position of the refusal that names it
-    (``corrected_by``), and what of the entry's action may be shown beside it (``shown``:
-    pairs of a field's name and its value as JSON text; see :data:`SHOWN_FIELDS`)."""
+    ``recorded`` there, the disposition ``status`` and ``detail``, whether its place lies
+    inside the checkpoint (``covered``: a place in the log, whoever made the checkpoint; it
+    says nothing of a witness, which the checkpoint's status says: 0.23 sign-off review 2,
+    B2), the position of the refusal that names it (``corrected_by``), and what of the
+    entry's action may be shown beside it (``shown``: pairs of a field's name and its value
+    as JSON text; see :data:`SHOWN_FIELDS`)."""
 
     hash: str
     position: Optional[int]
     recorded: Optional[str]
     status: str
     detail: str
-    witnessed: bool
+    covered: bool
     corrected_by: Optional[int]
     shown: Tuple[Tuple[str, str], ...]
 

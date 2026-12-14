@@ -165,7 +165,7 @@ def test_the_json_carries_every_field_and_keeps_the_existing_keys(tmp_path):
             "recorded": "PASS",
             "status": "allowed",
             "detail": _allowed("the first entry"),
-            "witnessed": True,
+            "covered": True,
             "corrected_by": None,
             "shown": {},  # the entry's action names no field SHOWN_FIELDS carries
         }
@@ -436,7 +436,7 @@ def test_every_call_status_has_a_scenario_and_its_exit_code(tmp_path):
 def test_a_call_carries_where_it_is_and_what_corrects_it(tmp_path):
     path, entries, calls = _every_call(tmp_path)
     check = check_log(path, _head(entries, 7), calls=list(calls.values()))
-    got = {c.status: (c.position, c.recorded, c.witnessed, c.corrected_by) for c in check.calls}
+    got = {c.status: (c.position, c.recorded, c.covered, c.corrected_by) for c in check.calls}
     assert got == {
         "allowed": (0, "PASS", True, None),
         "refused": (1, "FAIL", True, None),
@@ -448,9 +448,37 @@ def test_a_call_carries_where_it_is_and_what_corrects_it(tmp_path):
     assert check.exit_code == 3
     # the first entry past the checkpoint (entry 7, the unwitnessed correction) is not covered
     edge = check_log(path, _head(entries, 7), calls=entries[7]["hash"]).calls[0]
-    assert (edge.position, edge.witnessed, edge.status) == (7, False, "not_established")
+    assert (edge.position, edge.covered, edge.status) == (7, False, "not_established")
     last = check_log(path, _head(entries, 7), calls=entries[6]["hash"]).calls[0]
-    assert (last.position, last.witnessed, last.status) == (6, True, "allowed")
+    assert (last.position, last.covered, last.status) == (6, True, "allowed")
+
+
+def test_a_call_says_the_checkpoint_covers_it_never_that_a_witness_did(tmp_path):
+    """0.23 sign-off review 2, B2: the JSON said ``"witnessed": true`` for a call under a
+    checkpoint taken as given, and under one a witness required did not confirm. The field is
+    ``covered``: the call's place lies inside the checkpoint, whoever made it. No call says
+    witnessed, in the JSON or on the page: the checkpoint's status alone says who saw it."""
+    from recusal import _audit_html
+    from recusal.checkpoint import Required
+
+    path, entries = _log(tmp_path, [PASS, PASS, PASS])
+    asked = [entries[0]["hash"], entries[2]["hash"]]
+    root = base64.b64encode(Tree(entry_leaves(entries[:2])).root()).decode("ascii")
+    missing = Required("customer.example/witness", "01020304", "missing", None)
+    unconfirmed = _c2sp(2, root)._replace(status="witness_missing", required=(missing,))
+    for anchor, status, headline in (
+        (_head(entries, 2), "as_given", "verified"),
+        (unconfirmed, "witness_missing", "witness_missing"),
+    ):
+        check = check_log(path, anchor, calls=asked)
+        result = check.to_dict()
+        assert (result["anchor"]["status"], result["headline"]) == (status, headline)
+        assert [(c["position"], c["covered"]) for c in result["calls"]] == [(0, True), (2, False)]
+        assert not any("witnessed" in call for call in result["calls"])
+        page = _audit_html.render(check)
+        assert '<dd data-field="calls.0.covered">yes</dd>' in page
+        assert '<dd data-field="calls.1.covered">no</dd>' in page
+        assert "calls.0.witnessed" not in page and "calls.1.witnessed" not in page
 
 
 def test_allowed_names_where_the_checkpoint_ends(tmp_path):

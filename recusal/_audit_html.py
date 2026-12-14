@@ -189,7 +189,7 @@ def _card(i: int, call: "Call", line: str, opened: bool) -> str:
     """One call: a summary of its status, place, decision and tool, then the command's own
     line for it (``line``), then its fields."""
     seq = "no seq" if call.position is None else f"seq {call.position}"
-    covered = "covered by the checkpoint" if call.witnessed else "not covered by the checkpoint"
+    covered = "covered by the checkpoint" if call.covered else "not covered by the checkpoint"
     summary = [
         f'<span class="tag">{_e(call.status)}</span>',
         f'<span class="mono">{_e(seq)}</span>',
@@ -205,7 +205,7 @@ def _card(i: int, call: "Call", line: str, opened: bool) -> str:
         ("Place in the log", key + "position", call.position),
         ("Decision recorded", key + "recorded", call.recorded),
         ("Status", key + "status", call.status),
-        ("Covered by the checkpoint", key + "witnessed", call.witnessed),
+        ("Covered by the checkpoint", key + "covered", call.covered),
         ("Refused later by (seq)", key + "corrected_by", call.corrected_by),
     ]
     rows += [(name, key + "shown." + name, text) for name, text in call.shown]
