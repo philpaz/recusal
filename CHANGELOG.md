@@ -1914,7 +1914,7 @@ what that verified part shows. A checkpoint is a `COUNT:HASH` you supply, or a C
 that the log signs with ML-DSA-44, with Ed25519 as an opt-in second line, and that a witness
 you run cosigns. `recusal key generate` makes the keys, and a reference witness and a step
 that delivers each checkpoint to it are in the package, for one process. Built and tested: 25
-new test files with 898 tests; among them the operator's attempts against a witness you run
+new test files with 900 tests; among them the operator's attempts against a witness you run
 (26 tests), run again against a wheel that a test builds and installs, which a CI job of its
 own runs on Linux, macOS and Windows with a skip counted as a failure; and a proof vector
 anyone can check by hand (`examples/proof-vector`), which 13 tests run. The kernel still has
@@ -2029,7 +2029,7 @@ otherwise.
 
 ### Tested
 
-- 25 new test files, 898 tests. `tests/test_operator_boundary.py` (26 tests) runs each attempt
+- 25 new test files, 900 tests. `tests/test_operator_boundary.py` (26 tests) runs each attempt
   an operator can make against `audit check LOG --checkpoint-file FILE --key LOG-KEY --witness
   WITNESS-KEY`, with ML-DSA-44 keys and the reference witness.
   `tests/test_operator_boundary_installed.py` builds a wheel from the checkout, installs it
@@ -2049,7 +2049,7 @@ otherwise.
   `examples/proof-vector/README.md` at the clock its `expected/` folder was made at, and
   compares what they print.
 - The fixes that reviews of this release's build asked for, and the test of the README's note,
-  were each tested against copies of the source broken on purpose: 61 breaks, and each fails
+  were each tested against copies of the source broken on purpose: 74 breaks, and each fails
   a test written for it.
 
 ## [0.22.2] - 2026-12-14
