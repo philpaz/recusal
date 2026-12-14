@@ -94,7 +94,7 @@ ATTEMPTS: Dict[str, Tuple[str, ...]] = {
     ),
     "limits, stated": (
         "test_limit_a_record_the_operator_never_writes_is_not_seen",
-        "test_limit_records_held_back_and_left_out_with_nothing_cosigned_since_show_only_as_age",
+        "test_limit_records_held_back_and_left_out_show_nowhere_overdue_is_the_witness_s_silence",
         "test_limit_records_held_back_and_left_out_while_the_old_head_is_cosigned_again_show_nowhere",
         "test_limit_an_entry_written_false_and_delivered_is_witnessed_as_written",
         "test_limit_a_witness_that_colludes_cosigns_a_rewritten_history",

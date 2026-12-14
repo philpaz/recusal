@@ -221,8 +221,9 @@ What the check cannot show:
 - a record the operator never writes;
 - records written, then held back from your witness and left out of the log handed over:
   nothing shows them. A fresh cosignature shows your witness was asked recently, not that it
-  was shown everything: the operator can have the old head cosigned again. `--max-age` shows
-  them only where nothing has been cosigned since, as in an outage;
+  was shown everything: the operator can have the old head cosigned again. `OVERDUE` under
+  `--max-age` shows only that your witness has cosigned nothing within your limit, as in an
+  outage with nothing held back; it never shows a held-back record;
 - an entry written false when it is appended, then delivered: your witness cosigns the tree it
   is shown, so the check shows that the history has not changed since, not that an entry is
   what the gate decided;

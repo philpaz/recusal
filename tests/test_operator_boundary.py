@@ -64,10 +64,12 @@ file:
 
 - A record the operator never writes: no checkpoint saw it.
 - Records written, then held back from the witness and left out of the log handed over:
-  nothing shows them. Where nothing has been cosigned since, the age of the last cosignature
-  passes a limit the customer sets; but the operator can have the witness cosign the old head
-  again, freshly, and then the check reads fresh, exit 0 (sign-off review 2, B4). A fresh
-  cosignature shows the witness was asked recently, not that it was shown everything.
+  nothing shows them. Where nothing has been cosigned since, OVERDUE shows only the witness's
+  silence (nothing cosigned within the limit the customer sets), as an outage with nothing
+  held back does, never a held-back record; and the operator can have the witness cosign the
+  old head again, freshly, and then the check reads fresh, exit 0 (sign-off review 2, B4;
+  review 3, change 2). A fresh cosignature shows the witness was asked recently, not that it
+  was shown everything.
 - An entry written false when it is appended, then delivered: the witness cosigns the tree it
   is shown. The check shows that the history has not changed since then, not that an entry is
   what the gate decided.
@@ -857,10 +859,13 @@ def test_limit_a_record_the_operator_never_writes_is_not_seen(scene):
     assert recorded == [command for _, command in HONEST]
 
 
-def test_limit_records_held_back_and_left_out_with_nothing_cosigned_since_show_only_as_age(scene):
+def test_limit_records_held_back_and_left_out_show_nowhere_overdue_is_the_witness_s_silence(
+    scene,
+):
     """Held back and left out of the log handed over, with nothing cosigned since (an outage,
-    or an operator that stopped delivering): only the age of the witness's last cosignature
-    shows anything, against a limit the customer sets."""
+    or an operator that stopped delivering): nothing shows the records. OVERDUE, against a
+    limit the customer sets, shows only that the witness cosigned nothing within it, as an
+    outage with nothing held back does (sign-off review 3, change 2)."""
     _append(scene.log, LATER, 6)  # never delivered, and not handed over
     handed = scene.handed("handed-over.jsonl", scene.lines()[:6])
     seen = scene.check(handed)
