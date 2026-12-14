@@ -1,7 +1,7 @@
 """Checking an audit log against a checkpoint: two results, never one green "verified".
 
-A checkpoint is the head of the chain as someone other than the operator saw it (0.23 design,
-`_internal/recusal-023-design-2026-12-12.md`): ``(count, last_hash)``, or a C2SP checkpoint
+A checkpoint is the head of the chain as someone other than the operator saw it (the 0.23
+design): ``(count, last_hash)``, or a C2SP checkpoint
 (origin, size, Merkle root; :mod:`recusal.tlog`). Checking a log against one answers two
 separate questions.
 
