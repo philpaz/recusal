@@ -678,6 +678,34 @@ def test_every_place_in_a_message_is_a_seq(tmp_path):
     )
 
 
+def test_an_anchor_built_directly_with_a_hash_that_is_not_one_is_refused(tmp_path):
+    """Sign-off review 3, change 3 (its run B9): an Anchor built directly, not through
+    Anchor.count_hash, with a hash in capitals read CONFLICT, exit 1. check_log holds it to
+    the same form, before the log is read: a ValueError. A C2SP anchor's root is held to the
+    same 64 lowercase hex digits; its size 0 is not tied to the genesis hash (its root is the
+    empty tree's, compared as any root is)."""
+    path, entries = _log(tmp_path, [PASS, PASS, PASS])
+    h = entries[2]["hash"]
+    for anchor, said in (
+        (Anchor("count_hash", 3, h.upper(), None, "as_given", ()), "64 lowercase hex digits"),
+        (Anchor("count_hash", 0, h, None, "as_given", ()), "names the genesis hash"),
+        (Anchor("count_hash", -1, h, None, "as_given", ()), "a whole number of entries"),
+        (Anchor("c2sp", 3, "zz" * 32, ORIGIN, "as_given", ()), "64 lowercase hex digits"),
+        (Anchor("c2sp", 3, "AB" * 32, ORIGIN, "as_given", ()), "64 lowercase hex digits"),
+    ):
+        with pytest.raises(ValueError, match=said):
+            check_log(path, anchor)
+    # the controls: the same anchors well formed
+    direct = Anchor("count_hash", 3, h, None, "as_given", ())
+    assert check_log(path, direct).history.status == "verified"
+    other = Anchor("count_hash", 3, entries[1]["hash"], None, "as_given", ())
+    assert check_log(path, other).history.status == "conflict"
+    root = Tree(entry_leaves(entries)).root().hex()
+    assert check_log(path, Anchor("c2sp", 3, root, ORIGIN, "as_given", ())).exit_code == 0
+    empty = check_log(path, Anchor("c2sp", 0, EMPTY_ROOT.hex(), ORIGIN, "as_given", ()))
+    assert (empty.headline, empty.exit_code) == ("nothing_covered", 0)
+
+
 def test_a_conflict_names_the_seq_it_differs_at_or_before(tmp_path):
     # 0.23 sign-off, 4.9: two logs that differ only at seq 0; a head shows only that the
     # difference is at or before the checkpoint's last entry

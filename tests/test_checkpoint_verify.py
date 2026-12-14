@@ -164,7 +164,26 @@ def test_only_a_refusal_that_names_the_call_supersedes_it(tmp_path):
     assert disposition(entries, first["hash"], 2).status == "allowed"
 
 
-def test_an_empty_checkpoint_naming_any_hash_but_genesis_is_a_conflict(tmp_path):
-    _, entries = _log(tmp_path, [PASS])
-    result = verify_through(entries, Checkpoint(0, entries[0]["hash"]))
-    assert result.status == "conflict" and result.through == 0
+def test_a_checkpoint_that_is_not_one_is_refused_never_a_conflict(tmp_path):
+    """Sign-off review 3, change 3 (its runs B6 to B8): verify_through read a hash in
+    capitals, a hash that is not one, and a count of 0 naming an entry's hash as a conflict
+    with the log. Each describes no log, so each raises ValueError, as Anchor.count_hash
+    does; a well-formed hash that is not the entry's is still a conflict, and the genesis
+    hash at count 0 verifies."""
+    _, entries = _log(tmp_path, [PASS, PASS, PASS])
+    h = entries[2]["hash"]
+    for count, head, said in (
+        (3, h.upper(), "a checkpoint's hash is 64 lowercase hex digits"),
+        (3, "not-a-hash", "a checkpoint's hash is 64 lowercase hex digits"),
+        (3, h[:63], "a checkpoint's hash is 64 lowercase hex digits"),
+        (3, h + "\n", "a checkpoint's hash is 64 lowercase hex digits"),
+        (3, None, "a checkpoint's hash is 64 lowercase hex digits"),
+        (0, entries[0]["hash"], "a checkpoint of no entries names the genesis hash"),
+        (True, h, "a checkpoint's count is a whole number of entries"),
+    ):
+        with pytest.raises(ValueError, match=said):
+            verify_through(entries, Checkpoint(count, head))
+    # the controls: a well-formed hash that is not the entry's is a real disagreement
+    assert verify_through(entries, Checkpoint(3, entries[1]["hash"])).status == "conflict"
+    assert verify_through(entries, Checkpoint(3, h)).status == "verified"
+    assert verify_through(entries, Checkpoint(0, GENESIS)).status == "verified"

@@ -198,6 +198,20 @@ class Disposition(NamedTuple):
     detail: str
 
 
+def _refuse_unless_one(count: Any, head: Any, *, genesis: bool) -> None:
+    """Raise ``ValueError`` unless ``count`` is a whole number of entries and ``head`` is 64
+    lowercase hex digits, as recusal writes a hash, and, where ``genesis``, unless a count of
+    0 names the genesis hash. A checkpoint that is not one is refused, never read as a log in
+    conflict with it: a well-formed wrong value can be a real disagreement, a malformed one
+    cannot (0.23 sign-off, 4.7; sign-off review 2, B3; review 3, change 3)."""
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        raise ValueError(f"a checkpoint's count is a whole number of entries, not {count!r}")
+    if not isinstance(head, str) or _HEX64.fullmatch(head) is None:
+        raise ValueError(f"a checkpoint's hash is 64 lowercase hex digits, not {head!r}")
+    if genesis and count == 0 and head != GENESIS:
+        raise ValueError("a checkpoint of no entries names the genesis hash, 64 zeros")
+
+
 def verify_through(entries: List[Dict[str, Any]], checkpoint: Checkpoint) -> History:
     """Check ``entries`` (a log, read from its file) against ``checkpoint``.
 
@@ -205,10 +219,11 @@ def verify_through(entries: List[Dict[str, Any]], checkpoint: Checkpoint) -> His
     ``broken`` whatever the checkpoint. Then the entry at position ``count - 1`` must carry
     the checkpoint's hash: the chain makes every entry before it the one the checkpoint
     covers too. A log that stops before ``count`` is ``short``; one whose entry there
-    differs is a ``conflict``. A negative count describes no log and is refused."""
-    count, _ = checkpoint
-    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
-        raise ValueError(f"a checkpoint's count is a whole number of entries, not {count!r}")
+    differs is a ``conflict``. A checkpoint that is not one (a count that is not a whole
+    number of entries, a hash that is not 64 lowercase hex digits, or a count of 0 with any
+    hash but the genesis hash) describes no log and raises ``ValueError``."""
+    count, last_hash = checkpoint
+    _refuse_unless_one(count, last_hash, genesis=True)
     intact, problems = verify(entries)
     if not intact:
         return History("broken", 0, 0, list(problems))
@@ -226,9 +241,7 @@ def _covered(entries: List[Dict[str, Any]], checkpoint: Checkpoint) -> History:
             0,
             [f"the log holds {held} entries; the checkpoint covers {count}"],
         )
-    if count == 0:
-        if last_hash != GENESIS:
-            return History("conflict", 0, 0, ["an empty checkpoint must name the genesis hash"])
+    if count == 0:  # its hash is the genesis hash: every caller refuses any other first
         return History("verified", 0, held, [])
     entry = entries[count - 1]
     if entry.get("hash") != last_hash:
@@ -468,12 +481,7 @@ class Anchor(NamedTuple):
         writes it, 64 lowercase hex digits, and the genesis hash where ``size`` is 0; anything
         else raises ``ValueError``, so that a mistyped checkpoint is never read as a log in
         conflict with it (0.23 sign-off, 4.7; sign-off review 2, B3)."""
-        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
-            raise ValueError(f"a checkpoint's count is a whole number of entries, not {size!r}")
-        if not isinstance(head, str) or _HEX64.fullmatch(head) is None:
-            raise ValueError(f"a checkpoint's hash is 64 lowercase hex digits, not {head!r}")
-        if size == 0 and head != GENESIS:
-            raise ValueError("a checkpoint of no entries names the genesis hash, 64 zeros")
+        _refuse_unless_one(size, head, genesis=True)
         return cls("count_hash", size, head, None, "as_given", ())
 
     @classmethod
@@ -1333,11 +1341,18 @@ def check_log(
     ``max_age`` (seconds, above 0) is the freshness limit for a C2SP checkpoint (:class:`Age`);
     a ``COUNT:HASH`` carries no time, so a limit for one raises ``ValueError``. ``now`` (POSIX
     seconds) is the time to read the age against, named ``given``; without it this
-    computer's clock is read, named ``system``, and only where a signed time verified."""
+    computer's clock is read, named ``system``, and only where a signed time verified.
+
+    An ``anchor`` whose size is not a whole number of entries, or whose head is not 64
+    lowercase hex digits (or, for a ``COUNT:HASH``, a size of 0 with any hash but the
+    genesis hash), raises ``ValueError`` before the log is read, as
+    :meth:`Anchor.count_hash` does: an anchor built directly is held to the same form."""
     from . import __version__
 
     if covered and calls is not None:
         raise ValueError("give calls or covered, not both")
+    # an Anchor built directly, not through count_hash or c2sp, is held to the same form
+    _refuse_unless_one(anchor.size, anchor.head, genesis=anchor.form == "count_hash")
     if max_age is not None:
         if not isinstance(max_age, int) or isinstance(max_age, bool) or max_age <= 0:
             raise ValueError(
