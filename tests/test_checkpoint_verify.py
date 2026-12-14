@@ -187,3 +187,28 @@ def test_a_checkpoint_that_is_not_one_is_refused_never_a_conflict(tmp_path):
     assert verify_through(entries, Checkpoint(3, entries[1]["hash"])).status == "conflict"
     assert verify_through(entries, Checkpoint(3, h)).status == "verified"
     assert verify_through(entries, Checkpoint(0, GENESIS)).status == "verified"
+
+
+def test_the_covered_check_refuses_a_checkpoint_that_is_not_one_itself(tmp_path):
+    """Sign-off review 3, round 4: the check that compares a verified chain with a
+    checkpoint returned a verified history for a count of 0 on the promise that every caller
+    had refused any other hash first. It refuses it itself now, by the one rule: a fourth
+    caller that does not check first, here the private function and the anchor path that
+    reaches it without check_log, gets the same ValueError, never a verified history."""
+    from recusal.checkpoint import Anchor, History, _against, _covered
+
+    _, entries = _log(tmp_path, [PASS, PASS])
+    h = entries[1]["hash"]
+    for count, head, said in (
+        (0, entries[0]["hash"], "a checkpoint of no entries names the genesis hash"),
+        (0, "0" * 63, "a checkpoint's hash is 64 lowercase hex digits"),
+        (2, h.upper(), "a checkpoint's hash is 64 lowercase hex digits"),
+        (-1, GENESIS, "a checkpoint's count is a whole number of entries"),
+    ):
+        with pytest.raises(ValueError, match=said):
+            _covered(entries, Checkpoint(count, head))
+        with pytest.raises(ValueError, match=said):
+            _against(entries, Anchor("count_hash", count, head, None, "as_given", ()))
+    # the controls: the genesis hash at 0, and the last entry's hash at 2
+    assert _covered(entries, Checkpoint(0, GENESIS)) == History("verified", 0, 2, [])
+    assert _covered(entries, Checkpoint(2, h)) == History("verified", 2, 0, [])

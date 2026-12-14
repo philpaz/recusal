@@ -231,8 +231,14 @@ def verify_through(entries: List[Dict[str, Any]], checkpoint: Checkpoint) -> His
 
 
 def _covered(entries: List[Dict[str, Any]], checkpoint: Checkpoint) -> History:
-    """:func:`verify_through` for entries whose chain has been verified."""
+    """:func:`verify_through` for entries whose chain has been verified. ``checkpoint`` is
+    a chain checkpoint (a C2SP one arrives here as its size and the last entry's hash), so a
+    count of 0 names the genesis hash. It refuses a checkpoint that is not one itself, by
+    :func:`_refuse_unless_one`, the one rule, rather than trust its callers to: a caller
+    that does not check first gets the same ``ValueError``, never a verified history
+    (sign-off review 3, round 4)."""
     count, last_hash = checkpoint
+    _refuse_unless_one(count, last_hash, genesis=True)
     held = len(entries)
     if held < count:
         return History(
@@ -241,7 +247,7 @@ def _covered(entries: List[Dict[str, Any]], checkpoint: Checkpoint) -> History:
             0,
             [f"the log holds {held} entries; the checkpoint covers {count}"],
         )
-    if count == 0:  # its hash is the genesis hash: every caller refuses any other first
+    if count == 0:  # its hash is the genesis hash: refused above otherwise
         return History("verified", 0, held, [])
     entry = entries[count - 1]
     if entry.get("hash") != last_hash:
