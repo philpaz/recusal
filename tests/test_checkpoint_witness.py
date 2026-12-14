@@ -14,6 +14,7 @@ Its decisive scenario is the last test here, through the command and the page wi
 given. The signed checkpoints are made in each test's folder with test-only keys
 (:mod:`recusal._signing`), each signer given its own clock."""
 
+import base64
 import html
 import io
 import json
@@ -282,6 +283,45 @@ def test_the_log_s_own_key_is_no_witness(tmp_path):
         f"{ORIGIN}+fb83e628 is named after the checkpoint's origin: it is the log's own key, "
         "the operator vouching for itself, not a witness (give it with --key)"
     )
+
+
+@needs_signing
+def test_an_ed25519_log_key_is_refused_as_a_witness(tmp_path):
+    """Sign-off review 2, section 6, item 1 (its run P7): a key of type 0x01, plain Ed25519,
+    given with --witness, beside a line it made over the note, read as witnessed, while the age
+    line said no witness had a cosignature that verifies. Type 0x01 "only supports the log
+    itself" (C2SP tlog-checkpoint) and carries no time: it is refused, exit 2, before anything
+    is checked. Given with --key, its line is still checked as any key's is."""
+    path, entries = _log(tmp_path, [PASS])
+    folder = tmp_path / "keys"
+    folder.mkdir()
+    log_v = _signing.generate_key(ORIGIN, str(folder / "log.key"))
+    name = "customer.example/edwitness"
+    ed_v = _signing.generate_key(name, str(folder / "ed.key"), algorithm="Ed25519")
+    ed = _signing.load_key(str(folder / "ed.key"))
+    text = _text(entries)
+    # recusal's signer makes a 0x01 line for its own origin only: this one is made as P7 made
+    # it, the key's Ed25519 signature over the note text
+    raw = ed.key_id + ed._private.sign(text.encode("utf-8"))
+    line = f"{chr(0x2014)} {name} {base64.b64encode(raw).decode('ascii')}\n"
+    note = text + "\n" + _signing.load_key(str(folder / "log.key")).sign(text.encode()) + line
+    with pytest.raises(NotAWitness, match="is of type 0x01, an Ed25519 log signature"):
+        Anchor.c2sp(note, [log_v], witnesses=[ed_v])
+    cp = tmp_path / "cp"
+    cp.write_bytes(note.encode("utf-8"))
+    for limit in (None, "1h"):
+        code, out = _run(path, cp, keys=[log_v], witnesses=[ed_v], max_age=limit)
+        assert code == 2, out
+        assert out == (
+            f"FAIL (failed closed) - --witness is refused: the key {name}+{ed_v.split('+')[1]} is "
+            'of type 0x01, an Ed25519 log signature, which "only supports the log itself" (C2SP '
+            "tlog-checkpoint) and carries no time: a witness cosigns with type 0x04 (Ed25519) "
+            "or 0x06 (ML-DSA-44)\n"
+        )
+    # the control: given with --key, the line is checked, and no witness is required
+    anchor = Anchor.c2sp(note, [log_v, ed_v])
+    assert anchor.status == "authenticated" and anchor.required == ()
+    assert [(s.name, s.type, s.status) for s in anchor.signatures][1] == (name, 1, "verified")
 
 
 def test_a_witness_on_a_checkpoint_with_no_signature_checks_nothing(tmp_path):

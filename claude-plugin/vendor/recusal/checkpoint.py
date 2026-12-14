@@ -78,7 +78,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
-from ._signing import ML_DSA_44, Signature, check_note, read_keys
+from ._signing import ED25519, ML_DSA_44, Signature, check_note, read_keys
 from .audit import _HEX64, GENESIS, _read_strict, verify
 from .tlog import Tree, entry_leaves, parse_checkpoint, split_note
 
@@ -417,7 +417,10 @@ class NotAWitness(ValueError):
     """A key required as a witness's that is named after the checkpoint's origin: the log's
     own key, the operator vouching for itself, which is no witness (0.23 ruling D-W1: "The
     log operator's own key is the operator vouching for itself; the customer's question is
-    'did MY witness sign it'")."""
+    'did MY witness sign it'"). Or a key of type 0x01, an Ed25519 log signature, which C2SP
+    gives the log alone ("This signature type only supports the log itself") and which
+    carries no time, so it cannot date a checkpoint as a witness's cosignature does (0.23
+    sign-off review 2, section 6, item 1)."""
 
 
 class Required(NamedTuple):
@@ -499,7 +502,8 @@ class Anchor(NamedTuple):
         ruling D-W1): each is checked as a key given is, and each must have a cosignature
         that verifies under it, by its name and key ID, for the checkpoint to be
         ``witnessed``. A key named after the checkpoint's origin is the log's own and is
-        refused with :class:`NotAWitness`."""
+        refused with :class:`NotAWitness`, as is a key of type 0x01 (an Ed25519 log
+        signature, never a cosignature)."""
         if text.startswith(chr(0xFEFF)):
             raise ValueError("the text starts with a byte order mark")
         if any(c < " " and c != "\n" for c in text):
@@ -519,6 +523,13 @@ class Anchor(NamedTuple):
                     f"the key {key.name}+{key.key_id.hex()} is named after the checkpoint's "
                     "origin: it is the log's own key, the operator vouching for itself, not a "
                     "witness (give it with --key)"
+                )
+            if key.type == ED25519:
+                raise NotAWitness(
+                    f"the key {key.name}+{key.key_id.hex()} is of type 0x01, an Ed25519 log "
+                    'signature, which "only supports the log itself" (C2SP tlog-checkpoint) and '
+                    "carries no time: a witness cosigns with type 0x04 (Ed25519) or 0x06 "
+                    "(ML-DSA-44)"
                 )
         if (keys or wanted) and not lines:
             raise NoSignature("carries no signature, so no key given can check it")
