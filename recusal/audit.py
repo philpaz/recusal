@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import io
 import json
 import os
 import re
@@ -71,6 +72,7 @@ from typing import (
     Dict,
     Iterator,
     List,
+    NamedTuple,
     Optional,
     Protocol,
     Sequence,
@@ -881,27 +883,10 @@ def _verify_read(
     """``verify_file``, with the count and the head of the entries it checked, from the one
     read that gave the verdict. Raises where the file cannot be read.
     """
-    entries: List[Dict[str, Any]] = []
-    refused: List[List[int]] = [[] for _ in _REFUSED]
     with open(path, "rb") as fh:
         size = os.fstat(fh.fileno()).st_size
-        for lineno, line in enumerate(_lines(fh), 1):
-            try:
-                entry = _parse(line, _distinct)
-            except UnicodeDecodeError:
-                raise
-            except _UNREADABLE as exc:
-                kind = next(i for i, why in enumerate(_REFUSED) if isinstance(exc, why[0]))
-                refused[kind].append(lineno)
-                continue
-            if entry is not _BLANK:
-                entries.append(entry)
-    intact, problems = verify(entries, expected_head=expected_head)
-    for lines, (_, what, why_not) in zip(refused, _REFUSED):
-        if lines:
-            intact = False
-            shown = ", ".join(str(n) for n in lines[:5]) + (", ..." if len(lines) > 5 else "")
-            problems.append(f"{len(lines)} nonblank line(s) {what} (line {shown}) - {why_not}")
+        entries, refused = _parse_strictly(_lines(fh))
+    intact, problems = _judge(entries, refused, expected_head)
     if not intact and again and os.path.getsize(path) != size:
         # written to while it was read, so this may have been half an entry: read it again
         return _verify_read(path, expected_head, again - 1)
@@ -910,6 +895,73 @@ def _verify_read(
         if isinstance(entry, dict) and isinstance(entry.get("hash"), str):
             head = entry["hash"]
     return intact, problems, len(entries), head
+
+
+def _parse_strictly(lines: Iterator[bytes]) -> Tuple[List[Dict[str, Any]], List[List[int]]]:
+    """The strict reader's parse: the entries, and the numbers of the lines it refused, by
+    reason (in ``_REFUSED``'s order). A line that is not UTF-8 raises."""
+    entries: List[Dict[str, Any]] = []
+    refused: List[List[int]] = [[] for _ in _REFUSED]
+    for lineno, line in enumerate(lines, 1):
+        try:
+            entry = _parse(line, _distinct)
+        except UnicodeDecodeError:
+            raise
+        except _UNREADABLE as exc:
+            kind = next(i for i, why in enumerate(_REFUSED) if isinstance(exc, why[0]))
+            refused[kind].append(lineno)
+            continue
+        if entry is not _BLANK:
+            entries.append(entry)
+    return entries, refused
+
+
+def _judge(
+    entries: List[Dict[str, Any]],
+    refused: List[List[int]],
+    expected_head: Optional[Tuple[int, str]] = None,
+) -> Tuple[bool, List[str]]:
+    """The strict verdict on what was parsed: the chain, then every refused line a break."""
+    intact, problems = verify(entries, expected_head=expected_head)
+    for lines, (_, what, why_not) in zip(refused, _REFUSED):
+        if lines:
+            intact = False
+            shown = ", ".join(str(n) for n in lines[:5]) + (", ..." if len(lines) > 5 else "")
+            problems.append(f"{len(lines)} nonblank line(s) {what} (line {shown}) - {why_not}")
+    return intact, problems
+
+
+class _Read(NamedTuple):
+    """One strict reading of a log: the exact ``data`` read, the ``entries`` parsed from it,
+    and the verdict on them."""
+
+    data: bytes
+    entries: List[Dict[str, Any]]
+    intact: bool
+    problems: List[str]
+
+
+def _read_strict(path: str, again: int = 2) -> _Read:
+    """``verify_file``'s strict judgment, with the bytes it judged and the entries parsed from
+    them: everything from ONE read of the file, so a caller never mixes two lengths of a log
+    that is being appended to. Where the verdict is not intact and the file's size has
+    changed since, it is read again (at most ``again`` times), as ``verify_file`` does. Raises
+    what reading raises (a missing file, a line that is not UTF-8); :func:`_unreadable` gives
+    ``verify_file``'s words for it."""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    entries, refused = _parse_strictly(_lines(io.BytesIO(data)))
+    intact, problems = _judge(entries, refused)
+    if not intact and again and os.path.getsize(path) != len(data):
+        return _read_strict(path, again - 1)
+    return _Read(data, entries, intact, problems)
+
+
+def _unreadable(path: str, exc: BaseException) -> str:
+    """Why a log that could not be read is not an intact log, in ``verify_file``'s words."""
+    if isinstance(exc, FileNotFoundError):
+        return f"no audit log at {path!r} - a missing log is not an intact log"
+    return f"cannot read audit log at {path!r}: {exc}"
 
 
 def verify_file(
@@ -929,10 +981,8 @@ def verify_file(
     """
     try:
         intact, problems, _, _ = _verify_read(path, expected_head)
-    except FileNotFoundError:
-        return False, [f"no audit log at {path!r} - a missing log is not an intact log"]
     except (OSError, UnicodeDecodeError) as exc:
-        # permission denied, a directory, invalid UTF-8, an I/O failure mid-read: an
-        # operational inability to inspect the log must not read as an intact log.
-        return False, [f"cannot read audit log at {path!r}: {exc}"]
+        # missing, permission denied, a directory, invalid UTF-8, an I/O failure mid-read:
+        # an operational inability to inspect the log must not read as an intact log.
+        return False, [_unreadable(path, exc)]
     return intact, problems

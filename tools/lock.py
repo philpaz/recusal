@@ -81,13 +81,26 @@ def _pyproject(path: Path) -> dict:
     return tomllib.loads(path.read_text(encoding="utf-8"))
 
 
-def dev_roots() -> list[str]:
-    """The ``dev`` extra, read as text so that every Python a lane runs on can read it."""
+def _extra(name: str) -> list[str]:
+    """One extra of ``pyproject.toml``, read as text so that every Python a lane runs on can
+    read it."""
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    line = re.search(r"^dev = \[(.+)\]$", text, re.M)
+    line = re.search(rf"^{name} = \[(.+)\]$", text, re.M)
     if line is None:
-        raise SystemExit("pyproject.toml: the dev extra is not on one line as `dev = [...]`")
+        raise SystemExit(f"pyproject.toml: the {name} extra is not on one line as `{name} = [...]`")
     return re.findall(r'"([^"]+)"', line.group(1))
+
+
+def dev_roots() -> list[str]:
+    """The ``dev`` extra."""
+    return _extra("dev")
+
+
+def witness_roots() -> list[str]:
+    """The ``witness`` extra. Only the ``dev`` lock carries it, so the main test job runs the
+    signing tests (recusal/_signing.py) instead of skipping them; the adapter and cookbook
+    locks, whose jobs run no signing test, stay as they are."""
+    return _extra("witness")
 
 
 def kernel_python() -> str:
@@ -112,7 +125,11 @@ def adapter_roots(directory: str) -> list[str]:
 
 def definitions() -> dict[str, tuple[list[str], str]]:
     """Lock name -> (roots, oldest Python it is installed on)."""
-    locks: dict[str, tuple[list[str], str]] = {"dev": (dev_roots(), kernel_python())}
+    # cryptography 48 and later declare Python !=3.9.0, !=3.9.1, so a lock universal over
+    # python>=3.9 cannot hold them unmarked; the marker keeps them out of those two releases,
+    # which no job runs on (setup-python takes the newest 3.9).
+    witness = [f"{root};python_full_version>='3.9.2'" for root in witness_roots()]
+    locks: dict[str, tuple[list[str], str]] = {"dev": (dev_roots() + witness, kernel_python())}
     locks.update(TOOLS)
     # the cookbook job runs the documentation's MCP recipes against the pinned MCP SDK
     locks["cookbook-mcp"] = (dev_roots() + ["mcp==2.3.0"], "3.12")

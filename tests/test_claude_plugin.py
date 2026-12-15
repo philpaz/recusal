@@ -196,7 +196,8 @@ def test_plugin_gate_wires_the_same_policy_as_the_scaffolder():
     with open(GATE_SCRIPT, encoding="utf-8") as f:
         src = f.read()
     compile(src, GATE_SCRIPT, "exec")
-    assert "deny_list_policy()" in src
+    # the deny-list with the home settings file applied, and no project root (none trusted)
+    assert "policy = settings_policy(None)" in src
     assert re.search(r"run_pretooluse_hook\(\s*policy", src)  # control args allowed
     # missing dependency must exit nonzero (launcher coerces to blocking exit 2),
     # never fall through to an ungated pass

@@ -151,7 +151,8 @@ temporary folder:
   The same call checks that the shell received the line byte for byte, and in PowerShell
   that each command name is the command the template means.
 - A shell runs with no startup files, no input and a time limit after which it and its
-  children are killed. It is given the folders of its own tools, the variables of
+  children are killed. It is given the folders of its own tools (PowerShell a
+  ``PSModulePath`` as well, the folder of the modules it ships with first), the variables of
   ``sandbox_env`` (``HOME``, ``USERPROFILE``, ``APPDATA``, ``LOCALAPPDATA``,
   ``XDG_CONFIG_HOME``, ``AWS_SHARED_CREDENTIALS_FILE``, ``KUBECONFIG``, ``GNUPGHOME`` and
   the others, every one a path inside the sandbox), the variables the line travels in,
@@ -1538,7 +1539,8 @@ def find_powershell() -> Tuple[Optional[str], str, List[str]]:
 
 def powershell_env(shell: str, box: Path) -> Dict[str, str]:
     """All that PowerShell is given: where it and the system's programs are, a folder for
-    temporary files inside the sandbox, and ``sandbox_env``."""
+    temporary files inside the sandbox, the folder of the modules it ships with, and
+    ``sandbox_env``."""
     root = os.environ.get("SystemRoot", r"C:\Windows")
     folders = [os.path.dirname(shell), os.path.join(root, "System32")]
     temp = str(box.joinpath(*TEMP_FOLDER.split("/")))
@@ -1548,6 +1550,10 @@ def powershell_env(shell: str, box: Path) -> Dict[str, str]:
         "PATHEXT": ".COM;.EXE",
         "TEMP": temp,
         "TMP": temp,
+        # its cache of what modules export is in the sandbox, new with every line, so every
+        # start works out what the modules on the path export: the modules PowerShell
+        # ships with come first on it (``bc.powershell_modules``)
+        bc.MODULES_VAR: bc.powershell_modules(shell),
     }
     env.update(sandbox_env(box))
     return env

@@ -7,6 +7,7 @@ packaged version says otherwise, or when a page stops saying the adapters are on
 PyPI. The links in it are followed by ``tests/test_markdown_links.py``.
 """
 
+import io
 import re
 from pathlib import Path
 
@@ -61,47 +62,265 @@ def test_the_opening_counts_the_adapters_that_exist():
     assert f"[{WORDS[len(adapters)].lower()} adapter packages]" in opening
 
 
-def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, capsys, monkeypatch):
+def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatch):
     flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
     for claim in (
-        "**The deny-list refuses a call that names a credential store** (Beta)",
-        "17 stores by default, in a shell line or a file tool's path",
-        "`deny_list_policy(credential_reads=False)` turns it off",
-        "its known over-refusals, are in `SECURITY.md`",
-        "`tools/secret_check.py` writes decoy stores into a throwaway folder",
-        "`python tools/secret_check.py --seed 1`",
+        # what 0.22.2 refuses that 0.22.1 let through, and what it lets through
+        "With 0.22.2, the Claude Code gate refuses a call made from inside a folder that "
+        "controls it",
+        "Claude Code keeps the folder a `cd` moved its shell to, so after `cd .claude` the call "
+        "`echo x > settings.json` writes `.claude/settings.json`, and 0.22.1 let it through",
+        "both gates now pass only a read-only tool, or a shell line that is `cd`, `pwd`, `ls`, "
+        "`cat`, `head`, `tail` or `grep` alone (in PowerShell, one `cd` or `Set-Location`), on "
+        "to the policy, and refuse the rest; the agent leaves with `cd ..`",
+        "The Codex gate shares this guard, so it now lets those lines through where it refused "
+        "them",
+        "The changelog says what is still not read",
+        # what 0.22.1 refuses that 0.22.0 let through
+        "0.22.1 refused calls 0.22.0 let through",
+        "consent with `recusal init` in forms the gate did not read "
+        "(`recusal init --allow-cleanup yes # --allow-cleanup no`)",
+        "`recusal init` now writes that grant only after a yes typed at a terminal, which an "
+        "agent's shell does not give",
+        "A host that gives the agent a terminal it can type into (Codex, for a call that asks "
+        "for one) could answer it; the gate there refuses the plain forms",
+        "A project's `protect` entry missed the same folder spelled another way "
+        "(`echo x > $PWD/infra/a.tf`)",
+        "the Claude Code gate read a call's paths for the settings in its own folder, not the "
+        "one the event names",
+        "The changelog lists each, and what is still not read",
+        # what came with 0.22.0
+        "**A settings file, `.recusal.json`** (Beta), in your home folder or at a project's root",
+        "A project's file only tightens",
+        "`allow`, which loosens, is read only from the home file",
+        "A settings file that cannot be read refuses every call, naming the file",
+        "A home-file entry lets a recursive `rm` of `build`, `dist` or `node_modules`, directly "
+        "under the project root, past the `destructive_command` check only (not in the plugin or "
+        "a Codex user gate, which have no project root)",
+        "Recusal then defers and your host still decides",
+        "the gate refuses `recusal init` run by the agent where it could grant it",
+        "a refusal by a settings entry names the entry and its file",
+        "nothing to repair after 0.22.0",
+        "A gate written before 0.22 does not read settings files",
+        "It uses the installed deny-list, so it refuses what that newly refuses with or without a "
+        "settings file: creating a file at a protected control path, a write to `.recusal.json`, "
+        "and `recusal init` run by the agent without `--allow-cleanup no`",
     ):
         assert claim in flat, claim
 
-    import sys
+    import io
+    import json
+    import os
 
+    from recusal.claude_code import run_pretooluse_hook
     from recusal.deny_list import deny_list_policy
+    from recusal.settings import SETTINGS_NAME, settings_policy
 
-    # the first: a shell line and a file tool's path that name a store are refused by the
-    # rule the note names, and turned off by the option it gives. The rule opens no file;
-    # the home folder is a temporary one all the same
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    # 0.22.2's changelog section says what is not read and the guard's limits; 0.22.1's
+    # says what is not read, and the consent's limit
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    section = changelog.split("\n## [0.22.2] - ", 1)[1].split("\n## [", 1)[0]
+    assert "**Not read:**" in section and "**Limits:**" in section
+    assert "lets through a read or a move alone inside a control folder" in section
+    section = changelog.split("\n## [0.22.1] - ", 1)[1].split("\n## [", 1)[0]
+    flat_section = " ".join(section.split())
+    assert section.count("**Not read") >= 2 and "**Limit:**" in section
+    assert "only on a `y` or `yes` typed at an interactive terminal" in flat_section
+    assert "Ordinary lines now refused" not in section and "`$X init`" not in section
+
+    # each claim through the real policies, in a temporary home folder and project
+    home, project = tmp_path / "home", tmp_path / "project"
+    home.mkdir()
+    (project / "build").mkdir(parents=True)
+    (project / "src" / "build").mkdir(parents=True)
+    (project / "infra").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(project)
+    cleanup = {"version": 1, "allow": [{"rule": "destructive_command", "remove": ["build"]}]}
+    rm = ("Bash", {"command": "rm -rf build"})
+
+    def checks(*call):
+        return [f.check for f in settings_policy(str(project), home=str(home))(*call)]
+
+    assert checks(*rm) == ["destructive_command"]
+    # the home file's allow lets the cleanup through, directly under the project root only,
+    # and not where the gate has no project root (the plugin, a Codex user gate)
+    (home / SETTINGS_NAME).write_text(json.dumps(cleanup), encoding="utf-8")
+    assert checks(*rm) == []
+    assert checks("Bash", {"command": "rm -rf src/build"}) == ["destructive_command"]
+    no_root = settings_policy(None, home=str(home))(*rm)
+    assert [f.check for f in no_root] == ["destructive_command"]
+    # past the destructive_command check only: a project refuse entry still refuses it, and
+    # the refusal the grant would have waived stays beside it
+    rm_refused = {"version": 1, "refuse": [{"program": "rm", "words": ["build"]}]}
+    (project / SETTINGS_NAME).write_text(json.dumps(rm_refused), encoding="utf-8")
+    assert sorted(checks(*rm)) == ["destructive_command", "settings_refuse"]
+    (project / SETTINGS_NAME).unlink()
+    (home / SETTINGS_NAME).unlink()
+    # the same allow in a project's file loosens nothing: the file is refused, every call
+    (project / SETTINGS_NAME).write_text(json.dumps(cleanup), encoding="utf-8")
+    assert checks(*rm) == ["settings_error"] and checks("Bash", {"command": "ls"})
+    # a project's refuse entry is named, with its file, in the refusal
+    refuse = {"version": 1, "refuse": [{"program": "npm", "words": ["publish"]}]}
+    (project / SETTINGS_NAME).write_text(json.dumps(refuse), encoding="utf-8")
+    found = settings_policy(str(project), home=str(home))("Bash", {"command": "npm publish"})
+    assert [f.check for f in found] == ["settings_refuse"]
+    assert str(project / SETTINGS_NAME) in found[0].message
+    # a file that cannot be read refuses every call and names the file
+    (project / SETTINGS_NAME).write_text("{not json", encoding="utf-8")
+    found = settings_policy(str(project), home=str(home))("Bash", {"command": "ls"})
+    assert [f.check for f in found] == ["settings_error"]
+    assert str(project / SETTINGS_NAME) in found[0].message
+    # init writes the grant only after a yes typed at a terminal: here there is none
+    from recusal import __main__ as cli
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setattr("sys.stdin", io.StringIO("y\n"))
+    assert cli.main(["init", "--dir", str(elsewhere), "--allow-cleanup", "yes"]) == 1
+    assert not (home / SETTINGS_NAME).exists()
+    # the agent cannot grant the cleanup through init; the operator's "no" sets up a gate
     policy = deny_list_policy()
+    assert [f.check for f in policy("Bash", {"command": "recusal init"})] == ["consent_self_grant"]
+    assert policy("Bash", {"command": "recusal init --allow-cleanup no"}) == []
+    # a gate written before 0.22 builds the installed deny-list, which with no settings file
+    # refuses the three things the note names
+    old_gate = (ROOT / "tests" / "fixtures" / "gate_0_21_0_claude_deny_list.py.txt").read_text(
+        encoding="utf-8"
+    )
+    assert "from recusal.deny_list import deny_list_policy" in old_gate
+    assert "deny_list_policy()" in old_gate and "settings" not in old_gate
     for tool, args in (
-        ("Bash", {"command": "cat ~/.ssh/id_rsa"}),
-        ("Read", {"file_path": "~/.aws/credentials"}),
+        ("Bash", {"command": "touch .claude/settings.json"}),
+        ("Bash", {"command": "echo x > .recusal.json"}),
+        ("Write", {"file_path": SETTINGS_NAME, "content": "{}"}),
     ):
-        assert "credential_read" in [f.check for f in policy(tool, args)], args
-        assert deny_list_policy(credential_reads=False)(tool, args) == [], args
-    assert policy("Bash", {"command": "cat README.md"}) == []
-    # the over-refusals the note points to are written where it says
-    security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    assert "credential_read" in security and "known over-refusal" in security
-    # the second: the checker the note names takes the option it gives, as its own parser
-    # reads it
-    sys.path.insert(0, str(ROOT))
-    from tools import secret_check
+        assert "self_protection" in [f.check for f in policy(tool, args)], args
+    # 0.22.1: the forms the note names are refused, by the check each names
+    command = "recusal init --allow-cleanup yes # --allow-cleanup no"
+    assert "consent_self_grant" in [f.check for f in policy("Bash", {"command": command})]
+    # round two (2026-12-13): the grant is guarded where init writes it, and the check reads
+    # plain forms only; `$X init`, refused by the first round, passes again
+    assert policy("Bash", {"command": "$X init"}) == []
+    protect = {"version": 1, "protect": ["infra/"]}
+    (project / SETTINGS_NAME).write_text(json.dumps(protect), encoding="utf-8")
+    assert checks("Bash", {"command": "echo x > $PWD/infra/a.tf"}) == ["settings_protect"]
+    assert checks("Bash", {"command": "echo x > $PWD/src/a.tf"}) == []
+    # the Claude Code gate reads a call's paths for the settings in the event's folder,
+    # not the one it started in, and never moves there
+    event = {"tool_name": "Bash", "tool_input": {"command": "echo x > a.tf"}}
+    for cwd, decision in ((project / "infra", "deny"), (project, None)):
+        out = run_pretooluse_hook(
+            settings_policy(str(project), home=str(home)),
+            stdin=io.StringIO(json.dumps(dict(event, cwd=str(cwd)))),
+            stdout=io.StringIO(),
+        )
+        said = out and out["hookSpecificOutput"]["permissionDecision"]
+        assert said == decision, (cwd, out)
+        assert os.getcwd() == str(project)
+    # 0.22.2: from inside `.claude` the bare write is refused by both hooks, a read alone
+    # passes, and from the project root the guard refuses nothing
+    from recusal import codex
 
-    with pytest.raises(SystemExit) as stop:
-        secret_check.main(["--help"])
-    assert stop.value.code == 0
-    assert "--seed" in capsys.readouterr().out
+    monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    (project / ".claude").mkdir()
+    write = {"command": "echo x > settings.json"}
+
+    def claude(cwd, tool_input):
+        event = {"tool_name": "Bash", "tool_input": tool_input, "cwd": str(cwd)}
+        out = run_pretooluse_hook(
+            policy, stdin=io.StringIO(json.dumps(event)), stdout=io.StringIO()
+        )
+        return out and out["hookSpecificOutput"]["permissionDecision"]
+
+    def codex_code(cwd, tool_input):
+        event = dict(hook_event_name="PreToolUse", tool_name="Bash", tool_input=tool_input)
+        return codex.run_codex_hook(
+            policy,
+            stdin=io.StringIO(json.dumps(dict(event, cwd=str(cwd)))),
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        )
+
+    for cwd, refused in ((project / ".claude", True), (project, False)):
+        assert claude(cwd, write) == ("deny" if refused else None), cwd
+        assert codex_code(cwd, write) == (2 if refused else 0), cwd
+    for line in ("cd ..", "ls", "cat x"):
+        assert claude(project / ".claude", {"command": line}) is None, line
+        assert codex_code(project / ".claude", {"command": line}) == 0, line
+
+
+def test_what_the_note_says_0_23_0_adds_is_what_the_command_does(tmp_path, capsys):
+    """0.23.0's paragraph, each claim held to the code: two results from one checkpoint, exit
+    0 with VERIFIED beside a checkpoint with no signature and the words after the semicolon
+    saying so, the lines a witness that did not confirm leads with, the two commands, the
+    extra, and the kernel's dependencies. The witness path itself is the operator boundary's
+    (tests/test_operator_boundary.py), run through an installed wheel too."""
+    flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
+    for claim in (
+        "`recusal audit check` lets someone other than the operator check an audit log",
+        "It reads the log against a checkpoint you supply and gives two results, never one: how "
+        "far the history is verified, and, for a call (`--call`), what that verified part shows",
+        "The checkpoint is a `COUNT:HASH` you supply, or a C2SP checkpoint that the log signs with "
+        "ML-DSA-44 and a witness you run cosigns; `recusal key generate` makes the keys",
+        "With `--witness` and your witness's key the checkpoint is `witnessed` where that "
+        "cosignature verifies; where it does not, the first line says `NOT WITNESSED` or "
+        "`SIGNATURE FAILED`, and no call is allowed or refused",
+        "Exit 0 with `VERIFIED` does not mean a witness of yours saw the history: beside a "
+        "checkpoint with no signature, or one that only the log's key signed, the words after "
+        "the semicolon say which it is",
+        'Signing and checking a signature need `pip install "recusal[witness]"`; the kernel '
+        "still has no dependencies",
+        "The changelog says what the check cannot show",
+    ):
+        assert claim in flat, claim
+
+    from recusal.__main__ import audit_check_command, main
+    from recusal.audit import AuditLog, load
+    from recusal.checkpoint import _ANCHOR_WORDS, _LEADS
+    from recusal.evidence import Finding, compute_verdict
+
+    # the changelog section the note links states the limit the note gives, and what the
+    # check cannot show
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    section = changelog.split(f"\n## [{_version()}] - ", 1)[1].split("\n## [", 1)[0]
+    flat_section = " ".join(section.split())
+    assert "**Limits:**" in section and "### Tested" in section
+    assert "**Exit 0 with `VERIFIED` does not mean a witness of yours saw the history.**" in (
+        flat_section
+    )
+    assert "What the check cannot show:" in flat_section
+
+    # two results from a COUNT:HASH: the history, and the call; exit 0, VERIFIED, and after
+    # the semicolon the words that say nothing shows who made the checkpoint
+    path = str(tmp_path / "audit.jsonl")
+    log = AuditLog(path)
+    for i in range(3):
+        log.append(compute_verdict([Finding.ok("ok")]), action={"call": i})
+    entries = load(path)
+    out = io.StringIO()
+    code = audit_check_command(
+        path, checkpoint=f"2:{entries[1]['hash']}", call=entries[0]["hash"], stdout=out
+    )
+    lines = out.getvalue().splitlines()
+    assert code == 0, lines
+    assert lines[0] == (
+        "VERIFIED: the first 2 of 3 entries (seq 0 to 1); 1 later entry (seq 2) unwitnessed; "
+        f"checkpoint as_given ({_ANCHOR_WORDS['as_given']})"
+    ), lines[0]
+    assert "nothing shows who made it" in _ANCHOR_WORDS["as_given"]
+    assert "nothing shows a witness of yours saw it" in _ANCHOR_WORDS["authenticated"]
+    assert any(line.startswith("call ") and "allowed" in line for line in lines[1:]), lines
+    assert sorted(_LEADS.values()) == ["NOT WITNESSED", "SIGNATURE FAILED"]
+
+    # the commands, the extra, and no runtime dependency
+    with pytest.raises(SystemExit) as done:
+        main(["key", "generate", "--help"])
+    assert done.value.code == 0 and "--out" in capsys.readouterr().out
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "\ndependencies = []" in pyproject
+    assert '\nwitness = ["cryptography>=48.0.0"]\n' in pyproject
 
 
 def test_every_place_says_the_adapters_are_on_pypi_and_installs_them_by_name():

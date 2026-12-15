@@ -148,9 +148,10 @@ anything outside its own temporary folder:
 - PowerShell runs with the sandbox as its working folder, no profile, no input, and a
   time limit after which it and its children are killed. It is given a short ``PATH``,
   ``HOME`` and ``USERPROFILE`` set to a folder inside the sandbox, the variables the line
-  travels in, and on Windows ``SystemRoot`` and ``PSModuleAnalysisCachePath`` (the NUL
-  device, so PowerShell's own cache of its modules is not written into the sandbox).
-  Nothing else of yours.
+  travels in, and on Windows ``SystemRoot``, ``PSModuleAnalysisCachePath`` (the NUL
+  device, so PowerShell's own cache of its modules is not written into the sandbox) and
+  ``PSModulePath`` (the folder of the modules PowerShell ships with, first, so a start
+  does not read every module installed on the machine). Nothing else of yours.
 - A tripwire file sits beside the sandbox, outside it. After every PowerShell call the
   script checks that it is unchanged and that nothing new has appeared next to it. If
   that ever fails the run stops at once and says so.
@@ -1730,6 +1731,9 @@ def shell_env(shell: str, box: Path) -> Dict[str, str]:
         # the script would take that for the line's own write: the cache is given the
         # NUL device, which keeps nothing
         env[CACHE_VAR] = "nul"
+        # with no cache, every start works out what the modules on the path export: the
+        # modules PowerShell ships with come first on it (``bc.powershell_modules``)
+        env[bc.MODULES_VAR] = bc.powershell_modules(shell)
     else:
         folders += ["/usr/bin", "/bin"]
         del env["USERPROFILE"]

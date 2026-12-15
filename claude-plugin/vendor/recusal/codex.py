@@ -58,6 +58,7 @@ from ._adjudicate import (
     _record,
     _reset_control_identity,
 )
+from ._control_cwd import _CONTROL_FOLDERS, _within, guard_finding, protected_cwd  # noqa: F401
 from ._sessions import _MAX_DEPTH as _MAX_COMMAND_DEPTH
 from ._sessions import TOO_DEEP, TOO_LONG, starts_interactive
 from .evidence import Finding, compute_verdict
@@ -178,77 +179,15 @@ def _read_event(stdin: Any, own_stdin: bool) -> dict:
     return event
 
 
-#: Folder names whose contents control the gate, Codex or git: a call run from inside one
-#: names its files without the folder, so no policy reading the call's text can see them.
-_CONTROL_FOLDERS = frozenset({".codex", ".claude", ".git", "site-packages", "dist-packages"})
-
-
-def protected_cwd(cwd: str) -> Optional[str]:
-    """Why a call run in ``cwd`` would reach the gate's own control files by a bare name, or
-    None. Codex lets the model choose each command's working folder and reports it as the
-    event's ``cwd`` (``core/src/tools/handlers/unified_exec.rs`` ``workdir``), so ``rm
-    hooks.json`` run in ``.codex`` names no protected path at all. Read on the resolved
-    folder (8.3 short names and links expanded): a control folder (``.codex``, ``.claude``,
-    ``.git``, ``site-packages``, ``dist-packages``), the recusal package, Codex's own folder,
-    or the virtual environment running the gate."""
-    try:
-        real = os.path.realpath(cwd)
-    except (OSError, ValueError):
-        return f"its working folder {cwd!r} cannot be resolved"
-    home = os.path.realpath(codex_home())
-    worktrees = os.path.join(home, "worktrees")
-    # the Codex app keeps each task's checkout in CODEX_HOME/worktrees: a project, read
-    # from its own folder down
-    inside = real
-    if _within(real, worktrees) and real != worktrees:
-        rest = os.path.relpath(real, worktrees).split(os.sep)
-        inside = os.sep.join(rest[1:])
-        home = ""
-    parts = [p.lower() for p in re.split(r"[\\/]+", inside) if p]
-    for part in parts:
-        if part.rstrip(". ") in _CONTROL_FOLDERS:
-            return f"it runs inside `{part}`"
-    folder = real
-    while True:
-        # a folder named recusal is the package (the deny-list protects `recusal/` the same
-        # way), unless it is a project's own top folder: a checkout of recusal itself
-        if os.path.basename(folder).lower() == "recusal" and not any(
-            os.path.exists(os.path.join(folder, top)) for top in (".git", "pyproject.toml")
-        ):
-            return "it runs inside the recusal package the gate imports"
-        parent = os.path.dirname(folder)
-        if parent == folder:
-            break
-        folder = parent
-    venv = sys.prefix if os.path.isfile(os.path.join(sys.prefix, "pyvenv.cfg")) else None
-    for name, root in (("Codex's own folder", home), ("the gate's Python", venv)):
-        if root and _within(real, os.path.realpath(root)):
-            return f"it runs inside {name}"
-    return None
-
-
-def _within(path: str, root: str) -> bool:
-    path, root = os.path.normcase(path), os.path.normcase(root)
-    if os.path.dirname(root) == root:  # a filesystem root holds everything
-        return False
-    return path == root or path.startswith(root.rstrip("\\/") + os.sep)
-
-
 def _guard_finding(tool_name: str, tool_input: dict, cwd: str) -> Optional[Finding]:
-    """A refusal the hook makes before any policy, in every posture: a call that changes
-    something, run from inside a protected folder; or a command that starts an interactive
-    session, which Codex then feeds through ``write_stdin``, which no hook sees."""
-    from .deny_list import DEFAULT_READ_ONLY_TOOLS
-
-    if tool_name.lower() not in {t.lower() for t in DEFAULT_READ_ONLY_TOOLS}:
-        where = protected_cwd(cwd)
-        if where is not None:
-            return Finding.fail(
-                "codex_protected_cwd",
-                severity="CRITICAL",
-                message=f"refusing `{tool_name}`: {where}, where a bare file name reaches the "
-                "gate's own control files; run it from the project folder and name the path",
-            )
+    """A refusal the hook makes before any policy, in every posture: a call run from inside
+    a protected folder that is not a read the shared guard lets run there
+    (:func:`recusal._control_cwd.guard_finding`, which the Claude Code hook asks too); or a
+    command that starts an interactive session, which Codex then feeds through
+    ``write_stdin``, which no hook sees."""
+    guard = guard_finding("codex_protected_cwd", tool_name, tool_input, cwd)
+    if guard is not None:
+        return guard
     program = starts_interactive(tool_input.get("command")) if tool_name == "Bash" else None
     if program == TOO_LONG:
         return Finding.fail(
@@ -789,12 +728,20 @@ def gate_source(
     posture: str = "deny-list",
     writable_root: Optional[str] = None,
     audit_log: Optional[str] = None,
+    scope: str = "project",
 ) -> str:
     """The Codex gate script for ``posture``. The allowlist needs ``writable_root`` as an
     absolute path: Codex runs each call in its own directory, and the gate moves there.
     ``audit_log``, an absolute path, makes an audited gate: its decisions are recorded to that
     :class:`recusal.audit.AuditLog`, and a call whose decision cannot be is refused (stderr
-    says when that refusal is not on record either: see :class:`_Watchdog`)."""
+    says when that refusal is not on record either: see :class:`_Watchdog`).
+
+    The deny-list gate applies the settings files (:mod:`recusal.settings`): the home
+    folder's, and, for a ``scope="project"`` gate, the project's at the root it is installed
+    in (``<project>/.codex/hooks/``). A ``scope="user"`` gate serves every project, so it has
+    no project root: no project file is read and no project-relative exception applies."""
+    if scope not in ("project", "user"):
+        raise ValueError(f"unknown scope: {scope!r}")
     audited = audit_log is not None
     audit_import = "    from recusal.audit import AuditLog\n" if audited else ""
     # an audited gate's own log is a protected path in either posture
@@ -803,11 +750,15 @@ def gate_source(
         imports = (
             audit_import
             + f"    from recusal.codex import {log_name}gate_protected_paths, run_codex_hook\n"
-            "    from recusal.deny_list import (\n"
-            "        CODEX_READ_ONLY_TOOLS,\n"
-            "        DEFAULT_PROTECTED_PATHS,\n"
-            "        deny_list_policy,\n"
-            "    )\n"
+            "    from recusal.deny_list import CODEX_READ_ONLY_TOOLS, DEFAULT_PROTECTED_PATHS\n"
+            "    from recusal.settings import settings_policy\n"
+            "    import os\n"
+        )
+        # the project root is where a project gate is installed, never a folder a call names
+        root = (
+            "os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))"
+            if scope == "project"
+            else "None"
         )
         # the interpreter running the gate, and its environment, are protected paths too:
         # a changed pyvenv.cfg or a replaced python.exe changes what the gate is
@@ -819,7 +770,8 @@ def gate_source(
                 "            + audit_protected_paths(AUDIT_LOG, __file__)\n        )"
             )
         policy = (
-            "deny_list_policy(\n"
+            "settings_policy(\n"
+            f"        {root},\n"
             f"        protected_paths={protected},\n"
             "        read_only_tools=CODEX_READ_ONLY_TOOLS,\n"
             "        patch_tool=True,\n"
@@ -1585,7 +1537,7 @@ def init(
     it is missing; the log itself is created by the first record. An existing gate that does
     not record to that log is refused, not left looking audited.
     """
-    from .__main__ import _atomic_write
+    from ._atomic import atomic_write as _atomic_write
 
     out = stdout if stdout is not None else sys.stdout
     python = os.path.abspath(python or sys.executable)
@@ -1640,7 +1592,7 @@ def init(
             )
             return 1
 
-    source = gate_source(posture, writable_root, audit_log)
+    source = gate_source(posture, writable_root, audit_log, scope=scope)
     if not _interpreter_ok(python, source):
         out.write(
             f"REFUSING: {python} cannot import recusal or initialize the {posture} gate (-I: no "
@@ -1690,6 +1642,16 @@ def init(
 
     if os.path.exists(gate):
         out.write(f"gate exists, left untouched: {gate}\n")
+        from .settings import kept_gate_warnings
+
+        # the root the gate itself uses, as doctor reads it: none for a user gate
+        kept_root = (
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(gate))))
+            if scope == "project"
+            else None
+        )
+        for warning in kept_gate_warnings(gate, kept_root):
+            out.write(f"WARNING: {warning}\n")
     else:
         os.makedirs(os.path.dirname(gate), exist_ok=True)
         _atomic_write(gate, source, expected="")
@@ -1753,6 +1715,22 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
     else:
         findings.append(Finding.ok("codex_gate", message=gate))
         findings.append(_audit_finding(gate))
+        try:
+            with open(gate, encoding="utf-8") as fh:
+                gate_text = fh.read()
+        except (OSError, ValueError):
+            gate_text = ""
+        if gate_text:
+            from .settings import doctor_settings_findings
+
+            # the root the gate itself uses: where a project gate is installed, none for a
+            # user gate, which serves every project
+            root = (
+                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(gate))))
+                if scope == "project"
+                else None
+            )
+            findings.extend(doctor_settings_findings(gate_text, root))
     try:
         with open(hooks_path, encoding="utf-8") as fh:
             hooks_file = load_hooks_file(fh.read())
