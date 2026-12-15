@@ -13,9 +13,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
-STATUSES = {"Tested", "Coming", "Wanted"}
-#: Coming until it has run in a live Codex session (issue 290's "Done means")
+#: released in the package, its review rounds not yet ended with one that finds nothing
+RELEASED = "Released (Beta), review continuing"
+STATUSES = {"Tested", "Coming", "Wanted", RELEASED}
+#: Released with 0.20.0 and run in a live Codex session; Tested once a review round finds
+#: nothing (issue 290's "Done means")
 NOT_YET_TESTED = {"Codex CLI, `PreToolUse` hook"}
+#: a Released row: its README section, then the one issue where its review goes on
+RELEASED_WHERE = re.compile(
+    r"^\[[^\]]+\]\(#([\w-]+)\), "
+    r"\[#(\d+)\]\(https://github\.com/philpaz/recusal/(?:issues|pull)/(\d+)\)$"
+)
 ISSUE = re.compile(r"^\[#(\d+)\]\(https://github\.com/philpaz/recusal/(?:issues|pull)/(\d+)\)$")
 LINK = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 
@@ -88,9 +96,24 @@ def test_tested_rows_link_to_proof_that_exists():
                 assert stem in tests_text, f"{runtime}: no test exercises {target}"
 
 
+def test_a_released_row_links_its_section_and_its_review():
+    anchors = _anchors()
+    for runtime, status, where in _rows():
+        if status != RELEASED:
+            continue
+        match = RELEASED_WHERE.match(where)
+        assert match, f"{runtime}: a Released row links its README section and one issue"
+        assert match.group(1) in anchors, f"{runtime}: no README section #{match.group(1)}"
+        assert match.group(2) == match.group(3), f"{runtime}: link text and URL disagree"
+    before_table = re.sub(r"\s+", " ", README.split("<!-- works-with:start -->", 1)[0])
+    assert f"**{RELEASED}** means" in before_table, (
+        "the README defines the Released status before the table"
+    )
+
+
 def test_untested_rows_link_one_issue_or_pull_request():
     for runtime, status, where in _rows():
-        if status == "Tested":
+        if status in ("Tested", RELEASED):
             continue
         match = ISSUE.match(where)
         assert match, f"{runtime}: a {status} row must link exactly one issue or PR, got {where!r}"

@@ -109,8 +109,8 @@ for the kernel property tests) are only for contributing.
 
 ## What happens if my policy code crashes?
 
-The Claude Code hook **fails closed**: a policy that raises becomes a `deny`, not a silent
-allow. You can opt into fail-open (`fail_closed=False`) only if you understand the
+The Claude Code and Codex CLI hooks **fail closed**: a policy that raises becomes a `deny`,
+not a silent allow. You can opt into fail-open (`fail_closed=False`) only if you understand the
 trade-off. See [`../SECURITY.md`](../SECURITY.md).
 
 By default the deny reason quotes the exception, and the audit record stores it. If an
@@ -172,7 +172,11 @@ routing of it stays deterministic.
 No. The Claude adapters are conveniences; the enforcement core (`compute_verdict`,
 `Finding`, the checks, the audit log) is zero-dependency and framework-neutral. See
 [`../examples/agent_loop.py`](../examples/agent_loop.py), a complete gate in a plain
-agent loop whose only import is `recusal`, no Claude and no SDK. The same `compute_verdict`
+agent loop whose only import is `recusal`, no Claude and no SDK. It also runs as a Codex
+CLI `PreToolUse` hook: `recusal init --host codex` scaffolds `.codex/hooks/recusal_gate.py`
+and registers it in `.codex/hooks.json`, and `recusal doctor --host codex` checks it (the
+[README's Codex section](../README.md#codex-cli-pretooluse-hook) has the details and the
+limits). The same `compute_verdict`
 seam fits any runtime that lets you check a call before the tool runs. The README's
 [Works with](../README.md#works-with) table lists what is tested today and what is coming.
 
