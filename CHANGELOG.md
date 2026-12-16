@@ -42,6 +42,76 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Fixed
 
+- **`recusal-openai-agents` 0.2.10: agent tools are gated beside `openai-agents` 0.27.0 again;
+  0.2.9 refused every one of them there.** A PATCH release of the adapter: no rule, no reason
+  and no requirement changes (`recusal>=0.19.0`, `openai-agents>=0.24.0`). Found by the weekly
+  run against the newest releases on 2026-12-15, six days after 0.27.0 was published
+  (2026-12-09). Not released until its tag says so.
+  - **What broke.** From 0.27.0, `Agent.as_tool` writes an async context manager of the SDK's
+    own (`agents.run_internal.guardrails.agent_tool_input_guardrails`) as a decorator on the
+    function that validates an agent tool's arguments and runs the sub-agent. The tool's
+    invocation function is then the standard library's wrapper
+    (`contextlib.AsyncContextDecorator`), and the adapter the SDK validates with sits in the
+    closure of the function that wrapper awaits. The gate read the invocation function's own
+    closure, found no adapter, and refused each agent tool when the agent was built:
+    `Recusal cannot gate agent tool '<tool>': its invoker does not expose the adapter the SDK
+    validates an agent tool's arguments with`. It failed closed: no tool ran unjudged, and no
+    gated agent with a tool made by `agent.as_tool(...)` could be built. Function tools were
+    not affected, and `openai-agents` 0.24.0 to 0.26.2 were not affected.
+    `recusal-openai-agents-mcp` was affected for an agent that has an agent tool, and needs
+    no release of its own: it calls this package's gate.
+  - **The fix.** `_agent_tool_adapter` steps through that wrapper to the function it awaits
+    (`_agent_tool_adapter_holder`), and reads the adapter there. A wrapper is stepped through
+    only where its code is the standard library's own, found by identity in
+    `contextlib.AsyncContextDecorator.__call__` and never by name: that code enters the
+    manager and awaits the function with the arguments it was given, unchanged. At most four
+    such wrappers are read; the SDK writes one.
+  - **What stays refused**, each held by a test: a `functools.wraps` wrapper of another
+    function around the SDK's, a wrapper that only looks like the standard library's (the
+    same name, the same closure), a context manager that is not async, the SDK's kind of
+    wrapper around a function that holds no adapter, around what is not a function or around
+    a wrapper of another function, a value named like the adapter that is not one, and more
+    than four wrappers.
+  - **Tests.** `TestTheSdksOwnScopeAroundAnAgentTool` in `tests/test_openai_agents_gate.py`
+    (17 cases) holds, on whichever SDK is installed: the adapter of an agent tool is read,
+    with and without a `parameters` model; the accepted shape of 0.27.0, built by hand so
+    that the pull request lane on 0.24.0 holds it too, at one, two and four wrappers, and the
+    plain shape of 0.24.0 to 0.26 beside it; each refused shape above, refused by
+    `gate_tools` as well; and a gated run, by `Runner.run` and `Runner.run_streamed`, hands
+    the parent's policy the converted values the sub-agent is given and never starts the
+    sub-agent for a refused call, beside an ungated control that does start it.
+    `tests/test_compat_openai_agents.py` pins both places the adapter is held, with the
+    SDK's context manager by module and name, so a third place in a later release fails
+    there first. Each of seven ways of weakening the fix (the step removed, a wrapper known
+    by its name or by its closure and not by its code, no bound on the wrappers, one wrapper
+    fewer, any value accepted as the adapter, a wrapper that is not async stepped through)
+    fails a test, on 0.24.0 and on 0.27.0.
+  - **What was run**, on Windows, Python 3.12.5, the nine test files of the pull request
+    lane (`tests/test_openai_agents_gate.py`, `tests/test_openai_agents_audit.py`,
+    `tests/test_openai_agents_mcp_gate.py`, `tests/test_openai_agents_mcp_audit.py`, the two
+    surface probes, `tests/test_adapter_conformance.py`,
+    `tests/test_reading_conformance_openai_agents.py` and
+    `tests/test_differential_openai_agents.py`), twice each:
+    - `openai-agents` 0.24.0 with `openai` 3.49.0, installed from the hash lock:
+      1914 passed, 144 skipped, both times;
+    - `openai-agents` 0.27.0 with `openai` 3.69.1: 1914 passed, 144 skipped, both times.
+      With the gate of 0.2.9, the
+      weekly run on Linux counted 68 failed and 1829 passed on Python 3.12 and on Python
+      3.10 (122 of the failures by name in `tests/test_openai_agents_gate.py`, 6 each in
+      the audit file and the MCP gate file, 2 in the surface probe, over the two jobs).
+
+    Python 3.10 was not run on the machine the fix was written on; the pull request lane
+    runs it.
+  - **The adapter boundary lock has four entries more.** `_agent_tool_adapter_holder` reads
+    `__code__` and the closure of the SDK's invocation function, and
+    `_ASYNC_DECORATOR_CODE` reads the code of the standard library's wrapper: objects of the
+    SDK's and of Python's, never the tool's. `tests/test_adapter_boundary.py` lists them
+    under `FRAMEWORK`, each pinned by the hash of the function as it is.
+  - **The tested versions do not move.** Every pull request still installs exactly
+    `openai-agents==0.24.0`, which is also the minimum the package declares; 0.27.0 is run
+    by the weekly lane, and can be taken into a hash lock from 2026-12-16, when it is a week
+    old (`tools/lock.py`).
+
 - **`recusal-langgraph` 0.3.1 and `recusal-google-adk` 0.2.5: a refusal no longer repeats a long
   tool name the model made up.** A call to a tool the application does not have was refused, and
   nothing ran, but the name was held whole, at any length, in the reason and on the audit log. A
