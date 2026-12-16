@@ -534,7 +534,15 @@ def test_an_agent_tool_holds_the_adapter_its_input_is_validated_and_written_with
     """With ``as_tool(parameters=Model)`` the SDK validates the arguments with a
     ``TypeAdapter`` over the model and hands the sub-agent the result written back out as
     JSON. The gate reads that adapter from the SDK's own invocation function and makes
-    the same two calls; the default ``as_tool`` holds one over ``AgentAsToolInput``."""
+    the same two calls; the default ``as_tool`` holds one over ``AgentAsToolInput``.
+
+    Where the adapter is held is pinned here in both shapes the gate reads. To 0.26 the
+    invocation function holds it in its own closure. From 0.27.0 the SDK writes an async
+    context manager of its own (``agent_tool_input_guardrails``) as a decorator on that
+    function, so the invocation function is ``contextlib``'s wrapper, whose closure holds
+    the manager as ``self`` and the SDK's function as ``func``, and that function holds
+    the adapter. A third shape fails here, and the gate refuses the tool."""
+    import contextlib
     import inspect
 
     from agents.agent_tool_input import AgentAsToolInput
@@ -546,9 +554,28 @@ def test_an_agent_tool_holds_the_adapter_its_input_is_validated_and_written_with
         confirm: bool = False
         rows: int = 1
 
+    decorator_code = [
+        const
+        for const in contextlib.AsyncContextDecorator.__call__.__code__.co_consts
+        if inspect.iscode(const)
+    ]
+    assert len(decorator_code) == 1, "contextlib's decorator is no longer one inner function"
+
     def adapter_of(tool):
         implementation = tool.on_invoke_tool._invoke_tool_impl
-        return inspect.getclosurevars(implementation).nonlocals["params_adapter"]
+        held = inspect.getclosurevars(implementation).nonlocals
+        if "params_adapter" in held:
+            assert implementation.__code__ is not decorator_code[0]
+            return held["params_adapter"]
+        assert implementation.__code__ is decorator_code[0]
+        assert set(held) == {"func", "self"}
+        assert isinstance(held["self"], contextlib.AbstractAsyncContextManager)
+        scope = inspect.unwrap(held["self"].func)
+        assert (scope.__module__, scope.__name__) == (
+            "agents.run_internal.guardrails",
+            "agent_tool_input_guardrails",
+        )
+        return inspect.getclosurevars(held["func"]).nonlocals["params_adapter"]
 
     sub_model = ScriptedModel([[assistant_message("sub done")]])
     sub = oa.Agent(name="sub", model=sub_model, tools=[oa.echo])
