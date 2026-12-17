@@ -316,9 +316,11 @@ def _private_recusal_imports(source):
 
 def test_no_example_imports_a_private_name_from_the_package():
     examples = pathlib.Path(__file__).resolve().parent.parent / "examples"
+    scanned = sorted(examples.rglob("*.py"))  # its folders too (examples/proof-vector)
+    assert any(path.parent != examples for path in scanned)
     offenders = {
-        path.name: found
-        for path in sorted(examples.glob("*.py"))
+        path.relative_to(examples).as_posix(): found
+        for path in scanned
         if (found := _private_recusal_imports(path.read_text(encoding="utf-8")))
     }
     assert offenders == {}

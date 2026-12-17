@@ -81,6 +81,7 @@ original agent's lists does not reach it.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import functools
 import inspect
@@ -945,6 +946,39 @@ def _agent_tool_parameters_reason(core: Any) -> str:
     )
 
 
+#: The code of the function ``contextlib.AsyncContextDecorator`` returns when an async
+#: context manager is written as a decorator. A function running this code does one thing:
+#: it enters the manager and awaits the ``func`` of its closure with the arguments it was
+#: given, unchanged. It is found by identity in the standard library, never by name.
+_ASYNC_DECORATOR_CODE = tuple(
+    const
+    for const in contextlib.AsyncContextDecorator.__call__.__code__.co_consts
+    if inspect.iscode(const)
+)
+
+#: The most decorators of that kind read on the way to an agent tool's function. The SDK
+#: writes one (``agent_tool_input_guardrails``, from openai-agents 0.27.0).
+_MAX_AGENT_TOOL_DECORATORS = 4
+
+
+def _agent_tool_adapter_holder(implementation: Any) -> Any:
+    """The function of the SDK's that holds an agent tool's adapter in its closure.
+
+    Up to openai-agents 0.26 that is the invocation function itself. From 0.27.0 the SDK
+    wraps it in an async context manager written as a decorator, so the invocation
+    function is the standard library's wrapper and the SDK's function is the ``func`` that
+    wrapper awaits. The gate steps through such a wrapper only where its code is the
+    standard library's own (:data:`_ASYNC_DECORATOR_CODE`), which passes the arguments on
+    unchanged; any other wrapper is not stepped through, so the adapter is not found and
+    the tool is refused. Raises ``TypeError`` for what ``inspect`` cannot read."""
+    for _ in range(_MAX_AGENT_TOOL_DECORATORS + 1):
+        code = getattr(implementation, "__code__", None)
+        if not any(code is known for known in _ASYNC_DECORATOR_CODE):
+            return implementation
+        implementation = inspect.getclosurevars(implementation).nonlocals.get("func")
+    return None
+
+
 def _agent_tool_adapter(tool: FunctionTool) -> Any:
     """The adapter the SDK validates this agent tool's arguments with and writes the
     sub-agent's input from, or None for the default ``as_tool`` (one ``input`` string,
@@ -952,10 +986,13 @@ def _agent_tool_adapter(tool: FunctionTool) -> Any:
 
     Read from the SDK's own invocation function, which holds it, as :func:`_sdk_schema`
     reads a function tool's schema: one authority, never a second model built from the
-    ``parameters`` type. Raises ``TypeError`` for an agent tool that carries none."""
+    ``parameters`` type. Where the SDK wraps that function in a context manager of its
+    own, the function the wrapper awaits is read (:func:`_agent_tool_adapter_holder`).
+    Raises ``TypeError`` for an agent tool that carries none."""
     implementation: Any = getattr(tool.on_invoke_tool, "_invoke_tool_impl", None)
     try:
-        adapter: Any = inspect.getclosurevars(implementation).nonlocals.get("params_adapter")
+        holder = _agent_tool_adapter_holder(implementation)
+        adapter: Any = inspect.getclosurevars(holder).nonlocals.get("params_adapter")
     except TypeError:
         adapter = None
     core = getattr(adapter, "core_schema", None)

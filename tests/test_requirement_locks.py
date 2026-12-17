@@ -242,6 +242,30 @@ def test_the_dev_roots_are_read_the_same_way_with_and_without_tomllib():
         assert roots == project["project"]["optional-dependencies"]["dev"]
 
 
+@needs_tomllib
+def test_the_dev_lock_carries_the_witness_extra_and_no_other_lock_does():
+    """The main test job installs requirements/dev.txt, so the signing tests run there only if
+    that lock holds the witness extra's cryptography; the adapter and cookbook jobs run no
+    signing test, so their locks do not take it."""
+    import tomllib
+
+    tool = _tool()
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "optional-dependencies"
+    ]
+    assert extras["witness"] and tool.witness_roots() == extras["witness"]
+    locks = tool.definitions()
+    assert locks["dev"][0] == extras["dev"] + [
+        f"{root};python_full_version>='3.9.2'" for root in extras["witness"]
+    ]
+    for name, (roots, _python) in locks.items():
+        if name != "dev":
+            assert not any(r.startswith("cryptography") for r in roots), name
+    assert re.search(r"^cryptography==", (LOCKS / "dev.txt").read_text(encoding="utf-8"), re.M), (
+        "requirements/dev.txt holds no cryptography: run python tools/lock.py dev"
+    )
+
+
 # --- a lock can only be installed where the repository is checked out ----------------------
 
 

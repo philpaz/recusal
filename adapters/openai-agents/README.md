@@ -64,6 +64,14 @@ with a function tool can be built
 ([issue #358](https://github.com/philpaz/recusal/issues/358)). What 0.2.5 was run
 against is under [Status](#status).
 
+Beside `openai-agents` 0.27.0 or newer, use 0.2.10 or newer of this package. From
+0.27.0 the SDK wraps the function behind `agent.as_tool(...)` in a context manager of
+its own, and 0.2.9 and earlier refuse every agent tool there when the agent is built
+(`its invoker does not expose the adapter the SDK validates an agent tool's arguments
+with`): nothing runs unjudged, and no gated agent with an agent tool can be built.
+Function tools are not affected. What 0.2.10 was run against is under
+[Status](#status).
+
 The package ships inline types (`py.typed`) for your editor and type checker.
 
 ## Use
@@ -879,6 +887,37 @@ keyword-only is refused, as 0.2.5 refused it
 asked of a function, a method or a built-in. Of a callable object the SDK builds its
 schema from an adapter of its own, so the comparison is not made, and a kind changed on
 one after the tool was made is not held.
+
+**What 0.2.10 changes.** It gates agent tools beside `openai-agents` 0.27.0 again, and
+changes no rule, no reason and no requirement: `recusal>=0.19.0` and
+`openai-agents>=0.24.0` as before. From 0.27.0, `Agent.as_tool` writes an async context
+manager of the SDK's own (`agent_tool_input_guardrails`) as a decorator on the function
+that validates an agent tool's arguments and runs the sub-agent. The tool's invocation
+function is then the standard library's wrapper, and the adapter the SDK validates with
+is held one function further in. 0.2.9 read the invocation function's own closure,
+found no adapter, and refused every agent tool as one whose invoker does not expose it.
+That was a refusal and not a bypass: no tool ran unjudged. Function tools were gated
+as before.
+
+- The gate steps through that wrapper and no other. It is known by its code, which is
+  the standard library's own (`contextlib.AsyncContextDecorator`) and is found there by
+  identity, not by its name or its shape: that code enters the manager and awaits the
+  function with the arguments it was given, unchanged. At most four such wrappers are
+  read; the SDK writes one.
+- Refused as before: a `functools.wraps` wrapper of another function around the SDK's,
+  a wrapper that only looks like the standard library's, a context manager that is not
+  async, the SDK's kind of wrapper around a function that holds no adapter or around
+  what is not a function, a value named like the adapter that is not one, and more
+  than four wrappers.
+- `TestTheSdksOwnScopeAroundAnAgentTool` holds both halves on whichever SDK is
+  installed, and `tests/test_compat_openai_agents.py` pins both places the adapter is
+  held, so a third place in a later SDK release fails there first.
+- Run on `openai-agents` 0.24.0 with `openai` 3.49.0 (the versions every pull request
+  is tested against) and on `openai-agents` 0.27.0 with `openai` 3.69.1, each on
+  Python 3.12.5 on Windows; the counts are in the
+  [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md). Every pull
+  request still runs 0.24.0 only; 0.27.0 and whatever is newest are run by the weekly
+  lane. It is not a new review round.
 
 **How the SDK calls a function tool, which is what the kernel is asked with.** The SDK
 builds the call in `FuncSchema.to_call_args` (`agents/function_schema.py`, lines 46 to

@@ -68,6 +68,9 @@ They are the same for every contribution, large or small:
 | `test (ubuntu-latest, 3.15)` | the full gate on the newest supported Python |
 | `test (macos-latest, 3.12)` | the full gate on macOS |
 | `test (windows-latest, 3.12)` | the full gate on Windows |
+| `Operator boundary, installed wheel (ubuntu-latest)` | the operator boundary (`tests/test_operator_boundary.py`) passes through a wheel built from the checkout and installed with the witness extra, on Linux; a skip fails it |
+| `Operator boundary, installed wheel (macos-latest)` | the same, on macOS |
+| `Operator boundary, installed wheel (windows-latest)` | the same, on Windows |
 | `Workflow audit (zizmor)` | every workflow passes the security audit |
 | `Contributor credit` | a heads-up if a commit lists an AI tool or a bot as a contributor; never blocks a PR (see below) |
 | `Dogfood the GitHub Action` | the shipped GitHub Action still gates correctly |

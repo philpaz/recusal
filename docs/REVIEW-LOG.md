@@ -2,7 +2,7 @@
 
 This is the record of the in-depth review of each Recusal package, round by round: what
 each round found, what changed, what is still open, and where you can help. It covers
-2026-11-19 to 2026-12-05, the date of the newest change it describes.
+2026-11-19 to 2026-12-15, the date of the newest change it describes.
 
 The threat model is in two parts. The model is untrusted: everything it produces is input
 to the gate. The application's own code is trusted but ordinary: a decorator around a
@@ -31,7 +31,7 @@ and what it does not see.
 | [`recusal-langgraph`](../adapters/langgraph/README.md) | 0.3.2 | `langgraph==1.2.20`, `langchain-core==1.7.7`, `langgraph-prebuilt==1.1.1`, `pydantic==2.14.3` | In-depth review complete. Its fixes are released in 0.3.0. |
 | [`recusal-llamaindex`](../adapters/llamaindex/README.md) | 0.1.1 | `llama-index-core==0.14.25` | In-depth review under way. Its first release is 0.1.0, and the review continues. |
 | [`recusal-openai`](../adapters/openai/README.md) | 0.2.6 | `openai==3.49.0` | In-depth review complete. Its fixes are released in 0.2.3. |
-| [`recusal-openai-agents`](../adapters/openai-agents/README.md) | 0.2.9 | `openai-agents==0.24.0`, `openai==3.49.0` | In-depth review under way. Its fixes so far are released in 0.2.5, and the review continues. |
+| [`recusal-openai-agents`](../adapters/openai-agents/README.md) | 0.2.10 | `openai-agents==0.24.0`, `openai==3.49.0` | In-depth review under way. Its fixes so far are released in 0.2.5, and the review continues. |
 | [`recusal-openai-agents-mcp`](../adapters/openai-agents-mcp/README.md) | 0.2.3 | `openai-agents==0.24.0`, `openai==3.49.0` | In-depth review under way. Its fixes so far are released in 0.2.1, and the review continues. |
 | [`recusal-pydantic-ai`](../adapters/pydantic-ai/README.md) | 0.2.5 | `pydantic-ai-slim==2.67.0` | In-depth review under way. Its fixes so far are released in 0.2.2, and the review continues. |
 
@@ -1734,7 +1734,10 @@ changelog entry for 0.2.4, under Unreleased). 0.2.5 is not a review round either
 reads the parameter model `openai-agents` 0.26.1 generates, whose fields that SDK
 keeps under a decoder of its own, where 0.2.4 refused every function tool
 ([#358](https://github.com/philpaz/recusal/issues/358); the changelog entry for 0.2.5,
-under Unreleased).
+under Unreleased). 0.2.10 is not a review round either: it reads the adapter of an agent
+tool where `openai-agents` 0.27.0 holds it, behind a context manager of that SDK's own,
+where 0.2.9 refused every tool made by `agent.as_tool(...)` (the changelog entry for
+0.2.10, under Unreleased).
 [Package](../adapters/openai-agents/README.md).
 
 **0.2.6.** `recusal-openai-agents` 0.2.6 requires `recusal` 0.18.0 and is the
