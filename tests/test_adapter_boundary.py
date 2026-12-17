@@ -720,17 +720,45 @@ FRAMEWORK: list = [
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
+        "<module>._ASYNC_DECORATOR_CODE",
+        ".__code__",
+        "the standard library's wrapper for an async context manager written as a decorator",
+        "a2434083f91c9d5cc175279c5d835275ebedb7011c5ffa5630a154d829350378",
+    ),
+    (
+        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
+        "<module>._ASYNC_DECORATOR_CODE",
+        ".co_consts",
+        "the standard library's wrapper for an async context manager written as a decorator",
+        "a2434083f91c9d5cc175279c5d835275ebedb7011c5ffa5630a154d829350378",
+    ),
+    (
+        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_agent_tool_adapter",
         "getattr(a name that is not a literal)",
         "the SDK's agent-tool invoker (its type adapter)",
-        "c3c9ecc693d216850f2e4d8cf8e8d59914d27d437881cf5fc0a4c18a88c7de7e",
+        "85554adb128a96af6f51c9ea075c346259389bae16f5a00f79f24216010d5c80",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
         "_agent_tool_adapter",
         "getclosurevars()",
         "the SDK's agent-tool invoker (its type adapter)",
-        "c3c9ecc693d216850f2e4d8cf8e8d59914d27d437881cf5fc0a4c18a88c7de7e",
+        "85554adb128a96af6f51c9ea075c346259389bae16f5a00f79f24216010d5c80",
+    ),
+    (
+        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
+        "_agent_tool_adapter_holder",
+        "'__code__'",
+        "the SDK's agent-tool invoker (the scope the SDK wraps it in from 0.27.0)",
+        "23cc0623eb86b7f477321da41a417b596f3902a752011c0e6265c721de4cd1d2",
+    ),
+    (
+        "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
+        "_agent_tool_adapter_holder",
+        "getclosurevars()",
+        "the SDK's agent-tool invoker (the scope the SDK wraps it in from 0.27.0)",
+        "23cc0623eb86b7f477321da41a417b596f3902a752011c0e6265c721de4cd1d2",
     ),
     (
         "adapters/openai-agents/src/recusal_openai_agents/_gate.py",
@@ -1460,8 +1488,12 @@ def test_the_third_adapter_to_move_reads_a_tool_for_three_questions_and_a_variad
     }
     framework = {(p, f, c) for p, f, c, _o, _h in FRAMEWORK if p.startswith(directory)}
     assert {(function, construct) for _, function, construct in framework} == {
+        ("<module>._ASYNC_DECORATOR_CODE", ".__code__"),
+        ("<module>._ASYNC_DECORATOR_CODE", ".co_consts"),
         ("_agent_tool_adapter", "getattr(a name that is not a literal)"),
         ("_agent_tool_adapter", "getclosurevars()"),
+        ("_agent_tool_adapter_holder", "'__code__'"),
+        ("_agent_tool_adapter_holder", "getclosurevars()"),
         ("_parameter_fields", ".__func__"),
         ("_schema_changed", ".signature"),
         ("_schema_changed", "signature()"),

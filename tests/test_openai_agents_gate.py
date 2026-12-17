@@ -7476,6 +7476,244 @@ class TestTheSdksOwnDecoder:
         assert "recorded" not in outputs["c5"]
 
 
+class TestTheSdksOwnScopeAroundAnAgentTool:
+    """From openai-agents 0.27.0 ``Agent.as_tool`` writes an async context manager of the
+    SDK's own (``agent_tool_input_guardrails``) as a decorator on the function that
+    validates the arguments and runs the sub-agent. The tool's invocation function is then
+    the standard library's wrapper, and the adapter sits in the closure of the function
+    that wrapper awaits. 0.2.9 read the wrapper's closure, found no adapter, and refused
+    every agent tool: "its invoker does not expose the adapter". ``_agent_tool_adapter``
+    steps through that wrapper where its code is the standard library's own and through
+    no other; these tests hold both halves on whichever SDK is installed."""
+
+    example = TestJudgedIsWhatRuns.example
+    Recording = TestEffectiveArguments.Recording
+    ask_model = staticmethod(TestThirdReview.ask_model)
+    no_confirmed_or_large = staticmethod(TestThirdReview.no_confirmed_or_large)
+
+    @staticmethod
+    def scope():
+        """An async context manager written the way the SDK writes its own."""
+        import contextlib
+
+        @contextlib.asynccontextmanager
+        async def entered():
+            yield
+
+        return entered()
+
+    @classmethod
+    def holding(cls, model):
+        """A function with the SDK's ``params_adapter`` over ``model`` in its closure."""
+        from pydantic import TypeAdapter
+
+        params_adapter = TypeAdapter(model)
+
+        async def invoke(ctx, arguments):
+            return params_adapter.validate_python(arguments)
+
+        return invoke
+
+    @staticmethod
+    def with_implementation(example, tool, implementation):
+        """``tool`` as an agent tool of the same gated sub-agent whose invoker holds
+        ``implementation`` where the SDK holds its own."""
+        import dataclasses
+
+        class Invoker:
+            def __init__(self, held):
+                self._invoke_tool_impl = held
+
+            async def __call__(self, ctx, arguments):
+                return await self._invoke_tool_impl(ctx, arguments)
+
+        rebuilt = dataclasses.replace(tool, on_invoke_tool=Invoker(implementation))
+        rebuilt._is_agent_tool = True
+        rebuilt._agent_instance = tool._agent_instance
+        return rebuilt
+
+    def agent_tool(self, example, parameters=None):
+        sub = example.gated_agent(
+            example.Agent(name="sub", tools=[example.run_sql]), lambda name, args: []
+        )
+        keywords = {} if parameters is None else {"parameters": parameters}
+        return sub.as_tool(tool_name="ask_sub", tool_description="Ask.", **keywords)
+
+    def test_the_adapter_of_an_agent_tool_is_read_on_the_sdk_that_is_installed(self, example):
+        import inspect
+
+        adapter = _adapter()
+        model = self.ask_model()
+        plain = self.agent_tool(example)
+        assert adapter._agent_tool_adapter(plain) is None
+        assert adapter._agent_tool_refusal(plain) is None
+        tool = self.agent_tool(example, model)
+        read = adapter._agent_tool_adapter(tool)
+        assert read.core_schema["type"] == "model" and read.core_schema["cls"] is model
+        assert adapter._agent_tool_refusal(tool) is None
+        implementation = tool.on_invoke_tool._invoke_tool_impl
+        holder = adapter._agent_tool_adapter_holder(implementation)
+        assert inspect.getclosurevars(holder).nonlocals["params_adapter"] is read
+        # either the SDK's function itself (to 0.26) or the function its scope awaits
+        wrapped = any(implementation.__code__ is known for known in adapter._ASYNC_DECORATOR_CODE)
+        assert (holder is implementation) is not wrapped
+        assert example.gate_tools([tool], lambda name, args: [])
+
+    def test_the_standard_librarys_wrapper_is_known_by_its_code(self, example):
+        """The wrapper is found by the identity of its code in ``contextlib``, on every
+        Python this package supports; a release of Python that moves it leaves the tuple
+        empty, and an agent tool behind the wrapper is then refused, not read."""
+        adapter = _adapter()
+        assert len(adapter._ASYNC_DECORATOR_CODE) == 1
+        made = self.scope()(self.holding(self.ask_model()))
+        assert made.__code__ is adapter._ASYNC_DECORATOR_CODE[0]
+
+    @pytest.mark.parametrize("depth", [0, 1, 2, 4])
+    def test_the_sdks_scope_is_stepped_through_to_the_function_that_holds_the_adapter(
+        self, example, depth
+    ):
+        """The accepted shape of 0.27.0, built by hand so that the pinned lane holds it
+        too, and the plain shape of 0.24.0 to 0.26 beside it (depth 0)."""
+        adapter = _adapter()
+        model = self.ask_model()
+        inner = self.holding(model)
+        implementation = inner
+        for _ in range(depth):
+            implementation = self.scope()(implementation)
+        assert adapter._agent_tool_adapter_holder(implementation) is inner
+        tool = self.with_implementation(example, self.agent_tool(example), implementation)
+        read = adapter._agent_tool_adapter(tool)
+        assert read.core_schema["cls"] is model
+        assert adapter._agent_tool_input(tool, {"task": "list", "rows": "9", "x": 1}) == {
+            "task": "list",
+            "confirm": False,
+            "rows": 9,
+        }
+        assert example.gate_tools([tool], lambda name, args: [])
+
+    def refused_implementations(self):
+        """Invocation functions the gate does not find the adapter behind, by name."""
+        import contextlib
+        import functools
+
+        model = self.ask_model()
+        inner = self.holding(model)
+
+        @functools.wraps(inner)
+        async def wrapper(ctx, arguments):
+            return await inner(ctx, arguments)
+
+        def lookalike(func):
+            @functools.wraps(func)
+            async def inner_(*args, **kwds):
+                return await func(*args, **kwds)
+
+            inner_.__name__ = "inner"
+            return inner_
+
+        @contextlib.contextmanager
+        def entered():
+            yield
+
+        async def no_adapter(ctx, arguments):
+            return arguments
+
+        params_adapter = object()
+
+        async def not_an_adapter(ctx, arguments):
+            return params_adapter
+
+        too_deep = inner
+        for _ in range(5):
+            too_deep = self.scope()(too_deep)
+        return {
+            "a-wrapper-of-another-function": wrapper,
+            "a-wrapper-that-only-looks-like-the-standard-librarys": lookalike(inner),
+            "a-context-manager-that-is-not-async": entered()(inner),
+            "the-scope-around-a-function-with-no-adapter": self.scope()(no_adapter),
+            "the-scope-around-what-is-not-a-function": self.scope()(object()),
+            "the-scope-around-a-wrapper-of-another-function": self.scope()(wrapper),
+            "an-adapter-that-is-not-the-sdks-kind": self.scope()(not_an_adapter),
+            "more-scopes-than-are-read": too_deep,
+        }
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "a-wrapper-of-another-function",
+            "a-wrapper-that-only-looks-like-the-standard-librarys",
+            "a-context-manager-that-is-not-async",
+            "the-scope-around-a-function-with-no-adapter",
+            "the-scope-around-what-is-not-a-function",
+            "the-scope-around-a-wrapper-of-another-function",
+            "an-adapter-that-is-not-the-sdks-kind",
+            "more-scopes-than-are-read",
+        ],
+    )
+    def test_any_other_wrapper_is_refused_as_before(self, example, name):
+        adapter = _adapter()
+        implementation = self.refused_implementations()[name]
+        tool = self.with_implementation(example, self.agent_tool(example), implementation)
+        with pytest.raises(TypeError, match="does not expose the adapter the SDK validates"):
+            adapter._agent_tool_adapter(tool)
+        assert adapter._agent_tool_refusal(tool).startswith("its invoker does not expose")
+        with pytest.raises(TypeError, match="does not expose the adapter the SDK validates"):
+            adapter._agent_tool_input(tool, {"task": "list"})
+        with pytest.raises(TypeError, match="Recusal cannot gate agent tool 'ask_sub'"):
+            example.gate_tools([tool], lambda name, args: [])
+
+    def test_the_refused_names_are_all_tried(self, example):
+        mark = next(
+            m
+            for m in type(self).test_any_other_wrapper_is_refused_as_before.pytestmark
+            if m.name == "parametrize"
+        )
+        assert sorted(mark.args[1]) == sorted(self.refused_implementations())
+
+    @pytest.mark.parametrize("streamed", [False, True], ids=["run", "streamed"])
+    def test_a_gated_run_judges_what_the_sub_agent_is_given_and_runs_what_was_allowed(
+        self, example, streamed
+    ):
+        """A run on whichever SDK is installed, with a parameters model: the parent's
+        policy is handed the converted values the sub-agent is given, a refused call
+        never starts the sub-agent, and ungated the same call does start it."""
+        import json
+
+        from agents.testing import ScriptedModel, assistant_message
+
+        def ask(arguments, gated):
+            sub_model = ScriptedModel([[assistant_message("sub done")]])
+            sub = example.gated_agent(
+                example.Agent(name="sub", model=sub_model, tools=[example.run_sql]),
+                lambda name, args: [],
+            )
+            tool = sub.as_tool(
+                tool_name="ask_sub", tool_description="Ask.", parameters=self.ask_model()
+            )
+            parent_model = example.scripted_model([("ask_sub", arguments, "p1")])
+            parent = example.Agent(name="parent", model=parent_model, tools=[tool])
+            recording = self.Recording(self.no_confirmed_or_large)
+            if gated:
+                parent = example.gated_agent(parent, recording)
+            asyncio.run(example.run_agent(parent, streamed=streamed))
+            given = None
+            if sub_model.first_call is not None:
+                given = [json.loads(item["content"]) for item in sub_model.first_call.input]
+            return recording.seen, example.tool_outputs(parent_model)["p1"], given
+
+        allowed = {"task": "list", "confirm": "false", "rows": "2", "force": True}
+        seen, output, given = ask(allowed, gated=True)
+        judged = {"task": "list", "confirm": False, "rows": 2}
+        assert seen == [("ask_sub", judged)] and output == "sub done" and given == [judged]
+        refused = {"task": "list", "confirm": "true"}
+        seen, output, given = ask(refused, gated=True)
+        assert seen == [("ask_sub", {"task": "list", "confirm": True, "rows": 1})]
+        assert output.startswith("Recusal refused `ask_sub` [FAIL]: ") and given is None
+        # negative control: ungated, the refused call starts the sub-agent
+        _, output, given = ask(refused, gated=False)
+        assert output == "sub done" and given == [{"task": "list", "confirm": True, "rows": 1}]
+
+
 def types_method(func, obj):
     """A bound method of ``func`` on ``obj``, built by hand."""
     import types
