@@ -486,7 +486,7 @@ _NONE, _ONE, _DIFFERENT = "none", "one", "different"
 class Refused(Exception):
     """The arguments cannot be tied to what the server would run; ``reason`` says why."""
 
-    def __init__(self, reason: str):
+    def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
 
@@ -503,7 +503,7 @@ class _NoFloat(Exception):
     """A ``multipleOf`` could not be checked: a number is too large to be a float.
     ``sent`` says whether that number is the argument's or the schema's."""
 
-    def __init__(self, sent: bool):
+    def __init__(self, sent: bool) -> None:
         super().__init__()
         self.sent = sent
 
@@ -512,7 +512,7 @@ class _Work:
     """What one call has cost so far, and what is already worked out for its arguments as
     they stand."""
 
-    def __init__(self, allowed: int):
+    def __init__(self, allowed: int) -> None:
         self.allowed = allowed
         self.steps = 0
         #: (keyword, schema, value) that raised no error; each entry holds the schema and
@@ -2015,7 +2015,7 @@ class _References:
     which the library reads with ``int`` (a sign, a digit that is not ASCII). Each
     ``$ref`` is resolved once for a listing."""
 
-    def __init__(self, schema: Any, base: Any):
+    def __init__(self, schema: Any, base: Any) -> None:
         resource = _SPECIFICATIONS[base].create_resource(schema)
         self._resolver = Registry().resolver_with_root(resource)
         self._known: dict[str, Any] = {}
@@ -2313,7 +2313,7 @@ def _reads(work: _Work, text: str) -> frozenset[str]:
 class Listed:
     """One tool's input schema as a server listed it."""
 
-    def __init__(self, schema: Any, ceiling: int = STEP_CEILING):
+    def __init__(self, schema: Any, ceiling: int = STEP_CEILING) -> None:
         self.schema = schema
         #: the most steps the check of one call may cost, whatever its arguments hold
         self._ceiling = ceiling_of(ceiling)

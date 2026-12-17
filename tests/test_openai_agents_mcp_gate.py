@@ -4168,6 +4168,27 @@ class TestThirdReview:
         answer = asyncio.run(gated.on_approval_request(SimpleRequest(request)))
         assert answer == {"approve": False, "reason": "the app said no"}
 
+    def test_a_hosted_callback_returning_a_future_is_awaited(self, example):
+        from agents import HostedMCPTool
+
+        def existing(request):
+            result = asyncio.get_running_loop().create_future()
+            result.set_result({"approve": False, "reason": "the app said no"})
+            return result
+
+        hosted = HostedMCPTool(
+            tool_config={
+                "type": "mcp",
+                "server_label": "db",
+                "server_url": "https://example.invalid/mcp",
+            },
+            on_approval_request=existing,
+        )
+        gated = example.gate_hosted_mcp(hosted, example.sql_scope_policy)
+        request = example.approval_request("run_sql", {"sql": SELECT}, "r1")
+        answer = asyncio.run(gated.on_approval_request(SimpleRequest(request)))
+        assert answer == {"approve": False, "reason": "the app said no"}
+
     # --- what earlier reviews fixed and no test held --------------------------------------------
 
     @pytest.mark.parametrize(
