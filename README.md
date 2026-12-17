@@ -89,53 +89,17 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.22.2**
+> **New with 0.23.1**
 >
-> The Claude Code gate refuses a call made from inside a folder that controls it. Claude
-> Code keeps the folder a `cd` moved its shell to, so after `cd .claude` the call `echo x >
-> settings.json` writes `.claude/settings.json`, and 0.22.1 let it through. Inside `.claude`,
-> `.codex`, `.git` and the other control folders, both gates now pass only a read-only tool,
-> or a shell line that is `cd`, `pwd`, `ls`, `cat`, `head`, `tail` or `grep` alone (in
-> PowerShell, one `cd` or `Set-Location`), on to the policy, and refuse the rest; the agent
-> leaves with `cd ..`. The Codex gate shares this guard, so it now lets
-> those lines through where it refused them. The changelog says what is still not read.
->
-> 0.22.1 refused calls 0.22.0 let through. The agent could give itself the cleanup
-> consent with `recusal init` in forms the gate did not read
-> (`recusal init --allow-cleanup yes # --allow-cleanup no`): `recusal init` now writes that
-> grant only after a yes typed at a terminal, which an agent's shell does not give. A host
-> that gives the agent a terminal it can type into (Codex, for a call that asks for one)
-> could answer it; the gate there refuses the plain forms. A project's `protect` entry
-> missed the same folder spelled another way (`echo x > $PWD/infra/a.tf`), and the Claude
-> Code gate read a call's paths for the settings in its own folder, not the one the event
-> names. The changelog lists each, and what is still not read.
->
-> The features below came with 0.22.0:
->
-> - **A settings file, `.recusal.json`** (Beta), in your home folder or at a project's root.
->   A project's file only tightens: `protect` names folders a call may not change, `refuse`
->   names commands to refuse. `allow`, which loosens, is read only from the home file, so a
->   repository someone clones can never loosen the gate. A settings file that cannot be read
->   refuses every call, naming the file.
-> - **Routine cleanup may be let through.** A home-file entry lets a recursive `rm` of
->   `build`, `dist` or `node_modules`, directly under the project root, past the
->   `destructive_command` check only (not in the plugin or a Codex user gate, which have no
->   project root); Recusal then defers and your host still decides. `recusal init` asks, at a
->   terminal only, and the gate refuses `recusal init` run by the agent where it could grant it.
-> - **The record and `recusal doctor` say which settings applied**, and a refusal by a
->   settings entry names the entry and its file.
->
-> **Existing projects:** nothing to repair after 0.22.0. A gate written before 0.22 does not
-> read settings files; `recusal doctor` says so. It uses the installed deny-list, so it refuses
-> what that newly refuses with or without a settings file: creating a file at a protected
-> control path, a write to `.recusal.json`, and `recusal init` run by the agent without
-> `--allow-cleanup no`. Move it aside and run `recusal init` again for a gate that reads
-> settings files.
->
-> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.22.2
-> differs from 0.22.1 in the control-folder guard both hooks share (`recusal/_control_cwd.py`)
-> and the Claude Code and Codex hooks that ask it. The full list is
-> in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0222---2026-12-14).
+> The credential rule now reads each path from the folder its own command may stand in. A
+> store named after a move that may not have happened is refused (`cd build; cd ..; cp -r
+> .ssh /tmp/out` from `~/proj`, where there may be no `build`), and so is another user's home
+> folder reached by a climb (`cat ../../../bob/.npmrc` from `~/a/b`). A line whose loop
+> copies cannot all be made in time is refused as unread. The
+> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0231---2026-12-17)
+> says what this costs in ordinary lines newly refused and what a line can still hide.
+> **Existing projects:** nothing to repair. Earlier releases are in the
+> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md) too.
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -1341,6 +1305,18 @@ Run `python examples/audit_sink.py` for a [custom sink example](https://github.c
 that mirrors entries, saves the head, and refuses a truncated log; its local mirror
 demonstrates the interface, not protected external storage.
 
+Someone other than the operator can check a log: `recusal audit check LOG` (Beta) reads it
+once, against a checkpoint you supply, and gives two results, never one: how far the history
+is verified, and, for a call (`--call HASH`), what that verified part shows. The checkpoint is
+a `COUNT:HASH`, or a C2SP checkpoint that the log signs with ML-DSA-44 and a witness you run
+cosigns; `recusal key generate` makes the keys. Exit 0 with `VERIFIED` does not mean a witness
+of yours saw the history: only `witnessed`, with `--witness` and that witness's key, says so.
+Signing, and checking a signature, need `pip install "recusal[witness]"`; the kernel still has
+no dependencies. What the check cannot show is in the
+[changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0230---2026-12-14), and
+every option is in
+[docs/CLI.md](https://github.com/philpaz/recusal/blob/main/docs/CLI.md#audit-check).
+
 Deterministic, stdlib-only, and designed to support OWASP Agentic logging and EU AI Act
 Article 12 record-keeping: in a regulated deployment, this can provide one auditable
 decision artifact within the broader system of records, controls, evidence retention,
@@ -1577,7 +1553,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.22.2   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.23.1   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl

@@ -18,6 +18,7 @@ records, check by check, how the commit before this option ruled on the gate's o
 The tool here is invented: ``acme-guard`` names no product.
 """
 
+import contextlib
 import json
 import subprocess
 import sys
@@ -25,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from recusal import deny_list
+from recusal import _credentials, deny_list
 from recusal.claude_code import decide
 from recusal.deny_list import (
     _CODEX_HOME_SAVED,
@@ -59,6 +60,16 @@ SUBCOMMAND = "runs an uninstall or disable subcommand"
 VARIABLE = "sets, unsets or overrides an environment variable"
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "self_protection_rulings.json"
+
+
+@pytest.fixture(autouse=True)
+def _in_a_folder_of_its_own(tmp_path, monkeypatch):
+    """A line is read from the folder the gate runs in: from the folder that holds the home
+    folders, each word of it would be a home folder. So no decision here rests on where the
+    suite is run."""
+    monkeypatch.chdir(tmp_path)
+
+
 PINNED = json.loads(FIXTURE.read_text(encoding="utf-8"))
 
 
@@ -784,6 +795,25 @@ LONG_LINES = {
     "listings handed on": "cd ~/.ssh; cat $(ls); " * 186,
     "home wildcards": "tar czf x.tgz " + "~/.v* " * 678,
     "arrays": "f=(a b c); " * 371,
+    # brackets that move inside, joined to each other: a folder reached
+    # only inside them is a guess after them, so no bracket doubles the folders each move
+    # after it is followed from (over 8 seconds each before that cut)
+    "brackets && inside, joined by ||": " || ".join(f"(cd d{k} && cd x)" for k in range(200))
+    + " || cd -",
+    "brackets ; inside, joined by ||": " || ".join(f"(cd d{k}; cd x)" for k in range(221))
+    + " || cd -",
+    "brackets ; inside, joined by &&": " && ".join(f"(cd d{k}; cd x)" for k in range(221))
+    + " && cd -",
+    "brackets ; inside, joined by ;": "; ".join(f"(cd d{k}; cd x)" for k in range(247)) + "; cd -",
+    # aliases whose values move, at the length limit: each value is followed from where each
+    # `alias` stands (the steps are counted in test_deny_list_home_climb.py)
+    "aliases up": "; ".join(f"alias a{k}='cd ..'" for k in range(210)) + "; ls",
+    "aliases, each running the one before": "; ".join(
+        ["alias a0='cd /home/u0'"]
+        + [f"alias a{k}='a{k - 1}; cd /home/u{k}'" for k in range(1, 130)]
+    )
+    + "; ls",
+    "150 aliases": "; ".join(f"alias a{k}='cd ~/p{k}'" for k in range(150)) + "; ls",
 }
 #: Judged in a child process the test can stop: a line that never ends fails, never hangs.
 TIMER = r"""
@@ -823,6 +853,162 @@ def test_a_long_line_is_judged_quickly(label):
     assert ran.returncode == 0, ran.stderr
     took = min(json.loads(t) for t in ran.stdout.split())
     assert took < LINE_SECONDS, f"{label}: {took:.2f}s"
+
+
+def test_whether_a_command_unpacks_is_asked_once_however_many_words_it_has(tmp_path, monkeypatch):
+    # each word of `tar czf x.tgz ~/.v* ~/.v* ...` asked again whether the command unpacks,
+    # and each ask read every word for tar's `x`: the reading grew as the square of the
+    # words ("home wildcards" above). Asked once for the command, as many times for 20 words
+    # as for 600, and the line is judged the same: refused for the store it ends with (the
+    # longer one also as too long to read whole)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex"))
+    lines = {count: "tar czf x.tgz " + "~/.v* " * count + "~/.npmrc" for count in (20, 600)}
+    policy = deny_list_policy()
+    judged = {count: _checks(policy, line) for count, line in lines.items()}
+    asked = []
+    unpacks = _credentials.extracts
+
+    def counted(command):
+        asked.append(len(command))
+        return unpacks(command)
+
+    monkeypatch.setattr(_credentials, "extracts", counted)
+    asks = {}
+    for count, line in lines.items():
+        asked.clear()
+        assert _checks(policy, line) == judged[count]
+        asks[count] = asked.count(count + 4)  # `tar`, `czf`, `x.tgz`, the wildcards, the store
+    assert asks[20] == asks[600] <= 2, asks
+    assert judged == {20: ["credential_read"], 600: ["command_too_long", "credential_read"]}
+
+
+def _moves_lines():
+    """Lines of moves joined by `;`, `&&` and `||`, from a few to the most the cap holds,
+    with a `cd -` at the end and without: the lines the growth of a line's work is timed
+    by."""
+    lines = {}
+    families = ((";", "cd a; ", 681), ("&&", "cd a && ", 511), ("||", "cd a || ", 511))
+    for join, unit, most in families:
+        for n in (85, 170, 340, most):
+            bare = (unit * n)[:4096] if join == ";" else (unit * n).rstrip(join[0] + " ")
+            lines[f"{join} {n}"] = bare
+            lines[f"{join} {n}+cd -"] = unit * n + "cd -"
+    return lines
+
+
+MOVES_LINES = _moves_lines()
+
+
+def _most_work(line, home, monkeypatch):
+    """The checks the timed test's policy refuses ``line`` by, judged in ``home`` as the home
+    folder (where its moves are followed furthest: each folder below may lead to a store),
+    and the most work any of its command lines was counted at
+    (:func:`recusal._credentials.counted_work`)."""
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    monkeypatch.chdir(home)
+    counts = []
+    counted = _credentials.counted_work
+
+    @contextlib.contextmanager
+    def recorded():
+        with counted() as work:
+            try:
+                yield work
+            finally:
+                counts.append(work[0])
+
+    monkeypatch.setattr(_credentials, "counted_work", recorded)
+    tools = tuple(
+        ProtectedTool(
+            name=f"acme-guard{i}",
+            packages=(f"acme-guard{i}",),
+            plugins=(f"acme-guard{i}-plugin",),
+            commands=(f"acme-guard{i}",),
+            env_vars=(f"ACME_GUARD{i}_POLICY",),
+        )
+        for i in range(3)
+    )
+    policy = deny_list_policy(protected_tools=tools)
+    checks = {f.check for f in policy("Bash", {"command": line[:4096]}) if not f.passed}
+    return checks, max(counts, default=0)
+
+
+@pytest.mark.parametrize("label", [*LONG_LINES, *MOVES_LINES])
+def test_each_timed_line_is_judged_within_the_work_budget(label, tmp_path, monkeypatch):
+    # counted, not timed: the work of following a line's moves is bounded
+    # (`_credentials.WORK_BUDGET`, past which the line is refused as too much work), and each
+    # line the tests time stays inside it
+    line = LONG_LINES[label] if label in LONG_LINES else MOVES_LINES[label]
+    checks, work = _most_work(line, tmp_path, monkeypatch)
+    assert work < _credentials.WORK_BUDGET, (label, work)
+    assert "too_much_work" not in checks
+
+
+def test_a_line_built_past_the_work_budget_is_refused_as_too_much_work(tmp_path, monkeypatch):
+    # each `popd` with no `pushd` goes back to any folder the line stood in: written 554 times
+    # after 60 moves into folders beside the home folder (each another user's home folder,
+    # which may lead to a store, so none is cut), each merges every folder again (close to
+    # 10 million steps through this policy with no budget). The count stops the reading at
+    # the budget. Moves into new folders no longer reach it: past the folders followed,
+    # those that lead to no store are cut
+    line = "; ".join(f"cd ~/../u{k}" for k in range(60)) + "; popd" * 554
+    assert len(line) <= 4096
+    checks, work = _most_work(line, tmp_path, monkeypatch)
+    assert "too_much_work" in checks
+    assert _credentials.WORK_BUDGET < work < 2 * _credentials.WORK_BUDGET, work
+    # and the next line is counted on its own
+    checks, work = _most_work("cd a; cat b", tmp_path, monkeypatch)
+    assert checks == set() and work < 1000, (checks, work)
+
+
+#: the line the test above was first written with: 200 moves into new folders, then `popd`
+#: 301 times, each going back to any folder the line stood in
+MOVES_THEN_POPS = "; ".join(f"cd d{k}" for k in range(200)) + "; popd" * 301
+
+
+def test_moves_into_new_folders_then_pops_pass_far_under_the_budget(tmp_path, monkeypatch):
+    # past the folders followed, those that lead to no store are cut, whether the line
+    # stands there for certain or on a guess, so each `popd` merges a set of a few folders:
+    # the line reads no path and passes, its work far under the budget (it reached the
+    # budget while only guessed folders were cut)
+    assert len(MOVES_THEN_POPS) <= 4096
+    checks, work = _most_work(MOVES_THEN_POPS, tmp_path, monkeypatch)
+    assert checks == set(), checks
+    assert work < 300_000 < _credentials.WORK_BUDGET, work
+
+
+def _steps(work):
+    with _credentials.counted_work() as counted:
+        work()
+    return counted[0]
+
+
+def test_the_work_of_a_line_is_counted_in_folders(monkeypatch):
+    # the budget's unit, one step each: a folder judged for whether it may lead to a store,
+    # each folder of each set merged, a folder a move or a climb is followed from, and each
+    # folder a path is read from
+    merged = _steps(lambda: _credentials._merged({("a",): False, ("b",): True}, {("a",): True}))
+    assert merged == 3
+    leading = _credentials._leads_in(())
+    leading(("x",))
+    assert _steps(lambda: leading(("x",))) == 1  # judged before, and its step counted again
+    assert _steps(lambda: _credentials._walked(["a", "b"], ["..", "c"])) == 1
+    held = {0: [(["a"], False)]}
+
+    def read_from(n):
+        places = {(f"p{k}",): False for k in range(n)}
+        return _steps(lambda: _credentials.read_from(places, ["x"], (), dict(held), bool))
+
+    assert read_from(5) - read_from(2) == 3
+    # outside a line's count nothing is counted, and past the budget the count stops it
+    monkeypatch.setattr(_credentials, "WORK_BUDGET", 2)
+    with pytest.raises(_credentials.TooMuchWork):
+        _steps(lambda: _credentials._merged({("a",): False, ("b",): False, ("c",): False}))
+    assert len(_credentials._merged({("a",): False, ("b",): False, ("c",): False})) == 3
 
 
 # --- the gate's own protection: one instance of the same rules, ruling as before -------------

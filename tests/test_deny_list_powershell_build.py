@@ -16,6 +16,7 @@ three. Each expected value of an expression is what Windows PowerShell 5.1 gave 
 
 import base64
 import json
+import os
 import re
 import subprocess
 import sys
@@ -1879,7 +1880,7 @@ def test_a_folder_and_a_word_name_a_protected_path_only_where_one_holds_a_part()
     assert deny_list._holds_a_part(".git/hooks", protected)
 
 
-def test_a_call_s_memo_keeps_each_answer_by_every_argument_until_cleared():
+def test_a_call_s_memo_keeps_each_answer_by_every_argument():
     asked = []
 
     def listing(folder, pattern, files, dirs, hidden, deep):
@@ -1900,9 +1901,33 @@ def test_a_call_s_memo_keeps_each_answer_by_every_argument_until_cleared():
     ):
         assert memo(*changed) == changed
     assert len(asked) == 7
-    memo.clear()
-    memo(".", "seed*", True, True, False, False)
-    assert len(asked) == 8  # cleared: asked again, as the next call would
+
+
+def test_what_one_call_listed_is_not_seen_by_the_next_call_on_that_policy(tmp_path, monkeypatch):
+    # a listing is asked for once in a call, however often the line names it, and again by
+    # the next call: the folder may hold other files by then
+    monkeypatch.chdir(tmp_path)
+    policy = deny_list_policy(protected_paths=("seed.cfg",))
+    line = "foreach ($f in 'a', 'b') { Get-ChildItem . | Remove-Item; echo $f }"
+    asked, scan = [], os.scandir
+
+    def scandir(folder="."):
+        asked.append(os.path.abspath(folder))
+        return scan(folder)
+
+    def refused():
+        asked.clear()
+        with monkeypatch.context() as counted:
+            counted.setattr(os, "scandir", scandir)
+            found = {f.check for f in policy("PowerShell", {"command": line})}
+        assert asked.count(str(tmp_path)) == 1
+        return "self_protection" in found
+
+    assert not refused()
+    (tmp_path / "seed.cfg").touch()
+    assert refused()
+    (tmp_path / "seed.cfg").unlink()
+    assert not refused()
 
 
 def test_a_path_worked_out_from_the_folder_or_the_home_is_never_kept_past_its_call(
