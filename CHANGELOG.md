@@ -2206,7 +2206,42 @@ build; cmake ..`.
 
 ### Tested
 
-@@TESTED@@
+- On this release's tree before this section was added, on an Intel Core i9-14900K under
+  Windows 11, each run in 16 shares at once: the whole suite with Python 3.12 and the locked
+  development requirements, twice (28,039 and 28,036 passed, 4,637 skipped), and once each
+  with Python 3.10 (27,727 passed, 4,937 skipped) and Python 3.9 (27,687 passed, 4,988
+  skipped). Each test that failed in those runs, under that load, passed alone, twice, on
+  the Python it failed on.
+- On Linux (Ubuntu 24.04 under WSL2, Python 3.12.3): the 15 test files this release adds or
+  changes, and the fuzz harnesses' tests, twice: 8,642 passed, 158 skipped.
+- The framework environments CI builds, each from its hash-locked requirements, Python 3.12
+  on Windows: LangChain 675 passed, OpenAI Agents 1,914, OpenAI 808, Google ADK 522, CrewAI
+  302, LlamaIndex 114, Pydantic AI 501, the MCP cookbook 57.
+- `ruff check`, `ruff format --check`, and mypy 1.20.2 on the package (34 source files): no
+  issues.
+- 48,036 real commands of the sessions that built recusal, judged by this version and by
+  0.23.0 with the clocks off, each from four folders: the folder it was written in, the home
+  folder, a project under it, and a folder outside it. In all four, none that 0.23.0 refuses
+  passes. Newly refused: 17 from the folder each command was written in, 105 from the home
+  folder, 11 from a project under it, 14 from a folder outside it. The home folder's run is
+  a made case and no measure of ordinary use: 97 of its 105 fall under "A climb that
+  certainly arrives in the folder that holds the home folders counts as being there." Of the
+  17, 9 fall under "A climbing path to another user's folder inside text given to a program
+  is refused," 2 under "A climb that certainly arrives in the folder that holds the home
+  folders counts as being there." and 2 under "A line that may stand in more than 64 folders
+  is refused where it holds a path that climbs."; 4 name a credential store in text given to
+  a program (the Codex CLI's auth file, an SSH folder, the npmrc twice), which this release
+  refuses as a store. 48,034 are counted: two raise an error while they are judged, in both
+  versions, and are not counted; the Claude Code gate refuses a call whose judging raises
+  (`tests/test_claude_code_robust.py`, `test_hook_emits_deny_on_policy_error`). With the
+  clocks off, this run says nothing of time.
+- The 445 slowest of them, each judged alone, at rest, with the clocks on, two passes: in
+  each, none that 0.23.0 passes is refused for time. One is refused for time in both
+  versions (15.7 and 16.0 seconds; 16.9 on 0.23.0). Two that 0.23.0 passes are refused, each
+  for the npmrc it names, as with the clocks off.
+- The limit tests pin 89 lines that pass, with the 74 nearest that are refused
+  (`tests/test_deny_list_text_limits.py`).
+- Not run on that tree: macOS.
 
 ## [0.23.0] - 2026-12-14
 
