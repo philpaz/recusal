@@ -98,7 +98,11 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 > copies cannot all be made in time is refused as unread. The
 > [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0231---2026-12-17)
 > says what this costs in ordinary lines newly refused and what a line can still hide.
-> **Existing projects:** nothing to repair. Earlier releases are in the
+> **Existing projects:** nothing to repair.
+> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.23.1
+> differs from 0.23.0 in the credential reader (`_credentials`), 0.23.0's reader kept
+> whole beside it (`_credentials_0230`, new), `deny_list` and `_powershell`. Earlier
+> releases are in the
 > [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md) too.
 
 <p align="center">

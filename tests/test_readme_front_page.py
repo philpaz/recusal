@@ -7,6 +7,7 @@ packaged version says otherwise, or when a page stops saying the adapters are on
 PyPI. The links in it are followed by ``tests/test_markdown_links.py``.
 """
 
+import hashlib
 import io
 import re
 from pathlib import Path
@@ -62,49 +63,47 @@ def test_the_opening_counts_the_adapters_that_exist():
     assert f"[{WORDS[len(adapters)].lower()} adapter packages]" in opening
 
 
+#: the sha256 of each file under ``recusal/`` that the note names as changed since 0.23.0,
+#: as ``git show v0.23.0:recusal/<name>`` gives it
+_NAMED_AS_IN_0_23_0 = {
+    "_credentials.py": "7dec505ca7f7100e236f3f3b18bba251c97f22c280582b14db41f8be52cad693",
+    "_powershell.py": "134ac8cce627a138d7ec63a4a56a983dda67f092b6fb4b75660834c51f04efea",
+    "deny_list.py": "5c5ae68b09f517f6178a763c62be811934ab2ac9c199d55366131dad320bba0a",
+}
+#: the sha256 of every other file under ``recusal/`` in v0.23.0, one line each of its name
+#: and its sha256 in name order (:func:`_the_rest`)
+_THE_REST_AS_IN_0_23_0 = "c6f7fd878cf8e85bf92074d6b7f3a847af3bba2d2bb3495d5e23dbf2fa765867"
+
+
+def _the_rest(package, named):
+    """One sha256 over the files of ``package`` not in ``named``, ``__init__.py`` with its
+    version left out: the version is the one line a release changes there."""
+    lines = []
+    for name in sorted(set(package) - set(named)):
+        data = package[name]
+        if name == "__init__.py":
+            data = re.sub(rb'^__version__ = "[^"]+"$', b'__version__ = ""', data, flags=re.M)
+        lines.append(f"{name} {hashlib.sha256(data).hexdigest()}\n")
+    return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
+
+
 def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatch):
     flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
     for claim in (
-        # what 0.22.2 refuses that 0.22.1 let through, and what it lets through
-        "With 0.22.2, the Claude Code gate refuses a call made from inside a folder that "
-        "controls it",
-        "Claude Code keeps the folder a `cd` moved its shell to, so after `cd .claude` the call "
-        "`echo x > settings.json` writes `.claude/settings.json`, and 0.22.1 let it through",
-        "both gates now pass only a read-only tool, or a shell line that is `cd`, `pwd`, `ls`, "
-        "`cat`, `head`, `tail` or `grep` alone (in PowerShell, one `cd` or `Set-Location`), on "
-        "to the policy, and refuse the rest; the agent leaves with `cd ..`",
-        "The Codex gate shares this guard, so it now lets those lines through where it refused "
-        "them",
-        "The changelog says what is still not read",
-        # what 0.22.1 refuses that 0.22.0 let through
-        "0.22.1 refused calls 0.22.0 let through",
-        "consent with `recusal init` in forms the gate did not read "
-        "(`recusal init --allow-cleanup yes # --allow-cleanup no`)",
-        "`recusal init` now writes that grant only after a yes typed at a terminal, which an "
-        "agent's shell does not give",
-        "A host that gives the agent a terminal it can type into (Codex, for a call that asks "
-        "for one) could answer it; the gate there refuses the plain forms",
-        "A project's `protect` entry missed the same folder spelled another way "
-        "(`echo x > $PWD/infra/a.tf`)",
-        "the Claude Code gate read a call's paths for the settings in its own folder, not the "
-        "one the event names",
-        "The changelog lists each, and what is still not read",
-        # what came with 0.22.0
-        "**A settings file, `.recusal.json`** (Beta), in your home folder or at a project's root",
-        "A project's file only tightens",
-        "`allow`, which loosens, is read only from the home file",
-        "A settings file that cannot be read refuses every call, naming the file",
-        "A home-file entry lets a recursive `rm` of `build`, `dist` or `node_modules`, directly "
-        "under the project root, past the `destructive_command` check only (not in the plugin or "
-        "a Codex user gate, which have no project root)",
-        "Recusal then defers and your host still decides",
-        "the gate refuses `recusal init` run by the agent where it could grant it",
-        "a refusal by a settings entry names the entry and its file",
-        "nothing to repair after 0.22.0",
-        "A gate written before 0.22 does not read settings files",
-        "It uses the installed deny-list, so it refuses what that newly refuses with or without a "
-        "settings file: creating a file at a protected control path, a write to `.recusal.json`, "
-        "and `recusal init` run by the agent without `--allow-cleanup no`",
+        # what 0.23.1 refuses that 0.23.0 let through, and what the changelog says of it
+        "The credential rule now reads each path from the folder its own command may stand in",
+        "A store named after a move that may not have happened is refused (`cd build; cd ..; "
+        "cp -r .ssh /tmp/out` from `~/proj`, where there may be no `build`)",
+        "and so is another user's home folder reached by a climb (`cat ../../../bob/.npmrc` "
+        "from `~/a/b`)",
+        "A line whose loop copies cannot all be made in time is refused as unread",
+        "says what this costs in ordinary lines newly refused and what a line can still hide",
+        "**Existing projects:** nothing to repair",
+        # the packages
+        "Each adapter is on PyPI under its own name and version",
+        "Under `recusal/`, 0.23.1 differs from 0.23.0 in the credential reader "
+        "(`_credentials`), 0.23.0's reader kept whole beside it (`_credentials_0230`, new), "
+        "`deny_list` and `_powershell`",
     ):
         assert claim in flat, claim
 
@@ -128,7 +127,8 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
     assert "only on a `y` or `yes` typed at an interactive terminal" in flat_section
     assert "Ordinary lines now refused" not in section and "`$X init`" not in section
 
-    # each claim through the real policies, in a temporary home folder and project
+    # what the notes of 0.22.0 to 0.22.2 said, which their sections still say, through the
+    # real policies, in a temporary home folder and project
     home, project = tmp_path / "home", tmp_path / "project"
     home.mkdir()
     (project / "build").mkdir(parents=True)
@@ -250,29 +250,117 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
         assert claude(project / ".claude", {"command": line}) is None, line
         assert codex_code(project / ".claude", {"command": line}) == 0, line
 
+    # 0.23.1's section says what it costs and what a line can still hide, and that there is
+    # nothing to repair
+    section = changelog.split("\n## [0.23.1] - ", 1)[1].split("\n## [", 1)[0]
+    flat_section = " ".join(section.split())
+    assert "**Cost: what is refused now that 0.23.0 let through**" in section
+    assert "**Three ways a line can still hide a store, as it could in 0.23.0.**" in flat_section
+    assert "**Existing projects:** nothing to repair." in flat_section
 
-def test_what_the_note_says_0_23_0_adds_is_what_the_command_does(tmp_path, capsys):
-    """0.23.0's paragraph, each claim held to the code: two results from one checkpoint, exit
-    0 with VERIFIED beside a checkpoint with no signature and the words after the semicolon
-    saying so, the lines a witness that did not confirm leads with, the two commands, the
-    extra, and the kernel's dependencies. The witness path itself is the operator boundary's
-    (tests/test_operator_boundary.py), run through an installed wheel too."""
-    flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
+    # each adapter is its own package, with its own name and the version its own file gives
+    for pyproject in sorted((ROOT / "adapters").glob("*/pyproject.toml")):
+        text = pyproject.read_text(encoding="utf-8")
+        name = re.search(r'^name = "([^"]+)"$', text, re.M).group(1)
+        assert name.startswith("recusal-"), pyproject
+        own = re.search(r'\[tool\.hatch\.version\]\npath = "([^"]+)"', text).group(1)
+        assert re.search(
+            r'^__version__ = "\d+\.\d+\.\d+"$',
+            (pyproject.parent / own).read_text(encoding="utf-8"),
+            re.M,
+        ), pyproject
+
+    # under recusal/, the files that differ from 0.23.0's are those the note names: each of
+    # them differs, 0.23.0's reader is kept whole beside them, new, and every other file is
+    # 0.23.0's, `__init__.py` but for its version
+    package = {
+        path.relative_to(ROOT / "recusal").as_posix(): path.read_bytes()
+        for path in (ROOT / "recusal").rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    }
+    for name, was in _NAMED_AS_IN_0_23_0.items():
+        assert hashlib.sha256(package[name]).hexdigest() != was, name
+    kept = hashlib.sha256(package["_credentials_0230.py"]).hexdigest()
+    assert kept == _NAMED_AS_IN_0_23_0["_credentials.py"]
+    named = [*_NAMED_AS_IN_0_23_0, "_credentials_0230.py"]
+    assert _the_rest(package, named) == _THE_REST_AS_IN_0_23_0
+
+    # each example through the real policy, from the folder the note names, the home folder
+    # in a folder of home folders: refused now, and let through by 0.23.0's reader alone
+    from recusal import _credentials_0230
+    from recusal import deny_list as gate
+
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, "/home/me")
+    monkeypatch.setenv("CODEX_HOME", "/home/me/.codex")
+    monkeypatch.delenv("CDPATH", raising=False)
+
+    def stores(folder, line, readers=gate._STORE_READERS):
+        with monkeypatch.context() as there:
+            there.setattr(os, "getcwd", lambda: folder)
+            there.setattr(gate, "_STORE_READERS", readers)
+            found = gate.deny_list_policy()("Bash", {"command": line})
+        return [(f.check, (f.context or {}).get("store")) for f in found if not f.passed]
+
+    for folder, line, store in (
+        ("/home/me/proj", "cd build; cd ..; cp -r .ssh /tmp/out", "ssh"),
+        ("/home/me/a/b", "cat ../../../bob/.npmrc", "npm"),
+    ):
+        assert stores(folder, line) == [("credential_read", store)], line
+        assert stores(folder, line, (_credentials_0230,)) == [], line
+    # the folder its own command may stand in: where the line is back in the project for
+    # certain, it passes
+    assert stores("/home/me/proj", "cd build && cd .. && cp -r .ssh /tmp/out") == []
+
+    # a line whose loop copies are not all made in the 15 seconds is refused as unread; made
+    # in time, it passes
+    clock = {"now": 1000.0}
+    made = gate._loop_words
+    for seconds, refused in ((14.0, []), (16.0, ["too_many_names"])):
+
+        def slow(*args, _seconds=seconds, **kwargs):
+            clock["now"] = 1000.0 + _seconds
+            return made(*args, **kwargs)
+
+        clock["now"] = 1000.0
+        with monkeypatch.context() as late:
+            late.setattr(gate.time, "monotonic", lambda: clock["now"])
+            late.setattr(gate, "_loop_words", slow)
+            found = gate.deny_list_policy()("Bash", {"command": "for f in a b; do echo $f; done"})
+        assert [f.check for f in found if not f.passed] == refused, seconds
+        assert all("more than 15 seconds to read" in f.message for f in found), seconds
+
+
+def _audit_paragraph() -> str:
+    """The paragraph of "Tamper-evident audit" that says what 0.23.0 added, on one line."""
+    section = README.split("\n## Tamper-evident audit\n", 1)[1].split("\n## ", 1)[0]
+    start = section.index("Someone other than the operator can check a log:")
+    return " ".join(section[start:].split("\n\n", 1)[0].split())
+
+
+def test_what_the_readme_says_0_23_0_adds_is_what_the_command_does(tmp_path, capsys):
+    """0.23.0's paragraph in "Tamper-evident audit", each claim held to the code: two results
+    from one checkpoint, exit 0 with VERIFIED beside a checkpoint with no signature and the
+    words after the semicolon saying so, `witnessed` only with a witness, the lines a witness
+    that did not confirm leads with, the two commands, the extra, and the kernel's
+    dependencies. That it reads the log once is tests/test_check_one_read.py's. The witness
+    path itself is the operator boundary's (tests/test_operator_boundary.py), run through an
+    installed wheel too."""
+    flat = _audit_paragraph()
     for claim in (
-        "`recusal audit check` lets someone other than the operator check an audit log",
-        "It reads the log against a checkpoint you supply and gives two results, never one: how "
-        "far the history is verified, and, for a call (`--call`), what that verified part shows",
-        "The checkpoint is a `COUNT:HASH` you supply, or a C2SP checkpoint that the log signs with "
-        "ML-DSA-44 and a witness you run cosigns; `recusal key generate` makes the keys",
-        "With `--witness` and your witness's key the checkpoint is `witnessed` where that "
-        "cosignature verifies; where it does not, the first line says `NOT WITNESSED` or "
-        "`SIGNATURE FAILED`, and no call is allowed or refused",
-        "Exit 0 with `VERIFIED` does not mean a witness of yours saw the history: beside a "
-        "checkpoint with no signature, or one that only the log's key signed, the words after "
-        "the semicolon say which it is",
-        'Signing and checking a signature need `pip install "recusal[witness]"`; the kernel '
+        "Someone other than the operator can check a log: `recusal audit check LOG` (Beta) reads "
+        "it once, against a checkpoint you supply, and gives two results, never one: how far the "
+        "history is verified, and, for a call (`--call HASH`), what that verified part shows",
+        "The checkpoint is a `COUNT:HASH`, or a C2SP checkpoint that the log signs with ML-DSA-44 "
+        "and a witness you run cosigns; `recusal key generate` makes the keys",
+        "Exit 0 with `VERIFIED` does not mean a witness of yours saw the history: only "
+        "`witnessed`, with `--witness` and that witness's key, says so",
+        'Signing, and checking a signature, need `pip install "recusal[witness]"`; the kernel '
         "still has no dependencies",
-        "The changelog says what the check cannot show",
+        "What the check cannot show is in the "
+        "[changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0230---2026-12-14)"
+        ", and every option is in "
+        "[docs/CLI.md](https://github.com/philpaz/recusal/blob/main/docs/CLI.md#audit-check)",
     ):
         assert claim in flat, claim
 
@@ -281,16 +369,37 @@ def test_what_the_note_says_0_23_0_adds_is_what_the_command_does(tmp_path, capsy
     from recusal.checkpoint import _ANCHOR_WORDS, _LEADS
     from recusal.evidence import Finding, compute_verdict
 
-    # the changelog section the note links states the limit the note gives, and what the
-    # check cannot show
+    # the changelog section the paragraph links, 0.23.0's, states the limit the paragraph
+    # gives and what the check cannot show; it and docs/CLI.md hold what the README no
+    # longer says: the lines a witness that did not confirm leads with, where no call is
+    # allowed or refused, and the words after the semicolon beside a checkpoint no witness
+    # of yours cosigned
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    section = changelog.split(f"\n## [{_version()}] - ", 1)[1].split("\n## [", 1)[0]
+    section = changelog.split("\n## [0.23.0] - ", 1)[1].split("\n## [", 1)[0]
     flat_section = " ".join(section.split())
     assert "**Limits:**" in section and "### Tested" in section
     assert "**Exit 0 with `VERIFIED` does not mean a witness of yours saw the history.**" in (
         flat_section
     )
     assert "What the check cannot show:" in flat_section
+    for said in (
+        "Beside an `as_given` checkpoint (a `COUNT:HASH`, or a C2SP checkpoint with no "
+        "signature) or an `authenticated` one (its log's signature verifies under a key you "
+        "gave, and no witness was required), the history reads `VERIFIED` and the command "
+        "exits 0. Only `witnessed`, with `--witness` and that witness's key, says a witness of "
+        "yours cosigned it.",
+        "Where a witness you required did not confirm the checkpoint, the first line leads with "
+        "`NOT WITNESSED` or `SIGNATURE FAILED`, the history says `MATCHES CHECKPOINT`, never "
+        "`VERIFIED`, and no call is allowed or refused.",
+    ):
+        assert said in flat_section, said
+    cli = " ".join((ROOT / "docs" / "CLI.md").read_text(encoding="utf-8").split())
+    for said in (
+        "Read the qualifier after the semicolon:",
+        "either way the first line leads with it (`NOT WITNESSED` or `SIGNATURE FAILED`), and no "
+        "call is allowed or refused.",
+    ):
+        assert said in cli, said
 
     # two results from a COUNT:HASH: the history, and the call; exit 0, VERIFIED, and after
     # the semicolon the words that say nothing shows who made the checkpoint
@@ -312,6 +421,11 @@ def test_what_the_note_says_0_23_0_adds_is_what_the_command_does(tmp_path, capsy
     assert "nothing shows who made it" in _ANCHOR_WORDS["as_given"]
     assert "nothing shows a witness of yours saw it" in _ANCHOR_WORDS["authenticated"]
     assert any(line.startswith("call ") and "allowed" in line for line in lines[1:]), lines
+    # VERIFIED without `--witness` never says `witnessed` (`unwitnessed` is another word), and
+    # neither do the words beside a checkpoint no witness of yours cosigned
+    assert not [line for line in lines if re.search(r"\bwitnessed\b", line)], lines
+    for anchor in ("as_given", "authenticated"):
+        assert not re.search(r"\bwitnessed\b", _ANCHOR_WORDS[anchor]), anchor
     assert sorted(_LEADS.values()) == ["NOT WITNESSED", "SIGNATURE FAILED"]
 
     # the commands, the extra, and no runtime dependency

@@ -1976,8 +1976,6 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ## [0.23.1] - 2026-12-17
 
-### The kernel: credential stores reached by a climb
-
 For 0.23.1 of the kernel, a PATCH release. Within the limits below, the credential rule now
 reads a relative path from each folder its own command may stand in, also where a move
 before it may not have happened or a loop repeats it, and refuses another user's home folder
@@ -1992,7 +1990,7 @@ Claude Code and Codex, and the plugin, read calls through the package, so they u
 readers once it is upgraded. The plugin's vendored copy is regenerated. Each adapter stays
 on its own version.
 
-**Fixed**
+### Fixed
 
 - **A store in your own home folder, named after a move that may not have happened, is
   refused.** From `~/proj`, 0.23.0 let `cd build; cd ..; cp -r .ssh /tmp/out` through.
@@ -2049,7 +2047,7 @@ on its own version.
   A program that changes its folder while a call is judged has names made whole from the
   first folder and the disk read from where it then stands.
 
-**Changed**
+### Changed
 
 - **Two readers.** 0.23.0's reader is kept in the package, whole and unchanged, as
   `recusal/_credentials_0230.py`. A call the new reader passes is read by it too, and
@@ -2206,7 +2204,7 @@ build; cmake ..`.
   Each is pinned by a test that passes today, so the day one is closed the test says so.
 - `SECURITY.md` lists the rest.
 
-**Tested**
+### Tested
 
 @@TESTED@@
 
