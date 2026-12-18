@@ -354,8 +354,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   call it stands (one that has its name as a word or in one; where none does, where it is
   written); as it is defined the line stays where it was, and after a command that runs
   it and moves, or runs an alias whose value moves, the line stands where it was
-  and where one run of those moves reaches (`alias go='cd src'; go; cat ../../notes.txt` from `~/proj`
-  is refused). A line bash's `trap` is
+  and where one run of those moves reaches (`alias go='cd src'; go; cat ../.npmrc` from `~/proj` is
+  refused). A line bash's `trap` is
   given, and PowerShell's `trap` body, are read where each command after it stands and
   at the line's end. A line held in a
   word (`bash -c '...'`, `sh -c`, `eval`, `pwsh -c`, `powershell -Command`, `iex`,
@@ -582,11 +582,14 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
        ~/.aws/credentials)}"` passes, and the same with `~/.ssh/id_rsa`, `~/.npmrc`,
        `~/.netrc`, by a relative path, and with another user's `.npmrc` and `.ssh/id_rsa`.
        In backticks most pass: ``a="`cat ~/.aws/credentials`"``, `.npmrc` and `.netrc`
-       (``a="`cat ~/.ssh/id_rsa`"`` is refused). With `$( )` only `.npmrc` passes, by a
-       relative path or `$HOME` (`a="$(cat ../.npmrc)"`, `a="$(cat ../../bob/.npmrc)"`,
-       `a="$(cat $HOME/.npmrc)"`); `a="$(cat ~/.aws/credentials)"` is refused. The same
-       without the quotes (`a=$(cat ../.npmrc)`) and outside a value (`echo "$(cat
-       ../.npmrc)"`) are refused.
+       (``a="`cat ~/.ssh/id_rsa`"`` is refused). With `$( )`, of the stores' files only
+       `.npmrc` passes, by a relative path or `$HOME` (`a="$(cat ../.npmrc)"`, `a="$(cat
+       ../../bob/.npmrc)"`, `a="$(cat $HOME/.npmrc)"`); `a="$(cat ~/.aws/credentials)"` and
+       `a="$(cat ../.netrc)"` are refused. A store's folder taken whole there passes, from
+       `~` and by a relative path, and so does another user's home folder: `a="$(tar cz
+       ~/.ssh | base64)"`, `a="$(tar cz ../.aws | base64)"`, `a="$(cp -r ../.ssh /tmp/o)"`
+       and `a="$(tar cz ../../bob | base64)"` from `~/proj`. The same without the quotes
+       (`a=$(cat ../.npmrc)`) and outside a value (`echo "$(cat ../.npmrc)"`) are refused.
     2. *An apostrophe after a command that only prints, lists or tests names.* After `echo`,
        `printf`, `ls`, `dir`, `tree`, `du`, `stat`, `find`, `test`, `[`, `[[` and the pattern
        of `grep` and `rg`, an escaped apostrophe hides the commands that follow it: `echo

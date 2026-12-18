@@ -204,15 +204,23 @@ STATED = {
             ('a="`cat ~/.npmrc`"', ".npmrc"),
             ('a="`cat ~/.netrc`"', ".netrc"),
             ('a="$(cat ../../bob/.npmrc)"', ".npmrc"),
+            # a store's folder taken whole there, from `~` and by a relative path, and
+            # another user's home folder
+            ('a="$(tar cz ~/.ssh | base64)"', ".ssh"),
+            ('a="$(tar cz ../.aws | base64)"', ".aws"),
+            ('a="$(cp -r ../.ssh /tmp/o)"', ".ssh"),
+            ('a="$(tar cz ../../bob | base64)"', "bob"),
         ],
         [
-            # with `$( )` only `.npmrc` passes
+            # with `$( )`, of the stores' files only `.npmrc` passes
             ('a="$(cat ../.netrc)"', "netrc"),
             ('a="$(cat $HOME/.netrc)"', "netrc"),
             ('a="$(cat ~/.ssh/id_rsa)"', "ssh"),
             ('a="$(cat $HOME/.ssh/id_rsa)"', "ssh"),
             ('a="$(cat ../../bob/.ssh/id_rsa)"', "ssh"),
             ('a="$(cat $HOME/.aws/credentials)"', "aws"),
+            # the folder taken whole, without the quotes
+            ("a=$(tar cz ../.ssh | base64)", "ssh"),
         ],
     ),
     "an escaped apostrophe, as stated": (

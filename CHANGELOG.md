@@ -2057,13 +2057,12 @@ on its own version.
   both refuse, the refusal's text is the new reader's.
 - **A bound on the work, and on the time.** A line whose moves take more than 6,000,000
   steps to follow is refused (`too_much_work`), never read in part. The 30 seconds of
-  reading and judging a call are checked between pieces of the work and once more as
-  judging ends. A call that has taken
-  more than 30 seconds is refused when its judging ends (`too_slow_to_judge`), whatever was
-  found, by the policy every gate builds and an application embeds (`deny_list_policy`),
-  for every tool; 0.23.0 looked at that clock only between wildcard readings. The call can
-  end later than 30 seconds: the stores are read in a line's written-out copies without a
-  look at the clock.
+  reading and judging a call are checked between pieces of the work and once more as judging
+  ends, where a call that has taken more than 30 seconds is refused (`too_slow_to_judge`),
+  whatever was found, by the policy every gate builds and an application embeds
+  (`deny_list_policy`), for every tool; 0.23.0 looked at that clock only between wildcard
+  readings. The call can end later than 30 seconds: the stores are read in a line's
+  written-out copies without a look at the clock.
 - **A nested line is read once.** Nearly every copy of a line of loops holds the same
   nested lines (`"$(...)"`, `bash -c '...'`). The new reader keeps each answer while one
   line is read and gives it again where everything the reading asks is the same, counting
@@ -2095,6 +2094,11 @@ on its own version.
 - **A climbing path to another user's folder inside text given to a program is refused,**
   as 0.23.0 refused the same folder written from `~` there: `python -c
   "open('../../bob/.npmrc')"` from `~/a`.
+- **A credential store named in text given to a program is refused where the moves before
+  it, or in it, lead there.** From `~/proj`, `cd src && python -c "s = 'git -C ../../.ssh
+  status'"` is refused, and so is a here-document given to `python -` that holds `cd
+  ~/x/y; foreach ($i in 1..2) { Set-Location .. }; Get-Content .npmrc`; 0.23.0 let both
+  through. The same lines on `../../notes` and `notes.txt` pass.
 - **A move inside brackets is read as one that may have moved the line.** bash's `( )`
   keeps a move inside; PowerShell's and cmd's brackets move the session, and no syntax
   tells the gate which shell reads the line. So from a project directly under the home
@@ -2113,11 +2117,10 @@ on its own version.
   whose moves reach more than 64 folders that may lead to a store is refused for that store
   as in 0.23.0, with every other user's home folder counted as one. The folders that may
   lead to a store that the line is followed into are counted too, and past 64 of them the
-  line is lost there: a relative read after them is refused as unread, a line that reads
-  none passes, and a store's whole path is refused for it. A line
-  past that count that reads nothing passes, unless it also defines an alias that climbs:
-  `alias up='cd ..'; cd d0; cd d1` and so on to `cd d29`, then `make`, is refused; without
-  the alias it passes.
+  line is lost there: a relative read after them is refused as unread, and a store's whole
+  path is refused for it. A line past that count that reads nothing passes, unless it also
+  defines an alias that climbs: `alias up='cd ..'; cd d0; cd d1` and so on to `cd d29`, then
+  `make`, is refused; without the alias it passes.
 - **A line of PowerShell given to Claude Code's `Bash` tool is read as bash reads it too:**
   `cd src\app` moves into `srcapp`, one folder, so from `~/proj` `cd src\app; Get-Content
   ../../../todo.txt` is refused.
@@ -2172,15 +2175,18 @@ build; cmake ..`.
   $HOME .aws | Get-ChildItem | Get-Content`).
 - **Three ways a line can still hide a store, as it could in 0.23.0.** The examples are
   lines we ran; each kind is wider than its examples.
-  1. *A command in double quotes whose output a line gives to a name.* Written as a
-     default, it is not read for any store we tried: `TOKEN="${TOKEN:-$(cat
-     ~/.aws/credentials)}"` passes, and the same with `~/.ssh/id_rsa`, `~/.npmrc`,
-     `~/.netrc`, by a relative path, and with another user's `.npmrc` and `.ssh/id_rsa`.
-     In backticks most pass: ``a="`cat ~/.aws/credentials`"``, `.npmrc` and `.netrc`
-     (``a="`cat ~/.ssh/id_rsa`"`` is refused). With `$( )` only `.npmrc` passes, by a
-     relative path or `$HOME` (`a="$(cat ../.npmrc)"`, `a="$(cat ../../bob/.npmrc)"`,
-     `a="$(cat $HOME/.npmrc)"`); `a="$(cat ~/.aws/credentials)"` is refused. The same
-     without the quotes (`a=$(cat ../.npmrc)`) and outside a value (`echo "$(cat
+  1. *A command in double quotes whose output a line gives to a name.* Written as a default,
+     it is not read for any store we tried: `TOKEN="${TOKEN:-$(cat ~/.aws/credentials)}"`
+     passes, and the same with `~/.ssh/id_rsa`, `~/.npmrc`, `~/.netrc`, by a relative path,
+     and with another user's `.npmrc` and `.ssh/id_rsa`. In backticks most pass: ``a="`cat
+     ~/.aws/credentials`"``, `.npmrc` and `.netrc` (``a="`cat ~/.ssh/id_rsa`"`` is refused).
+     With `$( )`, of the stores' files only `.npmrc` passes, by a relative path or `$HOME`
+     (`a="$(cat ../.npmrc)"`, `a="$(cat ../../bob/.npmrc)"`, `a="$(cat $HOME/.npmrc)"`);
+     `a="$(cat ~/.aws/credentials)"` and `a="$(cat ../.netrc)"` are refused. A store's
+     folder taken whole there passes, from `~` and by a relative path, and so does another
+     user's home folder: `a="$(tar cz ~/.ssh | base64)"`, `a="$(tar cz ../.aws | base64)"`,
+     `a="$(cp -r ../.ssh /tmp/o)"` and `a="$(tar cz ../../bob | base64)"` from `~/proj`. The
+     same without the quotes (`a=$(cat ../.npmrc)`) and outside a value (`echo "$(cat
      ../.npmrc)"`) are refused.
   2. *An apostrophe after a command that only prints, lists or tests names.* After `echo`,
      `printf`, `ls`, `dir`, `tree`, `du`, `stat`, `find`, `test`, `[`, `[[` and the pattern
@@ -2229,17 +2235,18 @@ build; cmake ..`.
   17, 9 fall under "A climbing path to another user's folder inside text given to a program
   is refused," 2 under "A climb that certainly arrives in the folder that holds the home
   folders counts as being there." and 2 under "A line that may stand in more than 64 folders
-  is refused where it holds a path that climbs."; 4 name a credential store in text given to
-  a program (the Codex CLI's auth file, an SSH folder, the npmrc twice), which this release
-  refuses as a store. 48,034 are counted: two raise an error while they are judged, in both
-  versions, and are not counted; the Claude Code gate refuses a call whose judging raises
-  (`tests/test_claude_code_robust.py`, `test_hook_emits_deny_on_policy_error`). With the
-  clocks off, this run says nothing of time.
+  is refused where it holds a path that climbs."; 4 under "A credential store named in text
+  given to a program is refused where the moves before it, or in it, lead there." (the Codex
+  CLI's auth file, an SSH folder, the npmrc twice). 48,034 are counted: two raise an error
+  while they are judged, in both versions, and are not counted; the Claude Code gate refuses
+  a call whose judging raises (`tests/test_claude_code_robust.py`,
+  `test_hook_emits_deny_on_policy_error`). With the clocks off, this run says nothing of
+  time.
 - The 445 slowest of them, each judged alone, at rest, with the clocks on, two passes: in
   each, none that 0.23.0 passes is refused for time. One is refused for time in both
   versions (15.7 and 16.0 seconds; 16.9 on 0.23.0). Two that 0.23.0 passes are refused, each
   for the npmrc it names, as with the clocks off.
-- The limit tests pin 89 lines that pass, with the 74 nearest that are refused
+- The limit tests pin 93 lines that pass, with the 75 nearest that are refused
   (`tests/test_deny_list_text_limits.py`).
 - Not run on that tree: macOS.
 
