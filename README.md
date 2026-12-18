@@ -96,7 +96,7 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 > .ssh /tmp/out` from `~/proj`, where there may be no `build`), and so is another user's home
 > folder reached by a climb (`cat ../../../bob/.npmrc` from `~/a/b`). A line whose loop
 > copies cannot all be made in time is refused as unread. The
-> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0231---2026-12-17)
+> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0231---2026-12-18)
 > says what this costs in ordinary lines newly refused and what a line can still hide.
 > **Existing projects:** nothing to repair.
 > Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.23.1

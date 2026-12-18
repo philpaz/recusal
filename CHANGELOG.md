@@ -1974,7 +1974,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
 
-## [0.23.1] - 2026-12-17
+## [0.23.1] - 2026-12-18
 
 For 0.23.1 of the kernel, a PATCH release. Within the limits below, the credential rule now
 reads a relative path from each folder its own command may stand in, also where a move
