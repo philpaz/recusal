@@ -211,12 +211,25 @@ def test_plugin_launcher_control_runs_the_vendored_gate():
 FOLLOWED = '{"tool_name": "Bash", "tool_input": {"command": "cd src && cat README.md"}}'
 #: Appended to a copy's vendored ``_credentials``: following a line's moves reads address 0,
 #: and the interpreter dies of the fault. While this was built, gate processes died
-#: this way (Windows exit 0xC0000005) inside that work, on a machine under load.
+#: this way (Windows exit 0xC0000005) inside that work, on a machine under load. A Python
+#: that no longer has ``faulthandler._read_null`` (3.15.3) ends the process as that fault
+#: ends it instead: by SIGSEGV, or on Windows with exit status 0xC0000005.
 _DIES = (
     "\n\ndef named_as_written(*args, **kwargs):\n"
     "    import faulthandler\n"
+    "    import os\n"
     "\n"
-    "    faulthandler._read_null()\n"
+    "    read_null = getattr(faulthandler, '_read_null', None)\n"
+    "    if read_null is not None:\n"
+    "        read_null()\n"
+    "    if os.name == 'nt':\n"
+    "        import ctypes\n"
+    "\n"
+    "        ctypes.windll.kernel32.TerminateProcess(ctypes.c_void_p(-1), 0xC0000005)\n"
+    "    import signal\n"
+    "\n"
+    "    signal.signal(signal.SIGSEGV, signal.SIG_DFL)\n"
+    "    os.kill(os.getpid(), signal.SIGSEGV)\n"
 )
 
 
