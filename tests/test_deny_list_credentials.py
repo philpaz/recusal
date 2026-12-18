@@ -556,8 +556,8 @@ def test_a_relative_path_is_read_from_a_folder_above_the_home_folder(home, monke
     assert cr._above(cr.parts_of(str(home.parent), known), roots)
     assert not cr._above(["x", "y"], roots) and not cr._above([], ())
     above = cr.parts_of(str(home.parent), known)
-    assert cr._joined(above, ["home", ".npmrc"], roots) == ["~", ".npmrc"]
-    assert cr._joined(above, ["other", ".npmrc"], roots) == above + ["other", ".npmrc"]
+    assert cr._joined(above, ["home", ".npmrc"], roots) == [["~", ".npmrc"]]
+    assert cr._joined(above, ["other", ".npmrc"], roots) == [above + ["other", ".npmrc"]]
 
 
 def test_a_variable_is_read_as_each_of_its_values_in_every_pairing():
@@ -1144,14 +1144,19 @@ def test_the_folders_a_line_moves_into_are_followed_in_order(home):
         "cd " + "; cd ".join(f"d{n}" for n in range(300)) + "; cat credentials",
     ):
         assert bash(line) == [], line
-    assert cr._joined(["~", "a"], ["..", ".aws", "x"]) == ["~", ".aws", "x"]
+    # each join gives one reading here: no folder is known (no `roots`) for a climb above
+    # the home folder to be read from where it is written in full as well
+    assert cr._joined(["~", "a"], ["..", ".aws", "x"]) == [["~", ".aws", "x"]]
     # beside the home folder is another user's home folder: read as one (`~/../bob`)
-    assert cr._joined(["~"], ["..", "x"]) == ["~"]
-    assert cr._joined(["~"], ["..", "x", ".npmrc"]) == ["~", ".npmrc"]
-    assert cr._joined(["~"], ["..", ".."]) == ["~", "..", ".."]
-    assert cr._joined(["c:"], ["..", "x"]) == ["c:", "..", "x"]
-    assert cr._joined([""], ["..", "x"]) == ["", "..", "x"]
-    assert cr._joined(["a", ".."], ["..", "x"]) == ["a", "..", "..", "x"]
+    assert cr._joined(["~"], ["..", "x"]) == [["~"]]
+    assert cr._joined(["~"], ["..", "x", ".npmrc"]) == [["~", ".npmrc"]]
+    assert cr._joined(["~"], ["..", ".."]) == [["~", "..", ".."]]
+    # a `..` at a root stays there, as every system keeps it (`C:\..\x` is `C:\x`, as
+    # `ntpath.normpath` and `posixpath.normpath` read it); these two once kept the `..`
+    # and read `x` as no name of the root's (a climb past the root passed: 0.22.1)
+    assert cr._joined(["c:"], ["..", "x"]) == [["c:", "x"]]
+    assert cr._joined([""], ["..", "x"]) == [["", "x"]]
+    assert cr._joined(["a", ".."], ["..", "x"]) == [["a", "..", "..", "x"]]
     for folder in (["~"], ["~", ".aws"], ["~", ".aws", "sso", "cache", "x"], ["x", ".ssh"]):
         assert cr.leads(folder) is not None, folder
     assert cr.leads(["~", ".config"]).key == "gcloud-adc"
@@ -1165,6 +1170,56 @@ def test_the_folders_a_line_moves_into_are_followed_in_order(home):
     assert READ in bash(many + "; ls")
     few = "; ".join(f"cd ~/.{v}" for v in spelled[:3])
     assert bash(few + "; ls") == []
+
+
+#: the moves of the test above, written as bash and as PowerShell write them
+AZURE_MOVES = {"bash": "cd ~/.{v}", "powershell": "Set-Location ~\\.{v}"}
+#: what follows the moves: nothing, commands that read no path, a name, a store's file
+AFTER_MOVES = ["", "; ls", "; pwd", "; cat x", "; cat accessTokens.json"]
+
+
+def _azure_line(shape, count, after):
+    spelled = ["".join(v) for v in itertools.product(*[(c, "?", f"[{c}]") for c in "azure"])]
+    return "; ".join(AZURE_MOVES[shape].format(v=v) for v in spelled[:count]) + after
+
+
+@pytest.mark.parametrize("after", AFTER_MOVES)
+@pytest.mark.parametrize("count", [cr.MAX_FOLDERS, cr.MAX_FOLDERS + 1, cr.MAX_FOLDERS + 2])
+@pytest.mark.parametrize("shape", sorted(AZURE_MOVES))
+@pytest.mark.parametrize(
+    ("home_at", "cwd"),
+    [("/home/me", "/home/me/proj"), ("c:/users/me", "c:/users/me/proj"), ("/home/me", "/srv/x")],
+)
+def test_moves_into_more_folders_of_a_store_than_counted_are_refused_for_it(
+    home_at, cwd, shape, count, after
+):
+    # the test above with a short home folder, so the store refusal itself is asserted on
+    # every system (a deep temporary home folder written in full makes a reading of the
+    # line too long to judge, `command_too_long`): past MAX_FOLDERS folders that may lead
+    # to the Azure CLI's store, the line is refused for it whatever follows, as in 0.23.0;
+    # at MAX_FOLDERS only a read of its file is
+    found = cr.named_as_written(_azure_line(shape, count, after), [(home_at, "~")], cwd)[0]
+    if count > cr.MAX_FOLDERS or "accessTokens" in after:
+        assert found is not None and found.key == "azure", (count, after, found)
+    else:
+        assert found is None, (count, after, found)
+
+
+@pytest.mark.parametrize("after", AFTER_MOVES)
+@pytest.mark.parametrize("count", [cr.MAX_FOLDERS, cr.MAX_FOLDERS + 1, cr.MAX_FOLDERS + 2])
+@pytest.mark.parametrize("shape", sorted(AZURE_MOVES))
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+def test_moves_into_more_folders_of_a_store_than_counted_through_each_shell_tool(
+    home, tool, shape, count, after
+):
+    # through Claude Code's Bash and PowerShell tools: the store refusal is found, beside a
+    # refusal of the line as too long where the home folder lies deep
+    findings = deny_list_policy()(tool, {"command": _azure_line(shape, count, after)})
+    stores = [f.context["store"] for f in findings if f.check == READ]
+    if count > cr.MAX_FOLDERS or "accessTokens" in after:
+        assert stores == ["azure"], (count, after, stores)
+    else:
+        assert stores == [], (count, after, stores)
 
 
 def test_a_wildcard_beside_a_name_any_file_may_have_names_no_store(home):

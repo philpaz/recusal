@@ -5,6 +5,10 @@ the plugin). Empty, the path collapses to ``/.claude/hooks/recusal_gate.py``: th
 the current drive under PowerShell, Git's install folder under Git Bash. Every test here
 pairs a refusal with a control that still runs the gate, so a guard that refused
 everything would fail too.
+
+The plugin's launcher also refuses a call whose gate process dies (an access violation on
+Windows, a segmentation fault elsewhere) instead of answering: a death is no exit the gate
+chose, and the launcher turns it into exit 2 like any other failure.
 """
 
 import io
@@ -105,12 +109,12 @@ def _logging_shims(tmp_path):
     return str(shims), log
 
 
-def _run_bash(command, env, shims=None):
+def _run_bash(command, env, shims=None, event=DESTRUCTIVE):
     if shims:
         command = f'PATH="{_bash_path(shims)}:/usr/bin:/bin"; {command}'
     return subprocess.run(
         [_BASH, "-c", command],
-        input=DESTRUCTIVE,
+        input=event,
         capture_output=True,
         text=True,
         timeout=120,
@@ -198,6 +202,73 @@ def test_plugin_launcher_control_runs_the_vendored_gate():
     env = _env(plugin_root=_bash_path(PLUGIN_DIR) if _WINDOWS else PLUGIN_DIR)
     env.pop("PYTHONPATH")  # the plugin carries its own runtime
     _assert_denied(_run_bash(_plugin_command(), env))
+
+
+# --- a gate that dies --------------------------------------------------------------------
+
+#: A call the gate lets through: it moves the line and reads a file, so the gate follows the
+#: line's moves (``_credentials.named_as_written``), and names no store.
+FOLLOWED = '{"tool_name": "Bash", "tool_input": {"command": "cd src && cat README.md"}}'
+#: Appended to a copy's vendored ``_credentials``: following a line's moves reads address 0,
+#: and the interpreter dies of the fault. While this was built, gate processes died
+#: this way (Windows exit 0xC0000005) inside that work, on a machine under load. A Python
+#: that no longer has ``faulthandler._read_null`` (3.15.3) ends the process as that fault
+#: ends it instead: by SIGSEGV, or on Windows with exit status 0xC0000005.
+_DIES = (
+    "\n\ndef named_as_written(*args, **kwargs):\n"
+    "    import faulthandler\n"
+    "    import os\n"
+    "\n"
+    "    read_null = getattr(faulthandler, '_read_null', None)\n"
+    "    if read_null is not None:\n"
+    "        read_null()\n"
+    "    if os.name == 'nt':\n"
+    "        import ctypes\n"
+    "\n"
+    "        ctypes.windll.kernel32.TerminateProcess(ctypes.c_void_p(-1), 0xC0000005)\n"
+    "    import signal\n"
+    "\n"
+    "    signal.signal(signal.SIGSEGV, signal.SIG_DFL)\n"
+    "    os.kill(os.getpid(), signal.SIGSEGV)\n"
+)
+
+
+@needs_bash
+def test_plugin_launcher_refuses_a_call_whose_gate_dies_of_an_access_violation(tmp_path):
+    plugin = tmp_path / "plugin"
+    shutil.copytree(PLUGIN_DIR, plugin, ignore=shutil.ignore_patterns("__pycache__"))
+    home = tmp_path / "home"
+    home.mkdir()
+    env = _env(plugin_root=_bash_path(str(plugin)) if _WINDOWS else str(plugin))
+    env.pop("PYTHONPATH")  # the plugin carries its own runtime
+    env.update(HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(home / ".codex"))
+    # the control: the copy as it is lets the call through
+    control = _run_bash(_plugin_command(), env, event=FOLLOWED)
+    assert (control.returncode, control.stdout) == (0, ""), (control.returncode, control.stderr)
+    credentials = plugin / "vendor" / "recusal" / "_credentials.py"
+    with open(credentials, "a", encoding="utf-8", newline="") as fh:
+        fh.write(_DIES)
+    # the gate alone dies of the fault: no exit code of its own, no answer
+    alone_env = {k: v for k, v in env.items() if k != "CLAUDE_PLUGIN_ROOT"}
+    alone = subprocess.run(
+        [sys.executable, "-u", str(plugin / "scripts" / "recusal_gate.py")],
+        input=FOLLOWED,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=alone_env,
+    )
+    if _WINDOWS:
+        assert alone.returncode == 0xC0000005, (alone.returncode, alone.stderr)
+    else:
+        assert alone.returncode < 0, (alone.returncode, alone.stderr)  # killed by a signal
+    assert alone.stdout == ""
+    # through the launcher the plugin registers: refused, by exit 2, the one exit code that
+    # blocks a call, and nothing on stdout that could allow it
+    died = _run_bash(_plugin_command(), env, event=FOLLOWED)
+    assert died.returncode == 2, (died.returncode, died.stdout, died.stderr)
+    assert "recusal gate: hook did not run cleanly; failing closed" in died.stderr
+    assert died.stdout == ""
 
 
 # --- the PowerShell launcher -------------------------------------------------------------

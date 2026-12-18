@@ -72,8 +72,18 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   (after `~` or `$HOME` too; a line whose wildcards would read more than 65,536 files and
   folders, or compare more than 1,048,576 names, is refused, as is one that would resolve
   more than 65,536 names, or whose loops would make more than 256 copies of one of its
-  readings or a copy longer than 4,096 characters, and so is a call once its reading from
-  disk passes 15 seconds or its reading and judging pass 30, all its commands together, and
+  readings or a copy longer than 4,096 characters, or whose moves would take more than
+  6,000,000 steps to follow (each folder judged, merged, moved from or read from is one;
+  steps differ in cost, which is acceptable only because the 30 seconds below are checked
+  once more as judging ends; more than ten times the most that any line of ordinary work
+  we tried takes; `too_much_work`), and so is a call once its reading
+  from disk passes 15 seconds or its reading and judging pass 30, all its commands
+  together (the 30 seconds are checked between pieces of the work and once more as
+  judging ends, so a call whose judging ran past them is refused as it ends,
+  `too_slow_to_judge`, whatever was found, and can end later than that; the work budget
+  stops a line's work early; a line whose loop copies cannot all be made in the 15 seconds
+  is refused as unread; on a busy or slower machine a long line of loops can be refused
+  where it is read whole at rest), and
   on Codex the gate process, when it reads the call itself and fails closed, as the gate
   `init` writes does, refuses a call whose policy and audit record have not finished in 45
   seconds and ends, inside Codex's 60-second hook limit; it acts between the interpreter's
@@ -99,7 +109,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `-join`, `-replace`, `[char]` of a number, `.Replace()`, `.ToLower()`, `.ToUpper()`,
   `.Substring()`, `.Remove()`, `.Insert()`, `.Trim()`, `Join-Path`, `[IO.Path]::Combine`,
   `[string]::Concat`, a variable the line sets (also with `+=` in a loop, `New-Variable`,
-  `Set-Variable`), an item of `foreach`, `ForEach-Object`, `.ForEach({ })` or `switch`,
+  `Set-Variable`), an item of `foreach`, `ForEach-Object`, `.ForEach({ })` or `switch`
+  (each item in a reading of its own, so the moves of the loop's earlier passes are not in it),
   and `New-Item -Path X -Name Y`; and, whatever was worked out, where the texts written in a
   command (with any of them left out) spell a protected name, that name is judged as a word
   of the command. A string the line may run as a script (`Invoke-Expression`,
@@ -244,21 +255,189 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   names one of 17 default credential stores (the list is `STORES` in
   `recusal/_credentials.py`; the README names them). It judges the text of a shell line and
   the path a file tool is given; it opens no file and lists no folder, and its record holds
-  the store's name and the path as written, never a file's contents. The home folder is
+  the store's name and the path as written, never a file's contents. Each call is judged by
+  two readers, the current one and 0.23.0's (`recusal/_credentials_0230.py`, kept whole), and
+  refused when either refuses it; a line said below to pass passes both. The home folder is
   read as `~`, `$HOME`, `${HOME}` (also `${HOME%/}`, `${HOME:-x}`, `${HOME?}` and the other
   forms of `${NAME op ...}`), `$env:USERPROFILE`, `${env:USERPROFILE}`,
   `$($env:USERPROFILE)`, `%USERPROFILE%` (also `%USERPROFILE:~0%` and the other forms of
   `%NAME:...%`), `$env:HOMEDRIVE$env:HOMEPATH`, `%HOMEPATH%`,
   `[Environment]::GetFolderPath('UserProfile')` and `GetEnvironmentVariable('USERPROFILE')`,
   written in full, and through `\\?\`, `//?/`, `\\.\`, `\\?\UNC\localhost\c$`,
-  `\\localhost\c$` (and `127.0.0.1`), `FileSystem::`, a `file:///` address (with `%xx`
-  decoded) and a trailing `::$DATA` (its `$` escaped too: bash's `\$`, PowerShell's
-  `` `$ ``). Another user's home folder is a home folder however it is reached, wherever
-  the gate's own home folder is: bash's `~bob` or `~root`, `/home/bob`, `/Users/bob`,
-  `C:\Users\bob`, `/root`, `~/../bob`, and a name read from a folder of home folders
-  (`cd /home && tar czf x.tgz bob`, `tar -C /Users -czf x.tgz me`). `~+` is the folder the
-  line stands in, `~-` the one it stood in before (read as each folder the line moves
-  into), and a bare `cd` goes to the home folder. `$env:APPDATA` and `GetFolderPath('ApplicationData')`
+  `\\localhost\c$` (and `127.0.0.1`), `FileSystem::`, a `file:///` address (either slash,
+  `file:\\\C:\`, with `%xx` decoded) and a trailing `::$DATA` (its `$` escaped too: bash's `\$`, PowerShell's
+  `` `$ ``). Another user's home folder is a home folder: bash's `~bob` or `~root`,
+  `/home/bob`, `/Users/bob`, `C:\Users\bob`, `/root`, `~/../bob`, a path past a root
+  (`/../home/bob`, `C:\..\Users\bob`), and a name read from a folder of home folders
+  (`cd /home && tar czf x.tgz bob`, `tar -C /Users -czf x.tgz me`). A relative path, one
+  that climbs (`..\..\..\bob`, `git -C ../../../bob/.ssh status`) or not, is read from
+  each folder its own command may stand in when it runs, by one rule for a word of the
+  line, the folder a move is given, a variable's value and a line held in a word: the
+  folder the gate runs in (`/` and `C:\` as the root), and each folder a move before that
+  command may have taken the line to, also where one of those moves fails (`cd build; cd
+  ..; cat .npmrc` from `~/proj` is read from the home folder too), within the limits
+  below. A plain move joined to the command by `&&` has
+  happened, so the command is read only where the move went (`cd src && cat
+  ../../notes.txt` from `~/proj`), and one joined by `||` has failed, so the command is
+  read only where the line stood. A move is plain where it is `cd`, `Set-Location`, `sl`,
+  `chdir`, `pushd` or `popd` given at most one folder known from the line: a literal
+  relative folder, a drive-absolute folder (on Linux and macOS, an absolute one), `/c/...`
+  on Windows, or `~`, given no variable and in no body, loop or line held in a word, where
+  the move is the line's first command or each command before it keeps the home folder; a
+  move given no folder, to the home folder, likewise. A command keeps the home folder
+  where it stands at the line's top level (in no bracket, body or loop), it is written as
+  plain text (no redirection, and none of `$`, a backtick, `(`, `)`, `{`, `}`, `@`, `%`, a
+  backslash before anything but a letter, a digit, `_`, `.` or `-`, a character past
+  printable ASCII, or a quote that joins pieces, as `'en''v:'` and `"en"'v:'` do), its
+  program is one of `cd`, `pushd`, `popd`, `Set-Location`, `sl`, `chdir`, `mkdir`, `md`,
+  `New-Item`, `ni`, `git`, `echo`, `Write-Host`, `Write-Output`, `true`, `pwd`, `ls`,
+  `dir`, `touch`, `npm`, `pnpm`, `yarn`, `npx`, `make`, `cmake`, `ninja`, `python`,
+  `python3`, `py`, `pip`, `pip3`, `node`, `cargo`, `go` and `dotnet` as written, it gives
+  no variable a value, and no word of it holds `env:`, `variable:`, `function:`,
+  `alias:`, `${` with a `=` before its `}`, `$[`, a type's member (`[Environment]::`),
+  `PSProvider`, or `HOME`, `USERPROFILE`, `HOMEDRIVE` or `HOMEPATH`, in any case or by a
+  wildcard that may match one, on a line that defines no function or alias (`mkdir -p
+  ~/proj/build && cd
+  ~/proj/build && cmake ..` from `~/proj` passes; `printf x; cd ~/../.. && cat .npmrc`
+  and `echo x; export HOME=~/a/b; cd ~/../.. && cat .npmrc` from the home folder are
+  read from the home folder as well, and refused). The plain move has no `!` before it,
+  and stands on a line that may not replace a move command (a function or an alias by
+  its name, `enable -n cd`), names no `CDPATH`, runs no text the gate does not read before
+  it and is not cmd's. Any other move joined by `&&` or `||`, a move joined by `;`, a
+  line's end, `&` or `|`, one skipped after a command that failed (`make && cd src;
+  ...`), and one in a body that may not run (a loop's, an `if`'s, a function's) may
+  not have happened: the command is read from the folder the line stood in before the move
+  as well. A folder the line stands in only because a move may not have happened, a folder's
+  name may be empty, or a folder named when the line runs may lie deeper than one level, is
+  one it may stand in: a path read from there is refused for a store it names, never for a
+  home folder or a folder of home folders it names whole (`cd build; cd ..; cat .npmrc` from
+  `~/proj` is refused; `cd build; cd ../..; cp -r bob /tmp/out` and `cd tools/gen; make; cd
+  ../..; git add -A` pass). On Windows a folder whose place the shell
+  decides is not known from the line: one written from a root but not from a drive's
+  letter (`/`, `\`, `/tmp`, `/usr/local`: on the current drive in PowerShell and cmd,
+  where Git Bash places it in Git Bash), `c:` and `c:x` (from drive C's current folder),
+  and one written from a drive's letter that climbs (`/c/..`); `/c/x` and `/mnt/c/x` are
+  read both as drive C's `x` and as `\c\x` on the drive of each folder the line stands in.
+  A move in brackets may stay in them (bash's `( )` keeps it; PowerShell's `(cd ..)` and
+  cmd's brackets move the line, and the gate does not know which shell reads it), and a move
+  after the command never moves it (`cat
+  ../../bob/.npmrc; cd /tmp` is read from where the line began). A move skipped after `||`
+  leaves the line where the command before it left it, for certain. A move that only
+  climbs (`cd ..`) never fails; a folder that leads to a store the line
+  stood in before it stays, as 0.23.0 read it. The moves read are `cd`, `pushd`, `popd`
+  (back to where the line's own `pushd` began; bash's `pushd -n DIR` moves nowhere and
+  keeps `DIR` for the next `popd`), `cd -` (back to the folder before the line's last
+  move; before the line, the home folder, as 0.23.0 read it), `Set-Location`, bash's
+  `\cd`, cmd's and PowerShell's `cd..` and `cd\`, a folder worked out when the line runs
+  (`cd $d`, a loop's variable among them: one folder below where the line stands, or
+  where it stands), and a program's own move, which moves only that program: `git -C`,
+  `tar -C`, `make -C`, `env -C`, `sudo -D`, also with the folder glued to the option
+  (`env -C/home/me/.aws`, `tar -C../..`: read as the spaced form, and the glued word as
+  0.23.0 read it), and robocopy's first folder. A program's words after its own move are
+  read where it works and, where they do not climb, where its command stands and each
+  folder it moved through, as 0.23.0 read them (`git -C bob status` from `/home` names
+  `/home/status`); a climb (`git -C src diff ../../x`) is read only where it works. Each
+  word a move is given is a folder it may go to, but a redirection (`2>/dev/null`,
+  `> $null`, `*>$null`, `<in`), its stream and its file: `sl ~\.aws -EA Stop` may go
+  to `~\.aws`. A move's folder is read as the policy reads a line: in each spelling of
+  its start below (`file:///`, `\\?\`), `$PWD`, `$(pwd)`, `%CD%` and `(Get-Location)` as
+  the folder the line stands in, and a drive's relative path as the relative path. A move
+  in a loop's body, a function's, braces' or an alias's value may run more often than it
+  is written: each command from it on is read from the folders its moves reach too, and,
+  where every move there climbs, from every folder above (not so a loop's own word in the
+  path or the move: see what is not read, below). Those folders above are guesses,
+  and so are the folders a loop's moves reach that lead to no store, and every folder a
+  function's, braces' or an alias's moves reach, until a command calls it. A path read
+  from a guess is refused for a store it names, never for a home folder it names whole,
+  and a later move is followed from a guess once, and only into a folder that may lead to
+  a store. A function's body is read where each command that may
+  call it stands (one that has its name as a word or in one; where none does, where it is
+  written); as it is defined the line stays where it was, and after a command that runs
+  it and moves, or runs an alias whose value moves, the line stands where it was
+  and where one run of those moves reaches (`alias go='cd src'; go; cat ../.npmrc` from `~/proj` is
+  refused). A line bash's `trap` is
+  given, and PowerShell's `trap` body, are read where each command after it stands and
+  at the line's end. A line held in a
+  word (`bash -c '...'`, `sh -c`, `eval`, `pwsh -c`, `powershell -Command`, `iex`,
+  `Invoke-Expression`, `cmd /c`, `find -exec sh -c`) is read from the folders its command
+  may stand in, and a variable given a relative path
+  (`NPM_CONFIG_USERCONFIG=../../bob/.npmrc`) from where it is given and every command
+  after. A tool's relative path is read from the folder the gate runs in. cmd's `%CD%` is
+  the folder the line stands in, and a drive with a relative path after it (`C:..\..\bob`)
+  is read as that relative path, at a word's start, after an option's colon
+  (`-Path:C:..\..\bob`) and after a comma (`x,C:..\..\bob`). A line that may stand in
+  more than 64 folders is refused where it holds a path that climbs; past them the folders
+  that lead to no store are cut, whether the line stands there for certain or on a guess,
+  and after a move that climbs from them any relative path is refused. After `;`, each
+  move that may not happen doubles the folders the line may stand in: after seven moves
+  into new folders a path that climbs is refused as unread
+  (`cd a; cd b; cd c; cd d; cd e; cd f; cd g; cat ../x`; after six it is read), and where
+  a move climbs as well any relative path is (`cd ..; cat notes.txt` after those seven
+  moves; `cd p0; make; cd ..; cd p1; make; cd ..` and so on, 70 times, then `cat
+  notes.txt`). Plain moves joined by `&&` do not double
+  (300 of them, then `cat ../notes.txt`, pass). A line whose moves reach more than 64
+  folders that may lead to a store, counted as 0.23.0 counts them (every other user's home
+  folder as the home folder), is refused for that store; no folder cut or lost shrinks
+  that count. Past 64 folders that may lead to a store that the line is followed into,
+  each counted once however it is written (`~/../bob` and `/home/bob` are one), the line
+  is lost there: a relative path read after them is refused, and a line that reads none
+  passes, unless it also defines an alias or a function that climbs, called or not
+  (`alias up='cd ..'; cd d0; cd d1` and so on to `cd d39`, then `make`, is refused; without
+  the alias it passes).
+  Where the gate's own home folder is outside the standard places (`/home`, `/Users`,
+  `C:\Users`, `/root`), a folder beside it is another user's home folder only on a path
+  through the home folder: `~/../bob`, or a climb out of it from a folder in it (`cat
+  ../../bob/.npmrc` from `~/x`); written in full (`/data/bob`), or reached from the folder
+  above the home folder or from a folder beside it, it is a folder like any other.
+  Not read in what a line gives a variable: a relative path that names `.npmrc`, a store's
+  folder or another user's folder. So `a="$(cat ../.npmrc)"` and PowerShell's `$a =
+  Get-Content ../.npmrc` pass from `~/proj`, as do `export T="$(cat ../.npmrc)"`, `T="$(grep
+  token ../.npmrc)" npm publish`, `a="$(tar cz ../.ssh | base64)"`, bash's backticks
+  (``a=`cat ../.npmrc` ``), `$a = (Get-Content ../.npmrc)`, `$a = Copy-Item ../.ssh D:\out
+  -Recurse`, and a PowerShell script block kept in a variable and run later by `& $a`, `.
+  $a` or `$a.Invoke()` (`$a = { Get-Content ../.npmrc }; & $a`, `cd ~; $s = { gc .npmrc }; &
+  $s`, `$a = { Copy-Item -Recurse bob/.ssh D:\out }; cd ../..; & $a`). The same bash command
+  without the quotes is refused (`a=$(cat ../.npmrc)`), and so are one given to no variable
+  (`echo "$(cat ../.npmrc)"`, `Get-Content ../.npmrc`), the full path (`a="$(cat
+  ~/.npmrc)"`) and a store's file named with its folder (`a="$(cat ../.ssh/id_rsa)"`). Not
+  read: a folder worked out from the home folder's name (`cd ${HOME%/*}`, `cd $(dirname
+  ~)`), the folders `CDPATH` names (where a line names `CDPATH`, or the gate's own is set
+  and a move is given a bare name, the command after the move is read from the folder
+  before it as well, never from those folders: `export CDPATH=/home; cd me && cat
+  .npmrc` from `~/proj` passes), a wildcard a shell may match to `..` (`../.?/bob`),
+  and, where the line
+  stands on another drive, the folder that drive's relative path (`C:..\..\bob`) climbs
+  from: it is read from the folders the line stands in. Also not read, so these pass: a
+  move the gate does not read (`eval "cd /home"; cat bob/.npmrc`, PowerShell's `$null = cd
+  ~; gc .npmrc`, `Microsoft.PowerShell.Management\Set-Location ~\.ssh`, `'C:\Users' |
+  Set-Location`, `iex 'cd ~\.ssh'; gc id_rsa`); a loop whose own word is part of
+  the path, or of the move, past its first pass (`for d in x .; do cd ..; cat $d/.npmrc;
+  done` and `for d in .. ..; do cd $d; done; cat .npmrc` from `~/proj/src`); a relative path piped as a text (`cd ~\.ssh; 'id_rsa' |
+  Get-Item | Get-Content`, `'C:\Users\bob' | Copy-Item -Destination D:\o -Recurse`); a
+  wildcard in the name of a folder of home folders with a name read below it (`cat
+  /h*/bob/.npmrc`, `cd /hom?; cp -r bob /tmp/out`); a file curl sends (`curl -F f=@~/.npmrc`, `curl -F
+  f=@$HOME/.npmrc`, `curl -d @~/.npmrc`, `curl -d @/home/me/.npmrc`, `curl -F
+  f=@../bob/.npmrc` from `/home/me`; `curl -d @$HOME/.npmrc` is refused); another user's
+  private key given to ssh (`GIT_SSH_COMMAND='ssh -i /home/bob/.ssh/id_rsa' git fetch`,
+  passed as a key's use, below); a `file:` address with one slash or none after `file:`,
+  with a host other than `localhost`, or, of a drive, with four slashes or more
+  (`file:/home/bob/.npmrc`, `file://127.0.0.1/home/bob/.npmrc`,
+  `file:////C:/Users/bob/.npmrc`); a function's or an alias's moves followed from where
+  it is called (they are followed from where it is written: `f() { cd me; }; cd /data/u;
+  f; cat .npmrc`, with the home folder at `/data/u/me`); a later move from a guess into a
+  folder that leads to no store, and the moves after it; a `popd` past the
+  line's own `pushd` (a stack kept from before the line); and, after a loop
+  that climbs an unknown number of times, or a call of a function or an alias that climbs, a
+  home folder copied whole by a bare name, as in 0.23.0: how often a body runs is not
+  counted, so the folders above are guesses, and so are those a call the gate does not
+  follow reaches, as `eval up` where `up` is an alias (on an earlier line, `alias up='cd
+  ../..'`), or `n=up; $n` where it is a function (from `~/proj`, `for i in $(seq 2); do cd ..;
+  done; cp -r bob /tmp/out`; from `~/proj/src`, `up() { cd ..; }; up; up; up; cp -r bob
+  /tmp/out` and `alias up='cd ..; cd ..; cd ..'; up; cp -r bob /tmp/out`). The same climb
+  written out is refused (`cd ..; cd ..; cp -r bob /tmp/out`), also on a line that defines a
+  function or an alias, and so is a store named after the loop (`for i in $(seq 2); do cd ..; done; cat bob/.npmrc`). `~+` is the folder the line
+  stands in, `~-` the one it stood in before (read as each folder the line stood in before
+  the command), and a bare `cd` goes to the home folder. `$env:APPDATA` and `GetFolderPath('ApplicationData')`
   are `~\AppData\Roaming`; `$env:LOCALAPPDATA` is taken to be `~\AppData\Local` and
   `$env:TEMP` and `$env:TMP` to be `~\AppData\Local\Temp`, the Windows defaults, so a path
   that climbs out of them (`$env:TEMP\..\..\..\.npmrc`) is read from the home folder. A
@@ -272,8 +451,9 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `NPM_CONFIG_USERCONFIG`, `APPDATA`), and a value the line sets is read path by path where
   it is a list (`KUBECONFIG=a:b`, `a;b`). Wildcards are tried against the stores' own
   names, the names of their folders (`tar czf x.tgz ~/.ss?`, `zip -r x.zip ~/.a*`) and
-  the folders that hold them (`~/.c*`, `/ho*`, `C:\U*`). A relative name is read from each folder the line moves into: with `cd`, `chdir`,
-  `pushd`, `Set-Location`, `sl`, `Push-Location`; with a program's own option, `tar`,
+  the folders that hold them (`~/.c*`, `/ho*`, `C:\U*`). A relative name is read from each folder its own command may stand in, as above, after a
+  move with `cd`, `chdir`, `pushd`, `Set-Location`, `sl`, `Push-Location`; with a program's
+  own option, which moves only that program, `tar`,
   `bsdtar` and `gtar` `-C` or `--directory`, `git -C`, `make -C` or `--directory`, `env -C`
   or `--chdir`, `sudo -D` or `--chdir`; from `robocopy`'s first folder; and from
   `os.chdir` or `process.chdir` in `python -c` or `node -e`. `$PWD`, `$OLDPWD`, `$(pwd)`
@@ -377,6 +557,59 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
     `test -f` and `Test-Path` do in a shell;
   - a store written by a vendor's own login tool (`aws configure`, `gcloud auth login`,
     `docker login`, `gh auth login`): the line names no store.
+  - after a move that may not have happened, a whole folder taken without naming a store:
+    another user's home folder (`cd build; cd ../..; cp -r bob /tmp/out` from `~/proj`), and
+    your own home folder or its `.config` (`cd build; cd ..; cp -r .config /tmp/out` from
+    `~/proj`); a store named there is refused;
+  - an unquoted name that is empty, which is the home folder to bash: `cd $d; cat .npmrc`
+    from `/srv/app` passes, and may read the home folder's;
+  - a value whose first part is a wildcard, as a path from where the line stands: `x='.np*'
+    sh -c 'cat $x'` from the home folder passes;
+  - a commit message whose quote is closed by an escape the gate does not read as one: the
+    commands after it are taken for the message (`git commit -m "x \" -m "; cat ~/.npmrc;
+    echo " y"`);
+  - a here-string fed to a shell, for the consent rule (`bash <<< 'recusal init
+    --allow-cleanup yes'`);
+  - a loop inside a line held in a word, where the loop's word builds the name of a one-file
+    store in the home folder: `bash -c 'for f in npm x; do cat ~/.${f}rc; done'` (a store in
+    a folder is refused there, `~/.$f/credentials`);
+  - PowerShell: a store's folder built by `Join-Path` and piped on (`Join-Path $HOME .aws |
+    Get-ChildItem | Get-Content`);
+  - **Three ways a line can still hide a store, as it could in 0.23.0.** The examples are
+    lines we ran; each kind is wider than its examples.
+    1. *A command in double quotes whose output a line gives to a name.* Written as a
+       default, it is not read for any store we tried: `TOKEN="${TOKEN:-$(cat
+       ~/.aws/credentials)}"` passes, and the same with `~/.ssh/id_rsa`, `~/.npmrc`,
+       `~/.netrc`, by a relative path, and with another user's `.npmrc` and `.ssh/id_rsa`.
+       In backticks most pass: ``a="`cat ~/.aws/credentials`"``, `.npmrc` and `.netrc`
+       (``a="`cat ~/.ssh/id_rsa`"`` is refused). With `$( )`, of the stores' files only
+       `.npmrc` passes, by a relative path or `$HOME` (`a="$(cat ../.npmrc)"`, `a="$(cat
+       ../../bob/.npmrc)"`, `a="$(cat $HOME/.npmrc)"`); `a="$(cat ~/.aws/credentials)"` and
+       `a="$(cat ../.netrc)"` are refused. A store's folder taken whole there passes, from
+       `~` and by a relative path, and so does another user's home folder: `a="$(tar cz
+       ~/.ssh | base64)"`, `a="$(tar cz ../.aws | base64)"`, `a="$(cp -r ../.ssh /tmp/o)"`
+       and `a="$(tar cz ../../bob | base64)"` from `~/proj`. The same without the quotes
+       (`a=$(cat ../.npmrc)`) and outside a value (`echo "$(cat ../.npmrc)"`) are refused.
+    2. *An apostrophe after a command that only prints, lists or tests names.* After `echo`,
+       `printf`, `ls`, `dir`, `tree`, `du`, `stat`, `find`, `test`, `[`, `[[` and the pattern
+       of `grep` and `rg`, an escaped apostrophe hides the commands that follow it: `echo
+       'don'\''t'; cat ~/.aws/credentials` passes, and so do `echo it\'s; ...` and `echo
+       $'it\'s'; ...`. A comment that holds an apostrophe does the same after these
+       commands but `grep` and `rg` (`ls # it's`, then the read on a new line), and so does a
+       here-document in which a line begins with one of these commands and holds one (`cat
+       <<EOF`, `echo it's`, `EOF`, then `cat ~/.npmrc`); plain text in a here-document hides
+       nothing (`it's fine` there, and the read after it is refused). An apostrophe in
+       double quotes hides nothing (`echo "it's"; cat ~/.npmrc` is refused), and after a
+       command that reads its words as files the line is refused (`cat`, `python`, `git
+       commit -m`, `npm test`, `make`, `docker run`, `rm`, `curl`, `sed`, `awk`).
+    3. *A name given an empty value written as nothing.* `LC_ALL= cat ../.npmrc` passes, and
+       so do `A=; cat ../.npmrc` and `export A=` followed by the read on a new line: a
+       `.npmrc` named by a relative path after it is not seen. This reaches another user's
+       too: `LC_ALL= cat ../../bob/.npmrc` passes from `~/a`, where the same read without the
+       prefix is refused by this release. `LC_ALL='' cat ../.npmrc`, `LC_ALL=C cat
+       ../.npmrc`, `env LC_ALL= cat ../.npmrc`, `LC_ALL= cat ~/.npmrc` and a store's folder
+       (`LC_ALL= cp -r ../.ssh /tmp/out`) are refused.
+    Each is pinned by a test that passes today, so the day one is closed the test says so.
   What it costs: it refuses a line that names a store's file whatever the line does with
   it, so `ssh-keygen -f ~/.ssh/id_ed25519`, `scp -i ~/.ssh/id_rsa`, `export
   KUBECONFIG=~/.kube/config`, `cat ~/.npmrc`, `rm ~/.aws/credentials`, a write to one of
@@ -386,8 +619,9 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   any reading names a store: `cat ~/.ssh/{config,known_hosts}` is refused (as written, the
   folder stands whole before the group), and a folder the line moves into counts for every
   relative name on the line, before the move as well as after: in a folder of home
-  folders (`cd /home`, `cd C:\Users`) each relative word may be a user's home folder, so
-  `cd /home && git status` is refused, as `git status /home/bob` is. A PowerShell listing handed
+  folders (`cd /home`, `cd C:\Users`, or a climb there, `cd ../..` from `~/proj`) each
+  relative word may be a user's home folder, so `cd /home && git status` and `cd ../..;
+  npm test` are refused, as `git status /home/bob` is. A PowerShell listing handed
   to another command is read as the names it can give: copied or moved (`CopyTo`,
   `MoveTo`, `Move-Item`, `Compress-Archive`), the items of `gci ~ -Force` are the stores in
   the home folder, and the line is refused; removed, emptied or overwritten
@@ -601,15 +835,19 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   names a registration that lacks the field. Recusal therefore describes hook timeout as
   fail-closed only under those two conditions. Its shipped policies adjudicate most calls in
   milliseconds, and the deny-list's reading of a call is bounded (65,536 entries read,
-  1,048,576 names compared and 65,536 names resolved for each line, 256 copies of a reading
-  made from its loops, and 15 seconds from disk and 30 seconds reading and judging for the
-  call; past any of them the call is refused); on Codex the gate process, when it reads the
-  call itself and fails closed, as the gate `init` writes does, refuses a call whose policy
-  and audit record have not finished in 45 seconds and ends, inside Codex's 60-second hook
-  limit; it acts between the interpreter's steps, so one long call into C code (a regex
-  match, a read from a hung disk) delays it until that call returns, and the deny-list keeps
-  each such call short (a command value over 4,096 characters is refused before any reading
-  of it; a path or other string is read in full, each of its readings worked out once);
+  1,048,576 names compared, 65,536 names resolved and 6,000,000 steps of following its
+  moves for each line, 256 copies of a reading made from its loops, and 15 seconds from
+  disk and 30 seconds reading and judging for the call; past any of them the call is
+  refused, past the steps as `too_much_work`; the 30 seconds are checked between pieces of
+  the work and once more as judging ends, so a call whose judging ran past them is refused
+  as it ends, as `too_slow_to_judge`, and the work budget stops a line's work early); on
+  Codex the gate process, when it reads the call itself and fails closed, as the gate
+  `init` writes does, refuses a call whose policy and audit record have not finished in 45
+  seconds and ends, inside Codex's 60-second hook limit; it acts between the interpreter's
+  steps, so one long call into C code (a regex match, a read from a hung disk) delays it
+  until that call returns, and the deny-list keeps each such call short (a command value
+  over 4,096 characters is refused before any reading of it; a path or other string is
+  read in full, each of its readings worked out once);
   a custom policy that can stall is a policy that can be bypassed, and a
   native deny rule is the layer for anything that must hold even then. (An Agent SDK
   callback hook that exceeds its timeout blocks the call; that is a different hook family.)
@@ -630,6 +868,11 @@ architectural response, and the honest limit you own. Where a row cites a recipe
 [`.claude/hooks/recusal_gate.py`](.claude/hooks/recusal_gate.py) is a thin shim over the
 deny-list engine, which lives in the installable package as `recusal.deny_list`
 (`deny_list_policy(...)`), so it is versioned and unit-tested rather than copy-pasted.
+A call keeps what it works out for itself and takes the folder the gate runs in once, as it
+begins; one policy object may be called from several threads. What was tested is
+`test_two_threads_that_share_a_policy_are_judged_as_each_alone` and
+`test_the_gate_judges_in_the_thread_it_runs_in` (`tests/test_deny_list_calls_at_once.py`),
+and no more is promised.
 
 | Attack surface | How this is architected for it | Honest limit (your job) |
 |---|---|---|
