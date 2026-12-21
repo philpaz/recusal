@@ -65,10 +65,10 @@ from pydantic_ai.output import OutputContext
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai.toolsets.set_metadata import SetMetadataToolset
-from recusal._adjudicate import _notify_operator_error
 
 import recusal
 from recusal import Finding, decide
+from recusal._adjudicate import _notify_operator_error
 
 #: The oldest kernel this package runs beside, as the declared dependency says.
 _FLOOR = (0, 19, 0)

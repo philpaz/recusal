@@ -131,10 +131,12 @@ Use `on_error` with `decide()` to provide a callback directly:
 ```python
 from recusal import ErrorEvent, decide
 
+
 def report_error(event: ErrorEvent) -> None:
     print(event.category)
     print(event.tool_name)
     print(repr(event.exception))
+
 
 decision, reason = decide(
     "run_sql",
@@ -150,8 +152,10 @@ For framework adapters, use `operator_error_handler()` to configure the callback
 ```python
 from recusal import ErrorEvent, operator_error_handler
 
+
 def report_error(event: ErrorEvent) -> None:
     print(event.category, event.tool_name, event.tool_use_id)
+
 
 with operator_error_handler(report_error):
     agent.run(...)
