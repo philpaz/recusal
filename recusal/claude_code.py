@@ -301,7 +301,10 @@ def run_pretooluse_hook(
             # BEFORE the policy sees the input, so the record binds the proposal and not
             # whatever a mutating policy left in the dict
             input_sha256, refused = _bind_input(
-                tool_input, fail_closed=fail_closed, safe_errors=safe_errors
+                tool_input,
+                fail_closed=fail_closed,
+                safe_errors=safe_errors,
+                errors=errors,
             )
         # the folder the call runs in, taken once: the event's, else the process's. The
         # guard and the settings (call_folder) judge the call in this same folder. The
@@ -382,6 +385,7 @@ def run_pretooluse_hook(
             actor=actor,
             fail_closed=fail_closed,
             safe_errors=safe_errors,
+            errors=errors,
         )
     else:
         _notify_operator_errors(

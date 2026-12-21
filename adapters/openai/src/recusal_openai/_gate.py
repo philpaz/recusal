@@ -231,6 +231,7 @@ _ABSENT: Any = object()
 _NOT_TAKEN = {
     "tool_use_id": "the gate records each call under the call's own id",
     "fail_closed": "this gate always fails closed",
+    "on_error": "configure it with operator_error_handler() around the gate call",
 }
 
 #: The longest tool name a refusal carries when the application has no tool of that name.

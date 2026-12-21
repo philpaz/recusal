@@ -67,8 +67,9 @@ from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai.toolsets.set_metadata import SetMetadataToolset
 
 import recusal
-from recusal import Finding, decide
-from recusal._adjudicate import _notify_operator_error
+from recusal import Finding, _adjudicate, decide
+
+_notify_operator_error = getattr(_adjudicate, "_notify_operator_error", None)
 
 #: The oldest kernel this package runs beside, as the declared dependency says.
 _FLOOR = (0, 19, 0)
@@ -179,12 +180,13 @@ def _refusal(
     try:
         observed = _detached(args)
     except Exception as exc:  # noqa: BLE001, an unsupported observation must not run
-        _notify_operator_error(
-            exc,
-            category="input_copy",
-            tool_name=tool_name,
-            tool_use_id=record.get("tool_use_id"),
-        )
+        if _notify_operator_error is not None:
+            _notify_operator_error(
+                exc,
+                category="input_copy",
+                tool_name=tool_name,
+                tool_use_id=record.get("tool_use_id"),
+            )
 
         return _unjudgeable(
             tool_name,
