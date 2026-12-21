@@ -1342,6 +1342,7 @@ def report_error(event: ErrorEvent) -> None:
 
 with operator_error_handler(report_error):
     agent.run(...)
+```
 
 ## Why an independent gate
 

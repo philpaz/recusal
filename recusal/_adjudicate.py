@@ -291,11 +291,10 @@ def decide(
     if on_error is not None and not callable(on_error):
         raise TypeError("on_error must be callable")
 
+    errors: List[Tuple[str, BaseException]] = []
     if audit is None:
         if any(v is not None for v in (surface, tool_use_id, actor, control)):
             raise ValueError("surface, tool_use_id, actor and control require audit=")
-
-        errors: List[Tuple[str, BaseException]] = []
 
         decision, reason, _ = _adjudicate(
             tool_name,
@@ -326,7 +325,6 @@ def decide(
     # The record binds the input AS PROPOSED: it is fingerprinted before the policy sees
     # it, so a policy that mutates its argument cannot write the mutation onto the record
     # while the caller executes the proposal.
-    errors: List[Tuple[str, BaseException]] = []
     input_sha256, refused = _bind_input(
         tool_input,
         fail_closed=fail_closed,

@@ -558,7 +558,7 @@ def _run_codex_hook(
         refused = None
         if audit is not None:
             input_sha256, refused = _bind_input(
-                tool_input, fail_closed=fail_closed, safe_errors=safe_errors
+                tool_input, fail_closed=fail_closed, safe_errors=safe_errors, errors=errors
             )
         if watchdog is not None:
             watchdog.context = {
