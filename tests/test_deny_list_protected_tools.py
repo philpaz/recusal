@@ -23,6 +23,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Dict
 
 import pytest
 
@@ -743,9 +744,9 @@ def test_a_tool_that_names_nothing_refuses_nothing():
         assert _refusal(cmd, bare) == ""
 
 
-#: Each line's own time limit, in seconds, with three tools protected: a line a pattern
-#: could read in many ways (a runner word as another's option's value) took 8 to 25 seconds.
-LINE_SECONDS = 0.5
+#: Lines judged against their time with three tools protected (the bounds are below): a line
+#: a pattern could read in many ways (a runner word as another's option's value) took 8 to 25
+#: seconds.
 #: The words repeated to the length limit, alone, mixed, and split by newlines or `;`.
 RUNNER_UNITS = {
     "timeout": "timeout 5 ",
@@ -815,7 +816,81 @@ LONG_LINES = {
     + "; ls",
     "150 aliases": "; ".join(f"alias a{k}='cd ~/p{k}'" for k in range(150)) + "; ls",
 }
+
+
+def _times(count: int, share: float) -> int:
+    return max(1, round(count * share))
+
+
+#: Each long line as its shape: the same words at a share of the repeats. A share of 1 makes
+#: the line above, letter for letter (pinned below); a share of 1/2 makes it with half the
+#: repeats, never the line cut in the middle of a word.
+SHAPES = {
+    **{
+        # whole blocks at a share; at a share of 1 the line is cut at the limit, as above
+        f"{name}{label}": (
+            lambda share, unit=unit, join=join: (
+                _to_the_limit(unit, join)
+                if share == 1
+                else (unit * 40 + join if join else unit)
+                * _times(4096 // len(unit * 40 + join if join else unit) + 1, share)
+            )
+        )
+        for name, unit in RUNNER_UNITS.items()
+        for label, join in (("", ""), (" lines", "\n"), (" commands", "; "))
+    },
+    "review's line": lambda share: ("timeout 5 " * 40 + "\n") * _times(10, share),
+    "sudo options": lambda share: "sudo -a b " * _times(409, share),
+    "sudo assignments": lambda share: "sudo " + "a=1 " * _times(1000, share),
+    "export words": lambda share: "export " + "a.b " * _times(1022, share),
+    "program words": lambda share: "acme-guard " + "x " * _times(2042, share),
+    "plugin words": lambda share: "claude plugin " + "x " * _times(2041, share),
+    "assignments": lambda share: "a=b; " * _times(400, share) + "$a " * _times(600, share),
+    "env clusters": lambda share: "env " + "-u -u " * _times(680, share),
+    "nameref flags": lambda share: "declare " + "-n " * _times(1360, share),
+    "redirections": lambda share: "> " * _times(2040, share) + "acme-guard",
+    "pax words": lambda share: "pax -rw " + "x " * _times(2040, share),
+    "cpio words": lambda share: "cpio -p " + "x " * _times(2040, share),
+    "bits words": lambda share: "Start-BitsTransfer " + "x " * _times(2040, share),
+    "unzip words": lambda share: "unzip " + "x " * _times(2044, share),
+    "wrapped words": lambda share: "sudo nice unzip " + "x " * _times(2038, share),
+    "home parts": lambda share: "cat /" + "$HOME/" * _times(681, share),
+    "braced home parts": lambda share: "${HOME}/" * _times(511, share),
+    "moves": lambda share: "cd a; " * _times(681, share),
+    "home listings": lambda share: "gci ~ | % Name | " * _times(240, share),
+    "moves in a home": lambda share: "Set-Location ~\\a; " * _times(227, share),
+    "listings handed on": lambda share: "cd ~/.ssh; cat $(ls); " * _times(186, share),
+    "home wildcards": lambda share: "tar czf x.tgz " + "~/.v* " * _times(678, share),
+    "arrays": lambda share: "f=(a b c); " * _times(371, share),
+    "brackets && inside, joined by ||": lambda share: (
+        " || ".join(f"(cd d{k} && cd x)" for k in range(_times(200, share))) + " || cd -"
+    ),
+    "brackets ; inside, joined by ||": lambda share: (
+        " || ".join(f"(cd d{k}; cd x)" for k in range(_times(221, share))) + " || cd -"
+    ),
+    "brackets ; inside, joined by &&": lambda share: (
+        " && ".join(f"(cd d{k}; cd x)" for k in range(_times(221, share))) + " && cd -"
+    ),
+    "brackets ; inside, joined by ;": lambda share: (
+        "; ".join(f"(cd d{k}; cd x)" for k in range(_times(247, share))) + "; cd -"
+    ),
+    "aliases up": lambda share: (
+        "; ".join(f"alias a{k}='cd ..'" for k in range(_times(210, share))) + "; ls"
+    ),
+    "aliases, each running the one before": lambda share: (
+        "; ".join(
+            ["alias a0='cd /home/u0'"]
+            + [f"alias a{k}='a{k - 1}; cd /home/u{k}'" for k in range(1, _times(130, share))]
+        )
+        + "; ls"
+    ),
+    "150 aliases": lambda share: (
+        "; ".join(f"alias a{k}='cd ~/p{k}'" for k in range(_times(150, share))) + "; ls"
+    ),
+}
 #: Judged in a child process the test can stop: a line that never ends fails, never hangs.
+#: Reads a list of [what, line, times]: a line judged that many times, each afresh, or
+#: ["loop", "", n], a plain Python loop of n steps; prints each one's time in seconds.
 TIMER = r"""
 import json, sys, time
 sys.path.insert(0, sys.argv[1])
@@ -828,31 +903,130 @@ tools = tuple(
 )
 policy = deny_list_policy(protected_tools=tools)
 policy("Bash", {"command": "warm up"})
-for line in json.loads(sys.stdin.read()):
-    _command_words.cache_clear()  # each judgment reads the line afresh
+for what, line, times in json.loads(sys.stdin.read()):
+    if what == "loop":
+        started = time.perf_counter()
+        total = 0
+        for k in range(times):
+            total += k & 7
+        print(json.dumps(time.perf_counter() - started), flush=True)
+        continue
     started = time.perf_counter()
-    policy("Bash", {"command": line[:4096]})
+    for _ in range(times):
+        _command_words.cache_clear()  # each judgment reads the line afresh
+        policy("Bash", {"command": line[:4096]})
     print(json.dumps(time.perf_counter() - started), flush=True)
 """
 
+#: The shorter shapes each full line is compared with: a quarter, and an eighth, each where
+#: its time is over the floor.
+SHARES = (0.25, 0.125)
+#: Judged at a share of its length and at its whole length, a line's time may grow at most
+#: this many times faster than its length: a line read once per word grows as its length
+#: (about 1), one read again for each word as its square (about 4 at a quarter, 8 at an
+#: eighth), and the lines that took 8 to 25 seconds far faster still. This guards the runaway
+#: class only: it is blind to a square term smaller than the line's own linear work (a planted
+#: one that took "program words" from 0.16 to 0.56 seconds grew 2.40 at a quarter). The cost
+#: below guards the rest.
+GROWTH = 2.5
+#: Below this a shorter line's time is mostly the clock's own noise, and the ratio of two
+#: noises says nothing; such a share is not compared.
+FLOOR_SECONDS = 0.010
+#: The reference judged beside every line, so a slow machine slows both and a line's cost
+#: (its time over the reference's) is the gate's, not the runner's. An ordinary short line the
+#: gate reads in full (a move, a listing, a search, a redirection), judged REFERENCE_TIMES
+#: times; the long lines' work grows with their words, the reference's does not.
+REFERENCE_LINE = "cd src && ls -la | grep -n main > out.txt; git status"
+REFERENCE_TIMES = 10
+#: The reference's own time over a plain Python loop of LOOP_STEPS steps, kept within
+#: REFERENCE_RANGE, so a change that makes the reference itself faster or slower (and every
+#: cost with it) is seen, not passed. MEASURING ONLY: an empty range, set from CI's figures.
+LOOP_STEPS = 200_000
+REFERENCE_RANGE = (0.0, 0.0)
+#: Each line's largest cost: twice the largest measured for it on every system and Python the
+#: tests run on (see the CHANGELOG). MEASURING ONLY: empty, so every line fails and prints its
+#: figures.
+COSTS: Dict[str, float] = {}
+#: The last guard against a line that hangs, in seconds, whatever the reference. MEASURING
+#: ONLY: 0.
+CEILING_SECONDS = 0.0
+#: How many times each is judged, all taking turns; the smallest of each counts.
+RUNS = 5
 
-@pytest.mark.parametrize("label", LONG_LINES)
-def test_a_long_line_is_judged_quickly(label):
-    line = LONG_LINES[label]
+
+def test_each_shape_makes_its_long_line_at_a_share_of_one():
+    # the shape is the line, not a copy that could drift from it
+    assert set(SHAPES) == set(LONG_LINES)
+    for label, line in LONG_LINES.items():
+        assert SHAPES[label](1) == line, label
+        for share in SHARES:
+            # whole blocks: a share is at most half the line (one block of the mixed lines
+            # is already 1681 letters), and its own length is what growth is measured on
+            assert len(SHAPES[label](share)) <= len(line[:4096]) / 2, (label, share)
+
+
+def _timed(items: list, label: str) -> list:
     root = str(Path(__file__).resolve().parent.parent)
     try:
         ran = subprocess.run(
             [sys.executable, "-c", TIMER, root],
-            input=json.dumps([line, line]),
+            input=json.dumps(items * RUNS),
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=120,
         )
     except subprocess.TimeoutExpired:
-        pytest.fail(f"{label}: not judged within 60 seconds")
+        pytest.fail(f"{label}: not judged within 120 seconds")
     assert ran.returncode == 0, ran.stderr
-    took = min(json.loads(t) for t in ran.stdout.split())
-    assert took < LINE_SECONDS, f"{label}: {took:.2f}s"
+    times = [json.loads(t) for t in ran.stdout.split()]
+    return [min(times[k :: len(items)]) for k in range(len(items))]
+
+
+def _keep(request, figures: str) -> None:
+    # kept for the run's summary (tests/conftest.py), passed or failed
+    request.config.__dict__.setdefault("recusal_timed_lines", []).append(figures)
+
+
+@pytest.mark.parametrize("label", LONG_LINES)
+def test_a_long_line_is_judged_quickly(label, request):
+    full = LONG_LINES[label][:4096]
+    parts = [SHAPES[label](share)[:4096] for share in SHARES]
+    took = _timed(
+        [["line", REFERENCE_LINE, REFERENCE_TIMES], ["line", full, 1]]
+        + [["line", part, 1] for part in parts],
+        label,
+    )
+    reference, took_full, took_parts = took[0], took[1], took[2:]
+    cost = took_full / reference
+    growths = [
+        (took_full / t) / (len(full) / len(p)) if t >= FLOOR_SECONDS else None
+        for t, p in zip(took_parts, parts)
+    ]
+    figures = (
+        f"{label}: full {took_full:.4f}s ({len(full)} letters), "
+        + ", ".join(
+            f"{share:g} {t:.4f}s ({len(p)}) growth " + (f"{g:.2f}" if g is not None else "-")
+            for share, t, p, g in zip(SHARES, took_parts, parts, growths)
+        )
+        + f", reference {reference:.4f}s, cost {cost:.2f}"
+    )
+    _keep(request, figures)
+    for growth in growths:
+        if growth is not None:
+            assert growth <= GROWTH, "grows too fast: " + figures
+    assert label in COSTS, "no bound yet: " + figures
+    assert cost <= COSTS[label], "costs too much: " + figures
+    assert took_full < CEILING_SECONDS, "over the ceiling: " + figures
+
+
+def test_the_reference_is_still_the_reference(request):
+    reference, loop = _timed(
+        [["line", REFERENCE_LINE, REFERENCE_TIMES], ["loop", "", LOOP_STEPS]], "reference"
+    )
+    figures = f"reference {reference:.4f}s, loop {loop:.4f}s, ratio {reference / loop:.2f}"
+    _keep(request, figures)
+    low, high = REFERENCE_RANGE
+    assert low <= reference / loop <= high, figures
 
 
 def test_whether_a_command_unpacks_is_asked_once_however_many_words_it_has(tmp_path, monkeypatch):
