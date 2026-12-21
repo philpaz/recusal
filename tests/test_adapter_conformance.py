@@ -146,7 +146,7 @@ DELETE = "DELETE FROM audit_log"
 Call = tuple[str, dict, str]  # (tool name, arguments, call id)
 Outcome = tuple[bool, str]  # (refused, the text the model received)
 Executed = list[tuple[str, dict]]
-
+SENTINEL = "operator-secret-sentinel"
 
 # --- the registry ------------------------------------------------------------------------------
 
@@ -700,8 +700,8 @@ class Recording:
         return self.policy(name, args)
 
 
-def _broken(name, args):
-    raise RuntimeError("policy exploded")
+def _broken(_tool_name, _tool_input):
+    raise RuntimeError(f"policy exploded: {SENTINEL}")
 
 
 # --- the invariants ------------------------------------------------------------------------------
@@ -906,14 +906,32 @@ def test_3_calls_in_one_turn_are_judged_separately(modules, name, route):
 
 @pytest.mark.parametrize("name, route", ROWS, ids=[f"{n}-{r}" for n, r in ROWS])
 def test_4_a_policy_that_raises_fails_closed(modules, name, route):
+    from recusal import operator_error_handler
+
     module, run = _drive(modules, name, route)
-    outcomes, executed = run(module, [("echo", {"text": "unsafe"}, "c1")], _broken, True)
+    events = []
+
+    with operator_error_handler(events.append):
+        outcomes, executed = run(
+            module,
+            [("echo", {"text": "unsafe"}, "c1")],
+            _broken,
+            True,
+        )
+
     assert executed == []
     refused, text = outcomes["c1"]
+
     assert refused and "failed closed" in text
-    # the adapters select safe_errors=True: the model reads a stable code and the
-    # exception's class, never the text the exception carried
-    assert "RECUSAL_POLICY_ERROR (RuntimeError)" in text and "policy exploded" not in text
+    assert "RECUSAL_POLICY_ERROR (RuntimeError)" in text
+    assert "policy exploded" not in text
+
+    assert len(events) == 1
+    assert events[0].category == "policy"
+    assert isinstance(events[0].exception, RuntimeError)
+
+    assert SENTINEL in str(events[0].exception)
+    assert SENTINEL not in text
 
 
 @pytest.mark.parametrize("name, route", ROWS, ids=[f"{n}-{r}" for n, r in ROWS])

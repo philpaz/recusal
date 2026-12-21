@@ -24,6 +24,12 @@ adapter is a separate distribution on PyPI under its own version and tag.
   [@Varma0604](https://github.com/Varma0604) (Mouli Varma Sagi), in
   [#311](https://github.com/philpaz/recusal/pull/311). Thank you!
 
+- **Operator error channel** (`ErrorEvent`, `decide(..., on_error=...)` and
+  `operator_error_handler(callback)`): provide a separate, best-effort destination for
+  original exceptions withheld by `safe_errors=True`. Events carry the error category,
+  tool name, runtime call ID when available, and audit hash when an entry was committed.
+  Callback failures never change the gate's decision.
+
 ### Changed
 
 - **Eight adapters require `recusal` 0.19.0**, the first kernel whose audit log says deny where

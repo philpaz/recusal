@@ -120,6 +120,47 @@ database error with its connection string, say), pass `safe_errors=True` to `dec
 exception's class, such as `RECUSAL_POLICY_ERROR (OperationalError)`, and never its text.
 The decision is the same in both modes.
 
+### How do I receive errors hidden by `safe_errors=True`?
+
+When `safe_errors=True`, Recusal keeps the original exception text out of model-facing refusal reasons and audit reasons. This prevents sensitive exception details from being exposed through normal gate responses.
+
+You can still receive the original exception through the operator error channel.
+
+Use `on_error` with `decide()` to provide a callback directly:
+
+```python
+from recusal import ErrorEvent, decide
+
+def report_error(event: ErrorEvent) -> None:
+    print(event.category)
+    print(event.tool_name)
+    print(repr(event.exception))
+
+decision, reason = decide(
+    "run_sql",
+    {"sql": "SELECT 1"},
+    policy,
+    safe_errors=True,
+    on_error=report_error,
+)
+```
+
+For framework adapters, use `operator_error_handler()` to configure the callback around agent execution:
+
+```python
+from recusal import ErrorEvent, operator_error_handler
+
+def report_error(event: ErrorEvent) -> None:
+    print(event.category, event.tool_name, event.tool_use_id)
+
+with operator_error_handler(report_error):
+    agent.run(...)
+```
+
+The callback is best-effort. If it raises an exception, Recusal intentionally ignores that failure so it does not change the gate's decision, refusal reason, or audit behavior.
+
+**Security note:** The original exception may contain credentials, tokens, or other sensitive information. Route operator error events only to a protected logging or monitoring destination, and apply appropriate access controls to stored events.
+
 ## If I install the hook, can the agent still get around it?
 
 Depends on the posture, and the docs refuse to blur the two:

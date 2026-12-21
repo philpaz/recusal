@@ -65,6 +65,7 @@ from pydantic_ai.output import OutputContext
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai.toolsets.set_metadata import SetMetadataToolset
+from recusal._adjudicate import _notify_operator_error
 
 import recusal
 from recusal import Finding, decide
@@ -178,6 +179,13 @@ def _refusal(
     try:
         observed = _detached(args)
     except Exception as exc:  # noqa: BLE001, an unsupported observation must not run
+        _notify_operator_error(
+            exc,
+            category="input_copy",
+            tool_name=tool_name,
+            tool_use_id=record.get("tool_use_id"),
+        )
+
         return _unjudgeable(
             tool_name,
             f"arguments cannot be detached for judging ({type(exc).__name__}); "
