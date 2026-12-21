@@ -2,7 +2,9 @@
 
 Drift locks and end-to-end runs:
 - the plugin's launcher is the fail-closed launcher template with a Python-only probe (it
-  vendors its runtime), pointed at ``${CLAUDE_PLUGIN_ROOT}``, byte-for-byte;
+  vendors its runtime), pointed at ``${CLAUDE_PLUGIN_ROOT}``, byte-for-byte: the hook
+  command is the empty-root guard plus the one path ``scripts/gate.sh``, and that file
+  carries the interpreter loop;
 - the plugin gate shim carries the same policy wiring the scaffolder emits;
 - every version surface (pyproject, ``recusal.__version__``, plugin.json,
   marketplace.json) agrees;
@@ -23,7 +25,15 @@ import subprocess
 import sys
 
 import recusal
-from recusal.__main__ import _PROBE_PYTHON, LAUNCHER_COMMAND, posix_launcher
+from recusal.__main__ import (
+    _PROBE_PYTHON,
+    LAUNCHER_COMMAND,
+    PLUGIN_GATE,
+    PLUGIN_HOOK_COMMAND,
+    PLUGIN_LAUNCHER_SCRIPT,
+    PLUGIN_ROOT,
+    posix_launcher,
+)
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN_DIR = os.path.join(REPO_ROOT, "claude-plugin")
@@ -64,17 +74,33 @@ def test_plugin_launcher_is_the_canonical_launcher_path_swapped():
     groups = hooks["hooks"]["PreToolUse"]
     assert len(groups) == 1 and groups[0]["matcher"] == ".*"
     plugin_cmd = groups[0]["hooks"][0]["command"]
-    # the same fail-closed template, pointed at the plugin's gate; the plugin vendors its
-    # runtime, so its probe needs only a Python, never an installed recusal package
-    expected = posix_launcher('"${CLAUDE_PLUGIN_ROOT}/scripts/recusal_gate.py"', _PROBE_PYTHON)
-    assert plugin_cmd == expected
-    assert "import recusal" not in plugin_cmd
+    assert plugin_cmd == PLUGIN_HOOK_COMMAND
+    # the empty-root guard reads the SAME token the gate path uses, so it sees the value
+    # the path will see whether the host substitutes the token or the shell expands it
+    assert plugin_cmd.startswith('[ -n "${CLAUDE_PLUGIN_ROOT}" ] || ')
+    # after the guard, the command is ONE path from ${CLAUDE_PLUGIN_ROOT}: no other
+    # variable, no command substitution, no wildcard, no inline program (the plugin
+    # directory's rule for a hook command in a plugin that is a subfolder of its repo)
+    _, tail = plugin_cmd.split("exit 2; }; ", 1)
+    assert tail == 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/gate.sh"'
+    assert re.findall(r"\$\{?\w+", tail) == ["${CLAUDE_PLUGIN_ROOT"]
+    assert "$(" not in tail and "`" not in tail and "*" not in tail and " -c " not in tail
+    # gate.sh IS the canonical launcher, pointed at the plugin's gate: the same fail-closed
+    # template with a Python-only probe (the plugin vendors its runtime, so it never
+    # requires an installed recusal package), byte-for-byte
+    with open(os.path.join(PLUGIN_DIR, "scripts", "gate.sh"), "rb") as fh:
+        script = fh.read()
+    assert b"\r" not in script  # sh reads it as written; a CRLF checkout would break it
+    assert script.decode("utf-8") == PLUGIN_LAUNCHER_SCRIPT
+    lines = [line for line in script.decode("utf-8").splitlines() if not line.startswith("#")]
+    assert lines == [posix_launcher(PLUGIN_GATE, _PROBE_PYTHON, root=PLUGIN_ROOT)]
+    assert "import recusal" not in PLUGIN_LAUNCHER_SCRIPT
     assert (
         LAUNCHER_COMMAND.replace(
             '"$CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py"',
             '"${CLAUDE_PLUGIN_ROOT}/scripts/recusal_gate.py"',
         )
-        != plugin_cmd
+        != lines[0]
     )  # init's launcher DOES require recusal; the two must not converge
 
 
@@ -170,7 +196,8 @@ def test_plugin_gate_wires_the_same_policy_as_the_scaffolder():
     with open(GATE_SCRIPT, encoding="utf-8") as f:
         src = f.read()
     compile(src, GATE_SCRIPT, "exec")
-    assert "deny_list_policy()" in src
+    # the deny-list with the home settings file applied, and no project root (none trusted)
+    assert "policy = settings_policy(None)" in src
     assert re.search(r"run_pretooluse_hook\(\s*policy", src)  # control args allowed
     # missing dependency must exit nonzero (launcher coerces to blocking exit 2),
     # never fall through to an ungated pass
@@ -271,3 +298,22 @@ def test_plugin_gate_fails_closed_without_any_runtime(tmp_path):
     )
     assert proc.returncode == 3
     assert "vendored" in proc.stderr
+
+
+def test_plugin_readme_says_what_the_hook_does_and_how_to_install_it():
+    # A plugin directory reads the plugin folder, not the repository README: it needs its
+    # own README of at least 40 words that says plainly the hook denies tool calls, and
+    # the install commands must match the repository README's.
+    with open(os.path.join(PLUGIN_DIR, "README.md"), encoding="utf-8") as f:
+        plugin_readme = f.read()
+    with open(os.path.join(REPO_ROOT, "README.md"), encoding="utf-8") as f:
+        readme = f.read()
+    assert len(plugin_readme.split()) >= 40
+    assert "denies tool calls" in plugin_readme
+    for command in (
+        "claude plugin marketplace add philpaz/recusal",
+        "claude plugin install recusal-gate@recusal",
+    ):
+        assert command in plugin_readme and command in readme, command
+    with open(os.path.join(PLUGIN_DIR, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+        assert json.load(f)["license"] == "Apache-2.0"

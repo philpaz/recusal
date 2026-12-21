@@ -44,6 +44,19 @@ attached to it.
    the perimeter as a MINOR addition with the kernel byte-identical to 0.8.0 (pinned by
    test), and it is held to the same freeze from here on.
 
+New in 0.23, and in Beta: `recusal audit check` (its output, its JSON keys and its exit
+codes), `recusal key generate`, and the reference witness and delivery modules
+(`recusal.witness`, `recusal.deliver`, `recusal.tlog_witness`, `recusal.tlog_deliver`) are
+outside the frozen list above until a release says otherwise.
+
+The kernel's byte pin moved once, in 0.12.4, for a fix: a `Finding` built with a string
+severity, an unknown level, or a non-bool `passed` folded as a PASS, because the fold
+compared the enum by identity and read the outcome by truthiness. The fold rule for valid
+evidence is unchanged; the fix makes malformed evidence refuse instead of pass, which is
+the fail-closed promise in item 3 applied to the kernel's own inputs. A fix of that kind
+is a PATCH and is named in the CHANGELOG; a change to what valid evidence folds to is
+still a MAJOR.
+
 ## What a version number promises
 
 Recusal applies **full semantic versioning from 0.8.0 onward**, including at `0.x`. Pre-1.0
@@ -98,10 +111,58 @@ by the procedure in [`docs/VERIFY.md`](docs/VERIFY.md).
 The latest minor receives fixes. Security fixes land on the latest minor; anything older is
 best-effort, and the report process is in [`SECURITY.md`](SECURITY.md).
 
-Python **3.9 or newer**, tested in CI on 3.9 through 3.14 on Linux, and on 3.12 on macOS
+Python **3.9 or newer**, tested in CI on 3.9 through 3.15 on Linux, and on 3.12 on macOS
 and Windows.
 The 3.9 floor stays until holding it forces a compromise in the enforcement code, and the
 release toolchain is pinned to versions that still validate it.
+
+## Integrations
+
+An integration is a tested example for another agent framework, such as
+`examples/langgraph_gate.py`. It lives under `examples/`, not in the package, so it is
+outside the frozen list above; changing one is a PATCH. A runtime marked **Tested** in the
+README's [Works with](README.md#works-with) table is supported at the exact versions the
+README names, and it is checked in two lanes:
+
+- **Pinned lane, on every pull request.** Required CI jobs install exactly the versions
+  the README names and run the example's tests, its surface probe
+  (`tests/test_compat_<runtime>.py`), which pins what the gate can see in that framework,
+  and the shared conformance suite (`tests/test_adapter_conformance.py`), which holds
+  every adapter to the same invariants.
+- **Latest lane, weekly and on demand.** `.github/workflows/compat.yml` installs the
+  newest release of the same packages and runs the same tests and probe. It never runs on
+  a pull request, so a framework release can never block a contribution.
+
+When the latest lane fails, the maintainer opens an issue naming the release and what
+broke. Until it is fixed, the pinned versions stay the supported ones and the README says
+which newer release is not supported yet. When the latest lane passes on a newer release,
+a pull request moves the pin in the example, the README and `ci.yml` together (a test
+keeps the three in step), so "Tested" always names a version CI ran. A runtime whose
+latest lane stays red through a whole minor release of Recusal, or whose framework is no
+longer maintained, goes back from Tested to Wanted, and the changelog says so.
+
+**Adapter packages.** An integration can also be published as its own distribution
+under `adapters/`; [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#adapter-packages) lists
+the ones that exist. An adapter
+package is outside the frozen list above, like the example it came from, and it has
+its own version: a framework's breaking change is answered by a release of that
+adapter, never by a release of `recusal`. Its public names are the ones in its
+`__all__`. It depends on `recusal` only through names this document or the changelog
+calls public (`tests/test_adapter_packages.py` holds that), and `recusal` declares no
+dependency on, and imports nothing from, any adapter. The same two lanes test it, and
+a third job builds its wheel and runs it from an install outside the checkout.
+
+The weekly `compat.yml` workflow also runs `wheel-smoke-latest`, a Python 3.12 matrix
+with one row per adapter. It builds the kernel, adapter, and required sibling wheels from
+the same checkout with the hash-locked release toolchain, then smokes the installed
+wheels outside the checkout. Before installation it resolves the unpinned newest
+framework packages and constrains their resolved versions, so an adapter's upper bound
+cannot silently lower the framework version under test. This is upstream drift detection;
+it does not extend the **Tested** support versions named in the README.
+
+What every supported runtime has is listed in
+[`CONTRIBUTING.md`](CONTRIBUTING.md#what-each-adapter-has). Where to ask for help is in
+[`SUPPORT.md`](SUPPORT.md).
 
 ## What 1.0 will mean, and what earns it
 

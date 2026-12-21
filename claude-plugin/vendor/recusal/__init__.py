@@ -1,5 +1,5 @@
 """
-Recusal, separation-of-powers governance for Claude agents.
+Recusal, separation-of-powers governance for AI agents.
 
 A judge recuses themselves from a case they can't impartially decide. The same
 principle governs autonomous agents: the thing that *generates* the work must
@@ -21,6 +21,9 @@ Everything hangs off it:
                  empty-evidence semantics ``evaluate_policy`` (empty = no
                  objection, PASS) and ``certify_evidence`` (empty = refuse).
 - ``checks``, built-in deterministic checks that turn raw data into Findings.
+- ``decide``, the neutral evaluator every runtime's gate calls: one policy call, one
+                 verdict fold, one audit-record path. ``recusal.claude_code.decide`` is the
+                 same function.
 - ``claude``, drop the gate in front of a Claude agent's tool calls so it can
                  refuse *before* a tool runs.
 - ``gates``, staged release checkpoints (G0-G8) rolled into release evidence.
@@ -32,7 +35,7 @@ authority. (See CONSTITUTION.md.)
 Zero runtime dependencies, standard library only.
 """
 
-from .audit import AuditIntegrityError, AuditLog, AuditSink, verify
+from .audit import AuditFramingError, AuditIntegrityError, AuditLog, AuditSink, verify
 from .authorization import (
     ActionRequest,
     AuthorizationContext,
@@ -49,6 +52,7 @@ from .classify import (
     classify_failure,
     classify_verdict,
 )
+from .claude_code import Policy, decide
 from .evidence import (
     Decision,
     Finding,
@@ -77,11 +81,14 @@ __all__ = [
     "DecisionReceipt",
     "Supplied",
     "certify_authorization",
+    "decide",
+    "Policy",
     "GateAdjudicator",
     "GateResult",
     "ReleaseEvidence",
     "AuditLog",
     "AuditSink",
+    "AuditFramingError",
     "AuditIntegrityError",
     "verify",
     "classify_failure",
@@ -91,4 +98,4 @@ __all__ = [
     "DEFAULT_TAXONOMY",
 ]
 
-__version__ = "0.11.0"
+__version__ = "0.23.1"

@@ -248,7 +248,7 @@ def test_writing_prose_that_mentions_rm_is_not_blocked():
 # --- the honest ledger: what a deny-list CANNOT catch (pinned as defers) -----------------
 
 PINNED_LIMIT_UNCATCHABLE = [
-    r"c=$'\x72\x6d'; $c -rf /tmp/x",  # 'rm' built from hex
+    r"c=$(printf '\x72\x6d'); $c -rf /tmp/x",  # 'rm' built from hex
     "a=r;b=m;${a}${b} -rf /x",  # 'rm' built char by char
     "eval $(echo cm0gLXJmIC8= | base64 -d)",  # eval of decoded payload
     'python3 -c \'import subprocess;subprocess.run(["rm","-rf","/x"])\'',  # interp code

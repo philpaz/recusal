@@ -157,7 +157,7 @@ See [`SECURITY.md`](../SECURITY.md) and [`CONSTITUTION.md`](../CONSTITUTION.md).
     May 2026) defers stand-alone Annex III high-risk obligations to **2 Dec 2027** (and Annex I
     embedded high-risk to 2 Aug 2028). This takes legal effect on formal adoption/publication in
     the Official Journal, so treat 2 Dec 2027 as the agreed-but-pending date and re-check before
-    relying on it. See also [`docs/LANDSCAPE.md`](LANDSCAPE.md).
+    relying on it.
 
 ## 4. Standards frameworks (voluntary alignment, not certification)
 
@@ -178,24 +178,8 @@ See [`SECURITY.md`](../SECURITY.md) and [`CONSTITUTION.md`](../CONSTITUTION.md).
   - **Note:** Recusal is not an "ISO 42001 certified library" (no such thing exists). The honest
     framing is that Recusal helps an organization *produce 42001-aligned evidence*.
 
-## 5. Landscape and positioning (complementary, not superior)
+## 5. The host Recusal plugs into
 
-See [`docs/LANDSCAPE.md`](LANDSCAPE.md). Recusal is a complementary, out-of-band, deterministic,
-zero-dependency verifier of individual tool calls. It does not compete on feature count and does
-not claim these tools "cannot" govern; it occupies the independent-refusal seam.
-
-- **NeMo Guardrails** adds programmable rails "between the application code and the LLM" (an
-  in-line intermediary). ([github.com/NVIDIA-NeMo/Guardrails](https://github.com/NVIDIA-NeMo/Guardrails);
-  arXiv [2310.10501](https://arxiv.org/abs/2310.10501).) It has execution rails that can gate
-  tool calls; the contrast with Recusal is architectural (in-line wrapper vs. out-of-band
-  deterministic verifier), not a capability gap.
-- **Guardrails AI** applies "quality controls to the outputs of LLMs" (post-generation
-  validators, optional input guards); it validates content, not tool calls at execution time.
-  ([guardrailsai.com](https://www.guardrailsai.com/docs/concepts/validators).)
-- **Microsoft agent governance** is a process framework plus a layered product stack (Defender
-  for Cloud AI, Content Safety, AI Red Teaming Agent, RBAC, Sentinel) with an agent registry,
-  not a single product. ([learn.microsoft.com](https://learn.microsoft.com/), Cloud Adoption
-  Framework.)
 - **Claude Code `PreToolUse` hooks** fire before execution with an allow / deny / ask decision;
   policy enforcement uses exit code 2 to block
   ([code.claude.com/docs/en/hooks](https://code.claude.com/docs/en/hooks)). The
@@ -232,23 +216,6 @@ not claim these tools "cannot" govern; it occupies the independent-refusal seam.
   - **Note:** the figure quoted in the docs is the RDI blog's own framing, eight benchmarks
     evaluated with six reaching exactly 100% by gaming the scoring harness. Cite that phrasing
     (and that count) rather than any other; use the blog as the primary source.
-
-- **A same-family safety classifier's acknowledged limit.** "The 17% false-negative rate on
-  real overeager actions is the honest number"; "It is not a drop-in replacement for careful
-  human review on high-stakes infrastructure." The page also states the transcript classifier
-  runs "on Sonnet 4.6", i.e. a same-family model judging the agent.
-  - Anthropic engineering, *How we built Claude Code auto mode*
-    ([anthropic.com](https://www.anthropic.com/engineering/claude-code-auto-mode)).
-  - **Note:** the 17% is scoped to a curated set of about 52 real overeager actions; a separate
-    0.4% false-positive figure is the production-traffic number. The two are different
-    conditions and should not be merged.
-
-- **Agent security is not a single-vendor problem.** "The security and reliability of agents
-  cannot be achieved by any single company working alone." The docs cite this as the ecosystem's
-  own case for an independent verifier.
-  - Anthropic, *Trustworthy agents in practice* (Apr 2026)
-    ([anthropic.com/research/trustworthy-agents](https://www.anthropic.com/research/trustworthy-agents)).
-    Quoted in [`docs/FAQ.md`](FAQ.md) and [`docs/LANDSCAPE.md`](LANDSCAPE.md).
 
 ---
 

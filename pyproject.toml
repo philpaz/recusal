@@ -11,13 +11,13 @@ build-backend = "hatchling.build"
 [project]
 name = "recusal"
 dynamic = ["version"]
-description = "Lightweight, extensible, Claude-native governance for AI agents: an independent, deterministic verifier that can refuse to certify a tool call before it runs. Builders cannot grade their own work."
+description = "Deterministic policy checks for AI agent tool calls before execution."
 readme = "README.md"
 requires-python = ">=3.9"
 # PEP 639: an SPDX expression plus the file it names (hatchling >= 1.27)
 license = "Apache-2.0"
-license-files = ["LICENSE"]
-authors = [{ name = "Philip Paz", email = "philip.paz@gmail.com" }]
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Philip Paz", email = "recusalio@gmail.com" }]
 keywords = [
     "ai-agents", "agent-governance", "guardrails", "verifier", "determinism",
     "claude", "claude-code", "separation-of-powers", "runtime-governance",
@@ -25,7 +25,7 @@ keywords = [
 ]
 classifiers = [
     # Beta as of 0.8.0: the kernel and the manifest schema are frozen, thirteen external
-    # review cycles are closed, and CI covers 3.9-3.14 on Linux, macOS, and Windows. Not
+    # review cycles are closed, and CI covers 3.9-3.15 on Linux, macOS, and Windows. Not
     # Production/Stable, which is a compatibility promise this project has not yet earned:
     # the manifest format moved v5 -> v8 in July 2026, and a stability policy comes first.
     "Development Status :: 4 - Beta",
@@ -48,13 +48,20 @@ dependencies = []  # zero runtime dependencies, standard library only
 # and an unpinned formatter let a new upstream release (0.16.0, markdown code-fence
 # formatting) fail CI against a local pass (caught live 2026-07-23). Upgrades are
 # deliberate: bump the pin, reformat, review the diff, commit together.
-dev = ["pytest>=8", "ruff==0.16.0", "mypy>=1.8,<2", "hypothesis>=6"]
+dev = ["pytest>=8", "ruff==0.17.6", "mypy>=1.8,<2", "hypothesis>=6"]
+# Signing and checking C2SP checkpoint signatures (recusal/_signing.py, the one module that
+# imports cryptography). The floor is the first release whose own wheels carry ML-DSA-44;
+# cryptography's CHANGELOG, 48.0.0 (2026-05-04): "Added support for ... mldsa when using
+# OpenSSL 3.5.0 or later, in addition to the existing AWS-LC and BoringSSL support. This
+# means post-quantum algorithms are now available to users of our wheels." (47.0.0 added
+# the module for AWS-LC and BoringSSL builds only: "most users will not have access".)
+witness = ["cryptography>=48.0.0"]
 
 [project.scripts]
 recusal = "recusal.__main__:main"
 
 [project.urls]
-Homepage = "https://github.com/philpaz/recusal"
+Homepage = "https://recusal.io"
 Author = "https://www.linkedin.com/in/philippaz/"
 Documentation = "https://github.com/philpaz/recusal/tree/main/docs"
 Repository = "https://github.com/philpaz/recusal"
@@ -91,3 +98,9 @@ python_version = "3.9"
 files = ["recusal"]
 warn_unused_ignores = true
 warn_redundant_casts = true
+
+# cryptography is the witness extra's, imported inside recusal/_signing.py's functions only
+# and typed there as Any: the checker needs no cryptography installed to pass.
+[[tool.mypy.overrides]]
+module = ["cryptography", "cryptography.*"]
+ignore_missing_imports = true

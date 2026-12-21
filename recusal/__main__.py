@@ -9,7 +9,10 @@ Subcommands:
 - ``verdict``: adjudicate a findings JSON file into PASS / RETRY / FAIL with blocking
   exit codes (0 / 1 / 2), the CI primitive - any tool can emit findings, recusal
   adjudicates them, and a nonzero exit blocks the merge;
-- ``audit verify``: check a hash-chained audit log's integrity (``recusal.audit``);
+- ``audit verify`` / ``audit repair``: verify a hash-chained log or back up and remove
+  an incomplete final record before strict verification (``recusal.audit``);
+- ``key generate``: make a log's or a witness's signing key in a new file and print its
+  verifier key (``recusal._signing``, the ``witness`` extra);
 - ``doctor``: health-check a scaffolded gate, so "the gate silently isn't installed"
   is caught by CI instead of discovered during an incident;
 - ``mcp pin`` / ``mcp verify``: pin an MCP server tool catalog to a deterministic
@@ -45,18 +48,30 @@ standard library only, and nothing here participates in verdict computation.
 """
 
 import argparse
+import ast
 import json
 import os
 import re
 import shutil
+import stat
 import sys
-from typing import Any, Dict, List, NamedTuple, Optional, TextIO, Tuple
+from datetime import datetime, timezone
+from typing import Any, BinaryIO, Dict, List, NamedTuple, Optional, Sequence, TextIO, Tuple
 
 from . import __version__
+from ._atomic import atomic_write as _atomic_write
+from ._atomic import create_new as _create_new
 from ._demo import SCENARIO_NAMES, list_scenarios, run_demo
-from .audit import GENESIS
-from .audit import load as _load_audit_entries
-from .audit import verify_file as _verify_audit_file
+from .audit import (
+    _interprocess_lock,
+    _parse_fragment,
+    _sync_directory,
+    _tail_fragment,
+    _verify_read,
+)
+from .audit import (
+    verify_file as _verify_audit_file,
+)
 from .evidence import Decision, Finding, Verdict, compute_verdict
 from .mcp import (
     MANIFEST_VERSION,
@@ -97,18 +112,48 @@ from .mcp_fetch import (
 #: 0.10.1 the first >=3.9 interpreter won, and a recusal installed into a venv behind it
 #: turned into a gate that refused every call). No candidate that can import recusal
 #: still fails closed, with a message that names what is missing.
-_PROBE_RECUSAL = "import sys; sys.version_info >= (3, 9) or sys.exit(1); import recusal"
+#:
+#: Empty project directory: the gate path is built from a variable Claude Code sets
+#: (``CLAUDE_PROJECT_DIR``, or ``CLAUDE_PLUGIN_ROOT`` for the plugin), and it has been
+#: reported empty in hook environments. Empty, the path collapses to
+#: ``/.claude/hooks/recusal_gate.py``: the root of the current drive under PowerShell (a
+#: folder any signed-in Windows user can create) and Git's install folder under Git Bash.
+#: Before this guard the launcher ran whatever gate sat there, or, finding none, refused
+#: every call with a message that never named the cause. Now it refuses before any
+#: interpreter starts and says which variable is empty. It never guesses another folder
+#: (the current directory, ``git rev-parse``): that would pick the gate by where the
+#: agent happens to be.
+#:
+#: ``python -c`` puts the current directory first on the import path, and a hook runs in the
+#: project: the probe takes that entry off before it imports anything, so no file there is run.
+#: The launcher clears ``PYTHONPATH`` first: an empty or relative entry in it is the project
+#: directory too, and the interpreter imports from there before any program starts.
+#:
+#: The gate is started with ``-u``, which changes nothing it does: given a script as its first
+#: argument, Windows' ``py`` follows the script's ``#!`` line, and would run the gate on another
+#: interpreter than the one that was asked for recusal.
+_PROBE_RECUSAL = (
+    "import sys; sys.path[:] = filter(None, sys.path); "
+    "sys.version_info >= (3, 9) or sys.exit(1); import recusal"
+)
+#: The probe before 0.19.2, which left the entry there.
+_PROBE_OPEN = "import sys; sys.version_info >= (3, 9) or sys.exit(1); import recusal"
 #: The plugin ships its own vendored runtime, so its launcher needs only a Python.
 _PROBE_PYTHON = "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"
 _NO_INTERPRETER_RECUSAL = "no python>=3.9 interpreter that can import recusal"
 _NO_INTERPRETER_PYTHON = "no working python>=3.9 interpreter"
+_PROJECT_GATE = '"$CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py"'
 
 
-def posix_launcher(gate: str, probe: str = _PROBE_RECUSAL) -> str:
-    """The fail-closed POSIX launcher for ``gate`` (a quoted path expression)."""
-    missing = _NO_INTERPRETER_RECUSAL if probe == _PROBE_RECUSAL else _NO_INTERPRETER_PYTHON
+def _empty_root_message(name: str) -> str:
+    return f"recusal gate: {name} is empty, so the gate script cannot be found; failing closed"
+
+
+def _posix_loop(gate: str, probe: str, option: str = "") -> str:
+    """The interpreter loop alone: the whole launcher from 0.10.1 through 0.12.0."""
+    missing = _NO_INTERPRETER_PYTHON if probe == _PROBE_PYTHON else _NO_INTERPRETER_RECUSAL
     return (
-        f'for p in python3 python py; do "$p" -c \'{probe}\' 2>/dev/null && {{ "$p"'
+        f'for p in python3 python py; do "$p" -c \'{probe}\' 2>/dev/null && {{ "$p"{option}'
         f' {gate}; rc=$?; [ "$rc" = 0 ] ||'
         " { echo 'recusal gate: hook did not run cleanly; failing closed' >&2; exit 2; };"
         f" exit 0; }}; done; echo 'recusal gate: {missing}; failing"
@@ -116,7 +161,53 @@ def posix_launcher(gate: str, probe: str = _PROBE_RECUSAL) -> str:
     )
 
 
-LAUNCHER_COMMAND_POSIX = posix_launcher('"$CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py"')
+def posix_launcher(
+    gate: str,
+    probe: str = _PROBE_RECUSAL,
+    root: str = "$CLAUDE_PROJECT_DIR",
+    option: str = " -u",
+) -> str:
+    """The fail-closed POSIX launcher for ``gate`` (a quoted path expression).
+
+    ``root`` is the variable ``gate`` starts with, written exactly as it appears there
+    (``$CLAUDE_PROJECT_DIR``, ``${CLAUDE_PLUGIN_ROOT}``), so the guard reads the same
+    value the path does however the host expands it.
+    """
+    if not gate.startswith(f'"{root}/'):
+        raise ValueError(f"gate {gate!r} does not start with {root!r}")
+    name = root.strip("${}")
+    return (
+        f"[ -n \"{root}\" ] || {{ echo '{_empty_root_message(name)}' >&2; exit 2; }}; "
+        + ("" if probe == _PROBE_OPEN else "unset PYTHONPATH; ")
+        + _posix_loop(gate, probe, option)
+    )
+
+
+LAUNCHER_COMMAND_POSIX = posix_launcher(_PROJECT_GATE)
+
+#: The plugin (``claude-plugin/``) registers the SAME launcher, with a Python-only probe
+#: because it vendors its runtime, but split in two. The plugin directory's submission
+#: checklist requires a hook command to be a path written in full from
+#: ``${CLAUDE_PLUGIN_ROOT}`` with no other variable, command substitution, wildcard or
+#: inline program, so the interpreter loop lives in ``scripts/gate.sh`` and the hook
+#: command is the empty-root guard followed by that one path. The guard stays in the
+#: command on purpose: an empty root is refused by name before any file is looked up,
+#: on every Claude Code version, where ``onFailure`` alone would need 2.1.295 or later
+#: to turn the shell's "no such file" into a block.
+PLUGIN_ROOT = "${CLAUDE_PLUGIN_ROOT}"
+PLUGIN_GATE = f'"{PLUGIN_ROOT}/scripts/recusal_gate.py"'
+PLUGIN_LAUNCHER_SCRIPT = f"""#!/bin/sh
+# Recusal Gate launcher: the fail-closed POSIX launcher from recusal/__main__.py
+# (posix_launcher), pointed at this plugin's vendored gate. Registered by
+# hooks/hooks.json as `sh "${{CLAUDE_PLUGIN_ROOT}}/scripts/gate.sh"`. Regenerate with
+# `py tools/vendor_plugin.py`; tests/test_claude_plugin.py keeps it byte-for-byte.
+{posix_launcher(PLUGIN_GATE, _PROBE_PYTHON, root=PLUGIN_ROOT)}
+"""
+_PLUGIN_EMPTY_ROOT = _empty_root_message("CLAUDE_PLUGIN_ROOT")
+PLUGIN_HOOK_COMMAND = (
+    f"[ -n \"{PLUGIN_ROOT}\" ] || {{ echo '{_PLUGIN_EMPTY_ROOT}' >&2; exit 2; }}; "
+    f'sh "{PLUGIN_ROOT}/scripts/gate.sh"'
+)
 
 #: Back-compat alias (the POSIX form was previously the only launcher).
 LAUNCHER_COMMAND = LAUNCHER_COMMAND_POSIX
@@ -127,31 +218,82 @@ LAUNCHER_COMMAND = LAUNCHER_COMMAND_POSIX
 #: present on Windows, so this launcher does not depend on Git Bash being installed.
 #: Registered with an explicit ``"shell": "powershell"`` so Git Bash, when present, never
 #: tries (and fails) to parse it.
-LAUNCHER_COMMAND_POWERSHELL = (
+_POWERSHELL_LOOP = (
     "$ErrorActionPreference = 'Continue'; foreach ($p in @('py', 'python', 'python3')) {"
     " if (-not (Get-Command $p -ErrorAction SilentlyContinue)) { continue };"
     f" & $p -c '{_PROBE_RECUSAL}' *> $null;"
     " if ($LASTEXITCODE -ne 0) { continue };"
-    ' & $p "$env:CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py";'
+    ' & $p -u "$env:CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py";'
     " if ($LASTEXITCODE -eq 0) { exit 0 };"
     " [Console]::Error.WriteLine('recusal gate: hook did not run cleanly; failing closed');"
     " exit 2 };"
     " [Console]::Error.WriteLine("
     f"'recusal gate: {_NO_INTERPRETER_RECUSAL}; failing closed'); exit 2"
 )
+_POWERSHELL_GUARD = (
+    "if (-not $env:CLAUDE_PROJECT_DIR) { [Console]::Error.WriteLine("
+    f"'{_empty_root_message('CLAUDE_PROJECT_DIR')}'); exit 2 }}; "
+)
+LAUNCHER_COMMAND_POWERSHELL = _POWERSHELL_GUARD + "$env:PYTHONPATH = $null; " + _POWERSHELL_LOOP
+
+_POWERSHELL_LOOP_0_19_2 = _POWERSHELL_LOOP.replace("& $p -u ", "& $p ")
 
 #: The launchers ``init`` registered before 0.10.1 (version-only probe). ``--repair-launcher``
 #: recognizes them as canonical and replaces them; ``doctor`` names them as outdated.
 LEGACY_LAUNCHERS = frozenset(
     {
-        posix_launcher('"$CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py"', probe=_PROBE_PYTHON),
-        LAUNCHER_COMMAND_POWERSHELL.replace(_PROBE_RECUSAL, _PROBE_PYTHON).replace(
+        _posix_loop(_PROJECT_GATE, _PROBE_PYTHON),
+        _POWERSHELL_LOOP_0_19_2.replace(_PROBE_RECUSAL, _PROBE_PYTHON).replace(
             _NO_INTERPRETER_RECUSAL, _NO_INTERPRETER_PYTHON
         ),
     }
 )
 
+#: The launchers ``init`` registered from 0.10.1 through 0.12.0: no empty-variable guard.
+#: ``--repair-launcher`` replaces them; ``doctor`` names them as outdated.
+UNGUARDED_LAUNCHERS = frozenset(
+    {
+        _posix_loop(_PROJECT_GATE, _PROBE_OPEN),
+        _POWERSHELL_LOOP_0_19_2.replace(_PROBE_RECUSAL, _PROBE_OPEN),
+    }
+)
+
+#: The launchers ``init`` registered from 0.12.1 through 0.19.1. These and the unguarded ones
+#: import from the project directory while they look for an interpreter.
+OPEN_PATH_LAUNCHERS = frozenset(
+    {
+        posix_launcher(_PROJECT_GATE, _PROBE_OPEN, option=""),
+        _POWERSHELL_GUARD + _POWERSHELL_LOOP_0_19_2.replace(_PROBE_RECUSAL, _PROBE_OPEN),
+    }
+)
+
+
+#: The launchers of 0.19.2, which started the gate without ``-u``.
+SHEBANG_LAUNCHERS = frozenset(
+    {
+        posix_launcher(_PROJECT_GATE, option=""),
+        _POWERSHELL_GUARD + "$env:PYTHONPATH = $null; " + _POWERSHELL_LOOP_0_19_2,
+    }
+)
+#: How those start the gate, also where the rest of the command was customized.
+_SHEBANG_STARTS = ('"$p" "$CLAUDE_PROJECT_DIR/', '& $p "$env:CLAUDE_PROJECT_DIR/')
+#: Every launcher ``init`` has registered and no longer does.
+OLD_LAUNCHERS = LEGACY_LAUNCHERS | UNGUARDED_LAUNCHERS | OPEN_PATH_LAUNCHERS | SHEBANG_LAUNCHERS
+
+
 _WINDOWS = os.name == "nt"
+
+#: Registered on every launcher. Claude Code runs the tool call anyway when a hook times
+#: out, cannot start, or exits with a code other than 0 or 2; ``"onFailure": "block"``
+#: (Claude Code 2.1.295 and later) makes those failures block instead, so the gate's
+#: fail-closed promise no longer depends on the launcher getting as far as ``exit 2``.
+#: Older Claude Code versions do not honor the field: there, the launcher's own ``exit 2``
+#: remains the only block and a timed-out hook still lets the call through; ``doctor``
+#: names the field so an install can be checked, and ``init --repair-launcher`` adds it
+#: to an existing canonical launcher.
+HOOK_ON_FAILURE = "block"
+#: Claude Code's minimum version for ``onFailure``, as its hooks reference states it.
+HOOK_ON_FAILURE_MIN_CLAUDE_CODE = "2.1.295"
 
 
 def _hook_entries(launcher: str = "auto") -> List[dict]:
@@ -168,7 +310,16 @@ def _hook_entries(launcher: str = "auto") -> List[dict]:
     entries: List[dict] = []
     if launcher in ("posix", "both"):
         entries.append(
-            {"matcher": ".*", "hooks": [{"type": "command", "command": LAUNCHER_COMMAND_POSIX}]}
+            {
+                "matcher": ".*",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": LAUNCHER_COMMAND_POSIX,
+                        "onFailure": HOOK_ON_FAILURE,
+                    }
+                ],
+            }
         )
     if launcher in ("powershell", "both"):
         entries.append(
@@ -181,6 +332,7 @@ def _hook_entries(launcher: str = "auto") -> List[dict]:
                         # load-bearing: without it, Git Bash (when installed) would try
                         # to parse PowerShell and fail with a NON-blocking exit code.
                         "shell": "powershell",
+                        "onFailure": HOOK_ON_FAILURE,
                     }
                 ],
             }
@@ -212,18 +364,27 @@ Threat model and the deny-list ceiling: SECURITY.md in the same repo.
 _GATE_DENY_LIST = (
     _GATE_HEADER
     + """
+import os
+
 from recusal.claude_code import run_pretooluse_hook
-from recusal.deny_list import deny_list_policy
+from recusal.settings import settings_policy
 
 # Reference deny-list: refuse known-destructive commands (recursive deletes,
 # force-pushes, secret-file writes, edits to this gate's own configuration),
 # DEFER everything else to Claude Code's normal permission flow. A deny-list is
 # a baseline for broad channels, a literal matcher can be obfuscated past; for a
 # narrow high-stakes channel, re-run init with `--posture allowlist`.
-policy = deny_list_policy()
+#
+# With the settings in .recusal.json applied: the one in your home folder, and the one
+# at this project's root, which is where this gate is installed
+# (<project>/.claude/hooks/recusal_gate.py), never a folder the call names.
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+policy = settings_policy(PROJECT_ROOT)
 
 if __name__ == "__main__":
-    run_pretooluse_hook(policy)
+    # safe_errors: an unexpected exception reaches Claude and the audit record as a
+    # stable code and its class, never its text (which can carry a secret)
+    run_pretooluse_hook(policy, safe_errors=True)
 """
 )
 
@@ -239,7 +400,9 @@ from recusal.claude_code import allowlist_policy, run_pretooluse_hook
 policy = allowlist_policy(writable_root={writable_root!r})
 
 if __name__ == "__main__":
-    run_pretooluse_hook(policy)
+    # safe_errors: an unexpected exception reaches Claude and the audit record as a
+    # stable code and its class, never its text (which can carry a secret)
+    run_pretooluse_hook(policy, safe_errors=True)
 """
 )
 
@@ -253,9 +416,13 @@ def gate_source(posture: str, writable_root: str = "./workspace") -> str:
     raise ValueError(f"unknown posture: {posture!r}")
 
 
-def _recusal_hooks(settings: dict) -> List[dict]:
-    """Every PreToolUse hook dict in ``settings`` that references the recusal gate."""
-    found: List[dict] = []
+def _recusal_hook_groups(settings: dict) -> List[Tuple[dict, dict]]:
+    """Every ``(group, hook)`` pair under PreToolUse whose hook references the recusal gate.
+
+    The group carries the ``matcher``; the hook carries the command and its flags. The
+    doctor needs both, because a gate registered under a narrow matcher, or as a
+    background hook, is a gate most tool calls never meet."""
+    found: List[Tuple[dict, dict]] = []
     hooks = settings.get("hooks")
     if not isinstance(hooks, dict):
         return found
@@ -267,8 +434,141 @@ def _recusal_hooks(settings: dict) -> List[dict]:
             continue
         for hook in group.get("hooks", []) or []:
             if isinstance(hook, dict) and GATE_FILENAME in str(hook.get("command", "")):
-                found.append(hook)
+                found.append((group, hook))
     return found
+
+
+def _recusal_hooks(settings: dict) -> List[dict]:
+    """Every PreToolUse hook dict in ``settings`` that references the recusal gate."""
+    return [hook for _, hook in _recusal_hook_groups(settings)]
+
+
+#: Matchers under which a PreToolUse hook meets EVERY tool call. Claude Code treats a
+#: missing or empty matcher as "all tools"; ``.*`` and ``*`` are the explicit spellings.
+_EVERY_TOOL_MATCHERS = frozenset({"", ".*", "*", "^.*$", "(.*)"})
+
+
+def _registration_findings(settings: dict, gate_pairs: List[Tuple[dict, dict]]) -> List[Finding]:
+    """Does the registration let the gate decide? The launcher text alone cannot say.
+
+    Live-verified against Claude Code's hooks reference (2026-11): a hook with ``async``
+    or ``asyncRewake`` runs in the background and its result never gates the call; a
+    ``matcher`` names the tools the hook meets, so a narrowed one leaves every other tool
+    ungated; ``disableAllHooks`` switches every hook off; and without
+    ``"onFailure": "block"`` a hook that times out, cannot start, or exits with a code
+    other than 0 or 2 lets the tool call go ahead. A ``timeout`` is reported as a
+    metric only: a fast gate can legitimately run under a short one, and with failure
+    set to block a timeout refuses rather than waves through.
+    """
+    findings: List[Finding] = []
+    if settings.get("disableAllHooks") is True:
+        findings.append(
+            Finding.fail(
+                "hooks_enabled",
+                severity="CRITICAL",
+                message='settings.json sets "disableAllHooks": true, so the gate never runs',
+            )
+        )
+    else:
+        findings.append(
+            Finding.ok("hooks_enabled", severity="CRITICAL", message="hooks are not disabled")
+        )
+    background = [h for _, h in gate_pairs if h.get("async") or h.get("asyncRewake")]
+    if background:
+        findings.append(
+            Finding.fail(
+                "hook_synchronous",
+                severity="CRITICAL",
+                message=f"{len(background)} gate hook(s) run in the background (async / "
+                "asyncRewake); a background hook's verdict never gates the call",
+            )
+        )
+    else:
+        findings.append(
+            Finding.ok(
+                "hook_synchronous",
+                severity="CRITICAL",
+                message="gate hook(s) run synchronously, before the tool call",
+            )
+        )
+    conditional = sorted({str(h["if"]) for _, h in gate_pairs if h.get("if")})
+    if conditional:
+        findings.append(
+            Finding.fail(
+                "hook_unconditional",
+                severity="ERROR",
+                message=f'gate registered with "if" condition(s) {conditional}; every call '
+                "outside them runs ungated",
+            )
+        )
+    not_command = [h for _, h in gate_pairs if h.get("type", "command") != "command"]
+    if not_command:
+        findings.append(
+            Finding.fail(
+                "hook_type",
+                severity="CRITICAL",
+                message=f"{len(not_command)} gate hook(s) are not command hooks; the launcher "
+                "is a shell command and runs only as one",
+            )
+        )
+    narrowed = sorted(
+        {
+            str(group.get("matcher"))
+            for group, _ in gate_pairs
+            if group.get("matcher") is not None
+            and str(group.get("matcher")).strip() not in _EVERY_TOOL_MATCHERS
+        }
+    )
+    if narrowed:
+        findings.append(
+            Finding.fail(
+                "hook_matcher_covers_every_tool",
+                severity="ERROR",
+                message=f"gate registered under matcher(s) {narrowed}; every tool the matcher "
+                'does not name runs ungated (the canonical entry uses ".*")',
+            )
+        )
+    else:
+        findings.append(
+            Finding.ok(
+                "hook_matcher_covers_every_tool",
+                severity="ERROR",
+                message="gate hook(s) match every tool call",
+            )
+        )
+    unblocked = [h for _, h in gate_pairs if h.get("onFailure") != HOOK_ON_FAILURE]
+    if unblocked:
+        findings.append(
+            Finding.fail(
+                "hook_blocks_on_failure",
+                severity="ERROR",
+                message=f'{len(unblocked)} gate hook(s) lack "onFailure": "block": a hook that '
+                "times out, cannot start, or exits with a code other than 0 or 2 lets the "
+                "call go ahead (Claude Code "
+                f"{HOOK_ON_FAILURE_MIN_CLAUDE_CODE}+ honors the field); run `python -m "
+                "recusal init --repair-launcher` to add it to a canonical launcher",
+            )
+        )
+    else:
+        findings.append(
+            Finding.ok(
+                "hook_blocks_on_failure",
+                severity="ERROR",
+                message='every gate hook sets "onFailure": "block" (honored by Claude Code '
+                f"{HOOK_ON_FAILURE_MIN_CLAUDE_CODE}+; older versions block on exit 2 only)",
+            )
+        )
+    timeouts = sorted({str(h["timeout"]) for _, h in gate_pairs if "timeout" in h})
+    if timeouts:
+        findings.append(
+            Finding.ok(
+                "hook_timeout",
+                severity="INFO",
+                message=f"gate hook timeout(s) {timeouts}s; with failure set to block, a "
+                "timeout refuses the call rather than waving it through",
+            )
+        )
+    return findings
 
 
 def _recusal_hook_commands(settings: dict) -> List[str]:
@@ -281,6 +581,33 @@ def _has_recusal_hook(settings: dict) -> bool:
     return bool(_recusal_hook_commands(settings))
 
 
+#: The deepest ``settings.json`` that ``init`` and the launcher repair write back. Both
+#: rewrite the whole file with indentation, so what they write grows with the square of
+#: its depth. Up to Python 3.12 the encoder stopped near 1,000 levels; on 3.13 it follows
+#: the parser to nearly 10,000 and from 3.14 to tens of thousands. Settings people write
+#: nest a few levels; a file past this is refused as one that cannot be edited, before
+#: it is encoded.
+SETTINGS_MAX_DEPTH = 1_000
+
+
+def _nests_deeper_than(value: Any, limit: int) -> bool:
+    """Whether ``value`` holds a dict or a list more than ``limit`` levels down, the
+    outermost being level 1. A walk with its own stack: no recursion, whatever the depth."""
+    pending = [(value, 1)]
+    while pending:
+        item, level = pending.pop()
+        if isinstance(item, dict):
+            children: Any = item.values()
+        elif isinstance(item, list):
+            children = item
+        else:
+            continue
+        if level > limit:
+            return True
+        pending.extend((child, level + 1) for child in children if isinstance(child, (dict, list)))
+    return False
+
+
 def merge_settings(
     existing_text: Optional[str], *, launcher: str = "auto"
 ) -> Tuple[Optional[str], str]:
@@ -290,6 +617,8 @@ def merge_settings(
     ``already-installed`` / ``unparseable`` / ``unexpected-shape``. ``new_text`` is
     ``None`` whenever the file must not be written (idempotent no-op or refusal),
     so a caller cannot accidentally clobber a file this function refused to merge.
+    Settings nested past ``SETTINGS_MAX_DEPTH`` are ``unparseable``: a file this will
+    not write back whole is one it must not edit.
     """
     entries = _hook_entries(launcher)
     if existing_text is None:
@@ -298,7 +627,8 @@ def merge_settings(
 
     try:
         settings = json.loads(existing_text)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: nested too deeply to parse, which is not a ValueError
         return None, "unparseable"
     if not isinstance(settings, dict):
         return None, "unexpected-shape"
@@ -312,7 +642,15 @@ def merge_settings(
     if not isinstance(pre, list):
         return None, "unexpected-shape"
     pre.extend(entries)
-    return json.dumps(settings, indent=2) + "\n", "merged"
+    if _nests_deeper_than(settings, SETTINGS_MAX_DEPTH):
+        return None, "unparseable"
+    try:
+        return json.dumps(settings, indent=2) + "\n", "merged"
+    except RecursionError:
+        # under the bound the encoder can still stop first (up to Python 3.12 it stops at
+        # the recursion limit, a few levels short of the bound from here): a file this
+        # cannot rewrite whole is one it must not edit, so it is refused the same way
+        return None, "unparseable"
 
 
 def _manual_snippet(launcher: str = "auto") -> str:
@@ -341,13 +679,13 @@ def repair_launcher(project_dir: str, launcher: str = "auto", stdout=None) -> in
         existing_text = f.read()
     try:
         settings = json.loads(existing_text)
-    except ValueError:
+    except (ValueError, RecursionError):
         out.write(f"REFUSING to edit {settings_path} (unparseable); fix it by hand\n")
         return 1
     if not isinstance(settings, dict):
         out.write(f"REFUSING to edit {settings_path} (unexpected shape)\n")
         return 1
-    canonical = {LAUNCHER_COMMAND_POSIX, LAUNCHER_COMMAND_POWERSHELL} | LEGACY_LAUNCHERS
+    canonical = {LAUNCHER_COMMAND_POSIX, LAUNCHER_COMMAND_POWERSHELL} | OLD_LAUNCHERS
     hooks = settings.get("hooks")
     groups = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
     if not isinstance(groups, list):
@@ -373,12 +711,21 @@ def repair_launcher(project_dir: str, launcher: str = "auto", stdout=None) -> in
             kept_groups.append({**group, "hooks": kept_hooks} if "hooks" in group else group)
     entries = _hook_entries(launcher)
     settings.setdefault("hooks", {})["PreToolUse"] = kept_groups + entries
-    new_text = json.dumps(settings, indent=2) + "\n"
+    new_text: Optional[str] = None
+    if not _nests_deeper_than(settings, SETTINGS_MAX_DEPTH):
+        try:
+            new_text = json.dumps(settings, indent=2) + "\n"
+        except RecursionError:
+            pass  # under the bound and still too deep for this interpreter's encoder
+    if new_text is None:
+        # past the bound, or too deep for the encoder: refused as merge_settings refuses
+        # it, before anything is written
+        out.write(f"REFUSING to edit {settings_path} (unparseable); fix it by hand\n")
+        return 1
     if new_text == existing_text:
         out.write("launcher already matches this host; no change\n")
         return 0
-    with open(settings_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(new_text)
+    _atomic_write(settings_path, new_text, expected=existing_text)
     launchers = ", ".join(
         "powershell" if h["hooks"][0].get("shell") == "powershell" else "posix" for h in entries
     )
@@ -411,10 +758,13 @@ def init(
     # 1) The gate script. Never overwrite: an existing gate is the user's policy.
     if os.path.exists(gate_path):
         out.write(f"gate exists, left untouched: {gate_path}\n")
+        from .settings import kept_gate_warnings
+
+        for warning in kept_gate_warnings(gate_path, os.path.abspath(project_dir)):
+            out.write(f"WARNING: {warning}\n")
     else:
         os.makedirs(hooks_dir, exist_ok=True)
-        with open(gate_path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(gate_source(posture, writable_root))
+        _atomic_write(gate_path, gate_source(posture, writable_root), expected="")
         out.write(f"wrote {gate_path}  (posture: {posture})\n")
 
     # 2) settings.json: create or merge, never clobber.
@@ -432,10 +782,22 @@ def init(
         return 1
     if status == "already-installed":
         out.write(f"settings already register the gate, no change: {settings_path}\n")
+        try:
+            installed = json.loads(existing or "{}")
+        except (ValueError, RecursionError):
+            installed = {}
+        if isinstance(installed, dict) and any(
+            h.get("onFailure") != HOOK_ON_FAILURE for h in _recusal_hooks(installed)
+        ):
+            out.write(
+                'the registered launcher predates "onFailure": "block"; without it a hook '
+                "that times out or cannot start lets the call through. Run\n"
+                "  python -m recusal init --repair-launcher\n"
+                "to add it (canonical launchers only; a customized hook is yours to edit).\n"
+            )
     else:
         assert new_text is not None  # created/merged always carry a body
-        with open(settings_path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(new_text)
+        _atomic_write(settings_path, new_text, expected=existing or "")
         out.write(f"{status} {settings_path}\n")
 
     out.write(
@@ -508,6 +870,34 @@ def _fail_closed(reason: str, as_json: bool, out: TextIO) -> int:
     return EXIT_ERROR
 
 
+def _no_duplicate_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    """A JSON object, refused where it names a key twice: the parser keeps only the last."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        keys = [key for key, _ in pairs]
+        twice = next(key for key in keys if keys.count(key) > 1)
+        raise ValueError(f"an object names the key {twice!r} twice")
+    return found
+
+
+def _reject_ambiguous(data: List[Any]) -> None:
+    """Refuse evidence that failed and would not count, or that says it both ways."""
+    for position, item in enumerate(data):
+        if not isinstance(item, dict):
+            continue  # compute_verdict refuses it
+        outcomes = {
+            Finding.coerce({k: v for k, v in item.items() if k != other}, strict=True).passed
+            for key, other in (("status", "passed"), ("passed", "status"))
+            if key in item
+        }
+        if len(outcomes) == 2:
+            raise ValueError(f"finding {position} says both that it passed and that it failed")
+        if outcomes == {False} and "severity" not in item:
+            raise ValueError(
+                f"finding {position} failed and names no severity, so it would not count"
+            )
+
+
 def verdict_command(
     findings_path: str,
     *,
@@ -530,12 +920,16 @@ def verdict_command(
         else:
             with open(findings_path, encoding="utf-8") as fh:
                 text = fh.read()
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         return _fail_closed(f"cannot read findings: {exc}", as_json, out)
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_no_duplicate_keys)
     except ValueError as exc:
         return _fail_closed(f"findings are not valid JSON: {exc}", as_json, out)
+    except RecursionError:
+        # the parser's error for nesting past what it can read is not a ValueError; left
+        # uncaught it ended the command with a traceback and exit 1, which is RETRY here
+        return _fail_closed("findings are nested too deeply to parse", as_json, out)
     if isinstance(data, dict):
         data = data.get("findings")
     if not isinstance(data, list):
@@ -545,15 +939,37 @@ def verdict_command(
     if not data:
         return _fail_closed("no findings - an empty evidence set certifies nothing", as_json, out)
     try:
+        if not lenient:
+            _reject_ambiguous(data)
         verdict = compute_verdict(data, strict=not lenient)
     except (TypeError, ValueError) as exc:
         return _fail_closed(f"evidence rejected: {exc}", as_json, out)
     return _emit_verdict(verdict, as_json, out)
 
 
-def _parse_expect_head(text: str) -> Tuple[int, str]:
-    """Parse an external head anchor formatted ``COUNT:HASH``."""
-    count_text, sep, head = text.partition(":")
+#: ``audit check --checkpoint``: a count in the digits 0 to 9, a colon, and an entry's hash as
+#: recusal writes it, 64 lowercase hex digits.
+_COUNT_HASH = re.compile(r"([0-9]+):([0-9a-f]{64})")
+
+
+def _parse_expect_head(text: str, *, strict: bool = False) -> Tuple[int, str]:
+    """Parse an external head anchor formatted ``COUNT:HASH``.
+
+    Space around it is dropped: a head saved to a file on Windows ends in a carriage return
+    that a shell's ``$(cat head.txt)`` keeps.
+
+    ``strict`` is ``audit check --checkpoint``'s form: the count in the digits 0 to 9 alone
+    and the hash 64 lowercase hex digits, else ``ValueError``, so that a mistyped checkpoint
+    is a usage error, never read as a log in conflict with it, nor as another count (0.23
+    sign-off, 4.7; sign-off review 2, B3). ``audit verify --expect-head`` keeps the form it
+    shipped with in 0.22.0.
+    """
+    if strict:
+        found = _COUNT_HASH.fullmatch(text.strip())
+        if found is None:
+            raise ValueError("its count is not the digits 0 to 9, or its hash not 64 lowercase hex")
+        return int(found.group(1)), found.group(2)
+    count_text, sep, head = text.strip().partition(":")
     if not sep or not count_text.isdigit() or not head:
         raise ValueError(f"--expect-head must be COUNT:HASH, got {text!r}")
     return int(count_text), head
@@ -564,6 +980,7 @@ def audit_verify_command(
     *,
     expect_head: Optional[str] = None,
     as_json: bool = False,
+    print_head: bool = False,
     stdout: Optional[TextIO] = None,
 ) -> int:
     """Verify a hash-chained audit log. Exit: 0 intact, 1 broken, 2 operational error.
@@ -587,35 +1004,485 @@ def audit_verify_command(
             out,
         )
     try:
-        entries = _load_audit_entries(log_path)
+        # the count and the head reported are those of the entries this verdict is on
+        intact, problems, count, head = _verify_read(log_path, expected)
     except (OSError, UnicodeDecodeError) as exc:
         # operational inability to read is exit 2, not a "broken chain" exit 1
         return _fail_closed(f"cannot read audit log: {exc}", as_json, out)
 
     # ONE strict verifier for the library and the CLI (recusal.audit.verify_file):
     # malformed nonblank lines, non-object records, and shape violations are failures.
-    intact, problems = _verify_audit_file(log_path, expected_head=expected)
-
-    head = GENESIS
-    for entry in entries:
-        if isinstance(entry, dict) and isinstance(entry.get("hash"), str):
-            head = entry["hash"]
     if as_json:
         payload = {
             "intact": intact,
-            "entries": len(entries),
+            "entries": count,
             "head": head,
             "problems": problems,
             "exit_code": 0 if intact else 1,
         }
         out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    elif intact and print_head:
+        out.write(f"{count}:{head}\n")
     elif intact:
-        out.write(f"intact - {len(entries)} entries, head {head}\n")
+        out.write(f"intact - {count} entries, head {head}\n")
     else:
-        out.write(f"BROKEN - {len(entries)} entries\n")
+        out.write(f"BROKEN - {count} entries\n")
         for problem in problems:
             out.write(f"  {problem}\n")
     return 0 if intact else 1
+
+
+def audit_check_command(
+    log_path: str,
+    *,
+    checkpoint: Optional[str] = None,
+    checkpoint_file: Optional[str] = None,
+    keys: Sequence[str] = (),
+    witnesses: Sequence[str] = (),
+    call: Optional[str] = None,
+    as_json: bool = False,
+    html: Optional[str] = None,
+    max_age: Optional[str] = None,
+    origin: Optional[str] = None,
+    now: Optional[float] = None,
+    stdout: Optional[TextIO] = None,
+) -> int:
+    """Check an audit log against a checkpoint the customer supplies (it counts as their
+    witness's only when checked with ``witnesses`` and that witness's key):
+    ``checkpoint`` as ``COUNT:HASH``, or ``checkpoint_file``, a C2SP checkpoint whose
+    signatures are checked against ``keys`` (verifier key strings, ``--key``) and
+    ``witnesses``, the witnesses the customer requires (``--witness``), each of whose
+    cosignatures must verify (0.23 ruling D-W1). Exit: 0
+    verified (later entries, if any, named as unwitnessed), 1 short, conflict or broken, or a
+    signature by a key given failed, 2 no checkpoint it can read (or one it refuses, one of
+    another origin than ``origin`` among them), a signed checkpoint whose log signature was not
+    checked against a key given, one a witness required did not cosign (``witness_missing``),
+    a witness key named after the log, one past ``max_age`` (a limit the caller sets, digits and a
+    unit: freshness not established), keys it cannot use, or an ``html`` file it cannot write,
+    3 verified but a call is provisional or not established. ``now`` (POSIX seconds) is the
+    time the age is read against; without it, this computer's clock.
+
+    Two results, never one green "verified": how far the history is verified, and, with
+    ``call``, what that verified prefix establishes for the entry with that hash; beside
+    them, what is known of who made the checkpoint (taken as given, not checked,
+    authenticated, or its signature failed), each signature line named.
+    This renders :func:`recusal.checkpoint.check_log`, which reads the log once, strictly,
+    as ``audit verify`` reads it, and decides everything, the exit code included.
+
+    ``html`` also writes the same result as one offline page (``recusal._audit_html``), to a
+    new file only. Without ``call`` the result then lists every entry the checkpoint covers,
+    in the page and in what is printed alike (one result, rendered twice), up to
+    :data:`HTML_CALLS` of them; past that it writes nothing and exits 2, as it does when the
+    file cannot be written."""
+    from ._signing import SigningUnavailable, read_keys
+    from .checkpoint import (
+        Anchor,
+        ExtensionLines,
+        NoSignature,
+        NotAWitness,
+        OtherOrigin,
+        check_log,
+    )
+    from .tlog import _origin
+
+    out = stdout if stdout is not None else sys.stdout
+    try:
+        read_keys(keys)
+    except ValueError as exc:
+        return _fail_closed(f"--key is not a verifier key you can use: {exc}", as_json, out)
+    try:
+        read_keys(witnesses)
+        read_keys([*keys, *witnesses])
+    except ValueError as exc:
+        why = f"--witness is not a verifier key you can use: {exc}"
+        return _fail_closed(why, as_json, out)
+    limit = None
+    if max_age is not None:
+        try:
+            limit = _parse_duration(max_age)
+        except ValueError:
+            why = (
+                "--max-age is a whole number above 0 and a unit, s, m, h or d (written as 90m, say), "
+                f"got {max_age!r}"
+            )
+            return _fail_closed(why, as_json, out)
+    if origin is not None:
+        try:
+            _origin(origin, "--origin")
+        except ValueError as exc:
+            return _fail_closed(f"--origin is not a log's origin: {exc}", as_json, out)
+    if checkpoint is not None and checkpoint_file is None:
+        if keys:
+            why = "--key checks a signed C2SP checkpoint (--checkpoint-file); COUNT:HASH has none"
+            return _fail_closed(why, as_json, out)
+        if witnesses:
+            why = (
+                "--witness requires a cosignature on a C2SP checkpoint (--checkpoint-file); "
+                "COUNT:HASH has none"
+            )
+            return _fail_closed(why, as_json, out)
+        if limit is not None:
+            why = "--max-age judges a C2SP checkpoint's signed time; COUNT:HASH has none"
+            return _fail_closed(why, as_json, out)
+        if origin is not None:
+            why = (
+                "--origin pins a C2SP checkpoint's origin (--checkpoint-file); COUNT:HASH has none"
+            )
+            return _fail_closed(why, as_json, out)
+        try:
+            anchor = Anchor.count_hash(*_parse_expect_head(checkpoint, strict=True))
+        except ValueError as exc:
+            why = (
+                "--checkpoint must be COUNT:HASH (the count in the digits 0 to 9, a colon, and "
+                "the last entry's hash as 64 lowercase hex digits; for a count of 0, the genesis "
+                f"hash, 64 zeros), got {checkpoint!r}: {exc}"
+            )
+            return _fail_closed(why, as_json, out)
+    elif checkpoint_file is not None and checkpoint is None:
+        flag = "--key" if keys else "--witness"
+        try:
+            with open(checkpoint_file, "rb") as fh:
+                raw = fh.read()
+        except OSError as exc:
+            why = f"cannot read --checkpoint-file {_file_name(checkpoint_file)}: {_why(exc)}"
+            return _fail_closed(why, as_json, out)
+        try:
+            anchor = Anchor.c2sp(raw.decode("utf-8"), keys, origin=origin, witnesses=witnesses)
+        except SigningUnavailable as exc:
+            return _fail_closed(f"{flag} cannot be checked here: {exc}", as_json, out)
+        except NoSignature as exc:
+            return _fail_closed(f"{flag} checks nothing: --checkpoint-file {exc}", as_json, out)
+        except NotAWitness as exc:
+            return _fail_closed(f"--witness is refused: {exc}", as_json, out)
+        except (ExtensionLines, OtherOrigin) as exc:
+            return _fail_closed(f"--checkpoint-file is refused: {exc}", as_json, out)
+        except ValueError as exc:  # a UnicodeDecodeError too
+            return _fail_closed(f"--checkpoint-file is not a C2SP checkpoint: {exc}", as_json, out)
+    else:
+        why = "give one checkpoint: --checkpoint COUNT:HASH or --checkpoint-file FILE"
+        return _fail_closed(why, as_json, out)
+    if html is None:
+        check = check_log(log_path, anchor, calls=call, max_age=limit, now=now)
+    else:
+        from ._audit_html import render
+
+        try:
+            page = open(html, "x", encoding="utf-8", newline="\n")
+        except OSError as exc:
+            name, reason = _file_name(html), _why(exc)
+            why = f"cannot write --html {name}, a new file: {reason}; nothing written"
+            return _fail_closed(why, as_json, out)
+        written = False
+        try:
+            with page:
+                check = check_log(
+                    log_path, anchor, calls=call, covered=call is None, max_age=limit, now=now
+                )
+                listed = len(check.calls) <= HTML_CALLS
+                if listed:
+                    page.write(render(check))
+            written = listed
+        except OSError as exc:
+            why = f"cannot write --html {_file_name(html)}: {_why(exc)}; nothing written"
+            return _fail_closed(why, as_json, out)
+        finally:
+            if not written:
+                os.unlink(html)
+        if not written:
+            why = (
+                f"--html lists every entry the checkpoint covers, up to {HTML_CALLS}; this "
+                f"checkpoint covers {len(check.calls)}. Give --call HASH to write one call's "
+                "page; nothing written"
+            )
+            return _fail_closed(why, as_json, out)
+    if as_json:
+        out.write(json.dumps(check.to_dict(), indent=2, sort_keys=True) + "\n")
+    else:
+        out.write("".join(line + "\n" for line in check.lines()))
+    return check.exit_code
+
+
+_DURATION = re.compile(r"([0-9]+)([smhd])")
+_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def _parse_duration(text: str) -> int:
+    """``--max-age``'s duration in seconds: ASCII digits, above 0, and one unit (``s``, ``m``,
+    ``h`` or ``d``), else ``ValueError``. No unit is assumed, and no digit but 0 to 9 is read
+    (a mistyped limit must not pass as another: 0.23 sign-off, 4.7)."""
+    found = _DURATION.fullmatch(text)
+    if found is None or int(found.group(1)) == 0:
+        raise ValueError(f"not a duration: {text!r}")
+    return int(found.group(1)) * _UNIT_SECONDS[found.group(2)]
+
+
+def _file_name(path: str) -> str:
+    """A file ``audit check`` names in its words: its file name alone, quoted, never the
+    folders it is in (D-V1: what is printed may be sent to an auditor)."""
+    return repr(os.path.basename(os.path.normpath(path)))
+
+
+def _why(exc: OSError) -> str:
+    """An operating system error's reason without the path it carries."""
+    return exc.strerror or type(exc).__name__
+
+
+#: The most calls ``audit check --html`` lists: the page holds each call the checkpoint covers,
+#: about 2.2 KB apiece (5,000 gate decisions made a page of 11.1 MB, measured 2026-12-13).
+HTML_CALLS = 5000
+
+
+def _incomplete_tail(log_path: str) -> Tuple[int, bytes, str]:
+    """Return ``(offset, fragment, refusal)``; an empty refusal means it can be repaired.
+
+    Repaired only where the parser says the record is cut short. One it cannot finish
+    reading (nested too deep, a number too long) may be complete, and so may a line the
+    strict verifier ends at a carriage return, or a record that stray bytes come before
+    (other than a record cut short past its own opening).
+    """
+    offset, fragment = _tail_fragment(log_path)
+    too_large = "audit log ends in a record too large to read; nothing changed"
+    try:
+        if not _parse_fragment(fragment):
+            return offset, fragment, "audit log has no incomplete final record to repair"
+        return offset, fragment, "audit log ends in a complete JSON record; nothing changed"
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        pass
+    except (ValueError, RecursionError):
+        return offset, fragment, too_large
+    cut = fragment.rfind(b"\r") + 1
+    try:
+        if any(isinstance(entry, dict) for entry in _parse_fragment(fragment[:cut])):
+            # whole records that a lone carriage return ends: what follows is the last line
+            offset, fragment = offset + cut, fragment[cut:]
+    except (ValueError, RecursionError):
+        pass
+    for piece in fragment.split(b"\r"):
+        text = piece.decode("utf-8-sig", errors="replace").strip()
+        # the writer's opening: its first place is the record's own, never one nested in it
+        opening = re.search(r'\{"seq": \d+, "timestamp"', text)
+        for start in {0, opening.start() if opening else 0}:
+            try:
+                record, _ = json.JSONDecoder().raw_decode(text, start)
+            except json.JSONDecodeError:
+                continue
+            except (ValueError, RecursionError):
+                return offset, fragment, too_large
+            if isinstance(record, dict):
+                return (
+                    offset,
+                    fragment,
+                    "audit log's last line holds a complete record and other bytes; nothing "
+                    "changed. Correct its line endings, encoding or stray bytes, and do not "
+                    "truncate it",
+                )
+    return offset, fragment, ""
+
+
+def _write_damaged_backup(log_fh: BinaryIO, backup: str, size: int) -> None:
+    """Copy the ``size`` bytes of the open log to a new, durable file, or leave no file.
+
+    Created exclusively and readable by its owner alone, then given the log's own group and
+    mode; where the group cannot be given, it stays with its owner. On Windows a new file
+    takes its folder's access list. The size is read again last, just before the caller
+    truncates, so what a writer outside the lock appended meanwhile is kept.
+    """
+    fd = _create_new(backup)
+    try:
+        with os.fdopen(fd, "wb") as backup_fh:
+            log_fh.seek(0)
+            shutil.copyfileobj(log_fh, backup_fh, 1024 * 1024)
+            if log_fh.tell() != size:
+                raise OSError("the audit log changed while it was being copied")
+            backup_fh.flush()
+            info = os.fstat(log_fh.fileno())
+            mode = stat.S_IMODE(info.st_mode)
+            if sys.platform != "win32" and os.fstat(backup_fh.fileno()).st_gid != info.st_gid:
+                try:
+                    os.chown(backup, -1, info.st_gid)
+                except OSError:
+                    mode &= 0o700
+            os.chmod(backup, mode)
+            os.fsync(backup_fh.fileno())
+        _sync_directory(os.path.dirname(os.path.abspath(backup)))
+        if os.fstat(log_fh.fileno()).st_size != size:
+            raise OSError("the audit log changed while it was being copied")
+    except BaseException:
+        try:
+            os.unlink(backup)
+        except OSError:
+            pass
+        raise
+
+
+def _verify_repaired(log_path: str) -> Tuple[bool, List[str]]:
+    """The strict verifier, with a log it cannot finish reading reported as not verified."""
+    try:
+        return _verify_audit_file(log_path)
+    except MemoryError:
+        return False, ["not enough memory to verify the audit log"]
+    except (ValueError, RecursionError) as exc:
+        return False, [f"the audit log cannot be read ({type(exc).__name__})"]
+
+
+def audit_repair_command(
+    log_path: str,
+    *,
+    as_json: bool = False,
+    stdout: Optional[TextIO] = None,
+) -> int:
+    """Back up and remove only an incomplete final JSONL record, then verify.
+
+    Exit: 0 repaired and intact, 1 refused or still broken, 2 operational error, which a
+    repaired log that could not be synced to disk is too.
+    """
+    out = stdout if stdout is not None else sys.stdout
+    base: Dict[str, Any] = {
+        "repaired": False,
+        "offset": None,
+        "tail_length": None,
+        "backup": None,
+        "verification": None,
+        "problems": [],
+    }
+
+    def emit(message: str, code: int, problems: Optional[List[str]] = None) -> int:
+        base["problems"] = [message] if problems is None else problems
+        base["exit_code"] = code
+        if as_json:
+            out.write(json.dumps(base, indent=2, sort_keys=True) + "\n")
+        else:
+            out.write(message + "\n")
+        return code
+
+    if not os.path.exists(log_path):
+        return emit(f"audit log not found: {log_path}", 2)
+    if os.path.islink(log_path):
+        # a writer's append lock is named for the path it was given
+        return emit(
+            "audit log is a symbolic link; stop every writer, then repair the file it points to", 1
+        )
+    try:
+        offset, fragment, refusal = _incomplete_tail(log_path)
+    except (OSError, MemoryError) as exc:
+        return emit(f"cannot read audit log: {str(exc) or 'out of memory'}", 2)
+    if refusal:
+        return emit(refusal, 1)
+
+    base["offset"] = offset
+    base["tail_length"] = len(fragment)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    backup = f"{log_path}.{stamp}.damaged"
+    truncate_error: Optional[OSError] = None
+    step = "lock the audit log"
+    try:
+        with _interprocess_lock(log_path + ".lock"):
+            step = "open the audit log for repair"
+            with open(log_path, "r+b") as log_fh:
+                # the first look was outside the lock: a writer may have appended since
+                if _incomplete_tail(log_path) != (offset, fragment, ""):
+                    return emit("audit log changed during repair; original left untouched", 2)
+                step = f"create damaged backup {backup}"
+                _write_damaged_backup(log_fh, backup, offset + len(fragment))
+                base["backup"] = backup
+                try:
+                    log_fh.truncate(offset)
+                    log_fh.flush()
+                    os.fsync(log_fh.fileno())
+                except OSError as exc:
+                    truncate_error = exc
+            if truncate_error is not None and os.path.getsize(log_path) != offset:
+                return emit(
+                    f"backup: {backup}; truncation failed: {truncate_error}",
+                    2,
+                    [f"could not truncate audit log: {truncate_error}"],
+                )
+            base["repaired"] = True
+            intact, problems = _verify_repaired(log_path)
+    except (OSError, MemoryError) as exc:
+        reason = str(exc) or "out of memory"
+        if base["backup"] is None:
+            return emit(f"could not {step}: {reason}; original left untouched", 2)
+        return emit(f"backup: {backup}; repair did not finish: {reason}", 2)
+
+    base["verification"] = "passed" if intact else "failed"
+    unsynced = 0 if truncate_error is None else 2
+    note = (
+        ""
+        if truncate_error is None
+        else f" (truncation reported an error: {truncate_error}); the repair may not be on disk yet, so "
+        "check the disk before any writer resumes"
+    )
+    removed = f"removed incomplete tail at offset {offset}; backup: {backup}; strict verification"
+    if truncate_error is not None:
+        problems = [*problems, f"truncation reported an error: {truncate_error}"]
+    if intact:
+        return emit(f"{removed} passed{note}", unsynced, problems)
+    return emit(
+        f"{removed} failed; leave the truncated file in place and investigate the "
+        "reported problems: " + "; ".join(problems),
+        unsynced or 1,
+        problems,
+    )
+
+
+def key_generate_command(
+    name: str,
+    out_path: str,
+    *,
+    algorithm: str = "ML-DSA-44",
+    as_json: bool = False,
+    stdout: Optional[TextIO] = None,
+) -> int:
+    """``recusal key generate``: make a new private key named ``name`` in a new file at
+    ``out_path`` (:func:`recusal._signing.generate_key`) and print its verifier key, the
+    public half, for whoever checks its signatures. Exit 0 made; 2 refused, with nothing
+    written: no ``witness`` extra, a file already at ``out_path`` (never written over), a
+    folder that cannot take it, or a name no log or witness may have. The private key is
+    never printed."""
+    out = sys.stdout if stdout is None else stdout
+    from ._signing import SigningUnavailable, generate_key, parse_key
+
+    try:
+        vkey = generate_key(name, out_path, algorithm=algorithm)
+    except SigningUnavailable as exc:
+        return _fail_closed(f"no key was made: {exc}", as_json, out)
+    except FileExistsError:
+        why = f"no key was made: {out_path} exists, and a key file is never written over"
+        return _fail_closed(why, as_json, out)
+    except OSError as exc:
+        return _fail_closed(f"no key was made: cannot create {out_path}: {_why(exc)}", as_json, out)
+    except ValueError as exc:
+        return _fail_closed(f"no key was made: {exc}", as_json, out)
+    key_id = parse_key(vkey).key_id.hex()
+    if os.name == "nt":
+        access = (
+            "made with mode 0600, which Windows does not enforce: the file takes its folder's "
+            "access list, which recusal neither sets nor checks, so keep it in a folder only "
+            "its owner can open"
+        )
+    else:
+        access = "owner-only (mode 0600)"
+    if as_json:
+        payload = {
+            "name": name,
+            "algorithm": algorithm,
+            "key_id": key_id,
+            "key_file": out_path,
+            "key_file_access": access,
+            "verifier_key": vkey,
+            "exit_code": 0,
+        }
+        out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        return 0
+    out.write(
+        f"made a new {algorithm} key named {name}, key ID {key_id}\n"
+        f"private key: in {out_path}, a new file, {access}; it signs, so give it to no one\n"
+        "verifier key (public: give it to whoever checks this key's signatures, with "
+        "audit check --key, or --witness for a witness's key):\n"
+        f"{vkey}\n"
+    )
+    return 0
 
 
 def _launcher_platform_findings(gate_hooks: List[dict]) -> List[Finding]:
@@ -684,6 +1551,39 @@ def _launcher_platform_findings(gate_hooks: List[dict]) -> List[Finding]:
                 "interpreters without recusal",
             )
         )
+    if any(str(h.get("command", "")) in UNGUARDED_LAUNCHERS for h in gate_hooks):
+        findings.append(
+            Finding.fail(
+                "launcher_shell_strategy",
+                severity="WARNING",
+                message="a launcher registered by 0.10.1 through 0.12.0 is in use: if "
+                "CLAUDE_PROJECT_DIR is empty it looks for the gate at the filesystem root "
+                "instead of in this project, and refuses every call without naming the "
+                "cause when none is there - run `recusal init --repair-launcher` to register "
+                "the launcher that refuses an empty CLAUDE_PROJECT_DIR by name",
+            )
+        )
+    if any(_PROBE_OPEN in str(h.get("command", "")) for h in gate_hooks):
+        findings.append(
+            Finding.fail(
+                "launcher_import_path",
+                severity="ERROR",
+                message="a launcher registered before 0.19.2 is in use: it can run a Python file "
+                "written to the project directory before the gate is asked - run `recusal init "
+                "--repair-launcher` to replace it (a customized launcher is yours to edit)",
+            )
+        )
+    if any(start in str(h.get("command", "")) for h in gate_hooks for start in _SHEBANG_STARTS):
+        findings.append(
+            Finding.fail(
+                "launcher_interpreter",
+                severity="WARNING",
+                message="a launcher registered before 0.19.3 is in use: on Windows the gate may run on "
+                "another Python than the one that has this recusal - run `recusal init "
+                "--repair-launcher` to replace it (in a customized launcher, add `-u` before the "
+                "gate's path)",
+            )
+        )
     if not findings and (posix or powershell):
         findings.append(
             Finding.ok(
@@ -693,6 +1593,18 @@ def _launcher_platform_findings(gate_hooks: List[dict]) -> List[Finding]:
             )
         )
     return findings
+
+
+def _local_settings_disable_hooks(claude_dir: str) -> bool:
+    """Whether ``settings.local.json``, which outranks ``settings.json``, may turn hooks off."""
+    try:
+        with open(os.path.join(claude_dir, "settings.local.json"), encoding="utf-8") as fh:
+            local = json.load(fh)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):
+        return True
+    return isinstance(local, dict) and local.get("disableAllHooks") is True
 
 
 def doctor_findings(project_dir: str) -> List[Finding]:
@@ -721,6 +1633,7 @@ def doctor_findings(project_dir: str) -> List[Finding]:
             with open(gate_path, encoding="utf-8") as fh:
                 gate_source_text = fh.read()
             compile(gate_source_text, gate_path, "exec")
+            calls = any(isinstance(n, ast.Call) for n in ast.walk(ast.parse(gate_source_text)))
         except (OSError, SyntaxError, ValueError) as exc:
             findings.append(
                 Finding.fail(
@@ -732,6 +1645,17 @@ def doctor_findings(project_dir: str) -> List[Finding]:
                 )
             )
         else:
+            # read, never run: a project being checked is not trusted to execute
+            if not calls:
+                findings.append(
+                    Finding.fail(
+                        "gate_decides",
+                        severity="CRITICAL",
+                        message="the gate has no code that could refuse a call, so every call "
+                        "goes ahead - remove it and run `python -m recusal init`",
+                        path=gate_path,
+                    )
+                )
             findings.append(
                 Finding.ok(
                     "gate_script",
@@ -762,7 +1686,7 @@ def doctor_findings(project_dir: str) -> List[Finding]:
         try:
             with open(settings_path, encoding="utf-8") as fh:
                 settings = json.load(fh)
-        except ValueError:
+        except (ValueError, RecursionError):
             findings.append(
                 Finding.fail(
                     "hook_registered",
@@ -771,7 +1695,9 @@ def doctor_findings(project_dir: str) -> List[Finding]:
                 )
             )
         else:
-            gate_hooks = _recusal_hooks(settings if isinstance(settings, dict) else {})
+            settings_dict = settings if isinstance(settings, dict) else {}
+            gate_pairs = _recusal_hook_groups(settings_dict)
+            gate_hooks = [hook for _, hook in gate_pairs]
             commands = [str(h["command"]) for h in gate_hooks]
             if not commands:
                 findings.append(
@@ -807,6 +1733,22 @@ def doctor_findings(project_dir: str) -> List[Finding]:
                         )
                     )
                 findings.extend(_launcher_platform_findings(gate_hooks))
+                findings.extend(_registration_findings(settings_dict, gate_pairs))
+    if _local_settings_disable_hooks(claude_dir):
+        findings.append(
+            Finding.fail(
+                "hooks_enabled_locally",
+                severity="CRITICAL",
+                message='settings.local.json sets "disableAllHooks": true, or cannot be read, so '
+                "nothing shows that the gate runs",
+            )
+        )
+
+    if gate_source_text:
+        from .settings import doctor_settings_findings
+
+        # the gate's project root is the project it is installed in
+        findings.extend(doctor_settings_findings(gate_source_text, os.path.abspath(project_dir)))
 
     findings.append(
         Finding.ok(
@@ -823,10 +1765,17 @@ def doctor_command(
     *,
     as_json: bool = False,
     stdout: Optional[TextIO] = None,
+    host: str = "claude-code",
+    scope: str = "project",
 ) -> int:
     """Health-check a scaffolded gate. Exit: 0 healthy, 1 degraded, 2 not installed."""
     out = stdout if stdout is not None else sys.stdout
-    findings = doctor_findings(project_dir)
+    if host == "codex":
+        from .codex import doctor_findings as codex_findings
+
+        findings = codex_findings(project_dir, scope=scope)
+    else:
+        findings = doctor_findings(project_dir)
     verdict = compute_verdict(findings)
     if as_json:
         payload = _verdict_payload(verdict)
@@ -834,7 +1783,14 @@ def doctor_command(
         out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     else:
         for f in findings:
-            mark = "ok  " if f.passed else "FAIL"
+            # a warning is not a failure: the verdict still passes, so the mark says so
+            mark = (
+                "ok  "
+                if f.passed
+                else {"WARNING": "WARN", "INFO": "info"}.get(
+                    str(getattr(f.severity, "value", f.severity)), "FAIL"
+                )
+            )
             out.write(f"  [{mark}] {f.check}: {f.message}\n")
         out.write(f"{verdict.decision.value} - {verdict.message}\n")
     return EXIT_BY_DECISION[verdict.decision]
@@ -871,19 +1827,6 @@ class Observation(NamedTuple):
     resolved: Dict[str, Optional[Dict[str, str]]]
 
 
-def _atomic_write(path: str, text: str) -> None:
-    """Write ``text`` to ``path`` atomically: a crash mid-write never leaves a truncated
-    manifest (a half-written pin is approved truth corrupted). Same-directory temp so the
-    ``os.replace`` is atomic on one filesystem."""
-    directory = os.path.dirname(os.path.abspath(path))
-    tmp = os.path.join(directory, f".{os.path.basename(path)}.tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
-
-
 def _collect_catalog(
     *,
     from_file: Optional[str] = None,
@@ -894,6 +1837,7 @@ def _collect_catalog(
     minimal_env: bool = True,
     pinned: Optional[Dict[str, Any]] = None,
     resolve_executables: bool = False,
+    config_servers: Optional[Tuple[Dict[str, Any], Dict[str, Any]]] = None,
 ) -> Observation:
     """Assemble an :class:`Observation` from the CLI's sources.
 
@@ -939,16 +1883,16 @@ def _collect_catalog(
         entry = pinned.get("servers", {}).get(name)
         return isinstance(entry, dict) and entry.get("resolved_executable") is not None
 
-    def _resolve_identity(name: str, argv: List[str]) -> None:
+    def _resolve_identity(name: str, argv: List[str], cwd: Optional[str] = None) -> None:
         """Record the resolved executable identity when this pass needs it."""
         if resolve_executables:
             # pin path: an identity that cannot be established refuses the pin
-            resolved[name] = resolve_executable_identity(argv)
+            resolved[name] = resolve_executable_identity(argv, cwd=cwd)
         elif _pinned_strict(name):
             # verify path: failure is the EXPLICIT None observation; the kernel turns
             # it into the CRITICAL refusal instead of an operational error
             try:
-                resolved[name] = resolve_executable_identity(argv)
+                resolved[name] = resolve_executable_identity(argv, cwd=cwd)
             except McpFetchError:
                 resolved[name] = None
 
@@ -964,11 +1908,25 @@ def _collect_catalog(
 
     if from_file:
         with open(from_file, encoding="utf-8") as fh:
-            data = json.load(fh)
+            try:
+                data = json.load(fh)
+            except RecursionError:
+                # not a ValueError, so both commands' fail-closed handlers would miss it
+                raise ValueError(f"{from_file} is nested too deeply to parse") from None
         # The MODE is chosen by --server, not by sniffing a "tools" key: with --server the
         # file is a single server's raw tools/list result; without it, a {server: tools}
         # mapping. This removes the ambiguity where a mapping with a server literally named
         # "tools" was misread as a raw result and its siblings silently dropped.
+        for part in [data, *data.values()] if isinstance(data, dict) else []:
+            if (
+                isinstance(part, dict)
+                and isinstance(part.get("tools"), list)
+                and part.get("nextCursor")
+            ):
+                raise ValueError(
+                    f"{from_file} holds one page of a longer tools/list (it has a nextCursor); "
+                    "put the tools of every page in it"
+                )
         if server:
             if isinstance(data, dict) and isinstance(data.get("tools"), list):
                 tools = data["tools"]  # a raw tools/list result, or the rich shape
@@ -1014,7 +1972,8 @@ def _collect_catalog(
                             f"{from_file}: server {name!r} 'instructions' must be a string or null"
                         )
                     _add(str(name), value["tools"])
-                    instructions[str(name)] = {"observed": True, "text": text}
+                    # the key decides the claim, as with --server above
+                    instructions[str(name)] = {"observed": "instructions" in value, "text": text}
                 else:
                     raise ValueError(
                         f"{from_file}: server {name!r} must map to a tool list, or to "
@@ -1047,7 +2006,10 @@ def _collect_catalog(
         instructions[name] = {"observed": True, "text": observed["instructions"]}
 
     if claude_config:
-        stdio_servers, remote_servers = servers_from_claude_config(claude_config, notes=notes)
+        # what a caller already read and approved is what runs, not a second read of the file
+        stdio_servers, remote_servers = config_servers or servers_from_claude_config(
+            claude_config, notes=notes
+        )
         # gate EVERY configured server - stdio AND remote - before executing ANY: an
         # unpinned or drifted server of any transport must refuse first, and one bad
         # server must not let its siblings launch before the refusal surfaces
@@ -1057,7 +2019,7 @@ def _collect_catalog(
             for name, remote_source in remote_servers.items():
                 _gate_launch(name, remote_source)
         for name, spec in stdio_servers.items():
-            _resolve_identity(name, [str(a) for a in spec["command"]])
+            _resolve_identity(name, [str(a) for a in spec["command"]], spec["cwd"])
             observed = fetch_server_stdio(
                 spec["command"],
                 env=spec["env"],
@@ -1222,14 +2184,16 @@ def mcp_pin_command(
             out,
         )
     launches_planned = bool(stdio)
-    if claude_config and not launches_planned:
+    config_servers = None
+    config_notes: List[str] = []
+    if claude_config:
         # parsing is safe (no execution); approval is required only when a stdio
         # process would actually run, so a remote-only config plus --from needs none
         try:
-            config_stdio, _ = servers_from_claude_config(claude_config)
+            config_servers = servers_from_claude_config(claude_config, notes=config_notes)
         except (OSError, ValueError) as exc:
             return _fail_closed(f"could not read the configuration: {exc}", as_json, out)
-        launches_planned = bool(config_stdio)
+        launches_planned = launches_planned or bool(config_servers[0])
     if launches_planned and not approve_server_launch:
         return _fail_closed(
             "pinning from --stdio/--claude-config EXECUTES the configured server "
@@ -1257,6 +2221,7 @@ def mcp_pin_command(
             timeout=timeout,
             minimal_env=minimal_env,
             resolve_executables=resolve_executable,
+            config_servers=config_servers,
         )
     except (OSError, ValueError, McpFetchError) as exc:
         # notes accrued before the failure (e.g. URL-skipped servers) are lost on this
@@ -1264,7 +2229,7 @@ def mcp_pin_command(
         return _fail_closed(f"could not observe the catalog: {exc}", as_json, out)
     catalog = obs.catalog
     if not as_json:  # notes are prose; under --json they would corrupt the payload
-        for note in obs.notes:
+        for note in config_notes + obs.notes:
             out.write(f"note: {note}\n")
     if obs.unfetchable:
         # a partial pin reads as a full one: a configured remote server whose catalog
@@ -1368,7 +2333,7 @@ def mcp_pin_command(
         # replaced wholesale and holds no comparable scope claim.
         try:
             prior = json.loads(existing)
-        except ValueError:
+        except (ValueError, RecursionError):
             prior = None
         if isinstance(prior, dict) and prior.get("manifest_version") == MANIFEST_VERSION:
             try:
@@ -1561,10 +2526,198 @@ def _add_mcp_source_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+#: the one-time question init asks at a terminal (Philip 2026-12-10: "yes, add the init
+#: question to .22"); routine cleanup only, never git clean, which has its own consent
+CLEANUP_QUESTION = (
+    "Stop refusing a recursive rm of build, dist or node_modules, when the folder named is "
+    "directly under a project's root? Your agent's own permission checks still decide "
+    "whether it runs. This writes an allow entry to .recusal.json in your home folder, for "
+    "every project; a project can still protect a folder. [y/N] "
+)
+
+
+def cleanup_entry() -> str:
+    """The home file's cleanup grant as JSON, the entry ``recusal init`` writes: what a
+    person adds to the ``allow`` list of the home ``.recusal.json`` by hand, for a setup
+    where no one can answer at a terminal."""
+    from .settings import CLEANUP_FOLDERS
+
+    return json.dumps({"rule": "destructive_command", "remove": list(CLEANUP_FOLDERS)})
+
+
+def _console(fd: int) -> bool:
+    """Whether descriptor ``fd`` is a Windows console."""
+    try:
+        import ctypes
+        import importlib
+
+        handle = importlib.import_module("msvcrt").get_osfhandle(fd)
+        mode = ctypes.c_ulong()
+        kernel32 = getattr(ctypes, "windll").kernel32  # Windows only
+        return bool(kernel32.GetConsoleMode(ctypes.c_void_p(handle), ctypes.byref(mode)))
+    except (ImportError, OSError, AttributeError, ValueError):
+        return False
+
+
+def _is_terminal(stream: Any) -> bool:
+    """Whether ``stream`` is a terminal a person types into. On Windows the null device
+    answers ``isatty()`` too, as every character device does, so there a stream with a
+    descriptor must also be a console. A stream with no descriptor of its own is one a
+    caller in this process made, read by its ``isatty()``."""
+    isatty = getattr(stream, "isatty", None)
+    try:
+        if not callable(isatty) or not isatty():
+            return False
+    except (OSError, ValueError):
+        return False
+    if os.name != "nt":
+        return True
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return True
+    return _console(fd)
+
+
+def cleanup_question(
+    code: int,
+    posture: str,
+    answer: Optional[str],
+    *,
+    stdin: Any = None,
+    stdout: Any = None,
+    stderr: Any = None,
+    home: Optional[str] = None,
+    gate: Optional[Tuple[str, Optional[str]]] = None,
+) -> int:
+    """After init has written a gate (``code`` 0), ask once whether to allow routine
+    cleanup. The grant is written only after a confirmation typed at a terminal: stdin and
+    stdout both a terminal (:func:`_is_terminal`), the question asked there and a yes read
+    back. ``answer`` is ``--allow-cleanup``'s: ``no`` writes nothing and asks nothing;
+    ``yes`` asks for that confirmation, and where stdin and stdout are not both a terminal
+    writes nothing and returns 1, saying the grant needs a person at a terminal and the
+    entry a person can add by hand (:func:`cleanup_entry`). With no answer, anywhere but a
+    terminal nothing is asked and nothing is written. This holds however the program was
+    started: every way to run ``recusal init`` reaches this function. An allowlist gate
+    does not read settings files, so it is not asked.
+
+    ``gate`` is the installed gate and the project root it uses, as init leaves them. The
+    question is asked only where that gate uses the grant (:func:`cleanup_unused_by`): a
+    gate kept from before 0.22, a custom gate or one with no project root is not asked, and
+    the home file is left as it is. ``--allow-cleanup yes`` there still asks, for
+    provisioning, and on a yes writes the grant and says plainly that this gate does not
+    use it and that it applies to every other project whose gate does. Returns init's
+    code, or 1 when the answer was yes and the grant was not written for want of a
+    terminal or could not be written."""
+    from .settings import (
+        CLEANUP_FOLDERS,
+        SETTINGS_NAME,
+        SettingsError,
+        cleanup_unused_by,
+        grant_cleanup,
+        load_settings,
+    )
+
+    stdin = sys.stdin if stdin is None else stdin
+    stdout = sys.stdout if stdout is None else stdout
+    stderr = sys.stderr if stderr is None else stderr
+    if code != 0:
+        return code
+    if posture != "deny-list":
+        if answer is not None:
+            stdout.write("Cleanup not written: an allowlist gate does not read settings files.\n")
+        return code
+    folder = home if home is not None else os.path.expanduser("~")
+    try:
+        already = load_settings(folder, None).cleanup
+    except SettingsError as e:
+        stderr.write(f"recusal init: cleanup not asked: {e}\n")
+        return 1 if answer == "yes" else code
+    if all(name in already for name in CLEANUP_FOLDERS):
+        stdout.write("Routine cleanup (build, dist, node_modules) is already allowed.\n")
+        return code
+    unused = cleanup_unused_by(*gate) if gate is not None else None
+    if unused is not None and answer != "yes":
+        stdout.write(f"Routine cleanup not asked: {unused}. Home settings unchanged.\n")
+        return code
+    if answer == "no":
+        stdout.write("Nothing written. Home settings unchanged.\n")
+        return code
+    # the grant is the operator's to give: written only on a yes typed at a terminal, so a
+    # program that starts init with its input and output piped (an agent's shell) cannot
+    if not all(_is_terminal(s) for s in (stdin, stdout)):
+        if answer is None:
+            stdout.write(
+                "Routine cleanup not asked (not at a terminal). Home settings unchanged. "
+                "To allow it: run recusal init --allow-cleanup yes at a terminal\n"
+            )
+            return code
+        stderr.write(
+            "recusal init: the cleanup grant was not written: it needs a person at a "
+            "terminal to confirm it, and stdin and stdout are not both a terminal. The gate "
+            "is set up; home settings unchanged. For a setup with no one at a terminal, a "
+            'person adds this entry to the "allow" list of '
+            f"{os.path.join(folder, SETTINGS_NAME)} by hand: {cleanup_entry()}\n"
+        )
+        return 1
+    stdout.write(CLEANUP_QUESTION)
+    stdout.flush()
+    reply = stdin.readline().strip().lower()
+    if reply not in ("y", "yes"):
+        stdout.write("Nothing written. Home settings unchanged.\n")
+        return code
+    try:
+        path, added = grant_cleanup(folder)
+    except (SettingsError, OSError, ValueError) as e:
+        stderr.write(f"recusal init: cleanup not written: {e}\n")
+        return 1
+    stdout.write(f"Wrote to {path}: allow removing {', '.join(added)} at a project root.\n")
+    if unused is not None:
+        stdout.write(
+            f"This gate does not use it: {unused}. It applies to every other project "
+            "whose gate reads settings files.\n"
+        )
+    return code
+
+
+def _installed_gate(args: Any) -> Tuple[str, Optional[str]]:
+    """The gate ``init`` leaves for these arguments, and the project root it uses: the
+    Claude Code gate under the project's .claude folder, rooted at the project; the Codex
+    gate in its config folder, rooted three folders up for a project install and with no
+    root for a user install (as doctor reads them)."""
+    if args.host == "codex":
+        from .codex import GATE_FILENAME as CODEX_GATE
+        from .codex import config_folder
+
+        gate = os.path.join(config_folder(args.dir, args.scope), "hooks", CODEX_GATE)
+        root = (
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(gate))))
+            if args.scope == "project"
+            else None
+        )
+        return gate, root
+    return os.path.join(args.dir, ".claude", "hooks", GATE_FILENAME), os.path.abspath(args.dir)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    """Run a command. An error no command answers itself is exit 2: 1 means something else."""
+    for stream, options in (
+        (sys.stdin, {"encoding": "utf-8", "errors": "strict"}),
+        (sys.stdout, {"errors": "backslashreplace"}),
+    ):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(**options)
+    try:
+        return _run(argv)
+    except Exception as exc:  # noqa: BLE001, a traceback would exit 1
+        as_json = "--json" in (sys.argv[1:] if argv is None else argv)
+        return _fail_closed(f"{type(exc).__name__}: {exc}", as_json, sys.stdout)
+
+
+def _run(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m recusal",
-        description="Recusal: deterministic governance for Claude agents.",
+        description="Recusal: a gate for AI agent tool calls.",
     )
     parser.add_argument("--version", action="version", version=f"recusal {__version__}")
     sub = parser.add_subparsers(dest="command")
@@ -1605,6 +2758,44 @@ def main(argv: Optional[List[str]] = None) -> int:
         "install whose POSIX launcher fails OPEN under the PowerShell fallback); custom "
         "hooks and the gate policy file are never touched",
     )
+    p_init.add_argument(
+        "--host",
+        choices=["claude-code", "codex"],
+        default="claude-code",
+        help="scaffold for Claude Code (.claude/) or Codex CLI (.codex/)",
+    )
+    p_init.add_argument(
+        "--scope",
+        choices=["project", "user"],
+        default="project",
+        help="Codex only: the project's .codex folder, or your Codex folder (CODEX_HOME or "
+        "~/.codex) for every project",
+    )
+    p_init.add_argument(
+        "--python",
+        default=None,
+        help="Codex only: the interpreter the hook runs the gate with, by absolute path "
+        "(default: the one running this command); it must be able to import recusal",
+    )
+    p_init.add_argument(
+        "--audit",
+        metavar="PATH",
+        default=None,
+        help="Codex only: write an audited gate that records its decisions to this "
+        "hash-chained audit log; a call whose decision cannot be recorded is refused, and "
+        "stderr says when that refusal is not on record. A relative PATH is "
+        "resolved against --dir now, and the gate holds the absolute path",
+    )
+    p_init.add_argument(
+        "--allow-cleanup",
+        choices=["yes", "no"],
+        default=None,
+        help="answer the one-time cleanup question: yes asks you to confirm at a terminal, "
+        "then writes an allow entry for build, dist and node_modules to .recusal.json in "
+        "your home folder (a recursive rm of those folders directly under a project root); "
+        "with stdin and stdout not both a terminal, yes writes nothing and exits 1. no "
+        "writes nothing. Without it, init asks only when run at a terminal",
+    )
 
     p_verdict = sub.add_parser(
         "verdict",
@@ -1637,7 +2828,116 @@ def main(argv: Optional[List[str]] = None) -> int:
         metavar="COUNT:HASH",
         help="external anchor for the head; catches truncation, tail rewrite, forged appends",
     )
-    p_verify.add_argument(
+    verify_output = p_verify.add_mutually_exclusive_group()
+    verify_output.add_argument(
+        "--json", action="store_true", help="emit the result as JSON instead of text"
+    )
+    verify_output.add_argument(
+        "--print-head",
+        action="store_true",
+        help="print COUNT:HASH after successful verification, for use as --expect-head",
+    )
+    p_check = audit_sub.add_parser(
+        "check",
+        help="check a log against a checkpoint you supply: how far it is verified, and what "
+        "that shows for a call (exit 0 verified, which says a witness of yours saw it only "
+        "where the checkpoint is witnessed; 1 not; 2 error, a signed checkpoint not checked, a "
+        "witness you required missing, or overdue under --max-age; 3 a call provisional or "
+        "not established)",
+    )
+    p_check.add_argument("log", help="path to the JSONL audit log")
+    p_check_anchor = p_check.add_mutually_exclusive_group(required=True)
+    p_check_anchor.add_argument(
+        "--checkpoint",
+        metavar="COUNT:HASH",
+        help="a checkpoint you supply, as a count and the last entry's hash; it carries no "
+        "signature, so nothing shows who made it",
+    )
+    p_check_anchor.add_argument(
+        "--checkpoint-file",
+        metavar="FILE",
+        help="a C2SP checkpoint (tlog-checkpoint) you supply; a signed one exits 2 unless "
+        "--key checks its log's signature, and it counts as your witness's only when it is "
+        "checked with --witness and that witness's key",
+    )
+    p_check.add_argument(
+        "--key",
+        metavar="KEYSTRING",
+        action="append",
+        default=[],
+        dest="keys",
+        help="a verifier key (name+keyid+key) you obtained yourself, to check the checkpoint's "
+        "signatures; repeat for the log's and each witness's key (needs recusal[witness])",
+    )
+    p_check.add_argument(
+        "--witness",
+        metavar="KEYSTRING",
+        action="append",
+        default=[],
+        dest="witnesses",
+        help="the verifier key of a witness you require, obtained yourself: its cosignature "
+        "must verify (witnessed), else exit 2 where it is missing, 1 where it fails; repeat "
+        "for each witness you require (needs recusal[witness])",
+    )
+    p_check.add_argument(
+        "--call", metavar="HASH", help="the entry hash of a call: what the checkpoint shows"
+    )
+    p_check.add_argument(
+        "--json", action="store_true", help="emit the result as JSON instead of text"
+    )
+    p_check.add_argument(
+        "--html",
+        metavar="FILE",
+        help="also write the result as one offline HTML page, a new file; without --call it "
+        "lists every entry the checkpoint covers, up to 5000",
+    )
+    p_check.add_argument(
+        "--max-age",
+        metavar="DURATION",
+        help="a freshness limit you set, digits and a unit, s, m, h or d; none by default. "
+        "Past it by this computer's clock, ahead of that clock, or with no signed time that "
+        "verifies, the checkpoint is overdue: exit 2, freshness not established",
+    )
+    p_check.add_argument(
+        "--origin",
+        metavar="ORIGIN",
+        help="the log origin you expect (NAME/recusal-audit/v1/DEPLOYMENT): a checkpoint of "
+        "any other is refused, exit 2",
+    )
+    p_repair = audit_sub.add_parser(
+        "repair", help="back up and remove an incomplete final record, then verify"
+    )
+    p_repair.add_argument("log", help="path to the JSONL audit log")
+    p_repair.add_argument(
+        "--json", action="store_true", help="emit the result as JSON instead of text"
+    )
+
+    p_key = sub.add_parser("key", help="make a signing key (needs recusal[witness])")
+    key_sub = p_key.add_subparsers(dest="key_command")
+    p_generate = key_sub.add_parser(
+        "generate",
+        help="make a new private key in a new file and print its verifier key (exit 0 made, "
+        "2 refused, nothing written)",
+    )
+    p_generate.add_argument(
+        "name",
+        help="the key's name: a log's key is named after its origin "
+        "(NAME/recusal-audit/v1/DEPLOYMENT), a witness's after the witness",
+    )
+    p_generate.add_argument(
+        "--out",
+        required=True,
+        metavar="FILE",
+        help="the new key file; an existing file is never written over",
+    )
+    p_generate.add_argument(
+        "--algorithm",
+        choices=("ML-DSA-44", "Ed25519"),
+        default="ML-DSA-44",
+        help="ML-DSA-44 (the default), or Ed25519 for a log's opt-in second signature line, "
+        "a key of its own that signs only the log's own checkpoints",
+    )
+    p_generate.add_argument(
         "--json", action="store_true", help="emit the result as JSON instead of text"
     )
 
@@ -1755,6 +3055,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_doctor.add_argument(
         "--json", action="store_true", help="emit the result as JSON instead of text"
     )
+    p_doctor.add_argument(
+        "--host",
+        choices=["claude-code", "codex"],
+        default="claude-code",
+        help="check Claude Code (.claude/) or Codex CLI (.codex/)",
+    )
+    p_doctor.add_argument(
+        "--scope",
+        choices=["project", "user"],
+        default="project",
+        help="Codex only: the project's .codex folder, or your Codex folder (CODEX_HOME or "
+        "~/.codex) for every project",
+    )
     p_demo = sub.add_parser(
         "demo",
         help="watch the gate refuse, offline (exit 0 means the demo ran, it is not a verdict)",
@@ -1772,20 +3085,76 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "init":
-        if args.repair_launcher:
-            return repair_launcher(args.dir, launcher=args.launcher)
-        return init(
-            args.dir,
-            posture=args.posture,
-            writable_root=args.writable_root,
-            launcher=args.launcher,
-        )
+        try:
+            if args.host == "codex":
+                if args.repair_launcher or args.launcher != "auto":
+                    parser.error("--repair-launcher and --launcher are for Claude Code only")
+                from .codex import init as codex_init
+
+                code = codex_init(
+                    args.dir,
+                    posture=args.posture,
+                    writable_root=None
+                    if args.writable_root == "./workspace"
+                    else args.writable_root,
+                    scope=args.scope,
+                    python=args.python,
+                    audit=args.audit,
+                )
+                return cleanup_question(
+                    code, args.posture, args.allow_cleanup, gate=_installed_gate(args)
+                )
+            if args.scope != "project" or args.python is not None or args.audit is not None:
+                parser.error("--scope, --python and --audit are for --host codex only")
+            if args.repair_launcher:
+                if args.allow_cleanup is not None:
+                    parser.error("--allow-cleanup goes with init, not --repair-launcher")
+                return repair_launcher(args.dir, launcher=args.launcher)
+            code = init(
+                args.dir,
+                posture=args.posture,
+                writable_root=args.writable_root,
+                launcher=args.launcher,
+            )
+            return cleanup_question(
+                code, args.posture, args.allow_cleanup, gate=_installed_gate(args)
+            )
+        except OSError as exc:
+            sys.stderr.write(f"recusal init: {exc}\n")
+            return 1
     if args.command == "verdict":
         return verdict_command(args.findings, as_json=args.json, lenient=args.lenient)
     if args.command == "audit":
         if args.audit_command == "verify":
-            return audit_verify_command(args.log, expect_head=args.expect_head, as_json=args.json)
+            return audit_verify_command(
+                args.log,
+                expect_head=args.expect_head,
+                as_json=args.json,
+                print_head=args.print_head,
+            )
+        if args.audit_command == "check":
+            return audit_check_command(
+                args.log,
+                checkpoint=args.checkpoint,
+                checkpoint_file=args.checkpoint_file,
+                keys=args.keys,
+                witnesses=args.witnesses,
+                call=args.call,
+                as_json=args.json,
+                html=args.html,
+                max_age=args.max_age,
+                origin=args.origin,
+            )
+        if args.audit_command == "repair":
+            return audit_repair_command(args.log, as_json=args.json)
         p_audit.print_help()
+        return 2
+    if args.command == "key":
+        if args.key_command == "generate":
+            return key_generate_command(
+                args.name, args.out, algorithm=args.algorithm, as_json=args.json
+            )
+        p_key.print_help()
         return 2
     if args.command == "mcp":
         if args.mcp_command == "pin":
@@ -1824,7 +3193,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         p_mcp.print_help()
         return 2
     if args.command == "doctor":
-        return doctor_command(args.dir, as_json=args.json)
+        return doctor_command(args.dir, as_json=args.json, host=args.host, scope=args.scope)
     if args.command == "demo":
         if args.list:
             return list_scenarios(print)

@@ -23,8 +23,16 @@ jobs:
         # version (the interpreter-probe launcher and the stdio fetcher have OS-specific
         # paths worth exercising on all three, without paying 3x for every Python).
         os: [ubuntu-latest]
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+        exclude:
+          # ubuntu-latest became Ubuntu 26.04 in 2026-10, and setup-python has no 3.9
+          # build for it. The declared 3.9 floor keeps running on the last runner that
+          # ships one, so the oldest supported Python stays a required check.
+          - os: ubuntu-latest
+            python-version: "3.9"
         include:
+          - os: ubuntu-24.04
+            python-version: "3.9"
           - os: macos-latest
             python-version: "3.12"
           - os: windows-latest
@@ -32,14 +40,16 @@ jobs:
     steps:
       # Actions are pinned to immutable commit SHAs (a moving tag is a rug-pull surface;
       # the trailing comment names the tag each SHA was resolved from).
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false  # no job here pushes; the default keeps a live token in .git
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
-        run: pip install -e ".[dev]"
+        run: |
+          python -m pip install --require-hashes -r requirements/dev.txt
+          python -m pip install --no-deps -e .
       - name: Assert the Python 3.9-compatible mypy line
         run: |
           python -c "from importlib.metadata import version; installed=version('mypy'); major=int(installed.split('.', 1)[0]); assert major < 2, 'mypy '+installed+' cannot validate the declared Python 3.9 floor'"
@@ -52,14 +62,42 @@ jobs:
       - name: Test
         run: pytest -q
 
+  # The operator boundary (tests/test_operator_boundary.py) through a wheel built from this
+  # checkout and installed, with the witness extra, in a new virtual environment, on each
+  # OS. In the test job above it is skipped where the wheel cannot be built or installed;
+  # here RECUSAL_REQUIRE_INSTALLED_WHEEL=1 makes that a failure, so this job never passes on
+  # a skip. Its setup is the test job's.
+  operator-boundary-installed:
+    name: Operator boundary, installed wheel (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false  # no job here pushes; the default keeps a live token in .git
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --require-hashes -r requirements/dev.txt
+          python -m pip install --no-deps -e .
+      - name: The operator boundary through an installed wheel, a skip failing
+        env:
+          RECUSAL_REQUIRE_INSTALLED_WHEEL: "1"
+        run: pytest -rA -s tests/test_operator_boundary_installed.py
+
   workflow-audit:
     name: Workflow audit (zizmor)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false  # no job here pushes; the default keeps a live token in .git
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       # The CI pipeline is itself an attack surface (template injection, credential
@@ -67,22 +105,48 @@ jobs:
       # files as a BLOCKING check. Version-pinned so a new zizmor release cannot
       # change what green means without a reviewed bump.
       - name: Install zizmor (version-pinned)
-        run: pip install zizmor==1.28.0
+        run: python -m pip install --require-hashes -r requirements/zizmor.txt
       - name: Audit every workflow, blocking
         run: zizmor --no-progress .github/workflows
+
+  commit-trailers:
+    name: Contributor credit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # the PR's own commits, not only the merge ref
+          persist-credentials: false  # no job here pushes; the default keeps a live token in .git
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # GitHub lists every co-author address it can match as a repository contributor.
+      # This project credits people, and AI-assisted work is welcome. On a PR this is a
+      # heads-up that never blocks: the maintainer removes such a line when merging. A
+      # push or the weekly run re-checks all of main strictly.
+      - name: Every commit credits people
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            python tools/check_trailers.py --advisory "$BASE_SHA..$HEAD_SHA"
+          else
+            python tools/check_trailers.py HEAD
+          fi
 
   action-gate:
     name: Dogfood the GitHub Action
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false  # no job here pushes; the default keeps a live token in .git
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Install this checkout (the action must gate with THIS code, not PyPI)
-        run: pip install -e .
+        run: python -m pip install --no-deps -e .
       - name: Scaffold the gate (settings.json is deliberately not committed)
         run: python -m recusal init --dir .
       - name: Produce evidence to adjudicate
@@ -103,7 +167,7 @@ jobs:
               fh.write(text.replace('"i": 1', '"i": 9'))
           PY
       - name: Gate (doctor + audit verify + verdict must all pass)
-        uses: ./
+        uses: $/
         with:
           doctor-dir: "."
           audit-log: /tmp/audit.jsonl
@@ -112,7 +176,7 @@ jobs:
       - name: Gate must refuse a tampered log
         id: tampered
         continue-on-error: true
-        uses: ./
+        uses: $/
         with:
           audit-log: /tmp/tampered.jsonl
           use-installed: "true"
@@ -126,10 +190,10 @@ jobs:
     name: Action ref selects the implementation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false  # no job here pushes; the default keeps a live token in .git
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Produce findings
@@ -137,7 +201,7 @@ jobs:
       # Clean runner: nothing preinstalled, so the action MUST install its own bundled
       # source (the GITHUB_ACTION_PATH branch, which the dogfood job never exercises).
       - name: Gate on a clean runner
-        uses: ./
+        uses: $/
         with:
           findings: /tmp/f.json
       - name: The executed implementation is this checkout's version
@@ -155,9 +219,9 @@ jobs:
       # Adversarial: a DIFFERENT recusal is already importable; without use-installed
       # the action must replace it, or the action ref no longer names the adjudicator.
       - name: Preinstall a conflicting older recusal
-        run: python -m pip install --quiet --force-reinstall recusal==0.3.0
+        run: python -m pip install --quiet --force-reinstall --require-hashes -r requirements/recusal-0.3.0.txt
       - name: Gate must replace the conflicting package
-        uses: ./
+        uses: $/
         with:
           findings: /tmp/f.json
       - name: The conflicting package did not run the gate
@@ -176,10 +240,10 @@ jobs:
     name: Hash-locked release environment builds
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false  # no job here pushes; the default keeps a live token in .git
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Install the locked toolchain (--require-hashes)
@@ -199,3 +263,789 @@ jobs:
             exit 1
           fi
           (cd /tmp && /tmp/wheelcheck/bin/python -c 'from recusal.mcp import build_manifest, diff_manifest, diff_observation, diff_source, load_manifest, manifest_policy, manifest_to_text, normalize_source, plugin_callable_name, screen_server_instructions, screen_tool_declarations, tool_fingerprint')
+
+
+  langgraph-example-py310:
+    name: LangGraph example (Python 3.10)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Install Recusal and pinned LangGraph example dependencies
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-langchain.txt
+          python -m pip install --no-deps -e .
+      - name: Test LangGraph example and its surface probe
+        run: pytest -q tests/test_langgraph_gate.py tests/test_langgraph_audit.py tests/test_langgraph_interrupt.py tests/test_compat_langgraph.py tests/test_langchain_agent_gate.py tests/test_langchain_agent_audit.py tests/test_compat_langchain.py tests/test_adapter_conformance.py
+
+  langgraph-example-py312:
+    name: LangGraph example (Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install Recusal and pinned LangGraph example dependencies
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-langchain.txt
+          python -m pip install --no-deps -e .
+      - name: Test LangGraph example and its surface probe
+        run: pytest -q tests/test_langgraph_gate.py tests/test_langgraph_audit.py tests/test_langgraph_interrupt.py tests/test_compat_langgraph.py tests/test_langchain_agent_gate.py tests/test_langchain_agent_audit.py tests/test_compat_langchain.py tests/test_adapter_conformance.py
+
+  openai-agents-example-py310:
+    name: OpenAI Agents example (Python 3.10)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # every tag: tests/test_differential_openai_agents.py reads the released gate
+          # out of git at recusal-openai-agents-v0.2.5 and compares this one with it. A
+          # fork whose tags were not pushed fails that test here, by design, and skips
+          # it everywhere else.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Install Recusal and pinned OpenAI Agents SDK example dependencies
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-openai-agents.txt
+          python -m pip install --no-deps -e .
+      - name: Test OpenAI Agents SDK example and its surface probe
+        run: pytest -q tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py tests/test_reading_conformance_openai_agents.py tests/test_differential_openai_agents.py
+
+  openai-agents-example-py312:
+    name: OpenAI Agents example (Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # every tag: tests/test_differential_openai_agents.py reads the released gate
+          # out of git at recusal-openai-agents-v0.2.5 and compares this one with it. A
+          # fork whose tags were not pushed fails that test here, by design, and skips
+          # it everywhere else.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install Recusal and pinned OpenAI Agents SDK example dependencies
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-openai-agents.txt
+          python -m pip install --no-deps -e .
+      - name: Test OpenAI Agents SDK example and its surface probe
+        run: pytest -q tests/test_openai_agents_gate.py tests/test_openai_agents_audit.py tests/test_openai_agents_mcp_gate.py tests/test_openai_agents_mcp_audit.py tests/test_compat_openai_agents.py tests/test_compat_openai_agents_mcp.py tests/test_adapter_conformance.py tests/test_reading_conformance_openai_agents.py tests/test_differential_openai_agents.py
+
+  # The Responses and Chat Completions gate, in a lane of its own: it installs the
+  # OpenAI SDK and no other framework, so no other framework's import can stop it.
+  openai-example-py310:
+    name: OpenAI API example (Python 3.10)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # every tag: tests/test_differential_openai.py reads the released gate out of
+          # git at recusal-openai-v0.2.3 and compares this one with it. A fork whose tags
+          # are older than that one fails this job in its own Actions until the tags are
+          # fetched from this repository and pushed to the fork
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Install Recusal and pinned OpenAI SDK example dependencies
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-openai.txt
+          python -m pip install --no-deps -e .
+      - name: Test OpenAI API example and its surface probe
+        run: pytest -q tests/test_openai_responses_gate.py tests/test_openai_responses_audit.py tests/test_review_tooling_openai.py tests/test_compat_openai_api.py tests/test_adapter_conformance.py tests/test_reading_conformance_openai.py tests/test_differential_openai.py
+
+  # The Responses and Chat Completions gate, in a lane of its own: it installs the
+  # OpenAI SDK and no other framework, so no other framework's import can stop it.
+  openai-example-py312:
+    name: OpenAI API example (Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # every tag: tests/test_differential_openai.py reads the released gate out of
+          # git at recusal-openai-v0.2.3 and compares this one with it. A fork whose tags
+          # are older than that one fails this job in its own Actions until the tags are
+          # fetched from this repository and pushed to the fork
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install Recusal and pinned OpenAI SDK example dependencies
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-openai.txt
+          python -m pip install --no-deps -e .
+      - name: Test OpenAI API example and its surface probe
+        run: pytest -q tests/test_openai_responses_gate.py tests/test_openai_responses_audit.py tests/test_review_tooling_openai.py tests/test_compat_openai_api.py tests/test_adapter_conformance.py tests/test_reading_conformance_openai.py tests/test_differential_openai.py
+
+  google-adk-example-py311:
+    name: Google ADK example (Python 3.11)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # every tag: tests/test_differential_google_adk.py reads the released gate out
+          # of git at recusal-google-adk-v0.2.2 and compares this one with it. A fork
+          # whose tags are older than that one fails this job in its own Actions until
+          # the tags are fetched from this repository and pushed to the fork
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install Recusal and pinned Google ADK example dependencies
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-google-adk.txt
+          python -m pip install --no-deps -e .
+      - name: Test Google ADK example and its surface probe
+        run: pytest -q tests/test_google_adk_gate.py tests/test_google_adk_audit.py tests/test_compat_google_adk.py tests/test_adapter_conformance.py tests/test_reading_conformance_google_adk.py tests/test_differential_google_adk.py
+
+  google-adk-example-py312:
+    name: Google ADK example (Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # every tag: tests/test_differential_google_adk.py reads the released gate out
+          # of git at recusal-google-adk-v0.2.2 and compares this one with it. A fork
+          # whose tags are older than that one fails this job in its own Actions until
+          # the tags are fetched from this repository and pushed to the fork
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install Recusal and pinned Google ADK example dependencies
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-google-adk.txt
+          python -m pip install --no-deps -e .
+      - name: Test Google ADK example and its surface probe
+        run: pytest -q tests/test_google_adk_gate.py tests/test_google_adk_audit.py tests/test_compat_google_adk.py tests/test_adapter_conformance.py tests/test_reading_conformance_google_adk.py tests/test_differential_google_adk.py
+
+  crewai-example-py311:
+    name: CrewAI example (Python 3.11)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install Recusal and the pinned CrewAI example dependency
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-crewai.txt
+          python -m pip install --no-deps -e .
+      - name: Test CrewAI example and its surface probe
+        run: pytest -q tests/test_crewai_gate.py tests/test_crewai_audit.py tests/test_compat_crewai.py tests/test_adapter_conformance.py
+
+  crewai-example-py312:
+    name: CrewAI example (Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install Recusal and the pinned CrewAI example dependency
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-crewai.txt
+          python -m pip install --no-deps -e .
+      - name: Test CrewAI example and its surface probe
+        run: pytest -q tests/test_crewai_gate.py tests/test_crewai_audit.py tests/test_compat_crewai.py tests/test_adapter_conformance.py
+
+  llamaindex-example-py311:
+    name: LlamaIndex example (Python 3.11)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install Recusal and the pinned LlamaIndex example dependency
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-llamaindex.txt
+          python -m pip install --no-deps -e .
+      - name: Test LlamaIndex example and its surface probe
+        run: pytest -q tests/test_llamaindex_gate.py tests/test_llamaindex_audit.py tests/test_compat_llamaindex.py tests/test_adapter_conformance.py tests/test_reading_conformance_llamaindex.py
+
+  llamaindex-example-py312:
+    name: LlamaIndex example (Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install Recusal and the pinned LlamaIndex example dependency
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-llamaindex.txt
+          python -m pip install --no-deps -e .
+      - name: Test LlamaIndex example and its surface probe
+        run: pytest -q tests/test_llamaindex_gate.py tests/test_llamaindex_audit.py tests/test_compat_llamaindex.py tests/test_adapter_conformance.py tests/test_reading_conformance_llamaindex.py
+
+  pydantic-ai-example-py311:
+    name: Pydantic AI example (Python 3.11)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # every tag: tests/test_differential_pydantic_ai.py reads the released gate
+          # out of git at recusal-pydantic-ai-v0.2.2 and compares this one with it. A
+          # fork whose tags were not pushed fails that test here, by design, and skips
+          # it everywhere else.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install Recusal and the pinned Pydantic AI example dependency
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-pydantic-ai.txt
+          python -m pip install --no-deps -e .
+      - name: Test Pydantic AI example and its surface probe
+        run: pytest -q tests/test_pydantic_ai_gate.py tests/test_pydantic_ai_audit.py tests/test_compat_pydantic_ai.py tests/test_adapter_conformance.py tests/test_reading_conformance_pydantic_ai.py tests/test_differential_pydantic_ai.py
+
+  pydantic-ai-example-py312:
+    name: Pydantic AI example (Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # every tag: tests/test_differential_pydantic_ai.py reads the released gate
+          # out of git at recusal-pydantic-ai-v0.2.2 and compares this one with it. A
+          # fork whose tags were not pushed fails that test here, by design, and skips
+          # it everywhere else.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install Recusal and the pinned Pydantic AI example dependency
+        run: |
+          python -m pip install --require-hashes -r requirements/adapter-pydantic-ai.txt
+          python -m pip install --no-deps -e .
+      - name: Test Pydantic AI example and its surface probe
+        run: pytest -q tests/test_pydantic_ai_gate.py tests/test_pydantic_ai_audit.py tests/test_compat_pydantic_ai.py tests/test_adapter_conformance.py tests/test_reading_conformance_pydantic_ai.py tests/test_differential_pydantic_ai.py
+
+  # The adapter packages under adapters/ are separate distributions from the kernel. The
+  # example jobs above run the adapter's code from the tree; this job proves the artifact:
+  # it builds the kernel and the adapter with the hash-locked release toolchain, installs
+  # both wheels with the pinned framework into a clean environment, and runs the adapter's
+  # smoke test from outside the checkout, where only an installed package can be imported.
+  # The smoke test itself refuses to pass if what it imported is the source tree.
+  adapter-pydantic-ai-wheel:
+    name: recusal-pydantic-ai wheel (build, install, smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the locked toolchain (--require-hashes)
+        run: python -m pip install --require-hashes -r release-requirements.txt
+      - name: Build the kernel and the adapter with no uncontrolled isolation env
+        run: |
+          python -m build --no-isolation --outdir dist-adapters .
+          python -m build --no-isolation --outdir dist-adapters adapters/pydantic-ai
+      - name: Check metadata
+        run: python -m twine check dist-adapters/*
+      - name: Install both wheels and the pinned framework into a clean environment
+        run: |
+          python -m venv /tmp/adapter
+          /tmp/adapter/bin/pip install --quiet --require-hashes -r requirements/adapter-pydantic-ai.txt
+          /tmp/adapter/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_pydantic_ai-*.whl
+          /tmp/adapter/bin/pip check
+      - name: Smoke test the installed wheel from outside the checkout
+        run: cd /tmp && /tmp/adapter/bin/python "$GITHUB_WORKSPACE/adapters/pydantic-ai/smoke_test.py"
+      # The package ships py.typed, so the claim is checked on what was installed,
+      # against the framework's own types, from outside the checkout.
+      - name: Type-check the installed package
+        run: |
+          cd /tmp && /tmp/adapter/bin/python -m mypy --python-version 3.12 --check-untyped-defs --disallow-untyped-defs --disallow-incomplete-defs --warn-unused-ignores --warn-redundant-casts -p recusal_pydantic_ai
+
+      # Reuse the exact wheels built above on the adapter's declared Python floor.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install the same wheels and pinned framework on Python 3.11
+        run: |
+          python -m venv /tmp/adapter-py311
+          /tmp/adapter-py311/bin/pip install --quiet --require-hashes -r requirements/adapter-pydantic-ai.txt
+          /tmp/adapter-py311/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_pydantic_ai-*.whl
+          /tmp/adapter-py311/bin/pip check
+      - name: Smoke test the installed wheel on Python 3.11
+        run: cd /tmp && /tmp/adapter-py311/bin/python "$GITHUB_WORKSPACE/adapters/pydantic-ai/smoke_test.py"
+      - name: Type-check the installed package on Python 3.11
+        run: |
+          cd /tmp && /tmp/adapter-py311/bin/python -m mypy --python-version 3.11 --check-untyped-defs --disallow-untyped-defs --disallow-incomplete-defs --warn-unused-ignores --warn-redundant-casts -p recusal_pydantic_ai
+
+  # The same proof for recusal-openai, the gate for a Responses or Chat Completions loop.
+  adapter-openai-wheel:
+    name: recusal-openai wheel (build, install, smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the locked toolchain (--require-hashes)
+        run: python -m pip install --require-hashes -r release-requirements.txt
+      - name: Build the kernel and the adapter with no uncontrolled isolation env
+        run: |
+          python -m build --no-isolation --outdir dist-adapters .
+          python -m build --no-isolation --outdir dist-adapters adapters/openai
+      - name: Check metadata
+        run: python -m twine check dist-adapters/*
+      - name: Install both wheels and the pinned SDK into a clean environment
+        run: |
+          python -m venv /tmp/adapter
+          /tmp/adapter/bin/pip install --quiet --require-hashes -r requirements/adapter-openai.txt
+          /tmp/adapter/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_openai-*.whl
+          /tmp/adapter/bin/pip check
+      - name: Smoke test the installed wheel from outside the checkout
+        run: cd /tmp && /tmp/adapter/bin/python "$GITHUB_WORKSPACE/adapters/openai/smoke_test.py"
+      # The package ships py.typed, so the claim is checked on what was installed,
+      # against the framework's own types, from outside the checkout.
+      - name: Type-check the installed package
+        run: |
+          cd /tmp && /tmp/adapter/bin/python -m mypy --python-version 3.12 --check-untyped-defs --disallow-untyped-defs --disallow-incomplete-defs --warn-unused-ignores --warn-redundant-casts -p recusal_openai
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Install the same wheels and pinned framework on Python 3.10
+        run: |
+          python -m venv /tmp/adapter-py310
+          /tmp/adapter-py310/bin/pip install --quiet --require-hashes -r requirements/adapter-openai.txt
+          /tmp/adapter-py310/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_openai-*.whl
+          /tmp/adapter-py310/bin/pip check
+      - name: Smoke test the installed wheel on Python 3.10
+        run: cd /tmp && /tmp/adapter-py310/bin/python "$GITHUB_WORKSPACE/adapters/openai/smoke_test.py"
+      - name: Type-check the installed package on Python 3.10
+        run: |
+          cd /tmp && /tmp/adapter-py310/bin/python -m mypy --python-version 3.10 --check-untyped-defs --disallow-untyped-defs --disallow-incomplete-defs --warn-unused-ignores --warn-redundant-casts -p recusal_openai
+
+  # The same proof for recusal-google-adk.
+  adapter-google-adk-wheel:
+    name: recusal-google-adk wheel (build, install, smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the locked toolchain (--require-hashes)
+        run: python -m pip install --require-hashes -r release-requirements.txt
+      - name: Build the kernel and the adapter with no uncontrolled isolation env
+        run: |
+          python -m build --no-isolation --outdir dist-adapters .
+          python -m build --no-isolation --outdir dist-adapters adapters/google-adk
+      - name: Check metadata
+        run: python -m twine check dist-adapters/*
+      - name: Install both wheels and the pinned framework into a clean environment
+        run: |
+          python -m venv /tmp/adapter
+          /tmp/adapter/bin/pip install --quiet --require-hashes -r requirements/adapter-google-adk.txt
+          /tmp/adapter/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_google_adk-*.whl
+          /tmp/adapter/bin/pip check
+      - name: Smoke test the installed wheel from outside the checkout
+        run: cd /tmp && /tmp/adapter/bin/python "$GITHUB_WORKSPACE/adapters/google-adk/smoke_test.py"
+      # The package ships py.typed, so the claim is checked on what was installed,
+      # against the framework's own types, from outside the checkout.
+      - name: Type-check the installed package
+        run: |
+          cd /tmp && /tmp/adapter/bin/python -m mypy --python-version 3.12 --check-untyped-defs --disallow-untyped-defs --disallow-incomplete-defs --warn-unused-ignores --warn-redundant-casts -p recusal_google_adk
+
+      # Reuse the exact wheels built above on the adapter's declared Python floor.
+      # The hash-locked adapter environment includes the type checker and framework.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install the same wheels and pinned framework on Python 3.11
+        run: |
+          python -m venv /tmp/adapter-py311
+          /tmp/adapter-py311/bin/pip install --quiet --require-hashes -r requirements/adapter-google-adk.txt
+          /tmp/adapter-py311/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_google_adk-*.whl
+          /tmp/adapter-py311/bin/pip check
+      - name: Smoke test the installed wheel on Python 3.11
+        run: cd /tmp && /tmp/adapter-py311/bin/python "$GITHUB_WORKSPACE/adapters/google-adk/smoke_test.py"
+      - name: Type-check the installed package on Python 3.11
+        run: |
+          cd /tmp && /tmp/adapter-py311/bin/python -m mypy --python-version 3.11 --check-untyped-defs --disallow-untyped-defs --disallow-incomplete-defs --warn-unused-ignores --warn-redundant-casts -p recusal_google_adk
+
+  # The same proof for recusal-openai-agents.
+  adapter-openai-agents-wheel:
+    name: recusal-openai-agents wheel (build, install, smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the locked toolchain (--require-hashes)
+        run: python -m pip install --require-hashes -r release-requirements.txt
+      - name: Build the kernel and the adapter with no uncontrolled isolation env
+        run: |
+          python -m build --no-isolation --outdir dist-adapters .
+          python -m build --no-isolation --outdir dist-adapters adapters/openai-agents
+      - name: Check metadata
+        run: python -m twine check dist-adapters/*
+      - name: Install both wheels and the pinned framework into a clean environment
+        run: |
+          python -m venv /tmp/adapter
+          /tmp/adapter/bin/pip install --quiet --require-hashes -r requirements/adapter-openai-agents.txt
+          /tmp/adapter/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_openai_agents-*.whl
+          /tmp/adapter/bin/pip check
+      - name: Smoke test the installed wheel from outside the checkout
+        run: cd /tmp && /tmp/adapter/bin/python "$GITHUB_WORKSPACE/adapters/openai-agents/smoke_test.py"
+      # The package ships py.typed, so the claim is checked on what was installed,
+      # against the framework's own types, from outside the checkout.
+      - name: Type-check the installed package
+        run: |
+          cd /tmp && /tmp/adapter/bin/python -m mypy --python-version 3.12 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_openai_agents
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Install the same wheels and pinned framework on Python 3.10
+        run: |
+          python -m venv /tmp/adapter-py310
+          /tmp/adapter-py310/bin/pip install --quiet --require-hashes -r requirements/adapter-openai-agents.txt
+          /tmp/adapter-py310/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_openai_agents-*.whl
+          /tmp/adapter-py310/bin/pip check
+      - name: Smoke test the installed wheel on Python 3.10
+        run: cd /tmp && /tmp/adapter-py310/bin/python "$GITHUB_WORKSPACE/adapters/openai-agents/smoke_test.py"
+      - name: Type-check the installed package on Python 3.10
+        run: |
+          cd /tmp && /tmp/adapter-py310/bin/python -m mypy --python-version 3.10 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_openai_agents
+
+  # The same proof for recusal-langgraph.
+  adapter-langgraph-wheel:
+    name: recusal-langgraph wheel (build, install, smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the locked toolchain (--require-hashes)
+        run: python -m pip install --require-hashes -r release-requirements.txt
+      - name: Build the kernel and the adapter with no uncontrolled isolation env
+        run: |
+          python -m build --no-isolation --outdir dist-adapters .
+          python -m build --no-isolation --outdir dist-adapters adapters/langgraph
+      - name: Check metadata
+        run: python -m twine check dist-adapters/*
+      - name: Install both wheels and the pinned framework into a clean environment
+        run: |
+          python -m venv /tmp/adapter
+          /tmp/adapter/bin/pip install --quiet --require-hashes -r requirements/adapter-langgraph.txt
+          /tmp/adapter/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_langgraph-*.whl
+          /tmp/adapter/bin/pip check
+      - name: Smoke test the installed wheel from outside the checkout
+        run: cd /tmp && /tmp/adapter/bin/python "$GITHUB_WORKSPACE/adapters/langgraph/smoke_test.py"
+      # The package ships py.typed, so the claim is checked on what was installed,
+      # against the framework's own types, from outside the checkout.
+      - name: Type-check the installed package
+        run: |
+          cd /tmp && /tmp/adapter/bin/python -m mypy --python-version 3.12 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_langgraph
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Install the same wheels and pinned framework on Python 3.10
+        run: |
+          python -m venv /tmp/adapter-py310
+          /tmp/adapter-py310/bin/pip install --quiet --require-hashes -r requirements/adapter-langgraph.txt
+          /tmp/adapter-py310/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_langgraph-*.whl
+          /tmp/adapter-py310/bin/pip check
+      - name: Smoke test the installed wheel on Python 3.10
+        run: cd /tmp && /tmp/adapter-py310/bin/python "$GITHUB_WORKSPACE/adapters/langgraph/smoke_test.py"
+      - name: Type-check the installed package on Python 3.10
+        run: |
+          cd /tmp && /tmp/adapter-py310/bin/python -m mypy --python-version 3.10 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_langgraph
+
+  # The same proof for recusal-langchain.
+  adapter-langchain-wheel:
+    name: recusal-langchain wheel (build, install, smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the locked toolchain (--require-hashes)
+        run: python -m pip install --require-hashes -r release-requirements.txt
+      - name: Build the kernel and the adapter with no uncontrolled isolation env
+        run: |
+          python -m build --no-isolation --outdir dist-adapters .
+          python -m build --no-isolation --outdir dist-adapters adapters/langgraph
+          python -m build --no-isolation --outdir dist-adapters adapters/langchain
+      - name: Check metadata
+        run: python -m twine check dist-adapters/*
+      - name: Install both wheels and the pinned framework into a clean environment
+        run: |
+          python -m venv /tmp/adapter
+          /tmp/adapter/bin/pip install --quiet --require-hashes -r requirements/adapter-langchain.txt
+          /tmp/adapter/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_langgraph-*.whl dist-adapters/recusal_langchain-*.whl
+          /tmp/adapter/bin/pip check
+      - name: Smoke test the installed wheel from outside the checkout
+        run: cd /tmp && /tmp/adapter/bin/python "$GITHUB_WORKSPACE/adapters/langchain/smoke_test.py"
+      # The package ships py.typed, so the claim is checked on what was installed,
+      # against the framework's own types, from outside the checkout.
+      - name: Type-check the installed package
+        run: |
+          cd /tmp && /tmp/adapter/bin/python -m mypy --python-version 3.12 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_langchain
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Install the same wheels and pinned framework on Python 3.10
+        run: |
+          python -m venv /tmp/adapter-py310
+          /tmp/adapter-py310/bin/pip install --quiet --require-hashes -r requirements/adapter-langchain.txt
+          /tmp/adapter-py310/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_langgraph-*.whl dist-adapters/recusal_langchain-*.whl
+          /tmp/adapter-py310/bin/pip check
+      - name: Smoke test the installed wheel on Python 3.10
+        run: cd /tmp && /tmp/adapter-py310/bin/python "$GITHUB_WORKSPACE/adapters/langchain/smoke_test.py"
+      - name: Type-check the installed package on Python 3.10
+        run: |
+          cd /tmp && /tmp/adapter-py310/bin/python -m mypy --python-version 3.10 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_langchain
+
+  # The same proof for recusal-crewai.
+  adapter-crewai-wheel:
+    name: recusal-crewai wheel (build, install, smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the locked toolchain (--require-hashes)
+        run: python -m pip install --require-hashes -r release-requirements.txt
+      - name: Build the kernel and the adapter with no uncontrolled isolation env
+        run: |
+          python -m build --no-isolation --outdir dist-adapters .
+          python -m build --no-isolation --outdir dist-adapters adapters/crewai
+      - name: Check metadata
+        run: python -m twine check dist-adapters/*
+      - name: Install both wheels and the pinned framework into a clean environment
+        run: |
+          python -m venv /tmp/adapter
+          /tmp/adapter/bin/pip install --quiet --require-hashes -r requirements/adapter-crewai.txt
+          /tmp/adapter/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_crewai-*.whl
+          /tmp/adapter/bin/pip check
+      - name: Smoke test the installed wheel from outside the checkout
+        run: cd /tmp && /tmp/adapter/bin/python "$GITHUB_WORKSPACE/adapters/crewai/smoke_test.py"
+      # The package ships py.typed, so the claim is checked on what was installed,
+      # against the framework's own types, from outside the checkout.
+      - name: Type-check the installed package
+        run: |
+          cd /tmp && /tmp/adapter/bin/python -m mypy --python-version 3.12 --check-untyped-defs --disallow-untyped-defs --disallow-incomplete-defs --warn-unused-ignores --warn-redundant-casts -p recusal_crewai
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install the same wheels and pinned framework on Python 3.11
+        run: |
+          python -m venv /tmp/adapter-py311
+          /tmp/adapter-py311/bin/pip install --quiet --require-hashes -r requirements/adapter-crewai.txt
+          /tmp/adapter-py311/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_crewai-*.whl
+          /tmp/adapter-py311/bin/pip check
+      - name: Smoke test the installed wheel on Python 3.11
+        run: cd /tmp && /tmp/adapter-py311/bin/python "$GITHUB_WORKSPACE/adapters/crewai/smoke_test.py"
+      - name: Type-check the installed package on Python 3.11
+        run: |
+          cd /tmp && /tmp/adapter-py311/bin/python -m mypy --python-version 3.11 --check-untyped-defs --disallow-untyped-defs --disallow-incomplete-defs --warn-unused-ignores --warn-redundant-casts -p recusal_crewai
+
+  # The same proof for recusal-llamaindex, the gate for LlamaIndex function tools.
+  adapter-llamaindex-wheel:
+    name: recusal-llamaindex wheel (build, install, smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the locked toolchain (--require-hashes)
+        run: python -m pip install --require-hashes -r release-requirements.txt
+      - name: Build the kernel and the adapter with no uncontrolled isolation env
+        run: |
+          python -m build --no-isolation --outdir dist-adapters .
+          python -m build --no-isolation --outdir dist-adapters adapters/llamaindex
+      - name: Check metadata
+        run: python -m twine check dist-adapters/*
+      - name: Install both wheels and the pinned framework into a clean environment
+        run: |
+          python -m venv /tmp/adapter
+          /tmp/adapter/bin/pip install --quiet --require-hashes -r requirements/adapter-llamaindex.txt
+          /tmp/adapter/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_llamaindex-*.whl
+          /tmp/adapter/bin/pip check
+      - name: Smoke test the installed wheel from outside the checkout
+        run: cd /tmp && /tmp/adapter/bin/python "$GITHUB_WORKSPACE/adapters/llamaindex/smoke_test.py"
+      # The package ships py.typed, so the claim is checked on what was installed,
+      # against the framework's own types, from outside the checkout.
+      - name: Type-check the installed package
+        run: |
+          cd /tmp && /tmp/adapter/bin/python -m mypy --python-version 3.12 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_llamaindex
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install the same wheels and pinned framework on Python 3.11
+        run: |
+          python -m venv /tmp/adapter-py311
+          /tmp/adapter-py311/bin/pip install --quiet --require-hashes -r requirements/adapter-llamaindex.txt
+          /tmp/adapter-py311/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_llamaindex-*.whl
+          /tmp/adapter-py311/bin/pip check
+      - name: Smoke test the installed wheel on Python 3.11
+        run: cd /tmp && /tmp/adapter-py311/bin/python "$GITHUB_WORKSPACE/adapters/llamaindex/smoke_test.py"
+      - name: Type-check the installed package on Python 3.11
+        run: |
+          cd /tmp && /tmp/adapter-py311/bin/python -m mypy --python-version 3.11 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_llamaindex
+
+  # The same proof for recusal-openai-agents-mcp.
+  adapter-openai-agents-mcp-wheel:
+    name: recusal-openai-agents-mcp wheel (build, install, smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the locked toolchain (--require-hashes)
+        run: python -m pip install --require-hashes -r release-requirements.txt
+      - name: Build the kernel and the adapter with no uncontrolled isolation env
+        run: |
+          python -m build --no-isolation --outdir dist-adapters .
+          python -m build --no-isolation --outdir dist-adapters adapters/openai-agents
+          python -m build --no-isolation --outdir dist-adapters adapters/openai-agents-mcp
+      - name: Check metadata
+        run: python -m twine check dist-adapters/*
+      - name: Install both wheels and the pinned framework into a clean environment
+        run: |
+          python -m venv /tmp/adapter
+          /tmp/adapter/bin/pip install --quiet --require-hashes -r requirements/adapter-openai-agents-mcp.txt
+          /tmp/adapter/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_openai_agents-*.whl dist-adapters/recusal_openai_agents_mcp-*.whl
+          /tmp/adapter/bin/pip check
+      - name: Smoke test the installed wheel from outside the checkout
+        run: cd /tmp && /tmp/adapter/bin/python "$GITHUB_WORKSPACE/adapters/openai-agents-mcp/smoke_test.py"
+      # The package ships py.typed, so the claim is checked on what was installed,
+      # against the framework's own types, from outside the checkout.
+      - name: Type-check the installed package
+        run: |
+          cd /tmp && /tmp/adapter/bin/python -m mypy --python-version 3.12 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_openai_agents_mcp
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Install the same wheels and pinned framework on Python 3.10
+        run: |
+          python -m venv /tmp/adapter-py310
+          /tmp/adapter-py310/bin/pip install --quiet --require-hashes -r requirements/adapter-openai-agents-mcp.txt
+          /tmp/adapter-py310/bin/pip install --quiet --no-deps dist-adapters/recusal-*.whl dist-adapters/recusal_openai_agents-*.whl dist-adapters/recusal_openai_agents_mcp-*.whl
+          /tmp/adapter-py310/bin/pip check
+      - name: Smoke test the installed wheel on Python 3.10
+        run: cd /tmp && /tmp/adapter-py310/bin/python "$GITHUB_WORKSPACE/adapters/openai-agents-mcp/smoke_test.py"
+      - name: Type-check the installed package on Python 3.10
+        run: |
+          cd /tmp && /tmp/adapter-py310/bin/python -m mypy --python-version 3.10 --check-untyped-defs --warn-unused-ignores --warn-redundant-casts -p recusal_openai_agents_mcp
+
+  # An adapter's package allows every kernel from its declared minimum on, and the jobs above
+  # install the one in this tree. This one installs the minimum, built from its release tag,
+  # and runs the same smoke tests.
+  adapter-oldest-kernel:
+    name: Every adapter with the oldest kernel it allows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the locked toolchain (--require-hashes)
+        run: python -m pip install --require-hashes -r release-requirements.txt
+      - name: Smoke test each adapter beside its oldest kernel
+        run: |
+          for project in adapters/*/pyproject.toml; do
+            name="$(basename "$(dirname "$project")")"
+            python tools/adapter_meta.py "$name" > /tmp/meta.txt
+            kernel="$(sed -n 's/^oldest_kernel=//p' /tmp/meta.txt)"
+            siblings="$(sed -n 's/^siblings=//p' /tmp/meta.txt)"
+            if [ ! -d "/tmp/kernel-$kernel" ]; then
+              git fetch --quiet --depth 1 origin "refs/tags/v$kernel:refs/tags/v$kernel"
+              git worktree add --quiet --detach "/tmp/kernel-$kernel" "v$kernel"
+            fi
+            echo "== $name beside recusal $kernel"
+            python -m build --no-isolation --wheel --outdir "/tmp/wheels-$name" "/tmp/kernel-$kernel"
+            for package in "$name" $siblings; do
+              python -m build --no-isolation --wheel --outdir "/tmp/wheels-$name" "adapters/$package"
+            done
+            python -m venv "/tmp/oldest-$name"
+            "/tmp/oldest-$name/bin/pip" install --quiet --require-hashes -r "requirements/adapter-$name.txt"
+            "/tmp/oldest-$name/bin/pip" install --quiet --no-deps "/tmp/wheels-$name"/*.whl
+            "/tmp/oldest-$name/bin/pip" check
+            (cd /tmp && "/tmp/oldest-$name/bin/python" "$GITHUB_WORKSPACE/adapters/$name/smoke_test.py")
+          done
+
+  # Cookbook recipe 14 collects a remote server's tools/list with the MCP SDK, which is not
+  # a Recusal dependency, so the test job above always skips it. This job installs the SDK
+  # and makes the skip a failure, so the printed recipe runs on every pull request.
+  # compat.yml runs the same test against the newest SDK release each week.
+  cookbook-mcp-sdk:
+    name: Cookbook with the MCP SDK (Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install Recusal and the pinned MCP SDK
+        run: |
+          python -m pip install --require-hashes -r requirements/cookbook-mcp.txt
+          python -m pip install --no-deps -e .
+      - name: Run every cookbook block; recipe 14 must run, not skip
+        env:
+          RECUSAL_REQUIRE_MCP_SDK: "1"
+        run: pytest -q tests/test_cookbook_blocks.py

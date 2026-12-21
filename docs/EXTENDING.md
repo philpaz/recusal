@@ -15,7 +15,11 @@ from recusal import Finding
 
 
 def sql_is_safe(statement: str, *, severity="CRITICAL") -> Finding:
-    """Refuse destructive SQL without a WHERE clause."""
+    """Illustrate a check that refuses destructive SQL without WHERE.
+
+    This substring example is not a production SQL guard: WHERE inside a
+    comment or quoted string can fool it. Parse SQL before using such a guard.
+    """
     s = statement.lower()
     if ("delete" in s or "update" in s) and "where" not in s:
         return Finding.fail(
@@ -31,7 +35,8 @@ Use it anywhere evidence is gathered:
 
 ```python
 from recusal import compute_verdict
-verdict = compute_verdict([sql_is_safe(stmt), ...other findings...])
+
+verdict = compute_verdict([sql_is_safe(stmt), *additional_findings])
 ```
 
 **Guidelines:** one check = one concern; put structured detail in `context` (kwargs),
@@ -40,9 +45,16 @@ keep it pure (no I/O surprises) so verdicts stay deterministic.
 
 ## 2. Bundle checks into a reusable policy
 
-A "policy" is just a function that returns a list of findings, compose freely:
+A "policy" is just a function that returns a list of findings (an empty list, or `None`,
+for no objections), compose freely. Anything else, a `bool`, a number, a string or a bare
+dict, is a policy error: the gate fails closed and names the value (or, with
+`safe_errors=True`, a stable code and the error's class), because reading
+`False` or `{}` as a clean screen would switch the check off silently:
 
 ```python
+from recusal.claude import gate_tool_use
+
+
 def write_policy(tool_input, active_subject) -> list:
     return [
         subject_match(tool_input, active_subject),  # CRITICAL
@@ -59,7 +71,7 @@ them as a baseline you extend: `recusal.deny_list.deny_list_policy()` (refuse kn
 hardened engine behind the dogfood hook) and `recusal.claude_code.allowlist_policy()`
 (default-deny). Both are `(tool_name, tool_input) -> findings` functions like the one above.
 
-## 3. Write an adapter for another agent framework
+## 3. Gate a framework of your own
 
 `recusal.claude` is ~120 lines and the template for any framework: it turns a `Verdict`
 into that framework's allow/deny shape. To support, say, a generic callback-based loop:
@@ -75,9 +87,23 @@ def gate(findings):
 ```
 
 For **LangGraph**: call `gate(...)` inside a node and route to a "refused" edge when
-`allow` is False. For **CrewAI**: call it in a task/tool guard. For **Claude Code /
-Agent SDK hooks**: call it in your `PreToolUse` hook and block on `allow is False`.
-The pattern is identical, *the core never changes; only the wire shape does.*
+`allow` is False. For **Claude Code / Agent SDK hooks**: call it in your `PreToolUse`
+hook and block on `allow is False`. The pattern is identical, *the core never changes;
+only the wire shape does.* Before relying on another framework's hook, check that it
+refuses the call when your hook raises, not only when it returns a refusal; the README's
+[Works with](../README.md#works-with) table lists the runtimes tested so far.
+
+A gate in front of tool calls uses the evaluator rather than the bare fold:
+`from recusal import decide`, then `decide(tool_name, tool_input, policy,
+safe_errors=True)` returns `(decision, reason)` and fails closed when the policy raises.
+The data-only checks such a gate needs (which annotations it can judge by value, whether
+a default is JSON data, a detached copy for the policy) are in `recusal.invocation`. To
+put its decisions on an audit log, pass `audit=`, `surface=` and the framework's call id
+as `tool_use_id=`; the tested gates each do this in an `examples/<runtime>_audit.py`
+companion, described in
+[`ARCHITECTURE.md`](ARCHITECTURE.md#how-a-gate-puts-its-decision-on-the-record). The full
+list of what each tested runtime has is in
+[`CONTRIBUTING.md`](../CONTRIBUTING.md#what-each-adapter-has).
 
 ## 4. Custom severities / policy tiers
 
@@ -137,5 +163,5 @@ to `ask-human` rather than be guessed; add markers for the ones your system shou
 - Don't put a model call inside a check or the verdict path. Evidence-gathering can use a
   model (upstream); adjudication must stay deterministic, or you lose the whole point.
 - Don't make the core do I/O. Checks read data you pass in; they don't fetch it.
-- Don't grow the kernel. New capability = new check or new adapter, never a change to
+- Don't grow the kernel. New capability = new check, never a change to
   `compute_verdict`.

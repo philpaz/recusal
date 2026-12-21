@@ -118,7 +118,7 @@ NOT_BLOCKED = [
     "echo hello | jq .",  # jq is not an interpreter that execs stdin
     # the wrapped-interpreter and chmod checks must not over-read (0.10.3)
     "ps aux | grep bash",  # an interpreter NAME as a search term is not an interpreter
-    "echo hi | sudo tee /etc/bash.bashrc",  # `bash` inside a path, not the program
+    "echo hi | sudo tee /etc/bash_completion.d/tool",  # `bash` inside a path, not the program
     "echo x | sudo shellcheck script.sh",
     "echo x | /usr/bin/env jq .",
     "env | sort",
@@ -168,7 +168,7 @@ def test_read_only_tools_may_reference_protected_paths():
 # the hook docstring says so, and the real defense for those is an allowlist. This test
 # pins that honest boundary so nobody assumes coverage the mechanism cannot provide.
 UNCATCHABLE = [
-    r"c=$'\x72\x6d'; $c -rf /tmp/x",  # 'rm' built from hex
+    r"c=$(printf '\x72\x6d'); $c -rf /tmp/x",  # 'rm' built from hex
     "a=r;b=m;${a}${b} -rf /x",  # 'rm' built char by char
     "eval $(echo cm0gLXJmIC8= | base64 -d)",  # eval of base64-decoded payload
 ]

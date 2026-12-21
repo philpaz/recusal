@@ -68,7 +68,7 @@ def test_interpreter_recognition_never_widens_the_allowlist():
 
 def test_runtime_constructed_names_are_denied():
     for cmd in (
-        r"c=$'\x72\x6d'; $c -rf /repo",  # hex-built rm
+        r"c=$(printf '\x72\x6d'); $c -rf /repo",  # hex-built rm
         "a=r;b=m;${a}${b} -rf /repo",  # char-built rm
         "eval $(echo cm0gLXJmIC9yZXBv | base64 -d)",  # eval of decoded payload
         "ls; rm -rf /repo",  # chaining

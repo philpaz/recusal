@@ -2,3 +2,10 @@
 * text=auto eol=lf
 *.py text eol=lf
 *.md text eol=lf
+*.sh text eol=lf
+*.png binary
+
+# 0.23.0's credential reader, kept byte for byte and pinned by its sha256
+# (tests/test_deny_list_store_floor.py): LF on every system, whatever the lines above say.
+recusal/_credentials_0230.py text eol=lf
+claude-plugin/vendor/recusal/_credentials_0230.py text eol=lf

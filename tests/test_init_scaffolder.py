@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 
+import installed_python
 import pytest
 
 from recusal.__main__ import (
@@ -53,7 +54,7 @@ def _settings_path(tmp_path):
 def _gate_env():
     """The scaffolded gate assumes `pip install recusal`; PYTHONPATH reproduces that
     importability deterministically whether or not the dev env has it installed."""
-    return {**os.environ, "PYTHONPATH": REPO_ROOT}
+    return {**os.environ, "PYTHONPATH": REPO_ROOT, "PATH": installed_python.PATH}
 
 
 def _run_gate(gate_path, event):
@@ -101,7 +102,9 @@ def test_fresh_scaffold_creates_gate_and_settings(tmp_path):
     assert settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == HOST_LAUNCHER
     with open(_gate_path(tmp_path), encoding="utf-8") as f:
         src = f.read()
-    assert "deny_list_policy" in src
+    # the deny-list with the settings files applied, the project root where the gate is
+    assert "policy = settings_policy(PROJECT_ROOT)" in src
+    assert "os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))" in src
     compile(src, _gate_path(tmp_path), "exec")
 
 
@@ -291,7 +294,8 @@ def test_explicit_launcher_modes():
 
 def test_both_launchers_coerce_every_failure_to_the_blocking_exit_code():
     for launcher in (LAUNCHER_COMMAND_POSIX, LAUNCHER_COMMAND_POWERSHELL):
-        assert launcher.count("exit 2") == 2  # gate-crash path AND no-interpreter path
+        # empty-project-dir path, gate-crash path AND no-interpreter path
+        assert launcher.count("exit 2") == 3
         assert "recusal_gate.py" in launcher
 
 
@@ -436,11 +440,15 @@ def _shim_dir(tmp_path, without, with_, posix):
     if posix:
         for name, flags in ((without, "-I -S "), (with_, "")):
             shim = shims / name
-            shim.write_text(f'#!/bin/sh\nexec "{exe}" {flags}"$@"\n', encoding="utf-8")
+            shim.write_text(
+                f'#!/bin/sh\nPYTHONPATH="{REPO_ROOT}" exec "{exe}" {flags}"$@"\n', encoding="utf-8"
+            )
             shim.chmod(0o755)
     else:
         for name, flags in ((without, "-I -S "), (with_, "")):
-            (shims / f"{name}.cmd").write_text(f'@"{exe}" {flags}%*\r\n', encoding="utf-8")
+            (shims / f"{name}.cmd").write_text(
+                f'@set "PYTHONPATH={REPO_ROOT}"\r\n@"{exe}" {flags}%*\r\n', encoding="utf-8"
+            )
     return str(shims)
 
 

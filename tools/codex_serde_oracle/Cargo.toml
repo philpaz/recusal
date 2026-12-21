@@ -1,0 +1,11 @@
+[package]
+name = "codex_serde_oracle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# the versions in openai/codex rust-v0.174.0 Cargo.lock
+serde = { version = "=1.0.228", features = ["derive"] }
+# features the codex CLI build turns on through codex-tools and codex-exec-server-protocol
+serde_json = { version = "=1.0.149", features = ["arbitrary_precision", "raw_value"] }

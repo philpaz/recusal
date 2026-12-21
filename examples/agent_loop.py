@@ -2,8 +2,9 @@
 Framework-neutral agent loop, the zero-dependency core gating tool calls with no
 Claude, no SDK, no third-party anything. This is the proof behind the claim that
 Recusal works in *any* agent loop: the only import is ``recusal`` itself, and the
-loop below is a plain ``for`` over proposed actions. Swap it for LangGraph, the
-OpenAI Agents SDK, a homegrown runtime, the gate is identical.
+loop below is a plain ``for`` over proposed actions. The gate call itself is the
+same in any runtime that checks a call before the tool runs; the README's
+"Works with" table lists which runtimes are tested.
 
     python examples/agent_loop.py
 """
@@ -13,6 +14,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from examples.sql_scope_policy import policy as sql_scope_policy  # noqa: E402
 from recusal import Finding, compute_verdict  # noqa: E402
 
 # --- your policy: a proposed tool call -> evidence findings. No model in here. -------
@@ -28,11 +30,9 @@ def evaluate(tool: str, args: dict) -> list:
             Finding.fail("destructive_shell", severity="CRITICAL", message="refusing rm -rf")
         )
     if tool == "sql":
-        sql = args.get("sql", "").lower()
-        if "delete" in sql and "where" not in sql:
-            findings.append(
-                Finding.fail("unscoped_delete", severity="CRITICAL", message="DELETE without WHERE")
-            )
+        # The tested SQL policy strips comments and quotes before looking for WHERE.
+        # This example names its SQL tool "sql"; the policy knows it as "run_sql".
+        findings.extend(sql_scope_policy("run_sql", args))
     if tool == "write_table" and args.get("table") not in ALLOWED_TABLES:
         findings.append(
             Finding.fail(

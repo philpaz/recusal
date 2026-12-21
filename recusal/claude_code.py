@@ -36,7 +36,7 @@ Windows; the POSIX form below is for macOS/Linux and Windows-with-Git-Bash only:
       "hooks": {
         "PreToolUse": [
           { "matcher": ".*", "hooks": [
-            { "type": "command", "command": "for p in python3 python py; do \"$p\" -c 'import sys; sys.version_info >= (3, 9) or sys.exit(1); import recusal' 2>/dev/null && { \"$p\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/my_gate.py\"; rc=$?; [ \"$rc\" = 0 ] || { echo 'gate: hook did not run cleanly; failing closed' >&2; exit 2; }; exit 0; }; done; echo 'gate: no python>=3.9 that can import recusal; failing closed' >&2; exit 2" }
+            { "type": "command", "command": "[ -n \"$CLAUDE_PROJECT_DIR\" ] || { echo 'gate: CLAUDE_PROJECT_DIR is empty, so the gate script cannot be found; failing closed' >&2; exit 2; }; unset PYTHONPATH; for p in python3 python py; do \"$p\" -c 'import sys; sys.path[:] = filter(None, sys.path); sys.version_info >= (3, 9) or sys.exit(1); import recusal' 2>/dev/null && { \"$p\" -u \"$CLAUDE_PROJECT_DIR/.claude/hooks/my_gate.py\"; rc=$?; [ \"$rc\" = 0 ] || { echo 'gate: hook did not run cleanly; failing closed' >&2; exit 2; }; exit 0; }; done; echo 'gate: no python>=3.9 that can import recusal; failing closed' >&2; exit 2" }
           ]}
         ]
       }
@@ -62,7 +62,6 @@ unless affirmatively named), see the "Allowlist mode" section below.
 No Anthropic-SDK dependency, this only speaks the hook's stdin/stdout JSON.
 """
 
-import hashlib
 import json
 import os
 import re
@@ -70,55 +69,31 @@ import shlex
 import sys
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
-from .evidence import Finding, Verdict, compute_verdict
+from ._adjudicate import (  # noqa: F401, re-exported: the public path is this module
+    _AUTHORITATIVE_CONTROL_KEYS,
+    _HOOK_SURFACE,
+    _MALFORMED_EVENT,
+    Policy,
+    _adjudicate,
+    _bind_input,
+    _control_identity,
+    _error_detail,
+    _findings_of,
+    _identity_getter,
+    _input_fingerprint,
+    _record,
+    _reset_control_identity,
+    findings_of,
+    identity_getter,
+)
+from ._adjudicate import decide as _decide_impl
+from ._control_cwd import guard_finding
+from .codex import patch_files
+from .evidence import Finding, compute_verdict
+from .settings import call_folder
 
 if TYPE_CHECKING:  # runtime never needs the import; the hook only calls audit.append
     from .audit import AuditLog
-
-# A policy maps a proposed tool call to evidence findings.
-Policy = Callable[[str, dict], List[Any]]
-
-
-def _adjudicate(
-    tool_name: str,
-    tool_input: dict,
-    policy: Policy,
-    *,
-    allow_on_pass: bool,
-    fail_closed: bool,
-) -> Tuple[str, str, Verdict]:
-    """``decide`` plus the Verdict that drove it, so a caller can put it on the record.
-
-    A policy error has no verdict of its own; one is synthesized so the audit entry
-    states what actually happened (CRITICAL when it denied, WARNING when ignored)."""
-    try:
-        findings = policy(tool_name, tool_input) or []
-        # strict at the enforcement boundary: ambiguous evidence (a dict with no
-        # status/passed) fails closed here rather than silently degrading to PASS.
-        verdict = compute_verdict(findings, strict=True)
-    except Exception as exc:  # noqa: BLE001, a buggy policy must not silently disable the gate
-        if fail_closed:
-            verdict = compute_verdict(
-                [Finding.fail("recusal_policy_error", severity="CRITICAL", message=str(exc))]
-            )
-            return "deny", f"Recusal failed closed (policy error): {exc}", verdict
-        verdict = compute_verdict(
-            [
-                Finding.fail(
-                    "recusal_policy_error",
-                    severity="WARNING",
-                    message=f"ignored (fail_closed=False): {exc}",
-                )
-            ]
-        )
-        return ("allow" if allow_on_pass else "defer"), f"policy error ignored: {exc}", verdict
-    if verdict.passed:
-        return ("allow" if allow_on_pass else "defer"), verdict.message, verdict
-    return (
-        "deny",
-        f"Recusal refused `{tool_name}` [{verdict.decision.value}]: {verdict.reasons()}",
-        verdict,
-    )
 
 
 def decide(
@@ -128,55 +103,32 @@ def decide(
     *,
     allow_on_pass: bool = False,
     fail_closed: bool = True,
+    audit: Optional["AuditLog"] = None,
+    surface: Optional[str] = None,
+    tool_use_id: Optional[str] = None,
+    actor: Optional[str] = None,
+    control: Optional[Dict[str, Any]] = None,
+    safe_errors: bool = False,
 ) -> Tuple[str, str]:
-    """Pure decision: run the policy, fold to a verdict, return ``(decision, reason)``.
-
-    ``decision`` is ``"defer"`` (PASS, and not auto-allowing), ``"allow"`` (PASS with
-    ``allow_on_pass=True``), or ``"deny"`` (RETRY/FAIL).
-    """
-    decision, reason, _ = _adjudicate(
-        tool_name, tool_input, policy, allow_on_pass=allow_on_pass, fail_closed=fail_closed
+    return _decide_impl(
+        tool_name,
+        tool_input,
+        policy,
+        allow_on_pass=allow_on_pass,
+        fail_closed=fail_closed,
+        audit=audit,
+        surface=surface,
+        tool_use_id=tool_use_id,
+        actor=actor,
+        control=control,
+        safe_errors=safe_errors,
     )
-    return decision, reason
 
 
-#: Control-identity fields the IMPLEMENTATION owns. Caller-supplied values for these are
-#: discarded, never merged: an audit record whose "recusal_version" or "manifest_sha256"
-#: could be written by the caller would be provenance theater, not provenance.
-_AUTHORITATIVE_CONTROL_KEYS = frozenset({"recusal_version", "manifest_sha256"})
-
-
-def _control_identity(policy: Policy, control: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """The control identity recorded on EVERY audit path, built in one place.
-
-    Caller metadata first (reserved keys stripped), then the implementation-owned truth
-    written over it: the actual package version always, and the manifest digest a
-    :func:`recusal.mcp.manifest_policy` verified during THIS adjudication when present.
-
-    The digest is read through the policy's ``get_control_identity()`` when it has one:
-    :func:`recusal.mcp.manifest_policy` keeps it in a ``ContextVar``, so under
-    concurrent reuse of one policy object each audit record sees the digest its own
-    invocation verified, set only after successful validation (a corrupt manifest or a
-    non-MCP call never carries manifest provenance). A plain ``last_manifest_digest``
-    attribute is honored as a fallback for custom policy objects; being shared mutable
-    state, that seam is safe for sequential use only.
-    """
-    from . import __version__ as _recusal_version  # local import: no cycle at load
-
-    identity = {k: v for k, v in (control or {}).items() if k not in _AUTHORITATIVE_CONTROL_KEYS}
-    identity["recusal_version"] = _recusal_version
-    getter = getattr(policy, "get_control_identity", None)
-    if callable(getter):
-        try:
-            manifest_digest = dict(getter()).get("manifest_sha256")
-        except Exception:  # noqa: BLE001, a broken getter must not take down the audit path
-            manifest_digest = None
-    else:
-        manifest_digest = getattr(policy, "last_manifest_digest", None)
-    if isinstance(manifest_digest, str):
-        identity["manifest_sha256"] = manifest_digest
-    return identity
-
+# The evaluator lives in recusal._adjudicate; this wrapper keeps the public callable here:
+# same name, signature and docstring, ``__module__`` still ``recusal.claude_code``.
+decide.__doc__ = _decide_impl.__doc__
+decide.__wrapped__ = _decide_impl  # type: ignore[attr-defined]
 
 #: Event fields copied onto the audit record as RUNTIME CONTEXT, renamed so the record
 #: says what they are: what the Claude Code runtime reported about itself, with
@@ -204,14 +156,24 @@ def _runtime_context(event: dict) -> Dict[str, str]:
     return out
 
 
-def _input_fingerprint(tool_input: dict) -> str:
-    """SHA-256 over the canonical JSON of the proposed tool input. The audit entry binds
-    to the exact proposed call without embedding its contents (a Write's file body, an
-    env value): hashes only, the same doctrine as the MCP manifest."""
-    canonical = json.dumps(
-        tool_input, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+#: The finding a call refused by the control-folder guard carries
+#: (:func:`recusal._control_cwd.guard_finding`): made from inside a folder that controls the
+#: gate, and not a read the guard lets run there. The Codex hook's is ``codex_protected_cwd``.
+_PROTECTED_CWD = "claude_code_protected_cwd"
+
+#: A Windows long-path or device prefix: `\\?\`, `\\.\`, `\??\`.
+_FOLDER_PREFIX = re.compile(r"^[\\/](?:[\\/][?.]|\?\?)[\\/]")
+
+
+def _event_folder(cwd: str) -> str:
+    """The event's ``cwd`` as the settings compare it with the project root: on Windows
+    without a long-path or device prefix (:data:`_FOLDER_PREFIX`), a long UNC path read as
+    the UNC path it names. Elsewhere, as sent."""
+    if os.name == "nt" and _FOLDER_PREFIX.match(cwd):
+        cwd = cwd[4:]
+        if cwd[:4].lower() in ("unc\\", "unc/"):
+            cwd = "\\\\" + cwd[4:]
+    return cwd
 
 
 def run_pretooluse_hook(
@@ -224,6 +186,7 @@ def run_pretooluse_hook(
     control: Optional[Dict[str, Any]] = None,
     stdin: Any = None,
     stdout: Any = None,
+    safe_errors: bool = False,
 ) -> Optional[dict]:
     """Read a Claude Code PreToolUse event on stdin, apply ``policy``, emit the decision.
 
@@ -251,7 +214,31 @@ def run_pretooluse_hook(
     automatically; pass ``{"policy_id": ..., "policy_version": ...}`` (any JSON-safe
     identity) for the policy; a :func:`recusal.mcp.manifest_policy` contributes the
     manifest content digest it enforced automatically.
+
+    ``safe_errors`` is :func:`decide`'s: by default an unexpected exception's text is in
+    the reason Claude reads and on the record; with ``safe_errors=True`` a stable code and
+    the exception's class name stand in for it (``RECUSAL_MALFORMED_EVENT`` for an
+    envelope that cannot be read, and :func:`decide`'s codes for the rest).
+
+    The settings' protect entries and cleanup grant
+    (:func:`recusal.settings.settings_policy`) judge the call in the folder it runs in: the
+    event's ``cwd``, which Claude Code sends with every event. A relative path the call
+    names is read from there for them, whatever folder the hook process started in. The
+    hook does not move into that folder: the process's folder, and the paths read from it
+    (a relative audit log, a relative manifest, the deny-list's own controls), stay where
+    the process started, as in 0.22.0. An event whose ``cwd`` is not an existing absolute
+    directory is malformed; an event without one is judged in the process's folder.
+
+    Before any policy, in every posture, the hook refuses a call made from inside a folder
+    that controls the gate (``.claude``, ``.codex``, ``.git`` and the rest that
+    :func:`recusal._control_cwd.protected_cwd` names), judged in that same folder: Claude
+    Code keeps the folder a ``cd`` moved its shell to, and a bare ``settings.json`` there is
+    ``.claude/settings.json``. Only a read-only tool, and a ``Bash`` line that is exactly
+    one ``cd``, ``pwd``, ``ls``, ``cat``, ``head``, ``tail`` or ``grep``, or a
+    ``PowerShell`` line that is one ``cd`` or ``Set-Location`` to a literal path, gets past
+    it, to the policy. The finding is ``claude_code_protected_cwd``.
     """
+    own_stdin = stdin is None
     stdin = stdin if stdin is not None else sys.stdin
     stdout = stdout if stdout is not None else sys.stdout
 
@@ -260,17 +247,16 @@ def run_pretooluse_hook(
     # and in a reused process its audit record would otherwise inherit the manifest
     # digest of the last valid adjudication in this context. An event that never
     # reached the policy must never carry the policy's provenance.
-    reset = getattr(policy, "reset_control_identity", None)
-    if callable(reset):
-        try:
-            reset()
-        except Exception:  # noqa: BLE001, a broken reset must not take down the gate
-            pass
+    _reset_control_identity(policy)
 
     tool_name: Optional[str] = None
     input_sha256: Optional[str] = None
     event_ids: Dict[str, Any] = {}
     try:
+        if own_stdin and hasattr(stdin, "reconfigure"):
+            # the event is UTF-8; Windows would read it in its own code page, and a path with a
+            # letter outside ASCII would be judged as another path
+            stdin.reconfigure(encoding="utf-8", errors="strict")
         event = json.load(stdin)
         if not isinstance(event, dict):
             raise ValueError("PreToolUse event is not a JSON object")
@@ -283,8 +269,16 @@ def run_pretooluse_hook(
         tool_input = event.get("tool_input", {})
         if not isinstance(tool_input, dict):
             raise ValueError("PreToolUse 'tool_input' is not an object")
+        folder: Optional[str] = None
+        if "cwd" in event:
+            # where the call runs: a relative path in it means a path under this directory
+            cwd = event["cwd"]
+            if not isinstance(cwd, str):
+                raise ValueError(f"PreToolUse 'cwd' is not an existing absolute directory: {cwd!r}")
+            folder = _event_folder(cwd)
+            if not os.path.isabs(folder) or not os.path.isdir(folder):
+                raise ValueError(f"PreToolUse 'cwd' is not an existing absolute directory: {cwd!r}")
         tool_name = event["tool_name"]
-        input_sha256 = _input_fingerprint(tool_input)
         # transcript linkage for the audit record: prompt_id is in the documented event
         # shape; tool_use_id is recorded defensively should the event ever carry one.
         for key in ("prompt_id", "tool_use_id"):
@@ -295,14 +289,41 @@ def run_pretooluse_hook(
             event_ids["runtime"] = runtime
         if actor is None and isinstance(event.get("session_id"), str):
             actor = event["session_id"]
-        decision, reason, verdict = _adjudicate(
-            event["tool_name"],
-            tool_input,
-            policy,
-            allow_on_pass=allow_on_pass,
-            fail_closed=fail_closed,
-        )
+        refused = None
+        if audit is not None:
+            # fingerprinted only when recorded (without a log the hook never hashes, so
+            # its decision cannot depend on whether the input is fingerprintable), and
+            # BEFORE the policy sees the input, so the record binds the proposal and not
+            # whatever a mutating policy left in the dict
+            input_sha256, refused = _bind_input(
+                tool_input, fail_closed=fail_closed, safe_errors=safe_errors
+            )
+        # the folder the call runs in, taken once: the event's, else the process's. The
+        # guard and the settings (call_folder) judge the call in this same folder. The
+        # guard is asked before any policy, in every posture
+        here = folder if folder is not None else os.getcwd()
+        guard = guard_finding(_PROTECTED_CWD, event["tool_name"], tool_input, here)
+        if refused is not None:
+            decision, reason, verdict = refused
+        elif guard is not None:
+            verdict = compute_verdict([guard])
+            decision = "deny"
+            reason = (
+                f"Recusal refused `{event['tool_name']}` [{verdict.decision.value}]: "
+                f"{verdict.reasons()}"
+            )
+        else:
+            with call_folder(here):
+                decision, reason, verdict = _adjudicate(
+                    event["tool_name"],
+                    tool_input,
+                    policy,
+                    allow_on_pass=allow_on_pass,
+                    fail_closed=fail_closed,
+                    safe_errors=safe_errors,
+                )
     except Exception as exc:  # noqa: BLE001 - a malformed event must not silently disable the gate
+        detail = _error_detail(exc, code=_MALFORMED_EVENT, safe_errors=safe_errors)
         if not fail_closed:
             # fail-open: defer to Claude Code's normal flow. Still a decision: if a log
             # was asked for, record it (best-effort; PASS with the warning on record).
@@ -312,52 +333,49 @@ def run_pretooluse_hook(
                         Finding.fail(
                             "recusal_malformed_event",
                             severity="WARNING",
-                            message=f"deferred (fail_closed=False): {exc}",
+                            message=f"deferred (fail_closed=False): {detail}",
                         )
                     ]
                 )
-                try:
-                    audit.append(
-                        verdict,
-                        action={
-                            "surface": "claude_code.pretooluse",
-                            "tool": tool_name,
-                            "decision": "defer",
-                            "reason": f"malformed PreToolUse event ignored: {exc}",
-                            # the SAME control-identity construction as every other
-                            # audit path: a fail-open record still names what decided
-                            "control": _control_identity(policy, control),
-                        },
-                        actor=actor,
-                    )
-                except Exception:  # noqa: BLE001 - fail-open mode was chosen explicitly
-                    pass
+                # the SAME recording path as every other adjudication: a fail-open
+                # record still names what decided; a write failure is swallowed
+                # because fail-open mode was chosen explicitly
+                _record(
+                    audit,
+                    verdict,
+                    surface=_HOOK_SURFACE,
+                    tool_name=tool_name,
+                    decision="defer",
+                    reason=f"malformed PreToolUse event ignored: {detail}",
+                    input_sha256=None,
+                    event_ids={},
+                    policy=policy,
+                    control=control,
+                    actor=actor,
+                    fail_closed=False,
+                )
             return None
-        decision, reason = "deny", f"Recusal failed closed: malformed PreToolUse event ({exc})"
+        decision, reason = "deny", f"Recusal failed closed: malformed PreToolUse event ({detail})"
         verdict = compute_verdict(
-            [Finding.fail("recusal_malformed_event", severity="CRITICAL", message=str(exc))]
+            [Finding.fail("recusal_malformed_event", severity="CRITICAL", message=detail)]
         )
 
     if audit is not None:
-        action: Dict[str, Any] = {
-            "surface": "claude_code.pretooluse",
-            "tool": tool_name,
-            "decision": decision,
-            "reason": reason,
-        }
-        if input_sha256 is not None:
-            action["input_sha256"] = input_sha256
-        action.update(event_ids)
-        action["control"] = _control_identity(policy, control)
-        try:
-            audit.append(verdict, action=action, actor=actor)
-        except Exception as exc:  # noqa: BLE001 - an unwritable log must not go unnoticed
-            if fail_closed:
-                decision, reason = (
-                    "deny",
-                    f"Recusal failed closed: audit log unavailable ({exc}); "
-                    "the record is part of the control",
-                )
+        decision, reason = _record(
+            audit,
+            verdict,
+            surface=_HOOK_SURFACE,
+            tool_name=tool_name,
+            decision=decision,
+            reason=reason,
+            input_sha256=input_sha256,
+            event_ids=event_ids,
+            policy=policy,
+            control=control,
+            actor=actor,
+            fail_closed=fail_closed,
+            safe_errors=safe_errors,
+        )
 
     if decision == "defer":
         return None
@@ -377,7 +395,7 @@ def run_pretooluse_hook(
 # --- Allowlist mode (default-deny), the posture for high-stakes channels ----------------
 #
 # Every deny-list shares one ceiling: it cannot catch a command whose name is built at
-# runtime (`c=$'\x72\x6d'; $c -rf /`), and it cannot see code executed *inside* an
+# runtime (`c=$(printf '\x72\x6d'); $c -rf /`), and it cannot see code executed *inside* an
 # interpreter, `python script.py` is one innocent-looking token followed by a program the
 # gate never reads. Allowlist mode inverts the default: **nothing runs unless affirmatively
 # named.** Unlisted tools, shell metacharacters (chaining/substitution/redirection), and bare
@@ -389,6 +407,12 @@ def run_pretooluse_hook(
 
 # Tools that only read; they defer regardless of arguments.
 DEFAULT_READ_ONLY_TOOLS: FrozenSet[str] = frozenset({"Read", "Grep", "Glob"})
+#: :data:`DEFAULT_READ_ONLY_TOOLS` and the Codex CLI tools that write nothing (its sub-agent
+#: tool, a plan's text, an image shown to the model, a question to the person): the Codex
+#: allowlist gate passes these.
+CODEX_ALLOWLIST_READ_ONLY_TOOLS: FrozenSet[str] = DEFAULT_READ_ONLY_TOOLS | frozenset(
+    {"spawn_agent", "update_plan", "view_image", "request_user_input"}
+)
 
 # First binaries safe *regardless of their arguments* -- read/inspect tools with no flag
 # that spawns a process, imports code, or writes a file. Mutating tools (git, sed, find, rm)
@@ -504,20 +528,28 @@ def allowlist_policy(
     read_only_tools: Iterable[str] = DEFAULT_READ_ONLY_TOOLS,
     writable_root: Optional[str] = None,
     allow: Optional[Dict[str, Callable[[dict], bool]]] = None,
+    patch_tool: bool = False,
+    protected_paths: Iterable[str] = (),
 ) -> Policy:
     """Build a default-deny :data:`Policy`: refuse every call not affirmatively vetted.
 
-    - ``read_only_tools`` defer regardless of arguments (default: Read/Grep/Glob).
+    - ``read_only_tools`` defer regardless of arguments (default: Read/Grep/Glob), unless
+      ``allow`` names the tool, in which case its predicate decides.
     - ``Bash`` must have no shell metacharacters and a first binary in ``safe_binaries``.
       Bare interpreters (``python script.py``) are refused: the script is a program the
       gate cannot vet, the exact bypass that defeats a deny-list.
     - Write tools (Write/Edit/MultiEdit/NotebookEdit) are allowed only under
-      ``writable_root``; with no root named, all writes are refused. ``writable_root`` is
+      ``writable_root``; with no root named, all writes are refused. With ``patch_tool``
+      (the Codex gate sets it), a Codex CLI ``apply_patch`` is allowed only when every file
+      it names is under the root; without it, ``apply_patch`` is unlisted. ``writable_root`` is
       resolved against the process working directory, so prefer an **absolute** path -- a
       relative root like ``./workspace`` shifts if the hook is ever launched from a different
       CWD (it fails toward refusal, never toward a wider root, but absolute is unambiguous).
     - ``allow`` maps a tool name to a predicate ``tool_input -> bool`` and **overrides**
       the built-in vetting for that tool (your predicate is the whole decision).
+    - ``protected_paths``: path substrings, as the deny-list's are, that no write tool or
+      patch may touch even under ``writable_root`` (the audited Codex gate names its own
+      log). Each file is read as written and as its absolute path.
 
     Everything else, unlisted tools, MCP tools, anything unnamed, is refused. Plug the
     result into :func:`run_pretooluse_hook`. A vetted call still *defers* to Claude Code's
@@ -526,6 +558,17 @@ def allowlist_policy(
     safe = frozenset(safe_binaries)
     readonly = frozenset(read_only_tools)
     extra = dict(allow) if allow else {}
+    protected = tuple(protected_paths)
+
+    def names_protected(path: str) -> bool:
+        if not protected or not path:
+            return False
+        from .deny_list import _names_protected
+
+        # as written, and from the call's folder: `recusal.jsonl` in the log's own folder
+        return any(
+            _names_protected(form.lower(), protected) for form in (path, os.path.abspath(path))
+        )
 
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
         def refuse(reason: str) -> List[Any]:
@@ -538,10 +581,28 @@ def allowlist_policy(
                 )
             ]
 
+        # an explicit predicate is the whole decision for its tool, ahead of every
+        # built-in default, so a read-only tool can be narrowed (Read of secrets)
+        if tool_name in extra:
+            # the predicate's contract is a bool: only True allows and only False refuses.
+            # Truthiness read "false", {"allowed": False} and a failed Finding as True and
+            # removed the refusal; anything but a bool is now a named denial.
+            result = extra[tool_name](tool_input)
+            if result is True:
+                return []
+            if result is False:
+                return refuse("predicate refused it")
+            return [
+                Finding.fail(
+                    "allowlist_predicate_contract",
+                    severity="CRITICAL",
+                    message=f"`{tool_name}` predicate returned {type(result).__name__}, not a "
+                    "bool; the allowlist refuses what it cannot read",
+                    tool=tool_name,
+                )
+            ]
         if tool_name in readonly:
             return []
-        if tool_name in extra:
-            return [] if extra[tool_name](tool_input) else refuse("predicate refused it")
         if tool_name == "Bash":
             reason = _vet_bash(str(tool_input.get("command", "")), safe)
             return [] if reason is None else refuse(reason)
@@ -549,9 +610,27 @@ def allowlist_policy(
             if writable_root is None:
                 return refuse("no writable_root is configured, so all writes are refused")
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
+            if names_protected(path):
+                return refuse(f"path {path!r} is a protected path")
             if path and _under_root(os.path.abspath(writable_root), path):
                 return []
             return refuse(f"path {path!r} is outside the writable root")
+        if tool_name == "apply_patch" and patch_tool:
+            # Codex CLI's file edit: every file the patch names, deleted ones included, must
+            # be under the writable root
+            if writable_root is None:
+                return refuse("no writable_root is configured, so all writes are refused")
+            try:
+                touched = patch_files(tool_input.get("command"))
+            except ValueError as exc:
+                return refuse(str(exc))
+            root = os.path.abspath(writable_root)
+            for _, path in touched:
+                if names_protected(path):
+                    return refuse(f"patch path {path!r} is a protected path")
+                if not path or not _under_root(root, os.path.abspath(path)):
+                    return refuse(f"patch path {path!r} is outside the writable root")
+            return []
         return refuse("tool is not named in the allowlist")
 
     return policy

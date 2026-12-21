@@ -22,18 +22,25 @@ jobs:
   # a release workflow that skipped the tests.
   test:
     name: Full suite at the release commit
+    # Every published release reaches this workflow, an adapter's included (tags of the
+    # form recusal-<adapter>-vX.Y.Z, released by release-adapter.yml). Those are not
+    # releases of this package: this job, and with it every job below, runs only for the
+    # kernel's own vX.Y.Z tags and for a manual rehearsal.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     steps:
       # Actions are pinned to immutable commit SHAs (a moving tag is a rug-pull surface;
       # the trailing comment names the tag each SHA was resolved from).
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false  # no job here pushes; the default keeps a live token in .git
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Install
-        run: pip install -e ".[dev]"
+        run: |
+          python -m pip install --require-hashes -r requirements/dev.txt
+          python -m pip install --no-deps -e .
       - name: Assert the Python 3.9-compatible mypy line
         run: |
           python -c "from importlib.metadata import version; installed=version('mypy'); major=int(installed.split('.', 1)[0]); assert major < 2, 'mypy '+installed+' cannot validate the declared Python 3.9 floor'"
@@ -61,7 +68,10 @@ jobs:
       # actions/attest-build-provenance
       id-token: write
       attestations: write
-    uses: ./.github/workflows/build-dist.yml
+    # Kept on ./ rather than $/: the Sigstore certificate names this workflow as
+    # build-dist.yml@refs/tags/vX, and docs/VERIFY.md and verify-release.yml check that
+    # identity; $/ is not yet proven to keep it.
+    uses: ./.github/workflows/build-dist.yml # zizmor: ignore[self-repository]
 
   # Signatures live at the release boundary, in CI, by decision (2026-07-23): the
   # runtime stays stdlib-pure and verifies nothing; what IS signed are the built
@@ -84,15 +94,27 @@ jobs:
       contents: write
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
       - name: Sign distributions and generated source archives, attach bundles
-        uses: sigstore/gh-action-sigstore-python@5b79a39c381910c090341a2c9b0bf022c8b387e1 # v3.4.0
+        uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9 # v3.5.0
         with:
           inputs: dist/*
           release-signing-artifacts: true
+      # The build's provenance bundle, attached beside the artifacts it describes. This is
+      # the builder's attestation, made in the build job; this job only publishes the file.
+      - name: Download the provenance bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: provenance
+          path: provenance/
+      - name: Attach the provenance bundle to the Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" provenance/*.intoto.jsonl --repo "$GITHUB_REPOSITORY"
 
   publish:
     name: Publish to PyPI
@@ -109,7 +131,7 @@ jobs:
       id-token: write # required for Trusted Publishing (OIDC)
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
@@ -119,4 +141,4 @@ jobs:
         # PyPI must hard-fail so a divergent rebuild can never silently no-op over the
         # published artifacts; a failed re-run is a human-review signal, not an error to
         # suppress (review 9, publish hardening).
-        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b # v1.14.0
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

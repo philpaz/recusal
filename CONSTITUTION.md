@@ -12,7 +12,7 @@ only test that matters in a regulated, high-stakes, or simply *expensive* settin
 isn't reproducible, it isn't auditable, and it lets the system grade its own homework.
 A builder that certifies its own work has no separation of powers at all.
 
-Recusal takes the opposite stance. The model is a fast generator *inside* the
+Recusal's stance is this: the model is a fast generator *inside* the
 guardrails. The gate is a separate, deterministic authority the model cannot talk its
 way past. Four rules make that real, and each one buys you something concrete.
 
@@ -50,9 +50,7 @@ thing empowered to *refuse* must itself be the most trustworthy part of the syst
 
 It must also be *independent*. A reviewer drawn from the same model family as the actor
 shares its blind spots and can be argued out of a refusal by the same reasoning that
-produced the action, a conflict of interest, not a control. Anthropic's own in-family
-safety classifier carries an acknowledged 17% false-negative rate and is, in its words, "not a
-drop-in replacement for careful human review on high-stakes infrastructure."
+produced the action, a conflict of interest, not a control.
 
 ---
 

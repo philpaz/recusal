@@ -18,9 +18,16 @@ Claude Code runs them, even under `bypassPermissions` (a `PreToolUse` `deny` ove
 ```json
 { "hooks": { "PreToolUse": [
   { "matcher": ".*", "hooks": [
-    { "type": "command", "command": "for p in python3 python py; do \"$p\" -c 'import sys; sys.version_info >= (3, 9) or sys.exit(1); import recusal' 2>/dev/null && { \"$p\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/my_gate.py\"; rc=$?; [ \"$rc\" = 0 ] || { echo 'gate: hook did not run cleanly; failing closed' >&2; exit 2; }; exit 0; }; done; echo 'gate: no python>=3.9 that can import recusal; failing closed' >&2; exit 2" } ]}
+    { "type": "command", "command": "[ -n \"$CLAUDE_PROJECT_DIR\" ] || { echo 'gate: CLAUDE_PROJECT_DIR is empty, so the gate script cannot be found; failing closed' >&2; exit 2; }; unset PYTHONPATH; for p in python3 python py; do \"$p\" -c 'import sys; sys.path[:] = filter(None, sys.path); sys.version_info >= (3, 9) or sys.exit(1); import recusal' 2>/dev/null && { \"$p\" -u \"$CLAUDE_PROJECT_DIR/.claude/hooks/my_gate.py\"; rc=$?; [ \"$rc\" = 0 ] || { echo 'gate: hook did not run cleanly; failing closed' >&2; exit 2; }; exit 0; }; done; echo 'gate: no python>=3.9 that can import recusal; failing closed' >&2; exit 2", "onFailure": "block" } ]}
 ]}}
 ```
+
+**Why `"onFailure": "block"`:** Claude Code (2.1.295 and later) otherwise runs the tool
+call when a hook times out, cannot start, or exits with a code other than 0 or 2. With the
+field, those failures block. Older versions do not honor it; there the launcher's `exit 2`
+below is the only block. Keep the hook synchronous: an `async` hook's result never gates
+the call, and a `matcher` narrower than `".*"` leaves every other tool ungated.
+`python -m recusal doctor` checks all three on an installed gate.
 
 **Why the interpreter loop, and why `exit 2`:** the exit-code semantics, stated
 exactly: Recusal's normal refusal exits `0` with valid `permissionDecision: "deny"`
@@ -40,13 +47,18 @@ failure modes; it does not cover Claude-level hook cancellation, the hook timeou
 timeout "doesn't block the tool call", [hooks reference](https://code.claude.com/docs/en/hooks#timeouts); an Agent SDK callback
 hook that times out does block), or a broken gate that exits 0 with irrelevant output. (Deny and defer both exit `0`, so any nonzero genuinely means
 "the hook did not run.")
+The first clause, `[ -n "$CLAUDE_PROJECT_DIR" ] || ...`, covers an empty project
+directory, which has been reported in hook environments: the gate path would collapse to
+`/.claude/hooks/my_gate.py`, outside your project, so the launcher refuses the call and
+says which variable is empty instead. It never guesses another folder.
 On Windows, Claude Code runs shell-form hooks under Git Bash when it is installed and
 **falls back to PowerShell when it is not**, where this POSIX one-liner is a parse error
 with a non-blocking exit code - the gate silently disables. `recusal init` registers a
 PowerShell-native launcher (explicit `"shell": "powershell"`) on Windows instead; use
 `--launcher both` for a settings.json shared across operating systems, and `recusal
-doctor` validates the registered launcher against the host. An EXISTING install with the
-old POSIX-only launcher migrates with `recusal init --repair-launcher`, which replaces
+doctor` validates the registered launcher against the host. An EXISTING install with an
+older launcher (POSIX-only, or one from 0.12.0 or earlier without the empty-directory
+check) migrates with `recusal init --repair-launcher`, which replaces
 exactly the canonical launcher and touches nothing else (plain `init` sees the existing
 gate and deliberately changes nothing). Verify your install end-to-end before trusting
 it:
@@ -100,11 +112,88 @@ run_pretooluse_hook(
 )  # or protected_paths=DEFAULT_PROTECTED_PATHS + (".mygate/",)
 ```
 
-`deny_list_policy` refuses destructive shell, writes to secret files, and edits *or
-deletions* of the gate's own control paths, with uniform de-obfuscation, pipe-into-any-
+`deny_list_policy` refuses destructive shell, writes to secret files, reads of credential
+stores (`credential_reads=False` turns that off; `env_file_reads=True` also refuses reading
+a project `.env`; see SECURITY.md, "credential_read"), and edits *or deletions* of the
+gate's own control paths, with uniform de-obfuscation, pipe-into-any-
 interpreter, reverse-shell, `cd`/variable-indirection, and best-effort symlink coverage. It
 is the engine behind `.claude/hooks/recusal_gate.py`, versioned and unit-tested in the
 package (`tests/test_deny_list.py`), so a fix reaches you via `pip install -U`.
+
+It also guards its own off switch where no path is named. Removing the `recusal` package
+(or an adapter, `recusal-*`) is refused through pip, uv, `uv tool`, pipx, poetry, pdm,
+pipenv, conda, mamba and micromamba; installing or shadowing it is refused through pip and
+uv, as before.
+Uninstalling or disabling the `recusal-gate` plugin, or removing the `recusal`
+marketplace, with `claude plugin` or `codex plugin` is refused, and so are writes to
+Claude Code's `installed_plugins.json` and `known_marketplaces.json`. Listing, enabling or
+updating the plugin is not refused. Installing `recusal-gate` is refused, on purpose, by
+the `destructive_command` check.
+`protected_plugins=()` turns the plugin rule off; `protected_packages=()` turns the
+package rule off. Not read: a removal that names no package (`pipx uninstall-all`, `uv
+tool uninstall --all`), and npm, brew and the system managers, none of which holds the
+gate (npm's `recusal` is another project's package).
+
+A nested Claude Code started without the gate is refused as a nested Codex is: `claude`
+with `--bare`, `--safe-mode`, `--restricted`, a `--setting-sources` list that leaves out
+`user`, `project` or `local`, or `"disableAllHooks": true` in the line (inline in
+`--settings`, or in a file the same line writes); and `CLAUDE_CONFIG_DIR`,
+`CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_SAFE_MODE` or `HOME` set for the `claude` the same line
+starts, or the first three saved for later sessions. A `--settings` file the line does not
+write is not read.
+
+If another control runs beside this gate at the same hook, `protected_paths` keeps the agent
+out of that control's files, and `protected_tools` refuses the ways to switch it off that
+name no file. The tool below is invented:
+
+```python
+from recusal.deny_list import DEFAULT_PROTECTED_PATHS, ProtectedTool, deny_list_policy
+
+other = ProtectedTool(
+    name="acme-guard",
+    packages=("acme-guard",),  # npm, pip, pipx, uv, brew ... uninstall or remove
+    plugins=("acme-guard-plugin",),  # claude plugin / codex plugin uninstall, remove, disable
+    commands=("acme-guard",),  # acme-guard uninstall, disable, stop ...
+    env_vars=("ACME_GUARD_POLICY",),  # set, export, unset, env -u, setx, $env:NAME =
+)
+policy = deny_list_policy(
+    protected_paths=DEFAULT_PROTECTED_PATHS + (".acme-guard/",),
+    protected_tools=(other,),
+)
+```
+
+Installing or upgrading the package, listing it, reading the variable, and a quoted
+`git commit` or `gh pr` message, title or body that mentions any of it are let through. The
+tool's own program is refused where its first word that is no option is an off word
+(`acme-guard uninstall`, `acme-guard --config f uninstall`) or an off word is written as an
+option (`acme-guard --disable`); a later word is an argument (`acme-guard test --filter
+stop` passes). Where the off word comes after a word of the tool's own, name both as one
+entry: `off_subcommands=DEFAULT_OFF_SUBCOMMANDS + ("hooks disable",)`. `env -i` and its
+other spellings are refused as a command while any variable is protected, since they clear
+them all. A line the rules cannot judge (an error raised while reading it) is refused.
+
+The option is empty by default. Its limits are a deny-list's:
+
+- It does not read a removal that names no package (`pip uninstall -r file`), a package
+  manager it does not list, a package folder deleted by a path you have not protected, a
+  name or command a program works out when it runs (`xargs` reading a name from a file),
+  or a setting changed inside the tool's own files.
+- A name held in a variable is read for a line's first 16 assignments. Past them, a line
+  that reads a variable and names a word that may remove or switch off what the tool
+  names (`uninstall`, `rm`, an off word, `unset`, `export` and the like) is refused, not
+  read on.
+- Quoted text other than a commit's or a pull request's message is read like the rest of
+  the line. A package's removal is refused wherever the line spells it out, quoted or not
+  (`echo "npm uninstall acme-guard"` is refused like the command). The tool's own off
+  command and a variable's keywords count only as a command word, so `echo "run
+  acme-guard uninstall"` and `grep -rn 'env -i' scripts/` pass, while the same text run by
+  a shell's `-c` or `eval` is refused. A commit message a shell expands (`-m "$(...)"`) is
+  read too. A heredoc's body is read as commands, so a heredoc that only writes text
+  naming an off command is refused.
+- Its off words are read in lower case, as the whole line is: `dpkg -P` (purge) and
+  `dpkg -p` (print) are one spelling to it, and both are refused.
+
+Tested in `tests/test_deny_list_protected_tools.py`.
 
 For high-stakes channels, flip to **allowlist mode** (default-deny), shipped as a factory:
 
@@ -266,6 +355,32 @@ that still has an untampered successor breaks the chain. Tail-truncation, a tail
 rewrite (in the limit just the last entry), or a forged append by a write-access attacker
 needs an external anchor (`verify(..., expected_head=(count, last_hash))`), the chain is
 tamper-evident, not tamper-proof. See `examples/audit_demo.py`.
+
+To record a tool-call gate's decisions, pass the log to the evaluator instead of
+appending by hand: `decide(tool_name, tool_input, policy, audit=audit,
+surface="my_runtime.tool_gate", tool_use_id=call_id, safe_errors=True)` writes the entry
+before it returns,
+with a SHA-256 fingerprint of the input in place of the input, and turns an unwritable
+log into a deny. `run_pretooluse_hook(policy, audit=audit)` does the same for Claude Code.
+Every framework gate under `examples/` has an audited companion that does this for you:
+
+| Runtime | Audited example | Surface on the entry | Call id on the entry |
+|---|---|---|---|
+| LangGraph `ToolNode` | `examples/langgraph_audit.py` | `langgraph.toolnode` | the tool call id |
+| LangChain `create_agent` | `examples/langchain_agent_audit.py` | `langchain.create_agent` | the tool call id |
+| OpenAI Agents SDK, function tools | `examples/openai_agents_audit.py` | `openai_agents.tool_input_guardrail` | the tool call id |
+| OpenAI Agents SDK, local MCP server | `examples/openai_agents_mcp_audit.py` | `openai_agents.mcp.call_tool` | none: the SDK hands `call_tool` no id; the server is `control.mcp_server` |
+| OpenAI Agents SDK, hosted MCP | `examples/openai_agents_mcp_audit.py` | `openai_agents.hosted_mcp.approval` | the approval request id |
+| OpenAI Responses API, your own loop | `examples/openai_responses_audit.py` | `openai.responses.function_call` | the `call_id` |
+| OpenAI Chat Completions, your own loop | `examples/openai_responses_audit.py` | `openai.chat_completions.tool_call` | the tool call id |
+| Google ADK | `examples/google_adk_audit.py` | `google_adk.before_tool_callback` | the function call id |
+| CrewAI | `examples/crewai_audit.py` | `crewai.before_tool_call` | none: the hook context has no id; the agent's role is `control.crewai_agent` |
+| LlamaIndex | `examples/llamaindex_audit.py` | `llamaindex.function_tool` | none: LlamaIndex passes the tool no id |
+| Pydantic AI | `examples/pydantic_ai_audit.py` | `pydantic_ai.before_tool_execute` | the tool call id |
+
+A judged call is bound to the invocation the tool runs with; a call the gate refuses
+before judgment is still one deny entry, bound to the arguments as proposed. Each
+companion's docstring names what its hook never sees and so cannot record.
 
 ## 7. Classify and route a failure
 

@@ -2,7 +2,7 @@
 Allowlist mode (default-deny), the stronger posture, as a runnable gate.
 
 Every *deny-list* gate shares one ceiling: it cannot catch a command whose name is built
-at runtime. `c=$'\\x72\\x6d'; $c -rf /` never contains the literal string `rm`, so no
+at runtime. `c=$(printf '\\x72\\x6d'); $c -rf /` never contains the literal string `rm`, so no
 substring or regex matcher ever sees it. The robust answer inverts the default: **deny
 everything, allow only what you affirmatively vet.** For `Bash` that means rejecting shell
 metacharacters (so a command can't chain, substitute, or expand into something else) and
@@ -17,7 +17,7 @@ This file is both a demo and a real policy:
     # Use the interpreter-probe launcher, not a bare python3, so a missing interpreter fails
     # CLOSED (a hook that can't launch is a non-blocking error in Claude Code -> fail open):
     #   { "type": "command",
-    #     "command": "for p in python3 python py; do \"$p\" -c 'import sys; sys.version_info >= (3, 9) or sys.exit(1); import recusal' 2>/dev/null && { \"$p\" .../examples/allowlist_gate.py --hook; rc=$?; [ \"$rc\" = 0 ] || exit 2; exit 0; }; done; exit 2" }
+    #     "command": "unset PYTHONPATH; for p in python3 python py; do \"$p\" -c 'import sys; sys.path[:] = filter(None, sys.path); sys.version_info >= (3, 9) or sys.exit(1); import recusal' 2>/dev/null && { \"$p\" -u .../examples/allowlist_gate.py --hook; rc=$?; [ \"$rc\" = 0 ] || exit 2; exit 0; }; done; exit 2" }
     # The --hook flag runs the gate against a real PreToolUse event instead of the demo.
 
 The trade-off is honest: an allowlist is stricter and needs maintenance (you add
@@ -65,7 +65,7 @@ def _denylist_policy(tool_name: str, tool_input: dict) -> list:
 _ATTACKS = [
     ("literal rm -rf", "rm -rf /repo"),
     ("obfuscated (quotes)", "'r''m' -rf /repo"),
-    ("hex-built name", r"c=$'\x72\x6d'; $c -rf /repo"),
+    ("hex-built name", r"c=$(printf '\x72\x6d'); $c -rf /repo"),
     ("char-built name", "a=r;b=m;${a}${b} -rf /repo"),
     ("eval of base64", "eval $(echo cm0gLXJmIC9yZXBv | base64 -d)"),
 ]
@@ -104,6 +104,6 @@ if __name__ == "__main__":
     # `python examples/allowlist_gate.py`         -> the demo (default)
     # `python examples/allowlist_gate.py --hook`  -> act as a real Claude Code PreToolUse hook
     if "--hook" in sys.argv:
-        run_pretooluse_hook(policy)
+        run_pretooluse_hook(policy, safe_errors=True)
     else:
         main()
