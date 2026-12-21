@@ -1966,11 +1966,13 @@ _INDEXES: Dict[Tuple[str, ...], _Index] = {}
 
 
 def _index(needles: Tuple[str, ...]) -> _Index:
-    if needles not in _INDEXES:
+    found = _INDEXES.get(needles)
+    if found is None:
         if len(_INDEXES) > 16:
             _INDEXES.clear()
-        _INDEXES[needles] = _Index(needles)
-    return _INDEXES[needles]
+        # given as it was made, never read back: a call in another thread may empty the table
+        found = _INDEXES[needles] = _Index(needles)
+    return found
 
 
 def _folders(needles: Tuple[str, ...]) -> Tuple[str, ...]:

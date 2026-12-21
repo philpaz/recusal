@@ -46,6 +46,7 @@ Pure logic, standard library only.
 """
 
 import bisect
+import contextvars
 import fnmatch
 import itertools
 import os
@@ -54,7 +55,7 @@ import re
 import shlex
 import time
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import (
     Any,
     Callable,
@@ -69,7 +70,7 @@ from typing import (
     Tuple,
 )
 
-from . import _credentials, _powershell
+from . import _credentials, _credentials_0230, _powershell
 from ._sessions import ANSI_C_WORD, ansi_c
 from .codex import patch_files
 from .evidence import Finding
@@ -494,6 +495,23 @@ _LINK_TYPE = (
     r"(?:\b(?:junction|symboliclink|hardlink)\b"
     r"|(?<![\w-])-(?:i|it\w*|ty\w*)(?:\s*:\s*|\s+)['\"]?[jsh][a-z]*(?![\w.\\/-]))"
 )
+#: the folders :data:`_CONTROL_DIR_OP` guards, each as the pattern reads it, and the word that
+#: no text it matches is without: the pattern and :data:`_CONTROL_DIR_WORDS` are both made
+#: from this list
+_CONTROL_DIRS = (
+    (r"\.claude", ".claude"),
+    (r"\.git", ".git"),
+    (r"\.codex", ".codex"),
+    (r"recusal", "recusal"),
+    # a `.pth` copied into `site-packages` runs before the gate, with or without a `/`
+    (r"site-packages", "site-packages"),
+    (r"dist-packages", "dist-packages"),
+    # fish runs every file in `fish/conf.d` at start, as Codex's login shell does
+    (r"fish[\\/]conf\.d", "conf.d"),
+)
+_CONTROL_DIR = r"(?:" + r"|".join(read for read, _ in _CONTROL_DIRS) + r")"
+#: PowerShell's command that makes a link
+_NEW_ITEM = r"(?:new-item|ni)\b"
 _CONTROL_DIR_OP = re.compile(
     r"(?:\b(mv|move|ren|rename|cp|copy|xcopy|robocopy|rm|rmdir|rd|del|remove-item|ln|mklink"
     r"|install"
@@ -513,30 +531,34 @@ _CONTROL_DIR_OP = re.compile(
     +
     # PowerShell's `ln` and `mklink`: a link to the folder, under another name
     # (`New-Item -ItemType Junction -Path j -Target .codex`)
-    r"|(?<![\w-])(?:new-item|ni)\b(?=[^;&|\n]{0,256}"
+    r"|(?<![\w-])"
+    + _NEW_ITEM
+    + r"(?=[^;&|\n]{0,256}"
     + _LINK_TYPE
     + r"))"
     # `/` is excluded from neither look-around, so a leading `./`/`../` or a trailing `/`
     # (`mv ./recusal x`, `mv .claude/ x`) no longer exempts the control-dir token; `.` stays
     # excluded so `foo.recusal`/`recusal.egg-info` don't match, `-` so `recusal-docs` doesn't.
     # `ren .codex. x` renames `.codex`: Windows drops a name's trailing dots
-    # a `.pth` copied into `site-packages` runs before the gate, with or without a `/`
-    # (fish runs every file in `fish/conf.d` at start, as Codex's login shell does)
-    r"[^|&;]{0,256}(?<![\w.])(?:\.(?:claude|git|codex)|recusal|site-packages|dist-packages"
-    r"|fish[\\/]conf\.d)"
-    r"\.*(?![\w.-])"
+    r"[^|&;]{0,256}(?<![\w.])" + _CONTROL_DIR + r"\.*(?![\w.-])"
     # a folder made an item by a cast, its method called after it
     # (`([IO.DirectoryInfo]'.codex').Delete($true)`)
-    r"|(?<![\w.])(?:\.(?:claude|git|codex)|recusal|site-packages|dist-packages"
-    r"|fish[\\/]conf\.d)"
-    r"\.*(?![\w.-])[^|&;]{0,256}(?:" + _ITEM_METHOD + r")"
+    r"|(?<![\w.])" + _CONTROL_DIR + r"\.*(?![\w.-])[^|&;]{0,256}(?:" + _ITEM_METHOD + r")"
     # a link to the folder the line runs in, or to the one above it: every control folder
     # in it is then under the link's name (`ni -ItemType Junction -Path j -Target .`)
-    r"|(?<![\w-])(?:new-item|ni)\b(?=[^;&|\n]{0,256}" + _LINK_TYPE + r")"
+    r"|(?<![\w-])" + _NEW_ITEM + r"(?=[^;&|\n]{0,256}" + _LINK_TYPE + r")"
     r"[^;&|\n]{0,256}?\s-(?:ta|v)\w*[\s:][^;&|\n]{0,256}?"
     # (`src\..` is the folder too: a path that ends in `.` or `..` may be either)
     r"(?:(?<![\w.$-])(?:[^\s;&|'\"]{0,256}[\\/])?\.{1,2}[\\/]*(?![\w.\\/-])|\$pwd(?:\.path)?(?![\w\\/])"
     r"|(?<![\w$-])(?:pwd|gl|get-location)\b|current(?:directory|location))"
+)
+
+#: what a text must hold for :data:`_CONTROL_DIR_OP` to match it: one of the folders, or the
+#: command that makes a link to the folder the line runs in. It is looked for first
+#: (:func:`analyze_command`): the pattern tries each of its verbs at every letter, and each
+#: reading of a line asks it of every spelling, most of which hold none
+_CONTROL_DIR_WORDS = re.compile(
+    r"|".join(re.escape(word) for _, word in _CONTROL_DIRS) + r"|\b" + _NEW_ITEM
 )
 
 # `cd .claude && rm settings.json` splits the protected path across the `&&`: the
@@ -1833,6 +1855,9 @@ def _default_words(cmd: str) -> List[str]:
 #: the most copies of a line its loops are read into, all its loops and readings together
 #: (a loop of 300 items, or two nested loops of 20, is refused rather than read in part)
 _LOOP_ITEMS = 256
+#: the most letters of those copies, and of a line read as PowerShell, kept for the second
+#: reader of a line's stores (:data:`_STORE_READERS`): past it each makes its own
+_MADE_LETTERS = 8_000_000
 #: the most loops expanded on the way to those copies (sequential loops of one item each)
 _LOOP_STEPS = 4 * _LOOP_ITEMS
 #: cmd's `/r` and the folder it walks, when one is named (`for /r .. %f in ...`)
@@ -2192,6 +2217,15 @@ def _unescaped(s: str) -> str:
     return re.sub(r"\\(.)", r"\1", s)
 
 
+#: the readers of credential stores. Each call is read by the gate's own reader, which
+#: follows where each command stands, and where that one refuses nothing by 0.23.0's: a
+#: call either refuses is refused, so none 0.23.0 refused for a store passes.
+#: ``_credentials_0230.py`` is a frozen copy of 0.23.0's reader, byte for byte, never edited,
+#: kept as the floor until the gate's own reader is shown to refuse everything it refuses.
+#: The two share no code and keep nothing of each other's
+_STORE_READERS: Tuple[Any, ...] = (_credentials, _credentials_0230)
+
+
 def _deobfuscate(cmd: str) -> str:
     # Catch simple token-splitting obfuscations: r''m, g""it, cu\rl, rm${IFS}-rf, etc.
     s = cmd.replace("'", "").replace('"', "").replace("`", "").replace("\\", "")
@@ -2207,10 +2241,12 @@ _NTFS_STREAM = re.compile(r":(?:\$i30)?:\$(?:index_allocation|data)\b", re.IGNOR
 def _forget_paths() -> None:
     """Empty the answers kept for one judgment (:func:`_norm_path`,
     :func:`recusal._credentials.store_of`, :func:`recusal._credentials.leads`): each call
-    starts as a hook's own process does, and no command's text is kept past its call."""
+    starts as a hook's own process does, and no command's text is kept past its call. Each
+    depends on the text alone, so a call in another thread loses time by it and no answer;
+    what depends on more is held by the call (:class:`_Call`)."""
     _NORM_PATH_CACHE.cache_clear()
-    _full_path.cache_clear()
-    _credentials.forget()
+    for reader in _STORE_READERS:
+        reader.forget()
 
 
 #: a string function of the text alone, kept for one judgment (:func:`_forget_paths`): a
@@ -3281,7 +3317,8 @@ _GLOBSTAR_DEPTH = 5
 #: refused, whatever part of the reading is slow
 _READ_SECONDS = 15.0
 #: Seconds reading and judging every reading of a line may take before the next is judged,
-#: well inside Codex's 60-second hook limit: past them the line is refused
+#: well inside Codex's 60-second hook limit: past them the line is refused. Checked again
+#: as a call's judging ends: a call judged for longer is refused (``too_slow_to_judge``)
 _JUDGE_SECONDS = 30.0
 
 
@@ -3758,8 +3795,8 @@ def _joined_may_name(folder: str, word: str, holds: Callable[[str], bool]) -> bo
 
 
 class _CallMemo:
-    """A function's answers kept until :meth:`clear`, by every argument it was given: one
-    judgment's worth, so nothing a call reads is kept past it."""
+    """A function's answers, each kept by every argument it was given: held by one call
+    (:class:`_Call`), so nothing a call reads is kept past it."""
 
     def __init__(self, fn: Callable[..., Any]) -> None:
         self.fn = fn
@@ -3770,8 +3807,45 @@ class _CallMemo:
             self.kept[args] = self.fn(*args)
         return self.kept[args]
 
-    def clear(self) -> None:
-        self.kept.clear()
+
+class _Call:
+    """What judging one call works out once and asks again. Made as the call begins and
+    dropped as it ends (:func:`deny_list_policy`), so a call judged in another thread or
+    task, or begun inside this one, has its own: none can empty a table this one reads from,
+    move its clock, or give it a path read from another folder, and no command's text is
+    kept past its call. ``protected`` and ``listed_now`` are the policy's."""
+
+    def __init__(self, protected: Sequence[str], listed_now: Callable[..., Iterable[str]]) -> None:
+        #: when the call began: one clock, shared by every command value it carries
+        self.started = time.monotonic()
+        #: the folder the gate runs in, taken once, as the call begins ("" where it cannot
+        #: be read): the one a relative name is made whole from and a line is read to begin
+        #: in. A wildcard, a listing and a link are read from disk, where the process is
+        #: as they are asked
+        try:
+            self.here = os.getcwd()
+        except OSError:
+            self.here = ""
+        #: whether a folder and a word, joined, name a protected path
+        self.joined_names: Dict[Tuple[str, bool], bool] = {}
+        #: whether a folder or a word holds a part of a protected name
+        self.holds_a_part = _CallMemo(lambda text: _holds_a_part(text, protected))
+        #: each listing's answer
+        self.listings = _CallMemo(lambda *asked: tuple(listed_now(*asked)))
+        #: a word read from a folder as an absolute path: a line's loop copies join the same
+        #: folders and words again and again
+        self.full_path = lru_cache(maxsize=4096)(partial(_full_path, self.here))
+        #: the copies a line's loops make and the line read as PowerShell, as the first of
+        #: :data:`_STORE_READERS` was given them, for the next, and how many letters they hold
+        self.made: Dict[Tuple[Any, ...], Tuple[str, ...]] = {}
+        self.made_letters = 0
+
+
+#: the call being judged, one for each thread or task that judges one: set as it begins and
+#: put back as it ends (:func:`deny_list_policy`)
+_CALL: "contextvars.ContextVar[Optional[_Call]]" = contextvars.ContextVar(
+    "recusal_deny_list_call", default=None
+)
 
 
 _CD_WORDS = ("cd", "pushd", "chdir", "set-location", "sl", "push-location")
@@ -3975,14 +4049,22 @@ def _native(path: str) -> str:
     return path
 
 
-#: kept for one judgment (:func:`_forget_paths`), as :func:`_norm_path` is: a line's loop
-#: copies join the same folders and words again and again
-@lru_cache(maxsize=4096)
-def _full_path(folder: str, word: str) -> Optional[str]:
-    """``word`` read from ``folder`` (from the current folder when "") as an absolute path,
-    or None when it cannot be."""
+def _whole_path(here: str, path: str) -> str:
+    """``path`` as an absolute path, a relative one read from ``here``, the folder the gate
+    runs in. A device's name (``con``) is the system's own in whatever folder it is written."""
+    if os.name == "nt":
+        device = os.path.abspath(path)
+        if device.startswith("\\\\.\\"):
+            return device
+    return os.path.abspath(os.path.join(here, path))
+
+
+def _full_path(here: str, folder: str, word: str) -> Optional[str]:
+    """``word`` read from ``folder`` (from ``here``, the folder the gate runs in, when "") as
+    an absolute path, or None when it cannot be. Asked once in a call for each
+    (:class:`_Call`)."""
     try:
-        return os.path.abspath(os.path.join(_native(folder), _native(word)))
+        return _whole_path(here, os.path.join(_native(folder), _native(word)))
     except (ValueError, OSError):
         return None
 
@@ -4307,7 +4389,8 @@ def analyze_command(
     # also in the path readings: a quote inside the name beside a Windows separator
     # (`cpi x .\recu'sal'`) is read by none of the others, which keep the quote or drop
     # the backslash with it (`.recusal`)
-    if _search_any(_CONTROL_DIR_OP, variants + path_variants):
+    held = [text for text in variants + path_variants if _CONTROL_DIR_WORDS.search(text)]
+    if _search_any(_CONTROL_DIR_OP, held):
         markers.append("control-directory move/remove")
     if _search_any(_EXTRA_DESTRUCTIVE, variants):
         markers.append("destructive")
@@ -4583,12 +4666,18 @@ def deny_list_policy(
     if home:
         protected += (home,)
 
+    def this_call() -> _Call:
+        """What the call being judged keeps. With none under way, as in a thread begun inside
+        a call, one made for this use alone: never another call's, never an error. Each has
+        a clock of its own, so work done that way in several uses has no bound as a whole."""
+        return _CALL.get() or _Call(protected, listed_now)
+
     def under_home(path: str) -> bool:
         """A path that lands in a custom ``CODEX_HOME``, relative ones read from here."""
         if not home or not path:
             return False
         try:
-            full = os.path.abspath(path)
+            full = _whole_path(this_call().here, path)
         except ValueError:
             return False
         return _one_folder(full).startswith(home)
@@ -4791,7 +4880,7 @@ def deny_list_policy(
     ) -> List[str]:
         """:func:`listed_now`, asked once in a call for each listing: a line's loop copies
         and readings ask for the same listing again and again."""
-        return list(listings(folder, pattern, files, dirs, hidden, deep))
+        return list(this_call().listings(folder, pattern, files, dirs, hidden, deep))
 
     def listed_now(
         folder: str, pattern: str, files: bool, dirs: bool, hidden: bool, deep: bool = False
@@ -4841,15 +4930,25 @@ def deny_list_policy(
             found.extend(listed_names(below, "*", True, True, True))
         return sorted(found)
 
-    #: when the call being judged began; :func:`policy` sets it, every value of the call reads it
-    call: Dict[str, float] = {"started": 0.0}
-    #: whether a folder and a word, joined, name a protected path: each worked out once
-    joined_names: Dict[Tuple[str, bool], bool] = {}
-    #: whether a folder or a word holds a part of a protected name, each worked out once
-    #: in a call (:func:`judged` empties it)
-    holds_a_part = _CallMemo(lambda text: _holds_a_part(text, protected))
-    #: each listing's answer, kept for one call (:func:`judged` empties it)
-    listings = _CallMemo(lambda *asked: tuple(listed_now(*asked)))
+    def made_once(
+        make: Callable[..., List[str]], text: str, deadline: float, needles: Tuple[str, ...] = ()
+    ) -> List[str]:
+        """What ``make`` (:func:`_loop_words`, :func:`_powershell_words`) gives for ``text``,
+        made once in a call: both readers of a line's stores are given the same texts, and
+        making them is much of the time a line of loops takes. ``deadline`` says only when
+        to stop, never what is made: what was made in time is given after it too, and what
+        was not (:class:`_TooManyNames`) is not kept. Past ``_MADE_LETTERS`` letters nothing
+        more is kept. Each is given a list of its own."""
+        call = this_call()
+        key = (make, text, needles)
+        kept = call.made.get(key)
+        if kept is None:
+            kept = tuple(make(text, deadline, needles=needles) if needles else make(text, deadline))
+            letters = len(text) + sum(map(len, kept))
+            if call.made_letters + letters <= _MADE_LETTERS:
+                call.made_letters += letters
+                call.made[key] = kept
+        return list(kept)
 
     def long_names(command: str) -> Optional[List[str]]:
         """The line with its other spellings read, then once more in each way a shell may
@@ -4864,7 +4963,7 @@ def deny_list_policy(
             return [command]  # refused as too long to judge; no reading is spent on it
         line = _line_budget()  # one budget and one deadline for every reading of the line
         # and the call's: a call carrying many command values reads them all in that time
-        started = call["started"] or time.monotonic()
+        started = this_call().started
         line["budget"][3] = min(line["budget"][3], started + _READ_SECONDS)
         judged_by = started + _JUDGE_SECONDS
         longer = _long_names(command, matters, line)
@@ -5052,8 +5151,8 @@ def deny_list_policy(
             # only a drive Git Bash writes as `/c/`, which can only add a refusal
             if os.name == "nt":
                 path = _POSIX_DRIVE.sub(lambda m: m.group(1) + ":", path.replace("\\", "/"))
-            full = os.path.abspath(path)
-            here = os.getcwd()
+            here = this_call().here
+            full = _whole_path(here, path)
         except (OSError, ValueError):
             return []
         paths = [full]
@@ -5063,13 +5162,12 @@ def deny_list_policy(
                 paths.append(real)
         except (OSError, ValueError):
             pass
-        known = _credentials.places()
-        for landed in paths:
-            found = _credentials.named_path(
-                landed, known, here, env_file_reads, True, [], deep=True
-            )
-            if found is not None:
-                return [credential_finding(found._replace(path=written, action=action))]
+        for reader in _STORE_READERS:
+            known = reader.places()
+            for landed in paths:
+                found = reader.named_path(landed, known, here, env_file_reads, True, [], deep=True)
+                if found is not None:
+                    return [credential_finding(found._replace(path=written, action=action))]
         return []
 
     def reading_findings(
@@ -5080,7 +5178,7 @@ def deny_list_policy(
         that text is itself within the limit (never a refusal for their summed length).
         ``tools`` and ``plugins``: the protected tools and the gate's own plugins these
         readings are judged for."""
-        started = call["started"] or time.monotonic()  # the call's clock, shared by its values
+        started = this_call().started  # the call's clock, shared by its values
         readings = long_names(command)
         if readings is None:
             return [too_many_names(command)]
@@ -5179,6 +5277,7 @@ def deny_list_policy(
     def reaches(low: str, among: Sequence[str]) -> bool:
         """:func:`_names_protected`, each path worked out once in a call: its readings join
         the same folders and words again and again."""
+        joined_names = this_call().joined_names
         key = (low, among is rooted)
         if key not in joined_names:
             if len(joined_names) >= _MAX_JOINED:
@@ -5190,8 +5289,9 @@ def deny_list_policy(
         """Whether a word names a protected path read under a folder of ``dirs``, or a
         word read with its variables (``read``) names one; or a word, read from the folder
         the gate runs in as an absolute path, names an absolute protected path."""
+        call = this_call()
         for word in words + read if rooted else ():
-            full = _full_path("", word)
+            full = call.full_path("", word)
             if full is not None and reaches(full.lower(), rooted):
                 return True
         for word in read:
@@ -5205,11 +5305,11 @@ def deny_list_policy(
                 # a joined path names a protected one only where the folder or the word
                 # holds a part of one: the join puts a `/` between them and folding only
                 # takes parts away, so no part is made across the two
-                if _joined_may_name(folder, word, holds_a_part) and reaches(
+                if _joined_may_name(folder, word, call.holds_a_part) and reaches(
                     joined.lower(), protected
                 ):
                     return True
-                full = _full_path(folder, word) if rooted else None
+                full = call.full_path(folder, word) if rooted else None
                 if full is not None and reaches(full.lower(), rooted):
                     return True
         return False
@@ -5218,22 +5318,28 @@ def deny_list_policy(
         lines: List[List[str]], values: Dict[str, List[str]], dirs: List[str]
     ) -> bool:
         """Whether a simple command moves or removes a folder named as one."""
+        call = this_call()
         for line in lines:
             for named in _moved_or_removed(line):
                 for word in [named] + _with_values(named, values):
                     for folder in [""] + dirs:
-                        full = _full_path(folder, word)
+                        full = call.full_path(folder, word)
                         if full is not None and _one_folder(full) in folders:
                             return True
         return False
 
     def credential_finding(found: Any) -> Any:
         """The refusal names what the call does to the store and the store, as
-        written: `refusing copy of the AWS shared credentials file: ~/.aws/...`."""
+        written: `refusing copy of the AWS shared credentials file: ~/.aws/...`. Where the
+        path was read only from a folder the line stands in if an earlier move did not
+        happen, the message says so after it, in the message alone (no field of its own)."""
         if found.key == _credentials.TOO_MANY.key:
             message = f"refusing a call that names {found.what}: {found.path}"
         else:
             message = f"refusing {found.action or 'use'} of {found.what}: {found.path}"
+        note = getattr(found, "note", "")  # 0.23.0's reader gives none
+        if note:
+            message += f" ({note})"
         return Finding.fail(
             "credential_read",
             severity="CRITICAL",
@@ -5242,7 +5348,36 @@ def deny_list_policy(
             path=found.path,
         )
 
+    def too_much_work(command: str) -> Any:
+        return Finding.fail(
+            "too_much_work",
+            severity="CRITICAL",
+            message="refusing a command whose moves take more than "
+            f"{_credentials.WORK_BUDGET} steps to follow (each folder judged, merged, moved "
+            "from or read from is a step): the gate follows them before it judges a call",
+            command=command[:120],
+        )
+
     def credential_findings(command: str) -> List[Any]:
+        """:func:`stores_named` by each of :data:`_STORE_READERS`: the first that names a
+        store refuses the line. The work of the gate's own is counted over every reading of
+        the line (:func:`_credentials.counted_work`): past :data:`_credentials.WORK_BUDGET`
+        steps the line is refused as too much work, whatever a reading named before."""
+        for reader in _STORE_READERS:
+            found = line_stores_named(command, reader)
+            if found:
+                return found
+        return []
+
+    def line_stores_named(command: str, reader: Any) -> List[Any]:
+        """:func:`stores_named` by one reader, its work counted."""
+        try:
+            with _credentials.counted_work():
+                return stores_named(command, reader)
+        except _credentials.TooMuchWork:
+            return [too_much_work(command)]
+
+    def stores_named(command: str, reader: Any) -> List[Any]:
         """A shell line that names a credential store (:mod:`recusal._credentials`). The
         stores it uses and shows none of are left out (:func:`without_key_use`); then the
         line is read as written and as its other reading (:func:`line_readings`: the home
@@ -5259,13 +5394,13 @@ def deny_list_policy(
         # a store reached only by a name worked out when the line runs: named where no
         # reading names one as written (the record names the path as written)
         worked_out = None
-        for line in [spoken] + _credentials.line_readings(spoken):
-            judged = _credentials.without_key_use(line)
+        for line in [spoken] + reader.line_readings(spoken):
+            judged = reader.without_key_use(line)
             if not judged.strip():
                 continue
-            found, missed, only_worked_out = credential_reading(judged)
+            found, missed, only_worked_out = credential_reading(judged, reader)
             unread = unread or missed
-            if found is not None and found.key not in _credentials.WHOLE_KEYS:
+            if found is not None and found.key not in reader.WHOLE_KEYS:
                 if not only_worked_out:
                     return [credential_finding(found)]
                 worked_out = worked_out or found
@@ -5275,17 +5410,23 @@ def deny_list_policy(
                 home = home or found
         if worked_out is not None or home is not None:
             return [credential_finding(worked_out or home)]
-        return [credential_finding(_credentials.TOO_MANY)] if unread else []
+        return [credential_finding(reader.TOO_MANY)] if unread else []
 
-    def credential_reading(judged: str) -> Tuple[Any, bool, bool]:
-        """The store one reading of a line names, or None; whether it spells more store
+    def credential_reading(judged: str, reader: Any) -> Tuple[Any, bool, bool]:
+        """The store one reading of a line names to ``reader``, or None; whether it spells more store
         names than the PowerShell reading writes; and whether the store was reached only
         through a name worked out when the line runs."""
-        deadline = (call["started"] or time.monotonic()) + _READ_SECONDS
+        deadline = this_call().started + _READ_SECONDS
+        late = False
         try:
-            copies = _loop_words(judged, deadline)
+            copies = made_once(_loop_words, judged, deadline)
         except _TooManyNames:
-            copies = [judged]  # refused as too many names; read here as written
+            # read here as written. Too many copies of a command value are refused as that by
+            # its other readings (:func:`long_names`); an argument list only this rule reads
+            # (:func:`_argv_lines`) has none, and is judged as written. Past the time to read
+            # the copies (the reader before this one may have used it) nothing else refuses
+            # either: the line is unread
+            copies, late = [judged], time.monotonic() > deadline
         # a bash loop's variable has its value in the copies; its items are words of the
         # line as written, read there as the shell reads them
         looped = [m.group(1) for m in _SH_LOOP_NAME.finditer(judged)] if copies != [judged] else []
@@ -5293,18 +5434,18 @@ def deny_list_policy(
         # and the readings with each store's name written where a command's texts spell
         # it, whatever was worked out: a built path that is not worked out still names
         spelled: List[str] = []
-        unread = False
+        unread = late
         for copy in copies:
-            for reader in (_default_words, lambda t: _powershell_words(t, deadline)):
+            for words in (_default_words, lambda t: made_once(_powershell_words, t, deadline)):
                 try:
-                    worked += reader(copy)
+                    worked += words(copy)
                 except _TooManyNames:
                     pass
             try:
                 # a word of quoted pieces side by side is one text: its pieces spell
                 # nothing apart (`./'docs'/'aws'/credentials."md"` is no `.aws` folder)
-                whole = _credentials.joined(copy)
-                spelled += _powershell_words(whole, deadline, _credentials.NEEDLES)
+                whole = reader.joined(copy)
+                spelled += made_once(_powershell_words, whole, deadline, reader.NEEDLES)
             except _TooManyNames:
                 # more store names than the reader writes: refused, as the line it is,
                 # unless what is read below names a store outright
@@ -5313,7 +5454,7 @@ def deny_list_policy(
         # go on (`.ssh\id_rsa`, then `.ssh\id_rsa.pub`): the longer one is the file, so
         # the shorter is dropped where the longer follows it.
         spelled = [
-            _credentials.without_shorter(reading)
+            reader.without_shorter(reading)
             for reading in dict.fromkeys(spelled)
             if reading not in worked
         ]
@@ -5327,17 +5468,17 @@ def deny_list_policy(
             if any(re.search(r"\$" + re.escape(name) + r" = ", w, re.IGNORECASE) for w in worked)
         ]
         # and a `{0}` only where the readings worked the format out
-        formats = bool(worked) and not any(_credentials._FORMAT_ITEM.search(w) for w in worked)
+        formats = bool(worked) and not any(reader._FORMAT_ITEM.search(w) for w in worked)
         texts: List[Tuple[str, Sequence[str], bool]] = []
         if looped:
             texts.append((judged, looped + given, formats))
         texts += [(copy, given, formats) for copy in copies]
-        known = _credentials.places()
+        known = reader.places()
         # A line whose listings go only to commands that act on no item (list, select,
         # make a name into text) names no store: the names a reading added for its
         # listings (`~\*`) are names. A name the line writes itself is still judged.
         own = {word for copy in copies for word in copy.split(" ")}
-        names_only = all(_credentials.acts_on_nothing(copy) for copy in copies)
+        names_only = all(reader.acts_on_nothing(copy) for copy in copies)
 
         def quiet(reading: str) -> str:
             if not names_only:
@@ -5350,20 +5491,17 @@ def deny_list_policy(
             for copy in copies:
                 if not other.startswith(copy) or "|" not in copy:
                     continue
-                names = _credentials.listed(copy, known)
+                names = reader.listed(copy, known)
                 kept = [
                     word
                     for word in other[len(copy) :].split(" ")
-                    if not (word and _credentials.parts_of(word, known) in names)
+                    if not (word and reader.parts_of(word, known) in names)
                 ]
                 other = copy + " ".join(kept)
                 break
             texts.append((quiet(other), (), False))
         texts += [(quiet(reading), given, True) for reading in spelled]
-        try:
-            here = os.getcwd()
-        except OSError:
-            here = ""
+        here = this_call().here
         seen: Dict[str, None] = {}
         home = None
         # a store reached only by a name worked out when the line runs: the finding where
@@ -5375,17 +5513,17 @@ def deny_list_policy(
             if "$'" in text:
                 readings.append(_ansi_c_words(text))
             if "{" in text:
-                readings.append(_credentials.braced(text))
+                readings.append(reader.braced(text))
             if "^" in text:
                 readings.append(text.replace("^", ""))
             for reading in readings:
                 if reading in seen:
                     continue
                 seen[reading] = None
-                found, only_worked_out = _credentials.named_as_written(
+                found, only_worked_out = reader.named_as_written(
                     reading, known, here, env_file_reads, held, formats
                 )
-                if found is not None and found.key not in _credentials.WHOLE_KEYS:
+                if found is not None and found.key not in reader.WHOLE_KEYS:
                     if not only_worked_out:
                         return found, unread, False
                     worked_out = worked_out or found
@@ -5397,6 +5535,15 @@ def deny_list_policy(
         return home, unread, False
 
     def tool_credential_findings(tool_name: str, tool_input: dict) -> List[Any]:
+        """:func:`tool_stores_named` by each of :data:`_STORE_READERS`: the first that names
+        a store refuses the call."""
+        for reader in _STORE_READERS:
+            found = tool_stores_named(tool_name, tool_input, reader)
+            if found:
+                return found
+        return []
+
+    def tool_stores_named(tool_name: str, tool_input: dict, reader: Any) -> List[Any]:
         """A tool given a path that names a credential store: any string it carries that
         is not a shell command (those are read as lines), read whole as a path, from the
         folder the gate runs in when relative, and as the path it resolves to. A write
@@ -5415,14 +5562,11 @@ def deny_list_policy(
             # an argument list is the line it makes with its program: read as a line, so
             # a key it only uses (`ssh-add KEY`) passes as it does in a shell
             for line in _argv_lines(tool_input, cmd_keys):
-                found_in_line = credential_findings(line)
+                found_in_line = line_stores_named(line, reader)
                 if found_in_line:
                     return found_in_line
-        known = _credentials.places()
-        try:
-            here = os.getcwd()
-        except OSError:
-            here = ""
+        known = reader.places()
+        here = this_call().here
         folders = low not in _NAMES_ONLY_TOOLS and not low.endswith(_NAMES_ONLY_SUFFIXES)
         if not folders:
             return []  # names and metadata only, never what is in a file
@@ -5442,7 +5586,7 @@ def deny_list_policy(
             if not value or "\n" in value:
                 continue
             written = value
-            if len(value) > _credentials.MAX_WORD:
+            if len(value) > reader.MAX_WORD:
                 # a system may open a longer path (Windows with long paths turned on): it
                 # is read with its `.` and `x/..` parts taken out, and refused where it is
                 # still too long to read, never passed unread
@@ -5450,16 +5594,16 @@ def deny_list_policy(
                     value = os.path.normpath(value)  # as written: `~` stays `~`
                 except (OSError, ValueError):
                     pass
-                if len(value) > _credentials.MAX_WORD:
+                if len(value) > reader.MAX_WORD:
                     acted = _TOOL_ACTIONS.get(low) or _tool_action(low, folders)
-                    return [credential_finding(_credentials.TOO_LONG._replace(action=acted))]
+                    return [credential_finding(reader.TOO_LONG._replace(action=acted))]
             filters = within if written == searched else []
             paths = [value]
             try:
-                full = os.path.abspath(_native(value))
+                full = _whole_path(here, _native(value))
                 # `.`, the folder the tool runs in, has no part of its own to read from
                 # there: it is read as the folder it is
-                if _credentials._THIS_FOLDER.fullmatch(value):
+                if reader._THIS_FOLDER.fullmatch(value):
                     paths.append(full)
                 real = os.path.realpath(full)
                 if os.path.normcase(real) != os.path.normcase(full):
@@ -5467,7 +5611,7 @@ def deny_list_policy(
             except (OSError, ValueError):
                 pass
             for path in paths:
-                found = _credentials.named_path(
+                found = reader.named_path(
                     path, known, here, env_file_reads, folders, filters, deep=True
                 )
                 if found is not None:
@@ -5526,7 +5670,7 @@ def deny_list_policy(
         except _TooManyNames:
             return once(out + [too_many_names(command)])
         try:
-            started = call["started"] or time.monotonic()
+            started = this_call().started
             others += _powershell_words(command, started + _READ_SECONDS, protected, listed_names)
         except _TooManyNames:
             return once(out + [too_much_powershell(command)])
@@ -5538,11 +5682,6 @@ def deny_list_policy(
     def judged(tool_name: str, tool_input: dict) -> List[Any]:
         findings: List[Any] = []
         tl = tool_name.lower()
-        # one clock for the call: every command value it carries shares its time
-        call["started"] = time.monotonic()
-        joined_names.clear()
-        holds_a_part.clear()
-        listings.clear()
 
         if tool_name == "apply_patch":
             # the patch's files are judged; for Codex's own tool never its text as a shell
@@ -5608,10 +5747,28 @@ def deny_list_policy(
 
         return findings
 
+    def too_slow_to_judge() -> Any:
+        return Finding.fail(
+            "too_slow_to_judge",
+            severity="CRITICAL",
+            message=f"refusing a call that took more than {_JUDGE_SECONDS:g} seconds to read "
+            "and judge: the bound is checked between pieces of the work and once more as "
+            "judging ends",
+        )
+
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
+        call = _Call(protected, listed_now)
+        current = _CALL.set(call)
         try:
-            return judged(tool_name, tool_input)
+            findings = judged(tool_name, tool_input)
+            # every call, of every tool, ends here: one whose judging ran past the bound is
+            # refused, whatever was found, so no piece of work that runs long between two
+            # checks of the bound lets it through
+            if time.monotonic() - call.started > _JUDGE_SECONDS:
+                findings.append(too_slow_to_judge())
+            return findings
         finally:
+            _CALL.reset(current)
             _forget_paths()
 
     return policy

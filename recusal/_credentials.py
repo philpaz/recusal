@@ -20,6 +20,8 @@ Not secret, and never a store: a public key (``*.pub``), ``~/.ssh/config``,
 Deterministic, standard library only.
 """
 
+import contextlib
+import contextvars
 import fnmatch
 import functools
 import itertools
@@ -32,10 +34,12 @@ from typing import (
     Dict,
     FrozenSet,
     Iterable,
+    Iterator,
     List,
     NamedTuple,
     Optional,
     Sequence,
+    Set,
     Tuple,
 )
 
@@ -264,17 +268,54 @@ def places(environ: Optional[Dict[str, str]] = None) -> List[Tuple[str, str]]:
 
 
 def _folded(text: str) -> str:
-    """A path with each ``.`` part gone and each ``..`` taking back the folder before
-    it, where one is written."""
-    parts: List[str] = []
-    for n, part in enumerate(text.split("/")):
-        if part == "." and (n or "/" in text):
+    """A path with each ``.`` part gone and each ``..`` read (:func:`_climbed`), before
+    any name in it is read: a variable or a home folder that starts it (``$HOME``,
+    ``%USERPROFILE%``, ``~``, ``~bob``) may be several folders, so a ``..`` after one is
+    kept for the reading of the variable."""
+    split = text.split("/")
+    parts = [part for n, part in enumerate(split) if not (part == "." and (n or "/" in text))]
+    return "/".join(_climbed([], parts, _unfolded))
+
+
+def _unfolded(part: str) -> bool:
+    """A written part a ``..`` cannot take back before it is read: a variable, a cmd
+    variable or a home folder (:func:`_folded`)."""
+    return "$" in part or "%" in part or part.startswith(HOME)
+
+
+def _never(part: str) -> bool:
+    return False
+
+
+def _climbed(
+    out: List[str], parts: Iterable[str], kept: Callable[[str], bool] = _never
+) -> List[str]:
+    """The one reading of a climb, for every path the gate reads: ``parts`` read on from
+    the folder ``out`` (changed in place, and given back). A ``..`` takes back the name
+    before it; at a root (``/``, ``c:``) it stays there, as every system keeps it, so a
+    name after it is read from the root (``/../home/bob`` is ``/home/bob``,
+    ``C:\\..\\..\\Users\\bob`` is ``C:\\Users\\bob``; ``/..`` alone is still written so,
+    and read as the root by :func:`is_root`). After the home folder (``~``), a ``..`` or a
+    part ``kept`` it is kept: a climb above a home folder is read by :func:`_homed` and
+    :func:`_walked`, from where the home folder is. After a leading ``~-`` (the folder the
+    line stood in before, :data:`_PREVIOUS`) a ``..`` is kept too: the climb is read from
+    each folder the line stood in (:meth:`_Stands.seen_of`), never folded away with it
+    (``~-/../.npmrc`` is no ``.npmrc`` where the line stands)."""
+    for part in parts:
+        if part == ".." and out and out[-1] == "..":
+            out.append(part)  # a climb that goes on is kept, as below
             continue
-        if part == ".." and parts and parts[-1] not in ("..", "", HOME) and "$" not in parts[-1]:
-            parts.pop()
-            continue
-        parts.append(part)
-    return "/".join(parts)
+        root = bool(out) and _A_ROOT.fullmatch(out[0]) is not None
+        if part == "..":
+            name = bool(out) and out[-1] not in ("..", HOME, "") and not kept(out[-1])
+            name = name and out != ["~-"]
+            if name and not (root and len(out) == 1):
+                out.pop()
+                continue
+        elif root and len(out) > 1 and all(up == ".." for up in out[1:]):
+            del out[1:]  # a name read from above a root is read from the root
+        out.append(part)
+    return out
 
 
 #: Windows folders under the home folder, read where they are by default: what a path
@@ -302,9 +343,10 @@ _DRIVE_AT = r"(?=[a-z]:[\\/])"
 _SPELLINGS: Tuple[Tuple["re.Pattern[str]", str], ...] = tuple(
     (re.compile(pattern, re.IGNORECASE), into)
     for pattern, into in (
-        # a URI of a file: `file:///C:/x`, `file://localhost/C:/x`, `file:///home/u/x`
-        (r"\bfile://(?:localhost)?/" + _DRIVE_AT, ""),
-        (r"\bfile://(?:localhost)?(?=/)", ""),
+        # a URI of a file: `file:///C:/x`, `file://localhost/C:/x`, `file:///home/u/x`,
+        # either slash (`file:\\\C:\x`)
+        (r"\bfile:[\\/]{2}(?:localhost)?[\\/]" + _DRIVE_AT, ""),
+        (r"\bfile:[\\/]{2}(?:localhost)?(?=[\\/])", ""),
         # a long path, a device path and a share of a drive, of this machine
         (r"[\\/]{2}[?.][\\/]unc[\\/](?:localhost|127\.0\.0\.1|\.)[\\/]([a-z])\$(?=[\\/])", r"\1:"),
         (r"[\\/]{2}[?.][\\/]" + _DRIVE_AT, ""),
@@ -366,48 +408,57 @@ def spelled_homes(text: str) -> str:
     return out
 
 
-def parts_of(word: str, known: Sequence[Tuple[str, str]] = ()) -> List[str]:
+def parts_of(word: str, known: Sequence[Tuple[str, str]] = (), read: bool = True) -> List[str]:
     """``word`` as the parts of a path: lowercased, either slash, the home folder in any
     spelling read as ``~`` (``$HOME``, ``%USERPROFILE%``, a home folder written in full,
-    each folder of ``known``), ``.`` and ``..`` folded, the dots and blanks Windows drops
-    from the end of a name dropped, and what a shell computes inside a part read as
-    :data:`COMPUTED`. An empty list for a word that is no path, or all computed."""
+    each folder of ``known``), ``.`` and ``..`` folded (:func:`_climbed`), the dots and
+    blanks Windows drops from the end of a name dropped, and what a shell computes inside
+    a part read as :data:`COMPUTED`. An empty list for a word that is no path, or all
+    computed. ``read`` off: a path written in full is kept as written (``c:/users/me``
+    stays so; ``~``, a variable and ``~bob`` are still read), for a join that climbs from
+    where a folder is (:func:`_walked`); :func:`_read` reads it."""
     if not word or len(word) > MAX_WORD or "\n" in word or COMPUTED in word:
         return []
     text = _folded(_slashes(word.strip()).lower())
     if os.name == "nt":
         text = _DRIVE.sub(r"\1:", text)
     text = _HEAD.sub(_head, text, count=1)
-    for folder, read_as in known:
-        if text == folder or text.startswith(folder + "/"):
-            text = read_as + text[len(folder) :]
-            break
-    else:
-        text = _ANY_HOME.sub(HOME, text, count=1)
-        # bash's `~user` only where the word starts with it (`./~bob` is a file named so)
-        if _TILDE_USER.match(_slashes(word.strip()).lower()):
-            text = _TILDE_USER.sub(HOME, text, count=1)
+    if read:
+        for folder, read_as in known:
+            if text == folder or text.startswith(folder + "/"):
+                text = read_as + text[len(folder) :]
+                break
+        else:
+            text = _ANY_HOME.sub(HOME, text, count=1)
+    # bash's `~user` only where the word starts with it (`./~bob` is a file named so)
+    if _TILDE_USER.match(_slashes(word.strip()).lower()):
+        text = _TILDE_USER.sub(HOME, text, count=1)
     text = _COMPUTED.sub(COMPUTED, text)
-    parts: List[str] = []
+    written: List[str] = []
     for n, raw in enumerate(text.split("/")):
         part = raw if raw == ".." or _WILD.search(raw) else raw.rstrip(" .")
         if raw == "." or (not part and n):
             continue
-        if part == ".." and parts and parts[-1] not in ("..", HOME, ""):
-            parts.pop()
-            continue
-        parts.append(part)
+        written.append(part)
+    parts = _climbed([], written)
     if all(not part.strip(COMPUTED) for part in parts):
         return []
-    return _homed(parts)
+    return _homed(parts) if read else parts
 
 
 def _homed(parts: List[str]) -> List[str]:
     """A path's parts with any user's home folder read as ``~``, however the path came to
     it: ``~/../bob`` (beside the home folder), and a relative name joined to a folder of
     home folders (``cd /home && tar czf x bob``, ``tar -C /Users -czf x me``), as
-    ``/home/bob`` written in full already is (:data:`_ANY_HOME`)."""
-    if len(parts) >= 3 and parts[0] == HOME and parts[1] == ".." and parts[2] not in ("", ".."):
+    ``/home/bob`` written in full already is (:data:`_ANY_HOME`). A name read from above
+    the folder that holds a home folder (``~/../../Users/bob``) is read from the root, the
+    folder above a home folder in its standard place (``/home/me``, ``C:\\Users\\me``):
+    where the home folder is written in full, :func:`_walked` climbs from there too."""
+    if len(parts) >= 3 and parts[0] == HOME and parts[1] == ".." and parts[2] == "..":
+        if any(part != ".." for part in parts[3:]):
+            return _homed(_climbed([""], parts[3:]))
+        return parts
+    if len(parts) >= 3 and parts[0] == HOME and parts[1] == ".." and parts[2] != "":
         return [HOME, *parts[3:]]
     if parts and _DRIVE_PART.match(parts[0]):
         # `C:\Users\bob`
@@ -684,6 +735,7 @@ def forget() -> None:
     are kept past its call."""
     _store_of.cache_clear()
     _leads.cache_clear()
+    _in_a_store.cache_clear()
     _option_letters.cache_clear()
     _plain_at.cache_clear()
     _unpacked_into_words.cache_clear()
@@ -699,9 +751,11 @@ def _store_of(parts: Tuple[str, ...]) -> Optional[Store]:
     where: Dict[str, List[int]] = {}
     # `where` is asked only for a store's first name and for a wildcard's places: a path
     # none of whose names is either (`a/a/a/...`, a long line's moves) needs no index
-    if any(word in _FIRST_NAMES or _unread(word) for word in set(parts)):
+    if not _FIRST_NAMES.isdisjoint(parts) or any(map(_unread, parts)):
         for at, word in enumerate(parts):
             where.setdefault(COMPUTED if _unread(word) else word, []).append(at)
+    elif len(parts) < 2 or parts[0] != HOME or not _in_a_store(parts[1]):
+        return None  # and it begins no store that lies in one place below the home folder
     wild = where.get(COMPUTED, [])
     for store in STORES:
         n = len(store.parts)
@@ -724,6 +778,28 @@ def _unread(word: str) -> bool:
     wildcard, a name worked out when the line runs, or a Windows short name (``AWS~1``).
     Kept within one judgment: a deep folder asks it of the same parts again."""
     return bool(_WILD.search(word) or _SHORT_NAME.fullmatch(word))
+
+
+def _on_the_way() -> Tuple[Part, ...]:
+    out: List[Part] = []
+    for store in STORES:
+        full = [*map(_name, store.base.split("/")[1:]), *store.parts]
+        out += full if store.deep else full[: max(1, len(full) - 1)]
+    return tuple(out)
+
+
+#: the parts of each store's path a folder on the way to it may end in, the names of the
+#: folder the store lies in among them, and the first of each path: never a store's own
+#: file below a folder (``~/.ssh/...``, where any name may be a key)
+_ON_THE_WAY = _on_the_way()
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _in_a_store(word: str) -> bool:
+    """Whether a part of a path, as written, can be one of :data:`_ON_THE_WAY`, wherever it
+    lies. Most names of a line can be none, and a folder whose last part can be none is on
+    the way to no store (:func:`_leads`): asked once for each name, never for each folder."""
+    return any(_matches(word, part, True) for part in _ON_THE_WAY)
 
 
 def _folders() -> Tuple[Tuple[Tuple[str, ...], Store], ...]:
@@ -759,6 +835,9 @@ def _holders() -> FrozenSet[Tuple[str, ...]]:
 #: the folders under a home folder that hold a store's folder or file: every item of one
 #: is taken to hold credential stores, as every item of a home folder is
 HOLDERS = _holders()
+#: how many parts each of :data:`HOLDERS` has: a path of any other length is none of them,
+#: wildcards or not (:func:`_wild_equal`)
+_HOLDER_LENGTHS = frozenset(len(holder) for holder in HOLDERS)
 #: folders that hold home folders, written in full: every item of one holds every user's
 #: stores (`/home`, `/Users`, `C:\Users`; WSL's `/mnt/c/Users` is read as `C:\Users`)
 _HOMES_FOLDERS = re.compile(r"(?:|[a-z]:)/(?:home|users)")
@@ -808,6 +887,8 @@ def leads(parts: Sequence[str]) -> Optional[Store]:
 def _leads(parts: Tuple[str, ...]) -> Optional[Store]:
     if not parts:
         return None
+    if parts != (HOME,) and not _in_a_store(parts[-1]):
+        return store_of(list(parts) + ["x"])  # no store goes on through it
     for store in STORES:
         lead = (store.base or HOME).split("/")
         full = [_name(name) for name in lead[1:]] + list(store.parts)
@@ -852,12 +933,13 @@ def _above(parts: Sequence[str], roots: Roots) -> bool:
 def _holds_homes(parts: Sequence[str]) -> bool:
     """Whether a folder is, or lies above, a folder of any user's home folders, wherever
     the gate's own home is: ``/``, ``/home``, ``/Users``, ``/c/Users``, ``/mnt/c/Users``,
-    ``C:\\Users`` and ``~/..``. A name read from it may be another user's home."""
+    ``C:\\Users``, ``~/..`` and a climb above any of them (``/..``, ``~/../..``, where a
+    climb stays at the root). A name read from it may be another user's home."""
     here = list(parts)
     if not here:
         return False
-    if here in ([""], [HOME, ".."]):
-        return True
+    if (_A_ROOT.fullmatch(here[0]) or here[0] == HOME) and all(p == ".." for p in here[1:]):
+        return here != [HOME]
     if here and _DRIVE_PART.match(here[0]):
         return len(here) == 1 or here[1:] == ["users"]
     return any(
@@ -870,36 +952,395 @@ def _holds_homes(parts: Sequence[str]) -> bool:
     )
 
 
-def _joined(folder: Sequence[str], parts: Sequence[str], roots: Roots = ()) -> List[str]:
-    """The parts of a relative path read from a folder, a ``..`` taking the part before
-    it away; a path that comes to lie under one of ``roots`` is read from it."""
-    out = list(folder)
-    for part in parts:
-        if (
-            part == ".."
-            and out
-            and out[-1] not in ("..", HOME, "")
-            and not _DRIVE_PART.match(out[-1])
-        ):
-            out.pop()
-        else:
-            out.append(part)
+def _joined(folder: Sequence[str], parts: Sequence[str], roots: Roots = ()) -> List[List[str]]:
+    """The one join of the gate: each reading of a relative path read from a folder
+    (:func:`_walked`), read as the gate reads a path (:func:`_read`). One folder and one
+    path may give more than one reading: a climb above the home folder is read from each
+    place the home folder may be."""
+    out: List[List[str]] = []
+    for walked in _walked(folder, parts, roots):
+        reading = _read(walked, roots)
+        if reading not in out:
+            out.append(reading)
+    return out
+
+
+def _walked(folder: Sequence[str], parts: Sequence[str], roots: Roots = ()) -> List[List[str]]:
+    """``parts`` read on from ``folder`` (:func:`_climbed`), not yet read (:func:`_read`);
+    and where they climb above a folder read from one of ``roots`` (the home folder, a
+    moved store's folder: ``~``, ``~/.codex``), the same climb both from where that folder
+    is written in full, as the system climbs, and from the folder it is read as, as a home
+    folder in its standard place is climbed (:func:`_homed`). ``~/../../../bob`` read from
+    a home folder at ``C:\\Users\\me\\x\\y`` is ``C:\\Users\\bob``, never a folder named
+    ``bob`` below the root; and ``../../bob`` from that home folder's ``x`` is ``~/../bob``,
+    another user's home folder, as it is written so."""
+    _worked(1)
+    out = [_climbed(list(folder), parts)]
+    if ".." not in parts:
+        return out
+    steps = [*folder, *parts]
     for full, read_as in roots:
-        if tuple(out[: len(full)]) == full:
-            return read_as + out[len(full) :]
-    return _homed(out)
+        starts = [(list(full), read_as)]
+        if full and _A_ROOT.fullmatch(full[0]) is not None:
+            starts.append((read_as, list(full)))  # a climb starts only where it is written
+        for here, there in starts:
+            rest = steps[len(here) :]
+            if steps[: len(here)] != here or not _climbs_above(rest):
+                continue
+            walked = _climbed(list(there), rest)
+            if walked not in out:
+                out.append(walked)
+    return out
 
 
-def _folder_text(parts: Sequence[str]) -> str:
-    """A folder's parts written as a path again, for a reading that starts there (the
-    root, ``[""]``, as ``/``)."""
-    return "/".join(parts) if any(parts) else "/"
+def _may_lead(folder: Sequence[str], roots: Roots) -> bool:
+    """Whether a name read on from a folder may be a store or a home folder: the folder
+    is on the way to a store (:func:`leads`), or lies above one of ``roots`` or a folder
+    of home folders (:func:`_above`), as it is written or as it is read, or is judged a
+    folder that holds stores (:func:`holds_stores`: ``C:\\home``, ``/ho*``). A name read
+    from any other folder is neither."""
+    read = _read(folder, roots)
+    return (
+        leads(read) is not None
+        or _above(folder, roots)
+        or _above(read, roots)
+        or holds_stores(folder) is not None
+        or holds_stores(read) is not None
+    )
+
+
+def start_folder(cwd: str, known: Sequence[Tuple[str, str]]) -> List[str]:
+    """The folder a line or a tool's path is read from, as it is written: the root when
+    it is ``/`` (``[""]``, as ``cd /`` is read), and no folder when there is none."""
+    if not cwd:
+        return []
+    parts = parts_of(cwd, known, read=False)
+    return [""] if not parts and _ROOT_WORD.fullmatch(cwd.strip()) else parts
+
+
+#: a folder a command may stand in, as it is written (:func:`_named`), and whether it
+#: stands there only on a guess: a folder the moves of a body reach, read from a command
+#: the body may run again, where it leads to no store (:meth:`_Stands._unsure`); a folder a
+#: function's or an alias's moves reach, read from a command that calls neither; and a
+#: folder above where the line stood, after a move up that may run more often than it is
+#: written. A path read from a guessed folder
+#: is judged for a store it names, never for a home folder it names whole
+Places = Dict[Tuple[str, ...], bool]
+#: from a word of a command on, where its words are read and where a climb is: where the
+#: command stands (-1), then after each of its program's own moves (:func:`_program_moves`)
+Span = Tuple[int, Places, Places]
+#: what a reading of a relative path reaches from each count of `..` (:func:`read_from`)
+Reached = Dict[int, Optional[List[Tuple[List[str], bool]]]]
+#: whether a folder may lead to a store (:func:`_may_lead`), kept for a line (:func:`_leads_in`)
+Leads = Callable[[Tuple[str, ...]], bool]
+
+
+class _Leading:
+    """:func:`_may_lead` for ``roots``, each folder judged once, each time asked a step;
+    never a mark of folders cut (:data:`_CUT`, :data:`_LOST`)."""
+
+    def __init__(self, roots: Roots) -> None:
+        self.roots = roots
+        self.judged: Dict[Tuple[str, ...], bool] = {_CUT: False, _LOST: False}
+
+    def __call__(self, folder: Tuple[str, ...]) -> bool:
+        _worked(1)
+        known = self.judged.get(folder)
+        if known is None:
+            known = self.judged[folder] = _may_lead(list(folder), self.roots)
+        return known
+
+
+def _leads_in(roots: Roots) -> Leads:
+    """Whether a folder may lead to a store, for a line (:class:`_Leading`)."""
+    return _Leading(roots)
+
+
+def _to_cut(places: Places, leading: Leads) -> List[Tuple[str, ...]]:
+    """The folders of ``places`` that lead to no store, no mark of a cut among them
+    (:data:`_CUT`, :data:`_LOST`)."""
+    if not isinstance(leading, _Leading):
+        return [f for f in places if f not in (_CUT, _LOST) and not leading(f)]
+    # those known to lead to one are looked up in one pass, each the step it is counted as
+    leads_on = leading.judged.get
+    rest = [f for f in places if not leads_on(f)]
+    _worked(len(places) - len(rest))
+    return [f for f in rest if f not in (_CUT, _LOST) and not leading(f)]
+
+
+#: where a climb goes from a folder (:func:`_walked`), kept for a line (:func:`_climbs_in`)
+Climbs = Callable[[Tuple[str, ...], Tuple[str, ...]], List[Tuple[str, ...]]]
+
+
+def _climbs_in(roots: Roots) -> Climbs:
+    """:func:`_walked` for ``roots``, each climb from each folder worked out once: a line of
+    moves climbs from the same folders again at each. The answer depends on the folder, the
+    parts read on from it and ``roots`` alone, which stay as they are while the line is read:
+    what a line changes as it runs (where it stands, ``HOME``, the folder before) changes
+    which folders are asked, never an answer. Made for one reading of one line by one reader
+    and dropped with it. Each time asked counts the one step :func:`_walked` counts, so no
+    more answers are kept than steps counted (:data:`WORK_BUDGET`); a path with no ``..`` is
+    not kept."""
+    gone: Dict[Tuple[Tuple[str, ...], Tuple[str, ...]], List[Tuple[str, ...]]] = {}
+
+    def climb(folder: Tuple[str, ...], parts: Tuple[str, ...]) -> List[Tuple[str, ...]]:
+        went = gone.get((folder, parts))
+        if went is not None:
+            _worked(1)
+            return went
+        went = [tuple(walked) for walked in _walked(folder, parts, roots)]
+        if ".." in parts:
+            gone[folder, parts] = went
+        return went
+
+    return climb
+
+
+def read_from(
+    places: Places,
+    parts: Sequence[str],
+    roots: Roots,
+    reached: Reached,
+    leading: Optional[Leads] = None,
+    climb_from: Optional[Climbs] = None,
+) -> Optional[List[Tuple[List[str], bool]]]:
+    """The one reading of where a relative path is read from, for a shell line's word (the
+    folder a move or a program's own move is given among them, judged as a word), a nested
+    line's word, a variable's value and a tool's path: from each folder its own command may
+    stand in (``places``, :class:`_Stands`; the folder the gate runs in for a tool's path),
+    after its climb, each reading with whether it is a guess (:data:`Places`). Where a move
+    takes the line is :func:`_named`'s ``reach``, which climbs by the same :func:`_walked`.
+    Its ``..`` are climbed from each place (:func:`_walked`), and the rest is read on from
+    each folder they reach that may lead to a store
+    (:func:`_may_lead`): a name read from any other folder is neither a store nor a home
+    folder. None where the folders are too many to follow: more than :data:`MAX_FOLDERS`
+    places, or places cut that lead to no store (:data:`_CUT`), for a path that climbs;
+    more than that many folders that may lead to a store for one that does not; and places
+    cut that may lead to one, or a line lost, for any (:data:`_LOST`). ``reached`` keeps
+    what each count of ``..`` reaches from ``places``, the same for every word read from
+    them."""
+    _worked(len(places))
+    ups = 0
+    while ups < len(parts) and parts[ups] == "..":
+        ups += 1
+    if ups not in reached:
+        reached[ups] = _reached(
+            places, ups, leading or _leads_in(roots), climb_from or _climbs_in(roots)
+        )
+    found = reached[ups]
+    if found is None:
+        return None
+    rest = parts[ups:]
+    out: Dict[Tuple[str, ...], bool] = {}
+    for folder, guess in found:
+        for under in _joined(folder, rest, roots):
+            out[tuple(under)] = guess and out.get(tuple(under), True)
+    return [(list(under), guess) for under, guess in out.items()]
+
+
+def _reached(
+    places: Places, ups: int, leading: Leads, climb_from: Climbs
+) -> Optional[List[Tuple[List[str], bool]]]:
+    """The folders ``ups`` climbs reach from ``places`` that may lead to a store, each a
+    guess only where every place it is reached from is one; None past the folders
+    :func:`read_from` follows."""
+    if _LOST in places or (ups and (_CUT in places or len(places) > MAX_FOLDERS)):
+        return None
+    found: Dict[Tuple[str, ...], bool] = {}
+    passed = set()
+    climb = ("..",) * ups
+    for place, guess in places.items():
+        if place == _CUT:
+            continue
+        for key in climb_from(place, climb):
+            if key in found:
+                found[key] = found[key] and guess
+            elif key not in passed:
+                if leading(key):
+                    found[key] = guess
+                else:
+                    passed.add(key)
+    if len(found) > MAX_FOLDERS:
+        return None
+    return [(list(folder), guess) for folder, guess in found.items()]
+
+
+def _climbs_past_computed(parts: Sequence[str]) -> bool:
+    """Whether a path climbs past a folder worked out when the line runs (`$d/..`): how
+    deep it lies is not known."""
+    folders: List[str] = []
+    for part in parts:
+        if part != "..":
+            folders.append(part)
+        elif folders:
+            folder = folders.pop()
+            if COMPUTED in folder or _COMPUTED.search(folder):
+                return True
+    return False
+
+
+def _climbs_above(parts: Sequence[str]) -> bool:
+    """Whether a path read from a folder goes above that folder on its way."""
+    depth = 0
+    for part in parts:
+        depth += -1 if part == ".." else 1
+        if depth < 0:
+            return True
+    return False
+
+
+def _read(parts: Sequence[str], roots: Roots = ()) -> List[str]:
+    """A path's parts as the gate reads them: one that lies under one of ``roots`` read
+    from it, and any user's home folder read as ``~`` (:func:`_homed`), also where the
+    path comes to it from a root (``~/../bob``)."""
+    for full, read_as in roots:
+        if tuple(parts[: len(full)]) == full:
+            return _homed([*read_as, *parts[len(full) :]])
+    return _homed(list(parts))
+
+
+def climbs(word: str, known: Sequence[Tuple[str, str]], roots: Roots) -> List[List[str]]:
+    """The readings a written path adds to :func:`parts_of`'s where it climbs above a
+    folder read from one of ``roots``: ``~/../../../bob`` and ``$HOME\\..\\..\\Users\\bob``
+    climbed from where the home folder is written in full (:func:`_walked`)."""
+    if ".." not in word:
+        return []
+    parts = parts_of(word, known, read=False)
+    return [_read(walked, roots) for walked in _walked([], parts, roots)[1:]] if parts else []
 
 
 #: a drive, as the first part of a path
 _DRIVE_PART = re.compile(r"^[a-z]:$")
-#: the folders of a line that are followed; past it, a line that moves on is refused
+#: the folders a relative path is read from at most: past it the path is refused, never
+#: read in part (:func:`read_from`); the folders leading to a store a line's moves may
+#: reach that are followed, past which the line is lost (:func:`_named`); and 0.23.0's
+#: count of them, past which the line is refused (:func:`_past_most_folders`)
 MAX_FOLDERS = 64
+#: stand for the folders a command may stand in past the most that are kept (:func:`_kept`):
+#: past them a path that climbs is refused (`_CUT`: those cut lead to no store), and any
+#: relative path (`_LOST`: one of them may lead to a store) (:func:`read_from`)
+_CUT: Tuple[str, ...] = ("\x00",)
+_LOST: Tuple[str, ...] = ("\x00", "\x00")
+#: the most work reading one shell line may take, over every reading of it (each other
+#: spelling, each copy a loop makes), in steps: each folder judged for whether it may lead
+#: to a store (:func:`_leads_in`), each folder of each set of folders merged
+#: (:func:`_merged`), each folder a move or a climb is followed from (:func:`_walked`) and
+#: each a path is read from (:func:`read_from`) (:func:`counted_work`). Past it the line is
+#: refused as too much work, never read in part. Set at more than ten times the most any
+#: line of the corpora it was measured on reached (525,426 steps, brackets into 26 home
+#: folders at the caps), and each line the tests time stays under it, counted.
+#: The note that explains a refusal is worked out with a budget of its own (`noted`, in
+#: :func:`_named`) and is not counted here: a refused line may take up to as much again for
+#: each note. It has one, and more only where the reading goes on past a nested line that is
+#: refused (`cd ~/proj; bash -c '...'; bash -c '...'`, from another folder)
+WORK_BUDGET = 6_000_000
+#: what :func:`_nested_named` keeps of a nested line: what it names, whether that was worked
+#: out when the line runs, and the steps reading it took
+Answer = Tuple[Optional["Named"], bool, int]
+#: the work of the line being read (:func:`counted_work`), one count for each thread or
+#: task that reads one
+_WORK: "contextvars.ContextVar[Optional[List[int]]]" = contextvars.ContextVar(
+    "recusal_line_work", default=None
+)
+#: the answers kept while one line is read (:func:`_nested_named`), one table for each
+#: count of its work: made and dropped with it (:func:`counted_work`)
+_ANSWERS: "contextvars.ContextVar[Optional[Dict[Tuple[Any, ...], Answer]]]" = (
+    contextvars.ContextVar("recusal_line_answers", default=None)
+)
+#: the most answers kept while one line is read: past it a nested line is read again
+MAX_ANSWERS = 1024
+
+
+class TooMuchWork(Exception):
+    """Reading a line took more than :data:`WORK_BUDGET` steps (:func:`counted_work`)."""
+
+
+@contextlib.contextmanager
+def counted_work() -> Iterator[List[int]]:
+    """Count the work of reading one line, every reading of it within: past
+    :data:`WORK_BUDGET` steps the reading stops with :class:`TooMuchWork`. The answers
+    :func:`_nested_named` keeps are kept for as long, and no longer."""
+    work = [0]
+    token = _WORK.set(work)
+    answers = _ANSWERS.set({})
+    try:
+        yield work
+    finally:
+        _ANSWERS.reset(answers)
+        _WORK.reset(token)
+
+
+def _worked(steps: int) -> None:
+    """``steps`` more of the work of the line being read, where one is counted."""
+    work = _WORK.get()
+    if work is not None:
+        work[0] += steps
+        if work[0] > WORK_BUDGET:
+            raise TooMuchWork(work[0])
+
+
+def _kept(places: Places, leading: Leads) -> Places:
+    """``places`` cut: each move of a line may add folders it may stand in. Past
+    :data:`MAX_FOLDERS`, or once a cut is marked, each folder that leads to no store is
+    cut, whether the line stands there for certain or on a guess (a path that climbs from
+    past the most is refused, :func:`read_from`, and none read on from such a folder names
+    a store); past four times
+    :data:`MAX_FOLDERS`, those that may lead to a store are kept first, then the rest in
+    order (where the line stands if each move happened first). A cut is marked
+    (:data:`_CUT`, :data:`_LOST`)."""
+    if len(places) > MAX_FOLDERS or _CUT in places:
+        # each folder that leads to no store, for certain or on a guess
+        cut = set(_to_cut(places, leading))
+        if cut:
+            places = {f: g for f, g in places.items() if f not in cut}
+            places[_CUT] = False
+    most = 4 * MAX_FOLDERS
+    if len(places) <= most:
+        return places
+    first = {f: g for f, g in places.items() if f in (_CUT, _LOST) or leading(f)}
+    kept = dict(itertools.islice(first.items(), most))
+    if len(kept) < len(first):
+        kept[_LOST] = False
+    rest = [(f, g) for f, g in places.items() if f not in first]
+    room = max(most - len(kept), 0)
+    kept.update(rest[:room])
+    if len(rest) > room:
+        kept[_CUT] = False
+    return kept
+
+
+def _merged(*sets: Places) -> Places:
+    """Every folder of ``sets``, a guess only where it is a guess in each set it is in."""
+    _worked(sum(map(len, sets)))
+    out: Places = {}
+    for places in sets:
+        for folder, guess in places.items():
+            out[folder] = guess and out.get(folder, True)
+    return out
+
+
+def _at_root(folder: Tuple[str, ...]) -> Tuple[str, ...]:
+    """A folder written as a climb above a root (``/..``, ``C:\\..\\..``) as the root: the
+    folder a system stands in there."""
+    if folder and _A_ROOT.fullmatch(folder[0]) and folder.count("..") == len(folder) - 1:
+        return folder[:1]
+    return folder
+
+
+def _upward(places: Places, roots: Roots, leading: Leads) -> Places:
+    """``places``, and each folder above each of them up to the root as a guess: where a
+    line may stand after a move up that runs more often than it is written (in a loop, a
+    function or an alias)."""
+    out = dict(places)
+    for place in places:
+        if place in (_CUT, _LOST) or place[-1:] == ("..",):
+            continue  # a folder above a root or a home folder is above every folder
+        for ups in range(1, len(place) + 2):
+            for walked in _walked(list(place), [".."] * ups, roots):
+                folder = _at_root(tuple(walked))
+                if folder.count("..") <= 2 and folder not in out:
+                    out[folder] = True
+    return _kept(out, leading)
 
 
 def key_name(word: str) -> bool:
@@ -934,6 +1375,10 @@ class Named(NamedTuple):
     what: str
     path: str
     action: str = ""
+    #: where the refusal comes only from a folder the line stands in if an earlier move
+    #: did not happen: that folder, the move, and how to read only where it goes
+    #: (:func:`_stayed_note`), said after the refusal
+    note: str = ""
 
 
 #: what each program does to a file it is given, as a refusal names it: a program not
@@ -1103,10 +1548,17 @@ def _method_action(line: str) -> str:
     return _METHOD_ACTIONS[method.group(1).lower()] if method else "use"
 
 
-def action_of(command: Sequence[str], position: int, into: FrozenSet[int] = frozenset()) -> str:
+def action_of(
+    command: Sequence[str],
+    position: int,
+    into: FrozenSet[int] = frozenset(),
+    unpacks: Optional[bool] = None,
+) -> str:
     """What the command does to the file at ``position``, as a refusal names it: the file a
     ``>`` writes or a ``<`` reads, the destination a copier writes over (``into``), or what
-    its program does to what it is given (:data:`_ACTIONS`); "use" where nothing says."""
+    its program does to what it is given (:data:`_ACTIONS`); "use" where nothing says.
+    ``unpacks`` is :func:`extracts` of ``command``, given by a caller that asks every word
+    of one command: it is asked here where none is given."""
     program = os.path.basename((command[0] if command else "").lower().replace("\\", "/"))
     program = re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", program)
     if position:
@@ -1133,7 +1585,9 @@ def action_of(command: Sequence[str], position: int, into: FrozenSet[int] = froz
             for name, shortest in _PS_WRITES_TO.get(program, ())
         ):
             return "overwrite"
-        if extracts(command) and position != _archive_at(command):
+        if unpacks is None:
+            unpacks = extracts(command)
+        if unpacks and position != _archive_at(command):
             return "overwrite"  # a member an unpacking writes (`tar -xf x -C ~ .aws/x`)
         if _copies_into(command, position):
             return "overwrite"
@@ -1343,6 +1797,14 @@ TOO_MANY = Named("unread", "more credential stores than the gate reads", "the te
 TOO_LONG = Named(
     "unread", "a path longer than the gate reads", f"a path of more than {MAX_WORD} characters"
 )
+#: a relative path whose command may stand in more folders than the gate reads it from
+#: (:data:`MAX_FOLDERS`, :func:`read_from`): from one of the others it may reach a store,
+#: so it fails closed
+TOO_MANY_FOLDERS = Named(
+    "unread",
+    f"a relative path read from more than {MAX_FOLDERS} folders",
+    "the folders the line may stand in",
+)
 
 
 #: what a call names that acts on every item of a home folder: any home folder is taken to
@@ -1380,6 +1842,11 @@ def _whole_folder(parts: Sequence[str]) -> List[str]:
     return core
 
 
+def _any_wild(parts: Sequence[str]) -> bool:
+    """Whether a part of a path holds a wildcard."""
+    return any(_GLOB.search(part) for part in parts)
+
+
 def holds_stores(parts: Sequence[str]) -> Optional[Tuple[str, str]]:
     """The key and the words for a folder that holds credential stores, given whole or as
     every item in it (wildcards after it: ``~/*``, ``~/.config/*``): a home folder; a
@@ -1391,11 +1858,14 @@ def holds_stores(parts: Sequence[str]) -> Optional[Tuple[str, str]]:
         return None
     if core == [HOME]:
         return HOME_KEY, HOME_WHAT
-    wild = any(_GLOB.search(part) for part in core)
+    # a wildcard matters only where the path has as many parts as a folder it may name:
+    # each part is looked at only then, never for each folder of a long walk down
     if core[0] == HOME:
         above = len(core) > 1 and all(part == ".." for part in core[1:])
         held = tuple(core) in HOLDERS or (
-            wild and any(_wild_equal(core, holder) for holder in HOLDERS)
+            len(core) in _HOLDER_LENGTHS
+            and _any_wild(core)
+            and any(_wild_equal(core, holder) for holder in HOLDERS)
         )
         return (HOLDS_KEY, HOLDS_WHAT) if above or held else None
     if is_root(core):
@@ -1403,7 +1873,7 @@ def holds_stores(parts: Sequence[str]) -> Optional[Tuple[str, str]]:
     written = "/".join(core)
     if _HOMES_FOLDERS.fullmatch(written):
         return HOLDS_KEY, HOLDS_WHAT
-    if wild and len(core) == 2 and (core[0] == "" or _DRIVE_PART.match(core[0])):
+    if len(core) == 2 and _any_wild(core) and (core[0] == "" or _DRIVE_PART.match(core[0])):
         # a wildcard that names a folder of home folders (`/ho*`, `C:\U*`)
         if any(_wild_equal(core[1:], (name,)) for name in ("home", "users")):
             return HOLDS_KEY, HOLDS_WHAT
@@ -1446,6 +1916,19 @@ def _judge(
         return Named(store.key, store.what, written)
     if env_files and not joined and env_file(parts):
         return Named(ENV_KEY, ENV_WHAT, written)
+    return None
+
+
+def _drive_of(folder: Sequence[str], known: Sequence[Tuple[str, str]]) -> Optional[str]:
+    """The drive a folder the line stands in is on (``c:``), where it is known: written on
+    one, or under the home folder (``~``) where that is on one."""
+    if folder and _DRIVE_PART.match(folder[0]):
+        return folder[0]
+    if folder and folder[0] == HOME:
+        for full, read_as in known:
+            first = full.split("/")[0]
+            if read_as == HOME and _DRIVE_PART.match(first):
+                return first
     return None
 
 
@@ -1535,13 +2018,20 @@ def named_path(
     a pattern that may match one nor the folder a store lies in. ``within``: the patterns
     a search of a folder is filtered to (``Grep``'s ``glob``), read below the folder
     (:func:`filtered`, down the folders where ``deep``) in place of the folder whole."""
-    texts = list(dict.fromkeys([path, spelled_homes(path)]))
+    texts = list(dict.fromkeys([path, spelled_homes(path), _DRIVE_RELATIVE.sub("", path)]))
+    roots = _roots(known)
     for text in texts:
         readings = [parts_of(text, known)]
         if not readings[0] and (_ROOT_WORD.fullmatch(text) or _CLIMBS_TO_ROOT.match(text)):
             readings = [[""]]  # a tool's path is a path: `/` is the root folder
-        if readings[0] and not _rooted(readings[0]) and cwd:
-            readings.append(parts_of(cwd.rstrip("\\/") + "/" + text, known))
+        start = start_folder(cwd, known)
+        if readings[0] and not _rooted(readings[0]) and start:
+            # from the folder the gate runs in, as a shell line's path is read
+            readings += [
+                r for r, _guess in read_from({tuple(start): False}, readings[0], roots, {}) or []
+            ]
+        # a climb above the home folder written out, from where the home folder is
+        readings += [r for r in climbs(text, known, roots) if r not in readings]
         for parts in readings:
             if not parts or (not contents and any(_WILD.search(part) for part in parts)):
                 continue
@@ -1580,9 +2070,42 @@ _HERE = re.compile(
     r"|`\s*pwd\s*`"
     r"|\(\s*(?:get-location|gl|pwd)\s*\)(?:\.path)?"
     # bash's `~-` and `~+`, `$OLDPWD` and `$PWD` as a word's start (`cat ~-/credentials`)
-    r"|(?<![^\s'\"=(])~[-+](?=[\\/\s'\";|&)]|$)",
+    r"|(?<![^\s'\"=(])~[-+](?=[\\/\s'\";|&)]|$)"
+    # cmd's `%CD%`
+    r"|%cd%",
     re.IGNORECASE,
 )
+#: the folder a line stood in before its last move (`$OLDPWD`, `~-`): read as `~-`, each
+#: folder the line has stood in (:meth:`_Stands.seen_of`)
+_PREVIOUS = re.compile(r"\$\{?(?:env:)?oldpwd|~-", re.IGNORECASE)
+#: that folder as the first part of a word (`$OLDPWD/..`, `${OLDPWD}`, `~-/x`)
+_PREVIOUS_LEAD = re.compile(r"(?:\$\{?(?:env:)?oldpwd\}?|~-)(?=[\\/]|$)", re.IGNORECASE)
+#: a word's first part that a shell may keep as written, so a folder of that name where
+#: the command stands: bash's `~bob` for a user it does not know, `~-` with no
+#: `$OLDPWD`, `~1` past the folders `pushd` keeps; cmd's `%USERPROFILE%` in bash or
+#: PowerShell
+_KEPT_AS_WRITTEN = re.compile(r"~[^/]+|%[^%/]+%")
+
+
+def _as_written(spelled: str) -> Optional[List[str]]:
+    """The parts of a path whose first part a shell may keep as written
+    (:data:`_KEPT_AS_WRITTEN`) and whose next part, a ``..``, climbs back out of it: the
+    rest, read from the folder the command stands in (``~bob/../.aws/credentials`` is
+    ``.aws/credentials`` there, as well as beside a home folder; ``[]`` for the folder
+    itself). None for any other word."""
+    split = _slashes(spelled.strip()).split("/")
+    if len(split) < 2 or split[1] != ".." or not _KEPT_AS_WRITTEN.fullmatch(split[0]):
+        return None
+    rest = split[2:]
+    if all(part in ("", ".") for part in rest):
+        return []
+    return parts_of("/".join(rest)) or None
+
+
+#: a drive with a relative path after it, at a word's start, after an option's `:` or a
+#: list's `,` (`C:..\x`, `C:x`, `-Path:C:..\x`, `a,C:..\x`): the path is read from the
+#: folder the line stands in on that drive, as a relative path is
+_DRIVE_RELATIVE = re.compile(r"(?<![^\s'\"=(;|&:,])[a-z]:(?=[^\s/\\'\";|&),])", re.IGNORECASE)
 #: PowerShell's `. + 'text'`, the folder the line stands in (`(Get-Location).Path`, read as
 #: `.`) and a text: one path. A variable's sum is the reader's own (a piece it works out)
 _PLUS = re.compile(r"(?<![\w$])(\.)\s*\+\s*(['\"])([^'\"\s]*)\2")
@@ -1794,12 +2317,15 @@ def _here_written(line: str) -> str:
 def line_readings(line: str) -> List[str]:
     """The other reading of a shell line, when it differs: the home folder's other
     spellings read (:func:`spelled_homes`), the folder the line stands in (``$PWD``,
-    ``$OLDPWD``, ``$(pwd)``, ``(Get-Location)``) read as ``.``, PowerShell's ``X +
+    ``$(pwd)``, ``(Get-Location)``, cmd's ``%CD%``) read as ``.`` and the one before
+    (``$OLDPWD``, ``~-``) as ``~-`` (:data:`_PREVIOUS`), a drive's
+    relative path (``C:..\\x``) read as the relative path, PowerShell's ``X +
     'text'`` and ``printf -v`` read as the path and the assignment they make, the paths
     code builds (:func:`code_paths`), and the names a line gives folders
     (:func:`aliases`). It only adds: the line as written is read too."""
     out = _PROVIDER_ITEM.sub(lambda m: "(Get-Content " + m.group(1) + ")", spelled_homes(line))
-    out = _HERE.sub(".", out)
+    out = _HERE.sub(lambda m: "~-" if _PREVIOUS.match(m.group()) else ".", out)
+    out = _DRIVE_RELATIVE.sub("", out)
     out = _here_written(out)
     out = _PLUS.sub(lambda m: m.group(1) + m.group(3), out)
     out = _PRINTF_V.sub(_printf_value, out)
@@ -1994,8 +2520,39 @@ CD_WORDS = frozenset({"cd", "pushd", "chdir", "set-location", "sl", "push-locati
 #: read there; in a program's own text (awk's `{print $2}`) it is that program's
 _POSITIONAL = re.compile(r"\$(?:\{[0-9@*#?$!-]\}|[0-9@*#?$!-])")
 #: the loops whose header names its own variable before `in` (`foreach ($f in $list)`,
-#: `for f in $list`): the variable is given each item, it names no file of its own
-_LOOP_WORDS = frozenset({"for", "foreach"})
+#: `for f in $list`, bash's `select f in $list`): the variable is given each item, it
+#: names no file of its own
+_LOOP_WORDS = frozenset({"for", "foreach", "select"})
+#: a loop's variable: bash's name (`f`), PowerShell's (`$f`)
+_LOOP_VARIABLE = re.compile(r"\$?[a-z_][a-z0-9_]*", re.IGNORECASE)
+#: PowerShell's variable, of a loop read in another's braces as one command
+_PS_LOOP_VARIABLE = re.compile(r"\$[a-z_][a-z0-9_]*", re.IGNORECASE)
+
+
+def _loop_own(command: Sequence[str], position: int) -> bool:
+    """Whether a word is a loop header's own, in a command a loop starts: the variable
+    after ``for``, ``foreach`` or ``select`` and the ``in`` after it (``for f in a b``,
+    ``foreach ($f in $list)``), and a PowerShell loop's in another's braces, which is read
+    as the same command (``foreach ($g in $x)``). Neither is a path: the variable is
+    given each item, and the items after ``in`` are read as the line's words are. Only
+    a variable's name at the header's place: any other word between a loop's word and an
+    ``in`` is read as a path (``for f in for ~/.npmrc in``)."""
+    if not command or command[0].lower() not in _LOOP_WORDS:
+        return False
+
+    def at(n: int) -> str:
+        return command[n].lower() if 0 <= n < len(command) else ""
+
+    def variable(n: int) -> bool:
+        if at(n - 1) not in _LOOP_WORDS or at(n + 1) != "in":
+            return False
+        if n == 1:
+            return _LOOP_VARIABLE.fullmatch(command[n]) is not None
+        return at(n - 1) == "foreach" and _PS_LOOP_VARIABLE.fullmatch(command[n]) is not None
+
+    return variable(position) or (at(position) == "in" and variable(position - 1))
+
+
 #: programs that list, make or enter a folder and show nothing of its files: a store's
 #: folder named to one of these, with nothing piped from it, is not refused
 FOLDER_PASS = CD_WORDS | frozenset(
@@ -2297,15 +2854,26 @@ _FORMAT_ITEM = re.compile(r"\{\d{1,3}\}")
 _BOUND_OPTION = re.compile(r"^-[\w-]+:")
 
 Command = List[str]
+#: how a line joins its commands, in order (:func:`_lex`): ("cmd", how) where a command
+#: begins after the one before (``;`` for a line's end too, ``&&``, ``||``, ``&``, ``|``,
+#: and "open" for a move right after a bracket), ("open", bracket, words) and ("close",
+#: bracket, words) with the words the command had by then, ("kw", keyword, 0) for a
+#: keyword that begins a command (``while``), ("set", name, 0) for a value a variable is
+#: given
+Shape = List[Tuple[str, str, int]]
 
 
-def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
+def _lex(
+    line: str, shape: Optional[Shape] = None
+) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
     """A line as its pipelines, each a list of commands, each a list of words with their
     quotes read (the first word the program), and the variables it sets with each value.
     Words end at a blank and at ``( ) { } < > , =``; a backslash outside quotes is kept
-    for :func:`_spellings` to read both ways."""
+    for :func:`_spellings` to read both ways. ``shape``, where given, is filled with how
+    the line joins its commands (:data:`Shape`)."""
     pipelines: List[List[Command]] = [[[]]]
     assigned: Dict[str, List[str]] = {}
+    joins: Shape = [] if shape is None else shape
     # "array": the variable whose items `name=( ... )` is giving, till its `)`
     # `bash_name`: the pending assignment is bash's `name=`, the only one an array follows
     state: Dict[str, Any] = {"pending": "", "opened": False, "array": "", "bash_name": False}
@@ -2325,12 +2893,14 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
             items = assigned.setdefault(state["array"], [])
             if word not in items and len(items) < MAX_SPELLINGS:
                 items.append(word)
+                joins.append(("set", state["array"], 0))
                 return
             if word in items:
                 return
             # one item too many to follow: judged as a word of the line instead
         if state["pending"]:
-            values = assigned.setdefault(state["pending"], [])
+            name_given = state["pending"]
+            values = assigned.setdefault(name_given, [])
             state["pending"] = ""
             if line[i:].lstrip(" \t").startswith("+"):
                 # the first piece of a sum (`$p = ($HOME + '\x')`) is not the value: what
@@ -2340,6 +2910,7 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
                 return
             if len(values) < MAX_SPELLINGS:
                 values.append(word)
+                joins.append(("set", name_given, 0))
                 return  # a value is no word of a command: it is judged where it is read
             # one value too many to follow: judged as a word of the line instead
         if glued_equals:
@@ -2351,9 +2922,11 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
         low = word.lower()
         if state["opened"] and low in CD_WORDS and command:
             pipelines.append([[]])
+            joins.append(("cmd", "open", 0))
             command = pipelines[-1][-1]
         state["opened"] = False
         if not command and low in _KEYWORDS:
+            joins.append(("kw", low, 0))
             return
         command.append(word)
 
@@ -2395,18 +2968,24 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
         elif ch in ";\n":
             finish()
             pipelines.append([[]])
+            joins.append(("cmd", ";", 0))
         elif ch == "&":
             finish()
             pipelines.append([[]])
             if line[i + 1 : i + 2] == "&":
+                joins.append(("cmd", "&&", 0))
                 i += 1
+            else:
+                joins.append(("cmd", "&", 0))
         elif ch == "|":
             finish()
             if line[i + 1 : i + 2] == "|":
                 pipelines.append([[]])
+                joins.append(("cmd", "||", 0))
                 i += 1
             else:
                 pipelines[-1].append([])
+                joins.append(("cmd", "|", 0))
         elif ch == "=":
             rest = line[i + 1 : i + 2]
             before = line[i - 1 : i] if i else ""
@@ -2455,6 +3034,9 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
             finish()
             if ch in "({":
                 state["opened"] = True
+                joins.append(("open", ch, len(pipelines[-1][-1])))
+            elif ch in ")}":
+                joins.append(("close", ch, len(pipelines[-1][-1])))
             elif ch in "<>" and pipelines[-1][-1][-1:] != [ch]:
                 pipelines[-1][-1].append(ch)  # kept as a word: a file follows it
         else:
@@ -2462,6 +3044,25 @@ def _lex(line: str) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
         i += 1
     finish()
     return pipelines, assigned
+
+
+def _unescaped(word: str) -> str:
+    """``word`` with each backslash read as bash's escape."""
+    unescaped = re.sub(r"\\(.)", r"\1", word)
+    # bash expands no `~` whose name holds an escaped letter (`~\proj` is the file
+    # `~proj` here, never user proj's home folder)
+    if word.startswith("~\\") and unescaped[1:2] not in ("", "/", "\\", "+"):
+        return "./" + unescaped
+    return unescaped
+
+
+def _as_one_shell(spellings: Sequence[str], shell: str) -> List[str]:
+    """Those of ``spellings`` (:func:`_spellings`) one shell reads: a backslash parts
+    folders in PowerShell and is an escape in bash, never one here and the other there."""
+    if shell == "bash":
+        return [spelled for spelled in spellings if _unescaped(spelled) == spelled]
+    escapes = {_unescaped(spelled) for spelled in spellings if "\\" in spelled}
+    return [spelled for spelled in spellings if "\\" in spelled or spelled not in escapes]
 
 
 def _spellings(word: str, assigned: Dict[str, List[str]]) -> List[str]:
@@ -2472,12 +3073,7 @@ def _spellings(word: str, assigned: Dict[str, List[str]]) -> List[str]:
     computed when the line runs: what is written beside them still names a store."""
     forms = [word]
     if "\\" in word:
-        unescaped = re.sub(r"\\(.)", r"\1", word)
-        # bash expands no `~` whose name holds an escaped letter (`~\proj` is the file
-        # `~proj` here, never user proj's home folder)
-        if word.startswith("~\\") and unescaped[1:2] not in ("", "/", "\\", "+"):
-            unescaped = "./" + unescaped
-        forms.append(unescaped)
+        forms.append(_unescaped(word))
     out: Dict[str, None] = {}
 
     def name_of(m: "re.Match[str]") -> str:
@@ -2556,7 +3152,7 @@ def named(
     ``{0}`` is given its value in a reading made elsewhere. A word that still holds one
     of those is left to that other reading. The folder ``Join-Path`` is given is read
     with the plain name it is joined to (:func:`_join_child`)."""
-    return _named(line, known, cwd, env_files, bound, formats, depth)[0]
+    return named_as_written(line, known, cwd, env_files, bound, formats, depth)[0]
 
 
 def named_as_written(
@@ -2566,11 +3162,210 @@ def named_as_written(
     env_files: bool = False,
     bound: Sequence[str] = (),
     formats: bool = False,
+    depth: int = 0,
 ) -> Tuple[Optional[Named], bool]:
     """:func:`named`, and whether the finding was reached only through a name worked out
     when the line runs: a caller that reads a line several ways keeps such a finding
-    until every reading is read, so a written path names the store where one does."""
-    return _named(line, known, cwd, env_files, bound, formats, 0)
+    until every reading is read, so a written path names the store where one does.
+
+    A line may stand in a folder only because an earlier move did not happen, a folder's
+    name was empty (`cd $d`), or a folder named when it runs lies no deeper than one below
+    (`cd $d; cd ..`). A store named from there is refused. A home folder, or a folder that
+    holds stores, named whole is not: a line whose finding is one is read again with each
+    such folder a guess (:data:`_IF_FAILED`), and that reading is its answer."""
+    found, worked_out = _named(line, known, cwd, env_files, bound, formats, depth)
+    if found is None or found.key not in WHOLE_KEYS:
+        return found, worked_out
+    again = _IF_FAILED.set(frozenset())
+    try:
+        return _named(line, known, cwd, env_files, bound, formats, depth)
+    finally:
+        _IF_FAILED.reset(again)
+
+
+#: the most of a move's words a refusal's note gives
+_NOTE_MOVE = 60
+
+
+def _stayed_note(
+    stands: "_Stands",
+    moving: Sequence["_Stands"],
+    origin: Tuple[int, Places, Sequence[str], "Refuses"],
+    under: Sequence[str],
+    commands: Sequence[Command],
+    from_places: Callable[[Places, Sequence[str]], Optional[List[Tuple[List[str], bool]]]],
+) -> str:
+    """Where a refusal's path ``under`` was read only from a folder the line stands in if an
+    earlier move did not happen (one joined by `;`, or in a body that may not run): that
+    folder, named from where the line starts, the move, and, where each move before the
+    read is a plain one (:func:`_plain_move`), that joining the moves and the read with
+    `&&` reads only where the moves go. ``origin``: the command, the folders it may stand
+    in, the relative path it read, and whether that path is refused from a folder;
+    ``moving``: where each command stands if every move moves, in each shell
+    (:attr:`_Stands.shell`). "" where the path is refused from a folder the moves
+    reach too, or no such folder and move are found."""
+    k, read_in, read_parts, refuses = origin
+    went = _merged(*(on.of(k) for on in moving))
+    reached = from_places(went, read_parts)
+    if reached is None or any(tuple(u) == tuple(under) or refuses(u) for u, _ in reached):
+        return ""
+    for folder, guess in read_in.items():
+        if folder in went or folder in (_CUT, _LOST):
+            continue
+        read = from_places({folder: guess}, read_parts) or []
+        if not any(tuple(u) == tuple(under) for u, _ in read):
+            continue
+        earlier = [j for j, _stood in stands.moved_from if j < k]
+        before = [j for j, stood in stands.moved_from if j < k and folder in stood]
+        if not before:
+            # a read in a function's body runs where the body is called, after a move
+            # written after it (`f() { cat ../x; }; cd src; f`)
+            earlier = [j for j, _stood in stands.moved_from if j != k]
+            before = [j for j, stood in stands.moved_from if j > k and folder in stood]
+        if not before:
+            continue
+        move = " ".join(commands[before[-1]])
+        if len(move) > _NOTE_MOVE:
+            move = move[: _NOTE_MOVE - 3] + "..."
+        note = f"it would run from {_from_start(folder, stands.seen[0])} if `{move}` failed or did not run"
+        # `&&` narrows only after a plain move: after a call, an alias, `!`, a folder worked
+        # out when the line runs, or a move command that may be replaced, it does not
+        if not all(j in stands.plain_at for j in earlier):
+            return note
+        if len(earlier) > 1:
+            return note + "; join each move and the read with `&&` to read only where the moves go"
+        return note + "; join the move and the read with `&&` to read only where the move goes"
+    return ""
+
+
+#: whether a path is refused from a folder (:func:`_refusing`)
+Refuses = Callable[[Sequence[str]], bool]
+
+
+def _refusing(spelled: str, env_files: bool) -> Refuses:
+    """Whether the path written ``spelled``, read from a folder, is refused there: it names
+    a store, or a folder that holds stores (for a refusal's note, :func:`_stayed_note`,
+    judged so that wherever it may be refused, it is)."""
+
+    def refuses(under: Sequence[str]) -> bool:
+        if holds_stores(under) is not None:
+            return True
+        return _judge(under, spelled, env_files, joined=True) is not None
+
+    return refuses
+
+
+def _from_start(folder: Tuple[str, ...], begin: Places) -> str:
+    """``folder`` named from where the line starts (``begin``), never written in full."""
+    for start in begin:
+        if start in (_CUT, _LOST):
+            continue
+        if folder == start:
+            return "the folder the line starts in"
+        if folder[: len(start)] == start:
+            return "`" + "/".join(folder[len(start) :]) + "` below the folder the line starts in"
+        if start[: len(folder)] == folder:
+            ups = "/".join([".."] * (len(start) - len(folder)))
+            return "`" + ups + "` from the folder the line starts in"
+    return "the folder the line stood in before it"
+
+
+def _in_full(folder: Sequence[str], roots: Roots) -> Tuple[str, ...]:
+    """``folder`` as one key however it is written: where it begins with a folder of
+    ``roots`` read as another (the home folder, ``~``), from where that folder is written
+    in full, its ``..`` climbed (:func:`_climbed`). For a home folder at ``/home/me``,
+    ``~/../bob`` and ``/home/bob`` are one folder, counted once."""
+    for full, read_as in sorted(roots, key=lambda root: -len(root[1])):
+        if full and full[0] != HOME and list(folder[: len(read_as)]) == list(read_as):
+            return tuple(_climbed(list(full), folder[len(read_as) :]))
+    return tuple(folder)
+
+
+def _above_as_counted(parts: Sequence[str], roots: Roots) -> bool:
+    """Whether 0.23.0's count took a folder that leads to no store as one above the home
+    folder (:func:`_above`). It never took a climb above a root (``/..``, ``c:/..``), the
+    root however many climbs write it, nor one above ``~/..`` (``~/../..``), which it read
+    as written: counting each would count one folder once for each way a line writes it,
+    and refuse a line 0.23.0 let through (``cd ~/..``, 62 of ``cd ..``, then three moves
+    into ``~/.azure``)."""
+    here = list(parts)
+    if len(here) > 1 and all(part == ".." for part in here[1:]):
+        if _A_ROOT.fullmatch(here[0]) or (here[0] == HOME and len(here) > 2):
+            return False
+    return _above(here, roots)
+
+
+def _joined_as_counted(folder: Sequence[str], parts: Sequence[str], roots: Roots) -> List[str]:
+    """The one reading 0.23.0's count gave a relative path read from a folder
+    (:func:`_climbed`, :func:`_read`): a climb above the home folder read from ``~`` as it
+    is written, never also from where the home folder is written in full (:func:`_walked`).
+    Read both ways, one folder would count twice (``~/..`` and ``/home``)."""
+    _worked(1)
+    return _read(_climbed(list(folder), parts), roots)
+
+
+def _past_most_folders(
+    commands: Sequence[Command],
+    spell: Callable[[str], List[str]],
+    known: Sequence[Tuple[str, str]],
+    roots: Roots,
+    cwd: str,
+) -> Optional[Named]:
+    """0.23.0's count of the folders a line's moves reach that may lead to a store, kept
+    as a count of its own with a cap of its own, so that each line 0.23.0 refused for it
+    is refused still: each move is followed, as 0.23.0 followed it, from where the line
+    stands if every move before it happened and from each folder counted. A folder is
+    counted as 0.23.0 read it (:func:`parts_of`, :func:`_joined_as_counted`: another
+    user's home folder as the home folder, so all of them count once) where it may lead to
+    a store (:func:`leads`), as the folder the line starts in is, and up to
+    :data:`MAX_FOLDERS` folders above the home folder are counted too, as 0.23.0 counted
+    them (:func:`_above_as_counted`). Past :data:`MAX_FOLDERS` of them, the line is
+    refused for the store the last leads to. Where the line stands for each command
+    (:class:`_Stands`), and the folders it cuts or loses, change none of it."""
+    start = parts_of(cwd, known) if cwd else []
+    chain: List[List[str]] = [start] if start else []
+    counted: Dict[Tuple[str, ...], None] = {}
+    written: Dict[str, List[str]] = {}  # each folder a move may go to, read once
+    # the parts of the deepest folder that may lie above a home folder, however it is
+    # written, but for one of `..` alone (:func:`_above_as_counted`)
+    deepest = max(len(full) for full in [*_HOME_FOLDERS_AT, *(full for full, _ in roots)])
+    if start and (leads(start) is not None or _above_as_counted(start, roots)):
+        counted[tuple(start)] = None
+    for command in commands:
+        for target in moves_of(command):
+            moved: List[List[str]] = []
+            for spelled in spell(_BOUND_OPTION.sub("", target)):
+                if spelled not in written:
+                    written[spelled] = parts_of(spelled, known)
+                parts = written[spelled]
+                if not parts and (_ROOT_WORD.fullmatch(spelled) or _CLIMBS_TO_ROOT.match(spelled)):
+                    parts = [""]  # `cd /`: the root folder, as a word given it is read
+                if not parts:
+                    continue
+                if _rooted(parts):
+                    reached = [parts]
+                    moved.append(parts)
+                else:
+                    on = [_joined_as_counted(base, parts, roots) for base in chain]
+                    moved += on
+                    reached = on + [_joined_as_counted(base, parts, roots) for base in counted]
+                    if not chain:
+                        reached.append(parts)
+                for folder in reached:
+                    _worked(1)
+                    store = leads(folder)
+                    if store is None:
+                        if len(folder) > deepest and folder[1] != "..":
+                            continue
+                        if _above_as_counted(folder, roots) and len(counted) < MAX_FOLDERS:
+                            counted[tuple(folder)] = None
+                        continue
+                    counted[tuple(folder)] = None
+                    if len(counted) > MAX_FOLDERS:
+                        return Named(store.key, store.what, spelled)
+            if moved:
+                chain = moved[:MAX_VALUES]
+    return None
 
 
 def _named(
@@ -2581,17 +3376,25 @@ def _named(
     bound: Sequence[str],
     formats: bool,
     depth: int,
+    starts: Optional[Places] = None,
 ) -> Tuple[Optional[Named], bool]:
     """:func:`named`, and whether its finding was reached only through a name worked out
     when the line runs (``$x`` in a store's folder, a listing's output): such a finding
     is kept until the whole line is read, so a word written out that names a store is
     the one a record names (``sl ($HOME + '\\.ssh'); gc .\\id_ecdsa`` names ``.\\id_ecdsa``,
-    never the worked-out ``$()``)."""
+    never the worked-out ``$()``). ``starts``: the folders a nested line begins in (those
+    its command may stand in), in place of ``cwd``."""
     line = checks_only(line)
-    pipelines, assigned = _lex(line)
+    shape: Shape = []
+    pipelines, assigned = _lex(line, shape)
+    # how many of the first commands are written as plain text (:func:`_plain_commands`)
+    plain = _plain_commands(line, [command for pipeline in pipelines for command in pipeline])
     # an array's every item, written as words of a command (`a=(cat id_rsa); "${a[@]}"`),
     # is those words: the first is the program, the rest what it is given
-    pipelines = [[_with_items(command, assigned) for command in pipeline] for pipeline in pipelines]
+    pipelines = [
+        [_with_items(_split_moves(command), assigned) for command in pipeline]
+        for pipeline in pipelines
+    ]
     every_command = [command for pipeline in pipelines for command in pipeline]
     held = re.compile(
         r"\$\{?(?:" + "|".join(re.escape(b) for b in bound) + r")(?!\w)", re.IGNORECASE
@@ -2604,61 +3407,278 @@ def _named(
             if not (bound and held.search(s)) and not (formats and _FORMAT_ITEM.search(s))
         ]
 
-    # The folders the line may stand in. `chain`: where it stands if each move follows
-    # the one before; `folders`: every folder it has stood in that may lead to a store
-    # (a move in brackets, or one that fails, leaves the line where it was).
-    start = parts_of(cwd, known) if cwd else []
-    chain: List[List[str]] = [start] if start else []
-    folders: Dict[Tuple[str, ...], None] = {}
+    # The folders each command may stand in (:class:`_Stands`), each kept as it is written
+    # (`c:/users/me/x`, `~/x`), never as it is read (`~/x` for both): a climb from one goes
+    # from where it is (:func:`_walked`), and each use reads it (:func:`_read`). Each word,
+    # value and nested line is read from its own command's (:func:`read_from`)
     roots = _roots(known)
-    if start and (leads(start) is not None or _above(start, roots)):
-        folders[tuple(start)] = None
-    for pipeline in pipelines:
-        for command in pipeline:
-            for target in moves_of(command):
-                moved: List[List[str]] = []
-                for spelled in spell(_BOUND_OPTION.sub("", target)):
-                    parts = parts_of(spelled, known)
-                    if not parts and (
-                        _ROOT_WORD.fullmatch(spelled) or _CLIMBS_TO_ROOT.match(spelled)
-                    ):
-                        parts = [""]  # `cd /`: the root folder, as a word given it is read
-                    if not parts:
-                        continue
-                    if _rooted(parts):
-                        reached = [parts]
-                        moved.append(parts)
+    # 0.23.0's count of the folders a line's moves reach that may lead to a store, apart
+    # from where the line stands: past its most, the line is refused for that store
+    past = _past_most_folders(every_command, spell, known, roots, cwd)
+    if past is not None:
+        return past, False
+    if starts is None:
+        start = start_folder(cwd, known)
+        starts = {tuple(start): False} if start else {}
+    may_lead = _leads_in(roots)  # whether a folder may lead to a store, judged once
+    climb_from = _climbs_in(roots)  # where a climb goes from a folder, worked out once
+    judged: Dict[Tuple[str, ...], None] = {}  # each folder a move reaches is judged once
+    # those that lead to a store, each once however it is written (:func:`_in_full`)
+    leading: Dict[Tuple[str, ...], None] = {}
+    fulls: Dict[Tuple[str, ...], Tuple[str, ...]] = {}  # each folder in full, read once
+    # each folder reached only by a move from a folder the line stands in only on a guess:
+    # a guess is followed by one move, never from there again
+    settled: Set[Tuple[str, ...]] = set()
+    beyond: Set[Tuple[str, ...]] = set()  # folders past that cap, never followed
+    # each folder a move is given, as it is read (:func:`spelled_homes`, `$PWD` as `.`)
+    given_as: Dict[str, str] = {}
+
+    def reach(here: Places, targets: Sequence[str], shell: str = "") -> Tuple[Places, bool]:
+        """The folders ``targets`` take the line to, one after another, from each folder
+        of ``here``, and whether one of them climbs. Past :data:`MAX_FOLDERS` folders
+        that lead to a store (each once, however it is written: :func:`_in_full`), the
+        line is lost where its moves go on (:data:`_LOST`), and a relative move of a lost
+        line is not followed: a relative path read wherever it goes is refused
+        (:func:`read_from`). 0.23.0's count of the folders, which refuses the line for a
+        store, is kept apart (:func:`_past_most_folders`). A
+        folder is read as :func:`line_readings` reads a line: in another spelling of its
+        start (`file:///`, `\\\\?\\`) as the plain one, the folder the line stands in
+        (`$PWD`, `%CD%`, `(Get-Location)`) as `.`, where the move begins, and a drive's
+        relative path (`C:..\\x`) as the relative path. ``shell``: where every move moves,
+        as that shell reads it (:attr:`_Stands.shell`)."""
+
+        def climb(base: Tuple[str, ...], parts: Sequence[str]) -> List[Tuple[str, ...]]:
+            if shell and _climbs_past_computed([*base, *parts]):
+                return [(COMPUTED,)]  # `cd $d; cd ..`: no folder is known from there
+            return climb_from(base, tuple(parts))
+
+        climbing = False
+        for target in targets:
+            moved: Places = {}
+            written = _BOUND_OPTION.sub("", target)
+            if written not in given_as:
+                here_as = _HERE.sub(
+                    lambda m: m.group() if _PREVIOUS.match(m.group()) else ".", written
+                )
+                given_as[written] = _DRIVE_RELATIVE.sub("", spelled_homes(here_as))
+            written = given_as[written]
+            spellings = spell(written)
+            if not spellings and bound and held.search(written):
+                # a loop's variable (`for d in a b; do cd $d`), read with each value on
+                # its own: in the whole line a folder worked out when the line runs
+                spellings = [written]
+            # and, a folder that starts with the one the line stood in before (`$OLDPWD`,
+            # `~-`), from where the move begins, as 0.23.0 read it; one whose first part a
+            # shell may keep as written (:func:`_as_written`), so
+            if _PREVIOUS_LEAD.match(written):
+                spellings = [*spellings, *spell(_PREVIOUS_LEAD.sub(".", written, count=1))]
+            if os.name == "nt" and _LETTER_ROOT.match(written):
+                # on Windows `/c/x` is drive C's `x` in Git Bash and `\c\x` on the current
+                # drive in PowerShell and cmd: both, the second on the drive of each folder
+                # the line stands in; where that drive is not known, the line may stay
+                drives: Dict[str, None] = {}
+                for base, guess in here.items():
+                    drive = _drive_of(base, known)
+                    if drive is None:
+                        moved[base] = guess and moved.get(base, True)
                     else:
-                        reached = [_joined(base, parts, roots) for base in chain]
-                        moved += reached
-                        reached = reached + [_joined(base, parts, roots) for base in folders]
-                        if not chain:
-                            reached.append(parts)
-                    for folder in reached:
-                        store = leads(folder)
-                        if store is None:
-                            if _above(folder, roots) and len(folders) < MAX_FOLDERS:
-                                folders[tuple(folder)] = None
-                            continue
-                        folders[tuple(folder)] = None
-                        if len(folders) > MAX_FOLDERS:
-                            return Named(store.key, store.what, spelled), False
-                if moved:
-                    chain = moved[:MAX_VALUES]
+                        drives[drive] = None
+                for drive in drives:
+                    spellings = [*spellings, *spell(drive + written)]
+            kept_as_written = _as_written(_BOUND_OPTION.sub("", target))
+            if kept_as_written:
+                spellings = [*spellings, "/".join([".", *kept_as_written])]
+            elif kept_as_written is not None:
+                # written, the folder is where the move begins (`~bob/..`)
+                for base, guess in here.items():
+                    moved[base] = guess and moved.get(base, True)
+            if shell:
+                spellings = _as_one_shell(spellings, shell)
+            for spelled in spellings:
+                parts = parts_of(spelled, known, read=False)
+                below = False
+                if not parts and (_ROOT_WORD.fullmatch(spelled) or _CLIMBS_TO_ROOT.match(spelled)):
+                    parts = [""]  # `cd /`: the root folder, as a word given it is read
+                elif not parts and _COMPUTED.search(spelled):
+                    # a folder worked out when the line runs (`cd $d`): one below where
+                    # the line stands, or (`$d` empty, `.`) where it stands, as it stood
+                    # there, never as a guess: no move, where every move moves
+                    parts, below = [COMPUTED], True
+                    if not shell:
+                        for base, guess in here.items():
+                            moved[base] = guess and moved.get(base, True)
+                if not parts:
+                    continue
+                climbing = climbing or ".." in parts
+                if _rooted(parts) and not below:
+                    pairs = [(tuple(walked), False) for walked in _walked([], parts, roots)]
+                elif _LOST in here:
+                    moved[_LOST] = False  # wherever the move takes it, the line stays lost
+                    continue
+                elif here:
+                    # from a folder the line stands in only on a guess, a move is followed
+                    # where it reaches a folder that may lead to a store: the guessed
+                    # folder stays where the line may be (a failed move), so a line of
+                    # moves stands in as many folders as it moves into, never each mix of
+                    # the moves that may fail
+                    pairs = [
+                        (walked, guess)
+                        for base, guess in here.items()
+                        if base not in (_CUT, _LOST) and not (guess and base in settled)
+                        for walked in map(_at_root, climb(base, parts))
+                        if not guess or (walked.count("..") <= 2 and may_lead(walked))
+                    ]
+                    for base, guess in here.items():
+                        if guess and base in settled:
+                            moved[base] = moved.get(base, True)  # it stays where it is
+                    if _CUT in here and ".." in parts:
+                        # a climb from a folder cut may reach any folder: lost
+                        moved[_LOST] = False
+                    elif _CUT in here:
+                        moved[_CUT] = False
+                else:
+                    pairs = [(tuple(parts), False)]
+                for key, guess in pairs:
+                    whole = fulls.get(key)
+                    if whole is None:
+                        whole = fulls[key] = _in_full(key, roots)
+                    if beyond and whole in beyond:
+                        moved[_LOST] = False
+                        continue
+                    moved[key] = guess and moved.get(key, True)
+                    if guess:
+                        settled.add(key)
+                        continue  # a guess counts toward no cap of folders
+                    if settled:
+                        settled.discard(key)
+                    if key in judged:
+                        continue
+                    judged[key] = None
+                    if whole in leading or leads(_read(key, roots)) is None:
+                        continue
+                    if len(leading) >= MAX_FOLDERS:
+                        # past the most folders leading to a store that are followed, the
+                        # line is lost there: a relative path read from it is refused
+                        # (:func:`read_from`), a line that reads none is not. 0.23.0's
+                        # count refuses apart (:func:`_past_most_folders`)
+                        beyond.add(whole)
+                        del moved[key]
+                        moved[_LOST] = False
+                        continue
+                    leading[whole] = None
+            if moved:
+                here = _kept(moved, may_lead)
+        return here, climbing
+
+    stands = _Stands(every_command, shape, starts, roots, may_lead, reach, assigned, plain)
+    # where each command stands if every move moves, in each shell (:attr:`_Stands.shell`)
+    moving: List[_Stands] = []
+
+    def every_move() -> List[_Stands]:
+        """``moving``, made when it is first asked for."""
+        if not moving:
+            begin = {f: guess for f, guess in starts.items() if f not in (if_failed or ())}
+            for shell in ("bash", "powershell"):
+                go = functools.partial(reach, shell=shell)
+                moving.append(
+                    _Stands(
+                        every_command, shape, begin, roots, may_lead, go, assigned, plain, shell
+                    )
+                )
+        return moving
+
+    if_failed = _IF_FAILED.get()
+    if if_failed is not None:
+        every_move()
+
+    def surely(places: Places, moved: Iterable[Places]) -> Places:
+        """``places``, where the line is read for a home folder named whole: each folder a
+        guess but those of ``moved``, where the line stands if every move moves."""
+        if if_failed is None:
+            return places
+        _worked(len(places))
+        sure = {f for there in moved for f, guess in there.items() if not guess}
+        return {f: guess or f not in sure for f, guess in places.items()}
+
+    # what each count of `..` reaches from each set of folders (:func:`read_from`)
+    # (each set is kept with its cache, so no other set is given its number)
+    reached_from: Dict[int, Tuple[Places, Reached]] = {}
+
+    def from_places(places: Places, parts: Sequence[str]) -> Optional[List[Tuple[List[str], bool]]]:
+        held = reached_from.get(id(places))
+        if held is None or held[0] is not places:
+            held = reached_from[id(places)] = (places, {})
+        return read_from(places, parts, roots, held[1], may_lead, climb_from)
+
+    # each path read from the folders a command stands in: the command, those folders and
+    # the relative path, for a refusal that may come only from a folder the line stands
+    # in if an earlier move did not happen (:func:`_stayed_note`)
+    came_from: Dict[Tuple[str, ...], Tuple[int, Places, Sequence[str], Refuses]] = {}
+
+    def noted(found: Named, under: Sequence[str]) -> Named:
+        """``found`` with :func:`_stayed_note`'s note where its path was read from a
+        folder the line stands in only if an earlier move did not happen. Worked out once
+        the line's reading is done, with a budget of its own: past it, or where working it
+        out fails, the refusal stands as it is, with no note."""
+        origin = came_from.get(tuple(under))
+        if origin is None or found.note or not stands.moved_from:
+            return found
+        work = _WORK.get()
+        spent = 0 if work is None else work[0]
+        try:
+            if work is not None:
+                work[0] = 0
+            note = _stayed_note(stands, every_move(), origin, under, every_command, from_places)
+        except Exception:  # the note only explains a refusal: it never turns one away
+            note = ""
+        finally:
+            if work is not None:
+                work[0] = spent
+        return found._replace(note=note) if note else found
+
+    # the folders a variable's value is read from: where it is given and every command after
+    every_after: Dict[int, Places] = {}
+
+    def after_given(name: str) -> Places:
+        first = stands.given_at.get(name, 0)
+        if first not in every_after:
+            later = range(first, len(every_command))
+            every_after[first] = surely(
+                _kept(_merged(*(stands.of(k) for k in later)), may_lead),
+                (on.of(k) for on in moving for k in later),
+            )
+        return every_after[first]
 
     # a file a variable is given names it, read or not (`export KUBECONFIG=~/.kube/config`)
     # and each path of a list of them (`KUBECONFIG=~/.kube/config:/x`). A store a
     # command's word names is the record's before it: `f=(~/.ssh/id_rsa
     # ~/.aws/credentials); cat ${f[1]}` names the file `cat` reads
     def variable_store() -> Optional[Named]:
-        for values in assigned.values():
+        for name, values in assigned.items():
             for value in values:
                 for spelled in spell(value):
                     for piece in dict.fromkeys([spelled] + list_pieces(spelled)):
-                        parts = parts_of(piece, known)
-                        found = _judge(parts, piece, env_files) if parts else None
-                        if found is not None:
-                            return _acted(found, later_action(every_command))
+                        written = parts_of(piece, known)
+                        for parts in [written, *climbs(piece, known, roots)]:
+                            found = _judge(parts, piece, env_files) if parts else None
+                            if found is not None:
+                                return _acted(found, later_action(every_command))
+                        if written and not _rooted(written) and not _WILD.search(written[0]):
+                            # a relative value names the file from where the line stands
+                            # (`NPM_CONFIG_USERCONFIG=../../bob/.npmrc npm whoami`). One
+                            # that still begins with a wildcard or a part the line works out
+                            # is a pattern or a text far more often than a file here
+                            # (`a='*'`, `jsonpath='{.items[0]}'`, a slice in a program's
+                            # text), and would name any store where it stands. A climb has
+                            # taken such a part away before this (`*/../../bob/.npmrc` is
+                            # `../bob/.npmrc`), so a value that climbs past it is read
+                            readings = from_places(after_given(name), written)
+                            if readings is None:
+                                return TOO_MANY_FOLDERS
+                            for parts, guess in readings:
+                                found = _judge(parts, piece, env_files, joined=True)
+                                if found is not None and not (guess and found.key in WHOLE_KEYS):
+                                    return _acted(found, later_action(every_command))
         return None
 
     given = variable_store()
@@ -2673,8 +3693,47 @@ def _named(
         for index, command in enumerate(pipeline):
             counted += 1
             after = every_command[counted:]
+            # the words the command is written with: those after are the gate's own (`.`
+            # for what `git -C DIR grep` searches, :func:`_with_implied`)
+            own = len(_unglued(_unwrapped(command)))
             command = _with_implied(command, first=index == 0)
             program = command[0].lower() if command else ""
+
+            # where the command may stand, and after a program's own move (`git -C src`)
+            # where its words after it are read, the line staying where it is: where the
+            # program works, and, as 0.22.1 read them, where the command stands and each
+            # folder the program moved through. A climb (`git -C src diff ../../x`) and a
+            # word the gate adds are read only where the program works, robocopy's but
+            # where the line stands too (its second folder is where it copies to)
+            def spans_of(on: _Stands) -> List[Span]:
+                stood = every = works = on.of(counted - 1)
+                spans = [(-1, every, works)]
+                for at, target in _program_moves(command):
+                    works, _climbing = reach(works, [target], on.shell)
+                    every = _merged(every, works)
+                    if _program(command) in _FROM_FOLDER:
+                        spans.append((at, every, _merged(works, stood)))
+                    else:
+                        spans.append((at, every, works))
+                return spans
+
+            stood_in = spans_of(stands)
+            moved_in = [spans_of(on) for on in moving]
+            spans = [
+                (
+                    at,
+                    surely(every, (moved[n][1] for moved in moved_in)),
+                    surely(works, (moved[n][2] for moved in moved_in)),
+                )
+                for n, (at, every, works) in enumerate(stood_in)
+            ]
+
+            def places_at(
+                position: int, climbs: bool = False, among: Sequence[Span] = spans
+            ) -> Places:
+                _at, places, works = next(span for span in reversed(among) if position > span[0])
+                return works if climbs or position >= own else places
+
             passes = _lists(pipeline, index)
             pattern = _pattern_at(command)
             only, deep = _filters(command)
@@ -2698,18 +3757,21 @@ def _named(
             )
             # where the home folder may stand without the command acting on its items
             into = home_kept(command)
+            # whether it unpacks, asked once for the command: each of its words would ask
+            # it again, and each ask reads every word (`tar czf x.tgz ~/.a* ~/.b* ...`)
+            unpacks = extracts(command)
             for position, word in enumerate(command):
                 if word in ("<", ">"):
                     printed = names_only = False  # what follows is a file the line opens
                     continue
-                if _OPTION.match(word) or position == pattern:
+                if _OPTION.match(word) or position == pattern or _loop_own(command, position):
                     continue
                 if printed or names_only:
                     continue  # a word a program prints or lists is no file the line opens
                 # a prompt or a message: a store spelled in it is named, every item of a
                 # home folder is not given to a program by it
                 prose = bool(_NESTED.search(word)) and _is_prose(command, position)
-                acted = action_of(command, position, into)
+                acted = action_of(command, position, into, unpacks)
                 if program in FOLDER_PASS or program in _GETS_THE_FOLDER:
                     acted = listing_action(pipeline, index, line)  # what its items get
                 # a loop, a move, a print or a value that hands it on: what the next
@@ -2729,26 +3791,47 @@ def _named(
                     return later[0]
 
                 if _NESTED.search(word) and depth < MAX_NESTED:
-                    inner, inner_worked = _named(
-                        word, known, cwd, env_files, bound, formats, depth + 1
+                    # a line of its own (`bash -c '...'`, `iex '...'`) begins where its
+                    # command may stand: from where the line began, then from each folder
+                    # a move took it to, a folder the line works out when it runs
+                    # (`cd ~/.ssh; cat "$(ls)"` lists `~/.ssh`). The line bash's `trap`
+                    # is given runs later: where each command after it stands, and at the
+                    # line's end
+                    if program == "trap":
+                        places = stands.from_on(counted - 1)
+                        sure = surely(places, (on.from_on(counted - 1) for on in moving))
+                    else:
+                        places, sure = places_at(position, among=stood_in), places_at(position)
+                    # it begins where the line began, for certain
+                    begun = {f: False for f in places if f in starts}
+                    moved_to = {f: guess for f, guess in places.items() if f not in starts}
+                    inner, inner_worked = None, False
+                    # a line run by cmd, or after text the gate does not read, may
+                    # run a move command that is not the shell's own (:func:`_plain_move`)
+                    unsure = _MOVES_UNSURE.set(
+                        _MOVES_UNSURE.get()
+                        or stands.unsure(counted - 1)
+                        or any(_program([w]) == "cmd" for w in command)
                     )
-                    # read from each folder the line moved into that may lead to a store
-                    # too: `cd ~/.ssh; cat $(ls)` lists `~/.ssh`, a folder the line works
-                    # out when it runs
-                    for moved_to in list(folders)[:MAX_VALUES]:
-                        if inner is not None and inner.key not in WHOLE_KEYS:
-                            break
-                        there, _there_worked = _named(
-                            word,
-                            known,
-                            _folder_text(moved_to),
-                            env_files,
-                            bound,
-                            formats,
-                            depth + 1,
-                        )
-                        if there is not None:
-                            inner, inner_worked = there, True
+                    nested = _NESTED_LINE.set(True)
+                    doubted = _IF_FAILED.set(
+                        None if if_failed is None else frozenset(f for f in sure if sure[f])
+                    )
+                    try:
+                        if begun or not places:
+                            inner, inner_worked = _nested_named(
+                                word, known, cwd, env_files, bound, formats, depth + 1, begun
+                            )
+                        if moved_to and (inner is None or inner.key in WHOLE_KEYS):
+                            there, _there_worked = _nested_named(
+                                word, known, cwd, env_files, bound, formats, depth + 1, moved_to
+                            )
+                            if there is not None:
+                                inner, inner_worked = there, True
+                    finally:
+                        _IF_FAILED.reset(doubted)
+                        _NESTED_LINE.reset(nested)
+                        _MOVES_UNSURE.reset(unsure)
                     inner = None if inner is None else _acted(inner, acting())
                     if inner is not None and inner.key not in WHOLE_KEYS:
                         if not inner_worked:
@@ -2781,6 +3864,9 @@ def _named(
                         spelled = spelled.rstrip("/\\") + "/" + child[1]
                     parts = parts_of(spelled, known)
                     readings: List[Sequence[str]]
+                    # a reading made only from folders the command stands in on a guess
+                    # (:data:`Places`): a home folder it names whole is no finding
+                    guessed: Dict[Tuple[str, ...], bool] = {}
                     if not parts:
                         if (
                             position
@@ -2794,33 +3880,31 @@ def _named(
                             readings = [[""]]  # the root folder, given whole or every item
                         elif (
                             position
-                            and folders
                             and _COMPUTED.search(spelled)
                             and program not in CD_WORDS
                             and not _POSITIONAL.fullmatch(spelled)
                             and word != "+"
-                            and not (
-                                program in _LOOP_WORDS
-                                and command[position + 1 : position + 2] == ["in"]
-                            )
                         ):
-                            # a name worked out when the line runs, in a folder the line
-                            # moved into: judged as that folder's `$x` written out is
+                            # a name worked out when the line runs, in a folder the command
+                            # may stand in: judged as that folder's `$x` written out is
                             # (`cd ~/.aws && cat $x` as `cat ~/.aws/$x`). Never the folder a
                             # move goes to (`sl ($HOME + '\.ssh')` names no file in it), a
-                            # positional parameter (:data:`_POSITIONAL`), the `+` that joins
-                            # two texts (PowerShell's `$a + 'x'`), nor a loop's own variable
-                            # (:data:`_LOOP_WORDS`)
+                            # positional parameter (:data:`_POSITIONAL`), nor the `+` that
+                            # joins two texts (PowerShell's `$a + 'x'`); a loop's own
+                            # variable is no word read at all (:func:`_loop_own`)
+                            unders = from_places(places_at(position), [COMPUTED])
+                            if unders is None:
+                                return TOO_MANY_FOLDERS, False
                             readings = []
-                            for moved_to in folders:
-                                under = _joined(moved_to, [COMPUTED], roots)
+                            for under, guess in unders:
                                 found = _judge(under, spelled, env_files)
                                 found = None if found is None else _acted(found, acting())
                                 if found is not None and found.key not in WHOLE_KEYS:
                                     worked_out = worked_out or found
-                                else:
+                                elif not guess:
                                     home = home or found
                                 readings.append(under)
+                                guessed[tuple(under)] = guess and guessed.get(tuple(under), True)
                         elif (
                             not position
                             or not _THIS_FOLDER.fullmatch(spelled)
@@ -2829,36 +3913,71 @@ def _named(
                             continue
                         else:
                             # `.` is the folder the line stands in: each it may stand in
-                            stood_in = [tuple(f) for f in folders] + [tuple(c) for c in chain]
-                            readings = [list(r) for r in dict.fromkeys(stood_in)]
+                            unders = from_places(places_at(position), [])
+                            if unders is None:
+                                return TOO_MANY_FOLDERS, False
+                            readings = [under for under, _guess in unders]
+                            guessed.update((tuple(under), guess) for under, guess in unders)
                     else:
-                        found = _judge(parts, spelled, env_files)
-                        found = None if found is None else _acted(found, acting())
-                        if found is not None and found.key not in WHOLE_KEYS:
-                            return shown(found, spelled), False
-                        home = home or found
-                        readings = [parts]
-                    # the program's own name is no file read, but for a method's name
-                    # with its path glued to it
-                    if parts and not _rooted(parts) and (position or _METHOD_GLUED.match(glued)):
-                        # from each folder that may lead to a store; a path that climbs
-                        # (`..`) may reach one from any folder the line stands in
-                        bases: List[Sequence[str]] = list(folders)
-                        if ".." in parts:
-                            bases += chain
-                        for stood in bases:
-                            under = _joined(stood, parts, roots)
-                            found = _judge(under, spelled, env_files, joined=True)
+                        # and a climb above the home folder written out (`~/../../x`) from
+                        # where the home folder is (:func:`climbs`)
+                        readings = [parts, *climbs(spelled, known, roots)]
+                        # and the path a shell that keeps its first part as written reads
+                        # (:func:`_as_written`), by its own name too
+                        readings += [part for part in [_as_written(spelled)] if part]
+                        for reading in readings:
+                            found = _judge(reading, spelled, env_files)
                             found = None if found is None else _acted(found, acting())
                             if found is not None and found.key not in WHOLE_KEYS:
                                 return shown(found, spelled), False
                             home = home or found
+                    # the program's own name is no file read, but for a method's name
+                    # with its path glued to it
+                    sources: List[Tuple[Places, List[str]]] = []
+                    if parts and not _rooted(parts) and (position or _METHOD_GLUED.match(glued)):
+                        # from each folder the command may stand in (:func:`read_from`),
+                        # or the line stood in before (`~-`, :data:`_PREVIOUS`)
+                        if parts[0] == "~-":
+                            before = (on.seen_of(counted - 1) for on in moving)
+                            sources.append((surely(stands.seen_of(counted - 1), before), parts[1:]))
+                        else:
+                            sources.append((places_at(position, ".." in parts), parts))
+                    as_written = _as_written(spelled)
+                    if as_written is not None and (position or _METHOD_GLUED.match(glued)):
+                        # and a first part a shell may keep as written, read as a folder
+                        # of that name where the command stands (:func:`_as_written`)
+                        sources.append((places_at(position, True), as_written))
+                    for read_in, read_parts in sources:
+                        unders = from_places(read_in, read_parts)
+                        if unders is None and program in CD_WORDS:
+                            # a move's folder is followed (:class:`_Stands`), never read: from
+                            # past the folders followed it reads nothing (a later read from
+                            # there is refused, :func:`read_from`)
+                            continue
+                        if unders is None:
+                            return TOO_MANY_FOLDERS, False
+                        for under, guess in unders:
+                            if tuple(under) not in came_from:
+                                came_from[tuple(under)] = (
+                                    counted - 1,
+                                    read_in,
+                                    read_parts,
+                                    _refusing(spelled, env_files),
+                                )
+                            found = _judge(under, spelled, env_files, joined=True)
+                            found = None if found is None else _acted(found, acting())
+                            if found is not None and found.key not in WHOLE_KEYS:
+                                return noted(shown(found, spelled), under), False
+                            if not guess:
+                                home = home or found
                             readings.append(under)
+                            guessed[tuple(under)] = guess and guessed.get(tuple(under), True)
                     for reading in readings:
                         holds = holds_stores(reading)
                         if (
                             home is None
                             and holds is not None
+                            and not guessed.get(tuple(reading), False)
                             and not (
                                 is_root(reading)
                                 and (
@@ -2926,12 +4045,69 @@ def _named(
                             # store (`cp id.pub ~/.ssh/`): what lands is judged by its name
                             folder_store = None
                         if folder_store is not None:
-                            return Named(
-                                folder_store.key, folder_store.what, spelled, acting()
+                            return noted(
+                                Named(folder_store.key, folder_store.what, spelled, acting()),
+                                reading,
                             ), False
     if given is not None:
         return given, False  # no command's word named a store: the variable's does
-    return (worked_out, True) if worked_out is not None else (home, False)
+    if worked_out is not None:
+        return worked_out, True
+    return home, False
+
+
+def _nested_named(
+    line: str,
+    known: Sequence[Tuple[str, str]],
+    cwd: str,
+    env_files: bool,
+    bound: Sequence[str],
+    formats: bool,
+    depth: int,
+    starts: Places,
+) -> Tuple[Optional[Named], bool]:
+    """:func:`_named` of a line nested in another (``"$(...)"``, ``bash -c '...'``), read once
+    while one line is read (:func:`counted_work`): a line of loops is read as a copy for each
+    item (``for a in ...; do for b in ...; do echo "$(x)"``), and nearly every copy holds
+    the same nested lines. An answer is kept by everything the reading asks: the text, each
+    of the arguments, the folders the line begins in with their order and which of them are
+    a guess, :data:`_IF_FAILED`, :data:`_MOVES_UNSURE`, :data:`_NESTED_LINE` and the gate's
+    own ``CDPATH`` (:func:`_plain_move`). The steps the reading took are counted again each time it is
+    given, so a line is refused as too much work exactly where reading it again would
+    refuse it. A reading that stops on the way (:class:`TooMuchWork`) leaves no answer.
+    What is kept cannot be changed by who is given it: a :class:`Named` and a bool.
+
+    This module holds no clock, so no answer kept here is one time cut short: a clock put
+    here later must leave no answer, or be one of the arguments kept. And the environment
+    is taken as fixed while a line is read: the answers are dropped when its reading ends
+    (:func:`counted_work`), so none outlives a change to it."""
+    answers, work = _ANSWERS.get(), _WORK.get()
+    if answers is None or work is None:
+        return _named(line, known, cwd, env_files, bound, formats, depth, starts)
+    key = (
+        line,
+        tuple(known),
+        cwd,
+        env_files,
+        tuple(bound),
+        formats,
+        depth,
+        tuple(starts.items()),
+        _IF_FAILED.get(),
+        _MOVES_UNSURE.get(),
+        _NESTED_LINE.get(),
+        os.environ.get("CDPATH"),
+    )
+    kept = answers.get(key)
+    if kept is not None:
+        found, worked_out, steps = kept
+        _worked(steps)
+        return found, worked_out
+    before = work[0]
+    found, worked_out = _named(line, known, cwd, env_files, bound, formats, depth, starts)
+    if len(answers) < MAX_ANSWERS:
+        answers[key] = (found, worked_out, work[0] - before)
+    return found, worked_out
 
 
 #: a copier's options whose value is the next word, never a name that lands
@@ -3124,13 +4300,6 @@ def _git_subcommand_at(words: Sequence[str]) -> int:
     return min(n, len(words))
 
 
-def _git_folder(words: Sequence[str]) -> str:
-    """The folder git works in: the last ``-C`` before its subcommand, otherwise ``.``."""
-    at = _git_subcommand_at(words)
-    given = [words[n + 1] for n in range(1, at - 1) if words[n] == "-C"]
-    return given[-1] if given else "."
-
-
 def _unpacked_into(command: Sequence[str]) -> Optional[Tuple[List[str], str]]:
     """:func:`_unpacked_into_words`, worked out once per command: each word of a long
     unpacking asks it (a fresh list each time, the caller's to change)."""
@@ -3195,7 +4364,8 @@ def _unpacked_into_words(command: Tuple[str, ...]) -> Optional[Tuple[Sequence[st
     if program == "git":
         at = _git_subcommand_at(words)
         if words[at : at + 1] == ["pull"]:
-            return words, _git_folder(words)  # `git -C DIR pull` writes in DIR
+            # `git -C DIR pull` writes in DIR: `.` read where git works (:func:`_program_moves`)
+            return words, "."
     return None
 
 
@@ -3528,8 +4698,7 @@ def _with_implied(command: List[str], first: bool = True) -> List[str]:
     if _searches_here(command, first):
         if _program(command) == "find":
             return [command[0], ".", *command[1:]]
-        if _program(command) == "git":
-            return [*command, _git_folder(command)]  # `git -C DIR grep` searches DIR
+        # `git -C DIR grep` searches DIR: `.` read where git works (:func:`_program_moves`)
         return [*command, "."]
     if _program(command) == "expand-archive":
         landed = _expanded_as(command)
@@ -3612,17 +4781,26 @@ def empties(command: Sequence[str]) -> bool:
     return False
 
 
+#: a move written as one word: cmd's and PowerShell's `cd..` and `cd\` (the folder glued
+#: to the name), and bash's `\cd` (an alias of the name skipped)
+_GLUED_MOVE = re.compile(r"\\?(cd|chdir|pushd)([.\\].*)?", re.IGNORECASE)
+
+
 def moves_of(command: Sequence[str]) -> List[str]:
-    """The folders a command moves into: what ``cd`` and its kin are given, the value
-    of an option of :data:`CHDIR_OPTIONS` (``tar -C ~``, ``git -C``, ``env --chdir``),
-    and ``robocopy``'s first folder, which the names it copies are read from."""
+    """The folders a command moves into: what ``cd`` and its kin are given (``cd..`` and
+    ``cd\\`` as ``cd ..`` and ``cd \\``, bash's ``\\cd`` as ``cd``), the value of an
+    option of :data:`CHDIR_OPTIONS` (``tar -C ~``, ``git -C``, ``env --chdir``), and
+    ``robocopy``'s first folder, which the names it copies are read from."""
     if not command:
         return []
+    glued = _GLUED_MOVE.fullmatch(command[0])
+    if glued is not None:
+        command = [glued.group(1), *([glued.group(2)] if glued.group(2) else []), *command[1:]]
     program = command[0].lower()
     if program.endswith(".exe"):
         program = program[:-4]
     if program in CD_WORDS:
-        given = [word for word in command[1:] if not _OPTION.match(word)]
+        given = [word for word in _unredirected(command[1:]) if not _OPTION.match(word)]
         if not given and program == "cd":
             return ["~"]  # bash's (and PowerShell 7's) bare `cd` goes to the home folder
         if len(given) > 2 and given[0].lower() == "join-path":
@@ -3640,6 +4818,1105 @@ def moves_of(command: Sequence[str]) -> List[str]:
         for n in range(1, len(command) - 1)
         if command[n] in names and not _OPTION.match(command[n + 1])
     ]
+
+
+#: the stream a redirection names before its operator (`2>`, PowerShell's `*>`), which
+#: the line's words hold apart from it (`cd x 2>/dev/null` is `cd`, `x`, `2`, `>`,
+#: `/dev/null`)
+_STREAM = re.compile(r"\d+|\*")
+
+
+def _unredirected(words: Sequence[str]) -> List[str]:
+    """``words`` without a redirection (`2>/dev/null`, `> $null`, `<in`): its operator,
+    the stream it names and its file are never a folder a move is given."""
+    out: List[str] = []
+    skip = False
+    for n, word in enumerate(words):
+        if skip:
+            skip = False
+        elif word in _REDIRECTS:
+            skip = True  # its file
+        elif not (_STREAM.fullmatch(word) and n + 1 < len(words) and words[n + 1] in _REDIRECTS):
+            out.append(word)
+    return out
+
+
+#: where a move takes the line back to a folder it stood in: `cd -`, `cd +1`, `cd ~-`,
+#: `cd ~2` (the folders `pushd` keeps), `cd $OLDPWD`
+_BACK = re.compile(r"[-+]\d*|~(?:[-+]\d*|\d+)|\$\{?oldpwd\}?", re.IGNORECASE)
+#: bash's `..` run as a command, which moves up where `shopt -s autocd` is set
+_UPS = re.compile(r"\.\.(?:[/\\]\.\.)*[/\\]?")
+
+
+def _line_move(command: Sequence[str]) -> Tuple[str, List[str]]:
+    """How a command moves the line: ("cd", folders) for ``cd`` and its kin
+    (:func:`moves_of`) and bash's ``..`` run as a command, ("prev", []) for ``cd -``, the
+    move to the folder the line stood in before its last move, ("back", []) for another
+    move back to a folder the line stood in (``popd``, ``Pop-Location``, ``cd +1``, ``cd
+    $OLDPWD``, ``pushd`` given no folder), ("keep", folders) for ``pushd -n DIR``, which
+    moves nowhere and keeps DIR for the next ``popd``, ("many", folders) for the move
+    cmd's ``for ... do cd ..`` runs as often as it loops, and ("", []) for a command that
+    moves nothing. A program's own move (``git -C``) moves only the program
+    (:func:`_program_moves`)."""
+    if not command:
+        return "", []
+    program = command[0].lower()
+    if program.endswith(".exe"):
+        program = program[:-4]
+    if program in ("popd", "pop-location"):
+        return "back", []
+    if program in CD_WORDS or _GLUED_MOVE.fullmatch(command[0]):
+        words = _unredirected(command[1:])
+        if any(_BACK.fullmatch(word) for word in words) or (
+            program == "pushd" and all(_OPTION.match(word) for word in words)
+        ):
+            # `cd -` (read by :func:`moves_of` as a bare `cd`) goes to the folder the line
+            # stood in before its last move (:class:`_Stands`)
+            return ("prev" if moves_of(command) == [HOME] else "back"), []
+        if program == "pushd" and "-n" in words:
+            # bash's `pushd -n DIR` moves nowhere: it keeps DIR on the stack, where the
+            # next `popd` goes
+            return "keep", moves_of(command)
+        return "cd", moves_of(command)
+    if len(command) == 1 and _UPS.fullmatch(command[0]):
+        return "cd", [command[0]]
+    if program == "for":
+        low = [word.lower() for word in command]
+        if "do" in low[2:]:
+            kind, folders = _line_move(command[low.index("do", 2) + 1 :])
+            if kind == "cd":
+                return "many", folders
+    return "", []
+
+
+def _given_values(names: Sequence[str], assigned: Dict[str, List[str]]) -> Dict[str, List[str]]:
+    """The values ``assigned`` gives ``names``, and those of each name a value of them
+    holds as a word, in turn (a variable, `alias go="$x"`, or another alias, `alias
+    run=go`): what an `alias` command's names may run. Each name once."""
+    out: Dict[str, List[str]] = {}
+    todo = [name for name in names if name in assigned]
+    while todo:
+        name = todo.pop()
+        if name in out:
+            continue
+        out[name] = assigned[name]
+        for value in out[name]:
+            todo += [word for word in _WORD.findall(value) if word in assigned and word not in out]
+    return out
+
+
+#: a word of a value, as a name it may hold (`x` of `$x`, `${x}` and `x`)
+_WORD = re.compile(r"\w+")
+
+
+def _value_moves(value: str) -> List[List[str]]:
+    """The folders each move of an alias's value may go to (`alias up='cd ..'`), as
+    :func:`_line_move` reads each of its commands."""
+    out = []
+    for pipeline in _lex(value)[0]:
+        for inner in pipeline:
+            moving, targets = _line_move(inner)
+            if moving and targets:
+                out.append(targets)
+    return out
+
+
+def _program_moves(command: Sequence[str]) -> List[Tuple[int, str]]:
+    """Each place in ``command`` where a program moves into a folder for itself, and the
+    folder: the value of an option of :data:`CHDIR_OPTIONS` (``git -C``, ``tar -C``) and
+    robocopy's first folder (:func:`moves_of`). The line stays where it is; the words
+    after it are the program's, read from there."""
+    if not command:
+        return []
+    program = command[0].lower()
+    if program.endswith(".exe"):
+        program = program[:-4]
+    if program in _FROM_FOLDER:
+        plain = [n for n in range(1, len(command)) if not command[n].startswith(("/", "-"))]
+        return [(plain[0], command[plain[0]])] if plain else []
+    names = CHDIR_OPTIONS.get(program, ())
+    return [
+        (n + 1, command[n + 1])
+        for n in range(1, len(command) - 1)
+        if command[n] in names and not _OPTION.match(command[n + 1])
+    ]
+
+
+def _split_moves(command: List[str]) -> List[str]:
+    """``command`` with a program's own move glued to its option written as two words too,
+    as GNU ``tar``, ``env`` and ``sudo`` read it (``env -C/home/me/.aws``, ``tar -C../x``,
+    ``tar -C$HOME``): its folder is read as the spaced form's is, and the glued word is
+    kept before them, read as 0.22.1 read it (``git -CC:/Users/bob``)."""
+    if not command:
+        return command
+    program = command[0].lower()
+    if program.endswith(".exe"):
+        program = program[:-4]
+    short = [name for name in CHDIR_OPTIONS.get(program, ()) if len(name) == 2]
+    if not short:
+        return command
+    out = [command[0]]
+    for word in command[1:]:
+        option = next((name for name in short if word.startswith(name) and len(word) > 2), "")
+        out += [word, option, word[2:]] if option else [word]
+    return out
+
+
+#: the moves that keep the folder they leave on a stack, and those that go back to it
+_PUSHES = frozenset({"pushd", "push-location"})
+_POPS = frozenset({"popd", "pop-location"})
+#: the moves whose exit status says whether the line moved, written as the shell's
+#: own (:func:`_plain_move`)
+_PLAIN_MOVES = frozenset({"cd", "set-location", "sl", "chdir", "pushd", "popd"})
+#: every name of a command that moves the line, which a definition may replace
+_MOVE_NAMES = frozenset({*CD_WORDS, *_POPS})
+#: the programs that define, replace or turn off a command by its name: bash's
+#: `function`, `alias` and `enable`, PowerShell's `function`, `filter` and its aliases
+_DEFINERS = frozenset(
+    {"function", "filter", "alias", "enable", "set-alias", "new-alias", "sal", "nal"}
+)
+#: the programs that run text the gate does not read, which may define any command:
+#: bash's `eval`, `source`, `.` and `trap`, PowerShell's `Invoke-Expression` and
+#: `Import-Module`
+_RUNS_UNREAD = frozenset(
+    {"eval", "source", ".", "trap", "iex", "invoke-expression", "import-module", "ipmo"}
+)
+#: a folder given as written, with nothing worked out when the line runs: no variable, no
+#: substitution, no wildcard, no `-` or `+` (a move back), no `@` (PowerShell's splatting),
+#: and no `~` but the home folder's own (`~`, `~/x`): `~+`, `~1`, `~-` and `~bob` are
+#: worked out from the folders the shell keeps or from its users, or kept as written
+_LITERAL_FOLDER = re.compile(r"(?!~(?![/\\]|$))[^-+@$`(){}*?\[\]%!;|&<>][^$`(){}*?\[\]%!;|&<>]*")
+#: a folder a shell may look for in each folder of `CDPATH` first: a relative one that
+#: does not begin with `.`, `/`, `\`, `~` or a drive
+_LOOKED_FOR = re.compile(r"(?![./\\~]|[a-z]:)", re.IGNORECASE)
+#: a word that names `CDPATH` (bash's, zsh's `cdpath`, PowerShell's `$env:CDPATH`)
+_NAMES_CDPATH = re.compile(r"cdpath", re.IGNORECASE)
+#: on Windows, a folder written from a root as one letter (`/c/x`, `/mnt/c/x`): drive C's
+#: `x` in Git Bash (as :func:`parts_of` reads it) and `\c\x` on the current drive in
+#: PowerShell and cmd, two folders the line names (:func:`_named`'s ``reach`` follows both)
+_LETTER_ROOT = re.compile(r"[/\\](?:mnt[/\\])?[a-z](?=[/\\]|$)", re.IGNORECASE)
+#: on Windows, a folder whose place the shell decides: one written from a root with no
+#: drive and no letter for one (`/`, `/tmp`, `\x\y`: the current drive's root in PowerShell
+#: and cmd, Git's own root in Git Bash) and one on a drive with no slash after its colon
+#: (`c:`, `c:x`: read on from the folder the shell keeps for that drive)
+_SHELL_PLACED = re.compile(
+    r"[a-z]:(?![/\\])|[/\\](?![/\\]|(?:mnt[/\\])?[a-z](?:[/\\]|$))", re.IGNORECASE
+)
+#: whether the line being read is run where a move command may not be the shell's own:
+#: inside cmd, or after text the gate does not read on the line it is nested in
+_MOVES_UNSURE: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "recusal_moves_unsure", default=False
+)
+#: whether the line being read is nested in another (`bash -c '...'`): a command before it
+#: there, or a variable given to its program (`env HOME=x bash -c`), may change `HOME`
+_NESTED_LINE: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "recusal_nested_line", default=False
+)
+#: None while a line is read for the stores it names. While it is read again for a home
+#: folder named whole (:func:`named_as_written`): the folders a nested line begins in that
+#: its command stands in only if an earlier move did not happen
+_IF_FAILED: "contextvars.ContextVar[Optional[FrozenSet[Tuple[str, ...]]]]" = contextvars.ContextVar(
+    "recusal_if_failed", default=None
+)
+#: the slashes that part a path
+_PARTED = re.compile(r"[/\\]")
+#: the programs that may run before a move by `~`, or one given no folder, with the home
+#: folder still known from the line (:func:`_keeps_home`): none of them gives a variable
+#: of the shell that runs it a value
+_HOME_KEEPERS = frozenset(
+    word.lower()
+    for word in (
+        "cd", "pushd", "popd", "Set-Location", "sl", "chdir", "mkdir", "md", "New-Item",
+        "ni", "git", "echo", "Write-Host", "Write-Output", "true", "pwd", "ls", "dir",
+        "touch", "npm", "pnpm", "yarn", "npx", "make", "cmake", "ninja", "python",
+        "python3", "py", "pip", "pip3", "node", "cargo", "go", "dotnet",
+    )
+)  # fmt: skip
+#: what in a word may give the home folder a value, or run code that may: a provider's
+#: drive (`env:`, `variable:`, `function:`, `alias:`), `${NAME=x}`, bash's `$[...]`, a
+#: type's member (`[Environment]::`), `PSProvider`, and the home folder's variables by
+#: name. A bracket (`((`, `$(...)`, PowerShell's `(...)`) is no word: the line's shape
+#: holds it, so a command with one is not at the top level (:func:`_keeps_home`)
+_HOME_SETTERS = re.compile(
+    r"env:|variable:|function:|alias:|\$\{[^}]*=|\$\[|\[[\w.]+\]\s*::|psprovider"
+    r"|home|userprofile",
+    re.IGNORECASE,
+)
+#: the home folder's variables, which a wildcard may name (`env:HOM?`)
+_HOME_VARIABLES = ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH")
+#: a part of a word that holds a wildcard
+_GLOBBED = re.compile(r"[\w!-]*[?*\[][\w?*\[\]!-]*")
+
+
+def _keeps_home(
+    command: Sequence[str],
+    given: Sequence[str],
+    lead: Sequence[Tuple[str, str]],
+    tail: Sequence[Tuple[str, str, int]],
+) -> bool:
+    """Whether ``command``, run before a move by `~` or one given no folder, leaves the
+    home folder as the line found it, as far as the line shows: at the line's top level
+    (no bracket, body or keyword before or after it, ``lead`` and ``tail``), a program
+    of :data:`_HOME_KEEPERS` as written, giving no variable a value (``given``: the line's
+    shape holds each name a word gives one, `NAME=x`, `$name = x`, `set NAME=x`, and the
+    word loses its `=`), and with no word that may name the home folder's variables or
+    run code that may (:data:`_HOME_SETTERS`, a wildcard that may match
+    :data:`_HOME_VARIABLES`). Any other command before the move, and one not written as
+    plain text (:func:`_plain_commands`), leaves `~` unknown (:func:`_plain_move`)."""
+    if lead or tail or given or not command or command[0].lower() not in _HOME_KEEPERS:
+        return False
+    for word in command:
+        if _HOME_SETTERS.search(word):
+            return False
+        for part in _GLOBBED.findall(word):
+            if any(fnmatch.fnmatchcase(name, part.upper()) for name in _HOME_VARIABLES):
+                return False
+    return True
+
+
+#: what makes a command's text other than plain, in quotes or not: a value worked out as
+#: it runs (`$`, `%`, `@`), an escape (a backtick, a backslash before anything but a
+#: name's letter, `_`, `.` or `-`), a bracket or a brace, a redirection, and a character
+#: past printable ASCII (PowerShell reads curly quotes as quotes)
+_NOT_PLAIN = re.compile(r"[$`(){}@%<>]|\\(?![\w.-])|[^\x20-\x7e]")
+#: what joins two commands, and a word of text outside quotes
+_JOINER = re.compile(r"&&|\|\||[;&|\n]")
+_BARE_WORD = re.compile(r"[^\s;&|'\"]+")
+_WORD_ENDS = re.compile(r"[=,]")
+
+
+def _plain_commands(line: str, commands: Sequence[Command]) -> int:
+    """How many of the line's first commands are written as plain text: no character of
+    :data:`_NOT_PLAIN`, in quotes or not, so no redirection and no word built as it runs,
+    and the words the text gives, each quote a word of its own, are the command's own as
+    the line is read (:func:`_lex`). So each text is the command it is read as, and a
+    quote that joins pieces (`'en''v:'`, `"en"'v:'`, `x'y'`), read as one word, is not
+    plain. Text that is not plain may give the home folder a value as it runs (`echo x >
+    ('en'+'v:HO'+'ME')`): from that command on, none keeps the home folder
+    (:func:`_keeps_home`). It ends on every line, in time linear in its length: each pass
+    of each loop moves ``at`` on by a character or more, or returns (a quote's close is
+    found past it or the reading returns, :data:`_BARE_WORD` takes a character or more, a
+    joiner is one or two), and each character is looked at by a fixed number of scans; it
+    is no step of the work budget (:data:`WORK_BUDGET`)."""
+    at, end = 0, len(line)
+    for count, command in enumerate(commands):
+        words: List[str] = []
+        while at < end and not _JOINER.match(line, at):
+            char = line[at]
+            if char in " \t":
+                at += 1
+            elif char in "'\"":
+                close = line.find(char, at + 1)
+                if close < 0 or _NOT_PLAIN.search(line, at + 1, close):
+                    return count
+                words.append(line[at + 1 : close])
+                at = close + 1
+            else:
+                bare = _BARE_WORD.match(line, at)
+                if bare is None or _NOT_PLAIN.search(bare.group()):
+                    return count
+                # outside quotes a word ends at `=` and `,` too, as the line is read
+                words.extend(part for part in _WORD_ENDS.split(bare.group()) if part)
+                at = bare.end()
+        if words != list(command):
+            return count
+        joined = _JOINER.match(line, at)
+        if joined is None:
+            return count + 1
+        at = joined.end()
+    return len(commands)
+
+
+def _plain_move(command: Sequence[str], negated: bool, unsure: bool, tilde: bool = True) -> bool:
+    """Whether ``command`` is a move whose exit status says whether the line moved,
+    so that a command joined to it by `&&` stands only where it went, and one joined by
+    `||` only where it began: a plain cd, Set-Location, sl, chdir, pushd or popd given at
+    most one folder as written (:data:`_LITERAL_FOLDER`), with no `!` before it
+    (``negated``), on a line where no move command may have been replaced (``unsure``: a
+    function or alias for one defined anywhere on the line, text the gate does not read
+    run before it, `CDPATH` named on the line, or cmd, :meth:`_Stands.unsure`). A folder
+    a shell may look for along `CDPATH` (:data:`_LOOKED_FOR`) is not known from the line
+    where the gate's own `CDPATH` is set: the move may go to a folder of that name
+    anywhere, the one the line began in among them. On Windows a folder whose place the
+    shell decides (:data:`_SHELL_PLACED`: `/`, `/tmp`, `c:`, `c:x`, and a folder written
+    from a letter, :data:`_LETTER_ROOT`, that climbs: `/c/..` is Git's own root in Git
+    Bash) is not known from the line either: it may be the folder the line began in. The
+    home folder's `~`, and a move given no folder, is known only where nothing before the
+    move may have changed it
+    (``tilde``: the move is given no variable and is in no body or loop, the line is no
+    other's, :data:`_NESTED_LINE`, and the move is the line's first command, or each
+    command before it keeps the home folder, :func:`_keeps_home`, written as plain text,
+    :func:`_plain_commands`, on a line that defines no function or alias): any other
+    command before it, or one a loop runs before it
+    again, may give `HOME` or
+    `USERPROFILE` a value in more ways than the gate reads. Where the user's shell start-up
+    replaces a move command so that its status does not match whether it moved, or sets
+    a `CDPATH` the gate is not given, the move is not followed."""
+    if negated or unsure or _MOVES_UNSURE.get() or not command:
+        return False
+    if command[0].lower() not in _PLAIN_MOVES:
+        return False
+    given = _unredirected(command[1:])
+    if os.environ.get("CDPATH") and any(_LOOKED_FOR.match(word) for word in given):
+        return False
+    if os.name == "nt" and any(
+        _SHELL_PLACED.match(word) or (_LETTER_ROOT.match(word) and ".." in _PARTED.split(word))
+        for word in given
+    ):
+        return False
+    if (not tilde or _NESTED_LINE.get()) and (
+        not given or any(word.startswith("~") for word in given)
+    ):
+        return False  # `~`, or no folder: the home folder, which may have been changed
+    return len(given) <= 1 and all(_LITERAL_FOLDER.fullmatch(word) for word in given)
+
+
+def _named_word(word: str) -> str:
+    """``word`` as the name a definition gives: without quotes, a `$`, braces, a scope or
+    provider (`global:`, `function:`, `alias:`), brackets, or what follows an `=`."""
+    name = word.lower().strip("'\"${}()")
+    name = name.split("=", 1)[0]
+    name = name.rsplit(":", 1)[-1] if ":" in name else name
+    return name.strip("'\"${}()")
+
+
+def _replaces_a_move(command: Sequence[str], given: Sequence[str], defined: Sequence[str]) -> bool:
+    """Whether ``command`` may define, replace or turn off a move command
+    (:data:`_MOVE_NAMES`): a function the line defines by that name (``defined``,
+    :func:`_defines`), an alias given it (``given``), a definer naming it
+    (:data:`_DEFINERS`: `function cd`, `Set-Alias cd x`, `enable -n cd`), a provider's
+    path to it (`${function:cd}`, `Set-Item function:cd`, `alias:cd`), or a bracket
+    opened right after it (`cd() {`)."""
+    if any(name.lower() in _MOVE_NAMES for name in (*given, *defined)):
+        return True
+    if not command:
+        return False
+    program = _program(command)
+    for n, word in enumerate(command):
+        low = word.lower()
+        if ("function:" in low or "alias:" in low) and _named_word(word) in _MOVE_NAMES:
+            return True
+        if n and program in _DEFINERS and _named_word(word) in _MOVE_NAMES:
+            return True
+    return False
+
+
+def _runs_unread(command: Sequence[str], given: Sequence[str]) -> bool:
+    """Whether ``command`` runs text the gate does not read, which may define any
+    command (:data:`_RUNS_UNREAD`, a word of it among them: `command eval x`), calls a
+    program worked out when the line runs (`$g`, `& $f`, `$(x)`), or gives a shell the
+    file it runs first (`BASH_ENV`, `ENV`)."""
+    if any(name.lower() in ("bash_env", "env") for name in given):
+        return True
+    if not command:
+        return False
+    program = _program(command)
+    if program in _RUNS_UNREAD or any(word.lower() in _RUNS_UNREAD - {"."} for word in command):
+        return True
+    if program == "&" and len(command) > 1:
+        return True
+    return bool(re.search(r"[$`(]", command[0]))
+
+
+#: the name a PowerShell `trap`'s body is kept under: no command calls it, it runs at an
+#: error on the way
+_TRAP = "\x00trap"
+
+
+def _defines(command: Sequence[str], before: Sequence[Tuple[str, str, int]], words: int) -> str:
+    """The function whose body a bracket opened after ``words`` of ``command``'s words is,
+    lowercased (bash's ``f() {`` and ``function f {``, PowerShell's ``function f {`` and
+    ``filter f {``; :data:`_TRAP` for PowerShell's ``trap {``), given the brackets
+    ``before`` it after those words; "" for any other bracket."""
+    if not command:
+        return ""
+    first = command[0].lower()
+    if first in ("function", "filter") and len(command) > 1:
+        return command[1].split("(")[0].lower()
+    if first == "trap" and words == 1:
+        return _TRAP
+    if len(before) >= 2 and before[-2] == ("open", "(", 1) and before[-1] == ("close", ")", 1):
+        return first  # `f() {`, `f () (`
+    return ""
+
+
+def _action_values(command: Sequence[str]) -> Set[str]:
+    """What ``command`` gives PowerShell's ``-ErrorAction``."""
+    pairs = zip(command, command[1:])
+    return {value for option, value in pairs if option.lower() in ("-erroraction", "-ea")}
+
+
+class _Stands:
+    """Where each of a line's commands may stand when it runs (:data:`Places`), in line
+    order (:meth:`of`). A command stands where the line began and in each folder a move
+    before it may have taken the line: a plain move (:func:`_plain_move`) joined to it by
+    ``&&`` has happened and one joined by ``||`` has failed; any other move, and one joined
+    by ``;``, ``&``, ``|`` or a line's end, may have done either (where it failed, the line
+    stands where it was, for certain); a move
+    inside brackets may stay inside them, as bash's ``( )`` has it, or move the line, as
+    PowerShell's and cmd's do (after bash's ``( )``, a folder reached only inside them
+    that leads to no store is a guess); a move back (``popd``, ``cd -``) may
+    go to any folder the line stood in. A move after a command never moves it, but where the move is
+    in a body that may run again or later (a loop's, a function's or any braces', an
+    alias's value): each command of the body is read from the folders the body's moves
+    reach too, those leading to no store as guesses, and so is each command after a
+    function's or an alias's, each of them a guess until one calls it; and where every move
+    of such a body climbs, each command from the body on is read from every folder above as
+    a guess (:func:`_upward`): how often a loop runs, or a function or an alias is called,
+    is not counted. A function's
+    body stands where each command that may call it stands (where none does, where it is
+    written), and as it is defined the line stays where it was; after a call that runs it
+    and moves, or that runs an alias whose value moves, the line stands where it was and
+    where those moves reach (:meth:`_took`). PowerShell's `trap` body
+    stands where each command
+    after it does, and at the line's end. Bash's ``pushd -n DIR`` moves nowhere and keeps
+    DIR for the next ``popd``. Past :data:`MAX_VALUES` bodies that move, the line's
+    folders are lost (:data:`_LOST`)."""
+
+    def __init__(
+        self,
+        commands: Sequence[Command],
+        shape: Shape,
+        begin: Places,
+        roots: Roots,
+        leading: Leads,
+        reach: Callable[[Places, Sequence[str]], Tuple[Places, bool]],
+        assigned: Dict[str, List[str]],
+        plain: int = 0,
+        shell: str = "",
+    ) -> None:
+        self.roots = roots
+        self.leading = leading
+        self.reach = reach
+        #: where the line stands if every move moves and every body that moves runs, as
+        #: "bash" or "powershell" reads the line; "" where each may happen or not. A folder
+        #: in none of these is one the line stands in only if a move did not happen
+        #: (:func:`named_as_written`, :func:`_stayed_note`)
+        self.shell = shell
+        #: each command that moves the line, or may run moves written elsewhere, and where
+        #: it stood
+        self.moved_from: List[Tuple[int, Places]] = []
+        #: each command that is a plain move (:func:`_plain_move`)
+        self.plain_at: Set[int] = set()
+        count = len(commands)
+        joins = ["start"] * count
+        lead: List[List[Tuple[str, str]]] = [[] for _ in range(count)]
+        tail: List[List[Tuple[str, str, int]]] = [[] for _ in range(count)]
+        #: the first command at which each variable is given a value
+        self.given_at: Dict[str, int] = {}
+        #: the names each command gives a value (an alias's among them)
+        given: List[List[str]] = [[] for _ in range(count)]
+        at = 0
+        for kind, value, words in shape:
+            if kind == "cmd":
+                at += 1
+                if at < count:
+                    joins[at] = value
+            elif at >= count:
+                continue
+            elif kind == "set":
+                self.given_at.setdefault(value, at)
+                given[at].append(value)
+            elif words or tail[at]:
+                tail[at].append((kind, value, words))
+            else:
+                lead[at].append((kind, value))
+        self.above: Dict[Tuple[str, ...], List[Tuple[str, ...]]] = {}
+        self.ok: Places = begin  # where the line stands if the last command did what it does
+        self.failed: Places = begin  # where it stands if that command failed
+        #: :attr:`failed` with no folder a guess for a failure: a command joined by `||`
+        #: runs only where the one before failed, so stands there for certain
+        self.failed_sure: Places = begin
+        self.before: Places = begin  # where the last command stood
+        #: where the line has stood: where it began and where each command left it, in
+        #: line order, merged only where a move back or `~-` reads them (:meth:`seen_of`)
+        self.seen: List[Places] = [begin]
+        # where the line stood before its last move (`cd -` goes there), kept as where it
+        # stands is: before the line, where the shell stood, unknown: the home folder, as
+        # 0.22.1 read `cd -`
+        unknown: Places = {(HOME,): False}
+        self.prev: List[Places] = [unknown, unknown, unknown]  # if it did, failed, before
+        #: brackets and bodies open: where the line stood before each, how it was joined,
+        #: where its first command stood, its body's number (-1 for brackets), and the
+        #: folders before the last move: the three of :attr:`prev`, and at its first command;
+        #: and :attr:`failed_sure` before it
+        self.open: List[
+            Tuple[Places, Places, Optional[str], Places, int, List[Places], Places, Places]
+        ] = []
+        #: each body: its first command, the folders its moves reach, whether every move
+        #: climbs, whether it moves at all, whether it may run later (braces), its kind
+        #: ("function" for a function's), its last command (-1 while open), the name of
+        #: the function it is, and where each command that may call it stands
+        self.bodies: List[List[Any]] = []
+        #: each function the line defines, by its name lowercased: its body's number
+        self.functions: Dict[str, int] = {}
+        #: each alias the line defines whose value moves, by its name lowercased
+        self.aliases: Set[str] = set()
+        #: the moves of each such alias's values
+        self.alias_moves: Dict[str, List[List[str]]] = {}
+        #: what the moves of a function, an alias or braces reach, called or not: how often
+        #: one is called is not counted, so each a guess (a call, :meth:`_took`)
+        self.later: Places = {}
+        #: the folders each alias's move was followed from, and those of them it was
+        #: followed from for certain
+        self.alias_from: Dict[
+            Tuple[str, ...], Tuple[Set[Tuple[str, ...]], Set[Tuple[str, ...]]]
+        ] = {}
+        #: the moves of each alias's value (:func:`_value_moves`), each read once
+        self.value_moves: Dict[str, List[List[str]]] = {}
+        #: where each `pushd` of the line began, for its `popd` (None: unknown, as after
+        #: a `pushd` that turns the stack)
+        self.pushed: Optional[List[Places]] = []
+        self.upward = False
+        self.lost = False
+        self.stood: List[Places] = [begin] * count
+        #: where the line stood before each command (how many of :attr:`seen`), and where
+        #: that one stands
+        self.seen_before: List[Tuple[int, Places]] = [(1, begin)] * count
+        #: how each command moves the line (:func:`_line_move`)
+        moves = [_line_move(command) for command in commands]
+        #: whether a command goes to the folder the line stood in before its last move
+        #: (`cd -`): the folders before each move (:attr:`prev`) are followed only then
+        self.backs = any(kind == "prev" for kind, _ in moves)
+        #: whether a move command may not be the shell's own anywhere on the line
+        #: (:func:`_replaces_a_move`, or a bracket opened right after one: `cd() {`), and
+        #: the first command that runs text the gate does not read (:func:`_runs_unread`)
+        self.replaced = False
+        self.unread_at = count
+        #: whether the line defines a function or an alias anywhere (:func:`_keeps_home`)
+        defines = False
+        for k in range(count):
+            command = commands[k]
+            defined = [
+                _defines(command, tail[k][:n], words)
+                for n, (kind, _value, words) in enumerate(tail[k])
+                if kind == "open"
+            ]
+            if any(defined) or (bool(command) and _program(command) in _DEFINERS):
+                defines = True
+            opened = bool(command) and _program(command) in _MOVE_NAMES and bool(defined)
+            if opened or _replaces_a_move(command, given[k], defined):
+                self.replaced = True
+            if any(_NAMES_CDPATH.search(word) for word in (*command, *given[k])):
+                # `CDPATH` given on the line may send a move to a folder of its name
+                # anywhere, the one the line began in among them
+                self.replaced = True
+            if self.unread_at == count and _runs_unread(command, given[k]):
+                self.unread_at = k
+        # the commands from the line's start that keep the home folder known: a move by `~`
+        # after them reads it as the line found it (:func:`_keeps_home`)
+        kept = 0
+        while kept < min(count, plain) and _keeps_home(
+            commands[kept], given[kept], lead[kept], tail[kept]
+        ):
+            kept += 1
+        for k in range(count):
+            join: Optional[str] = joins[k]
+            for kind, value in lead[k]:
+                join = self._mark(kind, value, join, k, None)
+            command = commands[k]
+            if command and command[0].lower() == "done":
+                self._close_loop(k - 1)
+                join = ";"
+            here = self._enter(join)
+            stood = self._enter(join, sure=True) if join == "||" else here
+            prev = self._before(self._pick(join, *self.prev)) if self.backs else {}
+            self.stood[k] = stood
+            self.seen_before[k] = (len(self.seen), stood)
+            calls = self._calls(command)
+            # the home folder's `~` only where nothing before the move may have changed it:
+            # given no variable, in no body or loop that may run it again after one (`while
+            # cd ~/..; do HOME=x; done`), as the line's first command or after commands that
+            # each keep it, written as plain text, on a line that defines no function or alias
+            tilde = (
+                not given[k]
+                and not self.bodies
+                and (k == 0 or (k <= kept and not lead[k] and not defines))
+            )
+            plain = _plain_move(command, ("kw", "!") in lead[k], self.unsure(k), tilde)
+            if plain:
+                self.plain_at.add(k)
+            program = command[0].lower() if command else ""
+            # an `alias` command follows the values of the names it gives, and of the names
+            # those name (:func:`_given_values`), never each value the line gives: a line of
+            # aliases did work in proportion to the square of their count
+            values = _given_values(given[k], assigned) if program == "alias" else {}
+            self._run(command, moves[k], join, here, prev, values, stood, plain)
+            if moves[k][0] or program in self.aliases or any(self.bodies[b][3] for b, _ in calls):
+                self.moved_from.append((k, stood))
+            for body, runs in calls:
+                self._call(body, stood, runs)
+            if program in self.aliases:
+                # an alias whose value moves, run (`alias go='cd src'; go`): where the line
+                # was and where its moves reach from here, followed once for the call: a
+                # folder they reach without one (:attr:`later`) is a guess to run it from
+                began = {f: guess or f in self.later for f, guess in stood.items()}
+                for targets in self.alias_moves.get(program, ()):
+                    self._took(self._go(began, targets)[0])
+            if program == "alias":
+                for name in given[k]:
+                    alias_moves = [
+                        targets
+                        for value in assigned.get(name, ())
+                        for targets in _value_moves(value)
+                    ]
+                    if alias_moves:
+                        self.aliases.add(name)
+                        self.alias_moves[name] = alias_moves
+            for n, (kind, value, words) in enumerate(tail[k]):
+                name = _defines(command, tail[k][:n], words) if kind == "open" else ""
+                self._mark(kind, value, None, k, here, name)
+        #: where the line may stand at its end
+        self.end: Places = _kept(_merged(self.ok, self.failed), leading)
+        self.from_k: Dict[int, Places] = {}
+        # a function's body stands where each command that may call it does (where none
+        # does, where it is written); where it moves, where it is written too. A `trap`'s
+        # body stands where each command after it does, and at the line's end
+        for record in self.bodies:
+            if record[5] != "function" or record[6] < 0:
+                continue
+            called = [self.from_on(record[6] + 1)] if record[7] == _TRAP else record[8]
+            if called:
+                there = _kept(_merged(*called), leading)
+                for n in range(record[0], record[6] + 1):
+                    self.stood[n] = (
+                        _kept(_merged(self.stood[n], there), leading) if record[3] else there
+                    )
+
+    def unsure(self, k: int) -> bool:
+        """Whether a move command may not be the shell's own at the ``k``-th
+        command: one is replaced anywhere on the line, or text the gate does not read runs
+        before it (:func:`_plain_move`)."""
+        return self.replaced or self.unread_at < k
+
+    def of(self, k: int) -> Places:
+        """Where the ``k``-th command may stand."""
+        return self.stood[k]
+
+    def from_on(self, k: int) -> Places:
+        """Where the line may stand from its ``k``-th command on and at its end: where a
+        line bash's ``trap`` is given may run (at a signal on the way, or as the line
+        ends)."""
+        if k not in self.from_k:
+            self.from_k[k] = _kept(_merged(*self.stood[k:], self.end), self.leading)
+        return self.from_k[k]
+
+    def _calls(self, command: Sequence[str]) -> List[Tuple[int, bool]]:
+        """The functions of the line ``command`` may call: each whose name it has as a
+        word or in one (``eval f``, ``time f``), with whether it surely runs it (its name
+        is the program)."""
+        if not self.functions or not command:
+            return []
+        out = []
+        for name, body in self.functions.items():
+            token = re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", re.IGNORECASE)
+            if any(token.search(word) for word in command):
+                out.append((body, command[0].lower() == name))
+        return out
+
+    def _call(self, body: int, here: Places, runs: bool) -> None:
+        """A command standing in ``here`` that may call the function of ``body``: its body
+        may stand there too; where the body moves, the line after it stands where it was
+        and where the body's moves reach (:meth:`_took`)."""
+        record = self.bodies[body]
+        record[8].append(here)
+        if record[3]:
+            self._took(record[1])
+
+    def _took(self, reached: Places) -> None:
+        """After a command that may run moves written elsewhere (a function's, an
+        alias's), the line stands where it was and where those moves reach; a folder they
+        reach only as a guess is a guess here too."""
+        if self.shell and reached:
+            self.ok = self.failed = self.failed_sure = _kept(reached, self.leading)
+            return
+        self.ok = _kept(_merged(self.ok, reached), self.leading)
+        self.failed = _kept(_merged(self.failed, reached), self.leading)
+        self.failed_sure = _kept(_merged(self.failed_sure, reached), self.leading)
+
+    def seen_of(self, k: int) -> Places:
+        """Where the line may have stood by the ``k``-th command: what it names as the
+        folder it stood in before (``$OLDPWD``, ``~-``) is one of them."""
+        count, stood = self.seen_before[k]
+        return _merged(*self.seen[:count], stood)
+
+    def _go(self, here: Places, folders: Sequence[str]) -> Tuple[Places, bool]:
+        """Where a move given ``folders`` takes the line from ``here``, and whether it
+        climbs: to any one of them, never one after another (`cd a b` moves nowhere in
+        bash and PowerShell; a word the gate does not take for an option's value,
+        `-ErrorAction Stop`'s `Stop`, is read as a folder of its own)."""
+        went: Places = {}
+        climbing = False
+        for folder in folders:
+            reached, up = self.reach(here, [folder])
+            went, climbing = (_merged(went, reached) if went else reached), climbing or up
+        return went, climbing
+
+    def _unsure(self, places: Places) -> Places:
+        """``places`` with each folder that leads to no store a guess."""
+        return {f: guess or not self.leading(f) for f, guess in places.items()}
+
+    def _before(self, places: Places) -> Places:
+        """``places``, folders the line stood in before its last move (`cd -` goes to one
+        of them), cut as :func:`_kept` cuts, and past :data:`MAX_FOLDERS`, or once a cut is
+        marked, with each folder that leads to no store cut, whether the line stood there
+        for certain or not (:data:`_CUT`): a path read from such a folder that does not
+        climb names no store and no home folder, and one that climbs from more than that
+        many folders, or from a cut, is refused (:func:`read_from`)."""
+        if len(places) > MAX_FOLDERS or _CUT in places:
+            cut = set(_to_cut(places, self.leading))
+            if cut:
+                places = {f: g for f, g in places.items() if f not in cut}
+                places[_CUT] = False
+        return _kept(places, self.leading)
+
+    def _up(self, places: Places) -> Places:
+        """``places`` and every folder above each, as guesses (:func:`_upward`)."""
+        out = dict(places)
+        for place in places:
+            if place not in self.above:
+                self.above[place] = list(_upward({place: True}, self.roots, self.leading))
+            for folder in self.above[place]:
+                if folder not in out:
+                    out[folder] = True  # how often the body runs is not counted
+        return _kept(out, self.leading)
+
+    def _pick(self, join: Optional[str], ok: Places, failed: Places, before: Places) -> Places:
+        """Where a command joined by ``join`` begins: after the one before did what it
+        does, failed, either, or (``&``, ``|``) where that one began as well. A move whose
+        status may not say whether it moved did both (:meth:`_run`)."""
+        if join == "&&":
+            return ok
+        if join == "||":
+            return failed
+        if join == "|" and self.shell == "powershell":
+            return ok  # `cd .. | Out-Null` moves the line
+        if join in ("&", "|") and self.shell:
+            return before  # a move run in the background or piped moves no line after it
+        if join in ("&", "|"):
+            return _kept(_merged(ok, failed, before), self.leading)
+        if self.shell:
+            return ok  # every command before did what it does (:attr:`shell`)
+        return _kept(_merged(ok, failed), self.leading)
+
+    def _enter(self, join: Optional[str], sure: bool = False) -> Places:
+        """Where a command joined by ``join`` stands; ``sure``: with no folder a guess for a
+        failure before it (:attr:`failed_sure`)."""
+        failed = self.failed_sure if sure else self.failed
+        here = self._pick(join, self.ok, failed, self.before)
+        if self.later:
+            here = _merged(here, self.later)
+        if self.upward:
+            here = self._up(here)
+        if self.lost:
+            # past the bodies that move that are followed, no folder is known: a relative
+            # path is refused (:func:`read_from`), whatever moves come after
+            return {_LOST: False}
+        return _kept(here, self.leading)
+
+    def _join(
+        self,
+        join: Optional[str],
+        ok: Places,
+        failed: Places,
+        moves: bool = False,
+        failed_sure: Optional[Places] = None,
+    ) -> None:
+        """A command joined to the one before: where the line stands if it did what it
+        does (``ok``) and if it failed (``failed``; ``failed_sure``: with no folder a guess
+        for that failure). A move skipped after `&&`, where the command before failed,
+        leaves the line where it was, for certain, as a failed move does. One skipped
+        after `||` leaves it where the command
+        before did what it does. Each set merged here is cut as where a command begins is
+        (:meth:`_pick`): a chain of `&&` or `||` adds a folder to it at each move, and
+        would carry every one of them to the chain's end."""
+        sure = failed if failed_sure is None else failed_sure
+        if join == "&&":
+            # a move skipped leaves the line where it was, for certain
+            self.ok, self.failed = ok, _kept(_merged(self.failed, failed), self.leading)
+            self.failed_sure = _kept(_merged(self.failed_sure, sure), self.leading)
+        elif join == "||":
+            self.ok, self.failed = _kept(_merged(self.ok, ok), self.leading), failed
+            self.failed_sure = sure
+        else:
+            self.ok, self.failed = ok, failed
+            self.failed_sure = sure
+
+    def _run(
+        self,
+        command: Sequence[str],
+        move: Tuple[str, List[str]],
+        join: Optional[str],
+        here: Places,
+        prev: Places,
+        assigned: Dict[str, List[str]],
+        stood: Places,
+        plain: bool = False,
+    ) -> None:
+        """A command that stands in ``here`` (``stood``: as it is read, with no folder a
+        guess for a failure where it is joined by `||`), and moves the line as ``move``
+        says (:func:`_line_move`); ``plain``: a move whose status says whether it moved
+        (:func:`_plain_move`); ``assigned``: for an `alias` command, the values of the
+        names it gives and of those they name (:func:`_given_values`)."""
+        kind, folders = move
+        ok = failed = here
+        climbing = False
+        if kind == "keep":
+            # `pushd -n DIR`: the line stays; the next `popd` goes to DIR
+            if self.pushed is not None:
+                self.pushed.append(_kept(self._go(here, folders)[0], self.leading))
+            kind, folders = "", []
+        # where a move failed, the line stands where it was, for certain
+        if kind == "prev":
+            ok, failed = prev, here
+        elif kind == "back":
+            if self.pushed and len(command) == 1 and _program(command) in _POPS:
+                # `popd` goes back to where its `pushd` began: where the line is too if
+                # that `pushd` failed
+                ok = failed = self.pushed.pop()
+            else:
+                # another move back (`popd +1`, `cd $OLDPWD`, a `popd` past the line's own
+                # `pushd`): to any folder the line stood in
+                ok, failed = _merged(*self.seen, here), here
+                written = [
+                    "./" + word
+                    for word in _unredirected(command[1:])
+                    if _BACK.fullmatch(word) and word[0] in "~+"
+                ]
+                if written:
+                    # and a folder of that name where the line stands: bash keeps `~1` as
+                    # written past the folders `pushd` keeps and `~-` with no `$OLDPWD`,
+                    # and `cd` takes `+1` for a folder's name
+                    ok = _merged(ok, self._go(here, written)[0])
+                if _program(command) in _PUSHES:
+                    self.pushed = None  # `pushd` with no folder turns the stack
+        elif folders:
+            begin = here
+            if self.shell:
+                # `-ErrorAction Stop`'s `Stop` is no folder the move goes to, and one by the
+                # folder before (`~-/..`) begins there
+                folders = [f for f in folders if f not in _action_values(command)] or folders
+                if any(_PREVIOUS_LEAD.match(f) for f in folders):
+                    begin = _merged(*self.seen, here)
+            ok, climbing = self._go(begin, folders)
+            if kind == "many":
+                ok = _merged(here, ok)
+                if climbing:
+                    ok = self._up(ok)
+            failed = here
+            if all(_UPS.fullmatch(f) for f in folders):
+                # a move that only climbs (`cd ..`) never fails: the line is where it went,
+                # and, as 0.22.1 read it, in each folder it stood in that leads to a store
+                failed = _merged(ok, {f: g for f, g in here.items() if self.leading(f)})
+        if kind == "cd" and self.pushed is not None and _program(command) in _PUSHES:
+            self.pushed.append(here)
+        if kind:
+            # where the move leaves the line, cut as where a command begins is: a move back,
+            # one given several folders and one that only climbs may reach more folders
+            ok, failed = _kept(ok, self.leading), _kept(failed, self.leading)
+            self._moved(ok, climbing)
+        sure = stood if kind else None
+        if kind and self.shell:
+            failed = sure = ok  # it moved (:attr:`shell`)
+        elif kind and not plain:
+            # its status may not say whether it moved: whether it reported success
+            # or failure, the line stands where it went and where it was, for certain
+            both = _kept(_merged(ok, failed), self.leading)
+            ok, failed, sure = both, both, _kept(_merged(ok, stood), self.leading)
+        self._join(join, ok, failed, bool(kind), sure)
+        # the folder before the last move: where this one began (and where a loop's moves
+        # reached, cut as where a command begins is); if it failed, or moved nothing, as
+        # it was
+        if kind == "many":
+            moved_from = _kept(_merged(here, ok), self.leading)
+        else:
+            moved_from = here if kind else prev
+        self._join_prev(join, moved_from, prev, prev)
+        self.seen.append(ok)
+        self.before = here
+        if command and command[0].lower() == "alias":
+            # an alias's value that moves (`alias up='cd ..'`) moves wherever it is run:
+            # each move from each folder once in the line, and again where the folder was
+            # a guess then and is one the line stands in for certain now. Each move once in
+            # the command, and its folders found by sets: a line of aliases each running the
+            # one before names each value, and each folder, again in each `alias` after it
+            certain = {f for f, g in here.items() if not g}
+            moved: Set[Tuple[str, ...]] = set()
+            for values in assigned.values():
+                for value in values:
+                    if value not in self.value_moves:
+                        self.value_moves[value] = _value_moves(value)
+                    for targets in self.value_moves[value]:
+                        if tuple(targets) in moved:
+                            continue
+                        moved.add(tuple(targets))
+                        done, done_sure = self.alias_from.setdefault(tuple(targets), (set(), set()))
+                        new = (here.keys() - done) | (certain - done_sure)
+                        if not new:
+                            continue
+                        done |= new
+                        done_sure |= new & certain
+                        fresh = {f: g for f, g in here.items() if f in new}
+                        reached, up = self._go(fresh, targets)
+                        later = _merged(self.later, dict.fromkeys(reached, True))
+                        self.later = _kept(later, self.leading)
+                        self.upward = self.upward or (up and all(".." in t for t in targets))
+
+    def _join_prev(self, join: Optional[str], ok: Places, failed: Places, began: Places) -> None:
+        """The folders before the last move, joined as :meth:`_join` joins where the line
+        stands (``began``: where the command's own began), each set merged cut as the
+        folders before a move are (:meth:`_before`)."""
+        prev_ok, prev_failed, _began = self.prev
+        if join == "&&":
+            self.prev = [ok, self._before(_merged(prev_failed, failed)), began]
+        elif join == "||":
+            self.prev = [self._before(_merged(prev_ok, ok)), failed, began]
+        else:
+            self.prev = [ok, failed, began]
+
+    def _moved(self, reached: Places, climbing: bool) -> None:
+        """A move of the line: noted in each body open around it."""
+        for _, _, _, _, body, _, _, _ in self.open:
+            if body < 0:
+                continue
+            record = self.bodies[body]
+            if not record[3]:
+                record[3] = True
+                if sum(1 for b in self.bodies if b[3]) > MAX_VALUES:
+                    self.lost = True
+            record[1] = _kept(_merged(record[1], reached), self.leading)
+            record[2] = record[2] and climbing
+
+    def _mark(
+        self,
+        kind: str,
+        value: str,
+        join: Optional[str],
+        k: int,
+        here: Optional[Places],
+        name: str = "",
+    ) -> Optional[str]:
+        """A bracket, a keyword: before the ``k``-th command's words (``join`` given) or
+        after them (``here`` given, where the command stands); ``name``: the function
+        whose body a bracket opens (:func:`_defines`)."""
+        if kind == "open" or (kind == "kw" and value in ("while", "until", "do")):
+            entry = self._enter(join) if here is None else here
+            inside = self._enter(join, sure=True) if here is None and join == "||" else entry
+            began = (
+                self._before(self._pick(join if here is None else ";", *self.prev))
+                if self.backs
+                else {}
+            )
+            body = -1
+            if kind == "kw" or value == "{" or name:
+                kept = "function" if name else value
+                self.bodies.append(
+                    [k, {}, True, False, value == "{" or bool(name), kept, -1, name, []]
+                )
+                body = len(self.bodies) - 1
+            self.open.append(
+                (self.ok, self.failed, join, entry, body, list(self.prev), began, self.failed_sure)
+            )
+            self.ok = self.failed = self.failed_sure = inside
+            self.prev = [began, began, began]
+            return "start" if here is None else join
+        if kind == "close" and self.open:
+            self._close(k - 1 if here is None else k)
+            return ";" if here is None else join
+        return join
+
+    def _close(self, last: int) -> None:
+        ok, failed, join, entry, body, prev, began, failed_sure = self.open.pop()
+        # a function's body runs only where it is called (:meth:`_call`): as it is written
+        # the line stays where it stood before it, for certain; where its moves reach, each
+        # command after it may stand, as a guess (:attr:`later`)
+        defined = (ok, failed, failed_sure, prev) if self._function(body, last) else None
+        # a body that moves may not run (a loop's none times, an `if`'s braces) or its moves
+        # may fail, and a move in other brackets may stay in them (bash's `( )`) or move the
+        # line (PowerShell's, cmd's): the line may stand where it stood before it, for
+        # certain. After a body, a bracket or a
+        # move joined by `;`, the line may stand in each folder any run of it leaves:
+        # every one is kept, for certain, and a path is judged from each (their union),
+        # so no folder the shell may be in is left out; only a plain move joined by
+        # `&&` or `||` narrows it (:func:`_plain_move`)
+        stay = entry
+        if self.shell and body >= 0 and self.bodies[body][3]:
+            stay = {}  # the body ran and its moves moved (:attr:`shell`)
+        inner = _merged(self.ok, self.failed)
+        if join == "||":
+            # what ran inside stood where the command before failed, read there for
+            # certain (:meth:`_enter`); after it the line is there as after that failure
+            # (a guess where a move failed), or where a move inside took it
+            inner = {f: stay[f] if f in stay else g for f, g in inner.items()}
+        merged = _merged(inner, stay)
+        moved = merged.keys() != entry.keys()
+        # after other brackets, cut as the folders before a move are (:meth:`_before`)
+        whole = self._before(merged) if body < 0 else _kept(merged, self.leading)
+        prev_whole = self._before(_merged(self.prev[0], self.prev[1], began))
+        if body >= 0:
+            first, reached, climbs, moves, later = self.bodies[body][:5]
+            if moves:
+                # the body of an `if`, a loop or a function, which may not run: the
+                # line stands where it was before it for certain too
+                # what runs in the body may run again, or later: from each folder its
+                # moves reach, and from every folder above where each of them climbs
+                extra = self._unsure(reached)
+                for n in range(first, last + 1):
+                    self.stood[n] = _kept(_merged(self.stood[n], extra), self.leading)
+                    if climbs:
+                        self.stood[n] = self._up(self.stood[n])
+                if later:
+                    called = dict.fromkeys(reached, True)  # if it is called, and how often
+                    self.later = _kept(_merged(self.later, called), self.leading)
+                if climbs:
+                    self.upward = True
+                    whole = self._up(whole)
+        self.prev = prev
+        if join is None and self.shell and not stay:
+            # a body that moved, run (:attr:`shell`): the line stands where it left it
+            self.ok = self.failed = self.failed_sure = whole
+        elif join is None:
+            # each set merged cut as where a command begins is, and the folders before the
+            # last move as they are (:meth:`_before`)
+            self.ok = _kept(_merged(ok, whole), self.leading)
+            self.failed = _kept(_merged(failed, whole), self.leading)
+            self.failed_sure = _kept(_merged(failed_sure, whole), self.leading)
+            self.prev = [
+                self._before(_merged(prev[0], prev_whole)),
+                self._before(_merged(prev[1], prev_whole)),
+                prev[2],
+            ]
+        else:
+            self.ok, self.failed, self.failed_sure = ok, failed, failed_sure
+            self._join(join, whole, whole, moved)
+            self._join_prev(join, prev_whole, prev_whole, prev_whole)
+        if defined is not None:
+            self.ok, self.failed, self.failed_sure, self.prev = defined
+
+    def _function(self, body: int, last: int) -> bool:
+        """Whether ``body`` is a function's (or a `trap`'s), which ends at ``last``: kept by
+        its name for the commands that call it (:meth:`_calls`)."""
+        if body < 0 or self.bodies[body][5] != "function":
+            return False
+        record = self.bodies[body]
+        record[6] = last
+        if record[7] != _TRAP:
+            self.functions[record[7]] = body
+        return True
+
+    def _close_loop(self, last: int) -> None:
+        """bash's ``done``: the loop's body ends, and a ``while``'s or ``until``'s with it."""
+        if not any(f[4] >= 0 and self.bodies[f[4]][5] == "do" for f in self.open):
+            return
+        while self.open:
+            body = self.open[-1][4]
+            kind = self.bodies[body][5] if body >= 0 else ""
+            self._close(last)
+            if kind == "do":
+                if self.open and self.open[-1][4] >= 0:
+                    if self.bodies[self.open[-1][4]][5] in ("while", "until"):
+                        self._close(last)
+                return
 
 
 #: a word that keeps what a print makes: ``printf -v NAME``, PowerShell's ``-OutVariable``
