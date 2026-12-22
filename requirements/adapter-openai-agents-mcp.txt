@@ -1,4 +1,4 @@
-# roots: pytest>=8 ruff==0.17.6 mypy>=1.8,<2 hypothesis>=6 openai-agents==0.24.0 openai==3.49.0 | python>=3.10
+# roots: pytest>=8 ruff==0.17.7 mypy>=1.8,<2 hypothesis>=6 openai-agents==0.24.0 openai==3.49.0 | python>=3.10
 # Hash-locked by tools/lock.py; do not edit. Releases newer than 2026-11-30T00:00:00Z were
 # not considered. Install: python -m pip install --require-hashes -r requirements/adapter-openai-agents-mcp.txt
 annotated-types==0.8.0 \
@@ -1422,7 +1422,7 @@ rpds-py==2026.9.1 ; python_full_version >= '3.11' \
     --hash=sha256:fda1d96e542c37b6c804547dbf489c129fe7c97183a76a5ec275909ba1a063df \
     --hash=sha256:fdcd198979b4ecffcc1beba366a7fbcf4eb41243691a82fe52ceb0b902f09c12 \
     --hash=sha256:fe5ad0664ec772b02c45859041aa17655709cced7a31005817fbbbd988c25567
-ruff==0.17.6 \
+ruff==0.17.7 \
     --hash=sha256:0692088e6b33455572fb18465e891b443f196e98dc1986825685c77ff6f4c5ac \
     --hash=sha256:084d9c8f5ec718e7eba007dba339e7cb4f7571d2f267558ae080bf428fb6a69b \
     --hash=sha256:1939b3d701c7b6981b7cf93473de5bf88b129b9ba84efaed5154cc517c44634d \
