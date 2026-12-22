@@ -940,16 +940,72 @@ REFERENCE_LINE = "cd src && ls -la | grep -n main > out.txt; git status"
 REFERENCE_TIMES = 10
 #: The reference's own time over a plain Python loop of LOOP_STEPS steps, kept within
 #: REFERENCE_RANGE, so a change that makes the reference itself faster or slower (and every
-#: cost with it) is seen, not passed. MEASURING ONLY: an empty range, set from CI's figures.
+#: cost with it) is seen, not passed. Every cost below rests on the reference, so this range
+#: is a guard of the same weight as the bounds, not a side check. Half the smallest and twice
+#: the largest of the 18 readings on CI (3.59 to 6.31, see the CHANGELOG). Two readings of one
+#: system and Python were up to 23 percent apart, so the range is not set closer. What it
+#: cannot see: a slowdown of the whole gate that slows the reference as much as every line,
+#: up to about 2 times on Windows (read at 6.07 and 6.31) and 3.5 times on macOS (3.59 and
+#: 4.02), where every cost stays as it was.
 LOOP_STEPS = 200_000
-REFERENCE_RANGE = (0.0, 0.0)
-#: Each line's largest cost: twice the largest measured for it on every system and Python the
-#: tests run on (see the CHANGELOG). MEASURING ONLY: empty, so every line fails and prints its
-#: figures.
-COSTS: Dict[str, float] = {}
-#: The last guard against a line that hangs, in seconds, whatever the reference. MEASURING
-#: ONLY: 0.
-CEILING_SECONDS = 0.0
+REFERENCE_RANGE = (1.75, 12.75)
+#: Each line's largest cost: twice the largest measured for it in two runs on every system and
+#: Python the tests run on (18 readings each, see the CHANGELOG). A line whose shorter shares
+#: are both under the floor on a fast machine (home parts) has this bound as its only guard
+#: there.
+COSTS: Dict[str, float] = {
+    "timeout": 3.12,  # largest 1.56
+    "timeout lines": 3.52,  # largest 1.76
+    "timeout commands": 3.14,  # largest 1.57
+    "env": 2.74,  # largest 1.37
+    "env lines": 4.06,  # largest 2.03
+    "env commands": 3.32,  # largest 1.66
+    "sudo": 2.32,  # largest 1.16
+    "sudo lines": 4.32,  # largest 2.16
+    "sudo commands": 3.56,  # largest 1.78
+    "nice": 2.32,  # largest 1.16
+    "nice lines": 4.08,  # largest 2.04
+    "nice commands": 3.60,  # largest 1.80
+    "npx": 3.64,  # largest 1.82
+    "npx lines": 3.98,  # largest 1.99
+    "npx commands": 3.58,  # largest 1.79
+    "mixed": 2.36,  # largest 1.18
+    "mixed lines": 4.12,  # largest 2.06
+    "mixed commands": 3.56,  # largest 1.78
+    "review's line": 3.48,  # largest 1.74
+    "sudo options": 2.36,  # largest 1.18
+    "sudo assignments": 2.25,  # largest 1.12
+    "export words": 3.54,  # largest 1.77
+    "program words": 2.92,  # largest 1.46
+    "plugin words": 2.98,  # largest 1.49
+    "assignments": 4.41,  # largest 2.20
+    "env clusters": 1.90,  # largest 0.95
+    "nameref flags": 1.46,  # largest 0.73
+    "redirections": 1.82,  # largest 0.91
+    "pax words": 4.16,  # largest 2.08
+    "cpio words": 4.16,  # largest 2.08
+    "bits words": 3.70,  # largest 1.85
+    "unzip words": 3.14,  # largest 1.57
+    "wrapped words": 3.10,  # largest 1.55
+    "home parts": 1.86,  # largest 0.93
+    "braced home parts": 2.23,  # largest 1.11
+    "moves": 9.68,  # largest 4.84
+    "home listings": 4.30,  # largest 2.15
+    "moves in a home": 4.41,  # largest 2.20
+    "listings handed on": 4.50,  # largest 2.25
+    "home wildcards": 10.44,  # largest 5.22
+    "arrays": 4.12,  # largest 2.06
+    "brackets && inside, joined by ||": 8.02,  # largest 4.01
+    "brackets ; inside, joined by ||": 8.74,  # largest 4.37
+    "brackets ; inside, joined by &&": 8.78,  # largest 4.39
+    "brackets ; inside, joined by ;": 9.73,  # largest 4.86
+    "aliases up": 5.20,  # largest 2.60
+    "aliases, each running the one before": 6.56,  # largest 3.28
+    "150 aliases": 4.41,  # largest 2.20
+}
+#: The last guard against a line that hangs, in seconds, whatever the reference: about seven
+#: times the slowest full line measured on CI (0.56 seconds).
+CEILING_SECONDS = 4.0
 #: How many times each is judged, all taking turns; the smallest of each counts.
 RUNS = 5
 
@@ -957,6 +1013,8 @@ RUNS = 5
 def test_each_shape_makes_its_long_line_at_a_share_of_one():
     # the shape is the line, not a copy that could drift from it
     assert set(SHAPES) == set(LONG_LINES)
+    # every line has its own bound, and no bound is left for a line that is gone
+    assert set(COSTS) == set(LONG_LINES)
     for label, line in LONG_LINES.items():
         assert SHAPES[label](1) == line, label
         for share in SHARES:
