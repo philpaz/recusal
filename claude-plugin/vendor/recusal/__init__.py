@@ -35,6 +35,7 @@ authority. (See CONSTITUTION.md.)
 Zero runtime dependencies, standard library only.
 """
 
+from ._adjudicate import ErrorEvent, operator_error_handler
 from .audit import AuditFramingError, AuditIntegrityError, AuditLog, AuditSink, verify
 from .authorization import (
     ActionRequest,
@@ -96,6 +97,8 @@ __all__ = [
     "FailureClass",
     "Classification",
     "DEFAULT_TAXONOMY",
+    "ErrorEvent",
+    "operator_error_handler",
 ]
 
 __version__ = "0.23.1"

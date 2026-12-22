@@ -2052,7 +2052,7 @@ class TestWhatCannotBeTiedToWhatRuns:
             "fail_closed",
             "on_error",
         }
-        assert module._CALL_KEYWORDS == keywords - {"safe_errors", "fail_closed"}
+        assert module._CALL_KEYWORDS == keywords - {"safe_errors", "fail_closed", "on_error"}
         assert set(module._NOT_TAKEN) == {"tool_use_id", "fail_closed", "on_error"}
 
         assert set(module._NEED_AUDIT) == keywords - {

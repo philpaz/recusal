@@ -91,6 +91,7 @@ def test_the_public_signatures_did_not_move():
         # 0.14.0, additive: keyword-only, last, and off by default, so every existing
         # call means what it meant
         ("safe_errors", "KEYWORD_ONLY", False),
+        ("on_error", "KEYWORD_ONLY", None),
     ]
     assert _shape(manifest_policy) == [
         ("manifest_path", "POSITIONAL_OR_KEYWORD", "<required>"),
