@@ -1,4 +1,4 @@
-# roots: pytest>=8 ruff==0.17.6 mypy>=1.8,<2 hypothesis>=6 openai==3.49.0 | python>=3.10
+# roots: pytest>=8 ruff==0.17.6 mypy>=1.8,<2 hypothesis>=6 openai==3.69.1 | python>=3.10
 # Hash-locked by tools/lock.py; do not edit. Releases newer than 2026-11-30T00:00:00Z were
 # not considered. Install: python -m pip install --require-hashes -r requirements/adapter-openai.txt
 annotated-types==0.8.0 \
@@ -201,9 +201,9 @@ hypothesis==6.170.24 ; python_full_version >= '3.11' \
     --hash=sha256:f96e9c8afc2d0abbf60a69636b484c00a61b7732407305446038d8dfe708c8e0 \
     --hash=sha256:fa9c6fe8baa98c5d7172b294186883cd5ee5415eead3ba25c1dfef351e5a0693 \
     --hash=sha256:fcda2a5c001efaefdaaeb954eb35fea0bbe785f156dcfb177c6cbd2d2726ea14
-idna==3.20 \
-    --hash=sha256:a7db850025b95ded1eae8a46181a1a6c56c92c96f0e2b005d9ff8dc0210cab44 \
-    --hash=sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c
+idna==3.22 \
+    --hash=sha256:136575f565152762663bf6bd8c7f11b78fc2e31c9b7bc2305c5a7bc61b7788ed \
+    --hash=sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4
 iniconfig==2.3.1 \
     --hash=sha256:67f4b9c50da0dedf52af349e7749a80a9057a5031199791b906c3bb3ae878960 \
     --hash=sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7
@@ -605,7 +605,7 @@ mypy==1.20.2 \
 mypy-extensions==1.2.0 \
     --hash=sha256:993e7a20aa5671eb41a7132cf555af30062da99729601601b9a8382b11cae768 \
     --hash=sha256:c6e275a07f1c2fc096b62940452d0eaa3f3af7de45d704787866240a7c6d5a51
-openai==3.49.0 \
+openai==3.69.1 \
     --hash=sha256:3977754792115027ba80ae16996ba3366478b5b228e1ab58e2660bd7ac8c3d78 \
     --hash=sha256:44badf2bea9bcd643dafa0bc4d5a109a14395889219fd68b8560322288196e96
 packaging==26.4 \
