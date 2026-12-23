@@ -6285,10 +6285,17 @@ def _used(program: str, words: List[Tuple[int, int, str]]) -> List[Tuple[int, in
                     m = _IDENTITY.match(_unquoted(value))
                     if not m:
                         break
-                    inner = value.lower().rfind(m.group(1).lower())
+                    low, key = value.lower(), m.group(1).lower()
+                    inner = low.rfind(key)
                     if inner < 0 or not _is_store(m.group(1), True):
                         break
-                    at, stop = at + inner, at + inner + len(m.group(1))
+                    over = inner + len(key)
+                    if len(low) != len(value):
+                        # a letter lowered to two (U+0130 to `i` and a combining dot): the
+                        # key's place in ``low`` as its place in ``value``
+                        begin = [i for i, c in enumerate(value) for _ in c.lower()]
+                        inner, over = begin[inner], begin[over - 1] + 1
+                    at, stop = at + inner, at + over
                     spans.append((at, stop))
                 elif flag == "i" and (_is_store(value, True) or _all_computed(value)):
                     # a key named when the line runs (`ssh -i $k`, `-i ./$k`) is used as

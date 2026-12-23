@@ -2720,24 +2720,36 @@ class _Names:
             n = v.lower().replace("\\", "/")
             size = len(n)
             self.step(2 * min(size, index.longest) + len(index.needles))
+            # a place in ``n`` as a place in ``v``: one letter may lower to two (U+0130 to
+            # `i` and a combining dot), so where the lengths differ each letter of ``n`` is
+            # traced to the letter of ``v`` it comes from; ``begin`` a part's first letter,
+            # ``end`` one past its last
+            if size == len(v):
+                begin = end = None
+            else:
+                begin = [i for i, c in enumerate(v) for _ in c.lower()] + [len(v)]
+                end = [0] + [b + 1 for b in begin[:-1]]
+            last = len(v)
             for x, needle in enumerate(index.needles):
                 at = n.find(needle)
                 if at >= 0:
                     start, stop = at, at + len(needle)
+                    if begin is not None and end is not None:
+                        start, stop = begin[start], end[stop]
                     while start > 0 and v[start - 1] not in _CUT:
                         start -= 1
-                    while stop < size and v[stop] not in _CUT:
+                    while stop < last and v[stop] not in _CUT:
                         stop += 1
                     found[(x, 0, len(needle), v[start:stop])] = None
             for m in range(1, min(size, index.longest) + 1):
                 for x, k in index.heads.get(n[size - m :], ()):
-                    start = size - m
+                    start = size - m if begin is None else begin[size - m]
                     while start > 0 and v[start - 1] not in _CUT:
                         start -= 1
                     found[(x, 0, k, v[start:])] = None
                 for x, k in index.tails.get(n[:m], ()):
-                    stop = m
-                    while stop < size and v[stop] not in _CUT:
+                    stop = m if end is None else end[m]
+                    while stop < last and v[stop] not in _CUT:
                         stop += 1
                     found[(x, k, len(index.needles[x]), v[:stop])] = None
             if size <= index.longest:
