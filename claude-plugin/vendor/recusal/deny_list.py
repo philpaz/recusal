@@ -6368,8 +6368,8 @@ def deny_list_policy(
         )
 
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
-        # a tool that is neither `Bash` nor `PowerShell` may run a line of either
-        with _credentials.lines_for(tool_name.lower(), str(tool_input.get("command", ""))):
+        shell = _credentials.shell_of(tool_name)
+        with _credentials.lines_for(shell, str(tool_input.get("command", ""))):
             return judged_whole(tool_name, tool_input)
 
     def judged_whole(tool_name: str, tool_input: dict) -> List[Any]:

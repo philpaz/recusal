@@ -4940,6 +4940,11 @@ _TARGET = re.compile(
 #: PowerShell has a `cp` and a `mv` of its own on Windows alone. Off Windows its line runs the
 #: program, which reads the cluster: `cp -rt D:/o ~` passes there too, a limit
 _SHELL: "contextvars.ContextVar[str]" = contextvars.ContextVar("recusal_shell", default="bash")
+#: the shell a call of the tool `Bash` runs its line in, where the host says it is another than
+#: the tool's name does (:func:`bash_lines_for`)
+_BASH_LINES: "contextvars.ContextVar[str]" = contextvars.ContextVar(
+    "recusal_bash_lines", default="bash"
+)
 #: a program that runs a line of the other shell, in a line of each
 _RUNS_OTHER = {
     "bash": re.compile(r"\b(?:pwsh|powershell)\b", re.IGNORECASE),
@@ -4957,6 +4962,26 @@ def lines_for(shell: str, text: str) -> Iterator[None]:
         yield
     finally:
         _SHELL.reset(token)
+
+
+@contextlib.contextmanager
+def bash_lines_for(shell: str) -> Iterator[None]:
+    """The host judging a call within runs a `Bash` line in ``shell``: "bash", "powershell", or
+    "" where it may be either. Only the host knows: Codex names its shell tool `Bash` whatever
+    shell it runs."""
+    token = _BASH_LINES.set(shell)
+    try:
+        yield
+    finally:
+        _BASH_LINES.reset(token)
+
+
+def shell_of(tool_name: str) -> str:
+    """The shell a line of ``tool_name`` is for: `Bash`'s as the host says it
+    (:func:`bash_lines_for`), any other tool's by its name. A tool that is neither `Bash` nor
+    `PowerShell` may run a line of either."""
+    name = tool_name.lower()
+    return _BASH_LINES.get() if name == "bash" else name
 
 
 def cluster_readings() -> Tuple[bool, ...]:
