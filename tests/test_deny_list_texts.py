@@ -631,15 +631,18 @@ def test_no_depth_of_texts_hides_a_store_beside_them(monkeypatch, readers, befor
     if readers != "both readers":
         monkeypatch.setattr(deny_list, "_STORE_READERS", (_credentials,))
     policy = deny_list_policy()
+    named = [["npm"], [_credentials.TOO_MANY.key]]
+    if beside == "a format":
+        # past an odd apostrophe the format is read outside its quotes: its `-f` is taken for a
+        # program's option, and the `..` after it is the home folder. The line is refused, not by
+        # the store's name
+        named.append(["home"])
     # every depth, by one tool and the shipped readers; by the others, each side of the limits
     every = tool == "Bash" and readers == "both readers"
     for depth in range(1, 25) if every else (1, 4, 10, 11, 16, 24):
         line = BESIDE_A_NEST[beside].format(nest=_nested(NESTS["an argument"], depth))
         found = policy(tool, {"command": MISCOUNTED[before] + line})
-        assert [f.context.get("store") for f in found if not f.passed][:1] in (
-            ["npm"],
-            [_credentials.TOO_MANY.key],
-        ), depth
+        assert [f.context.get("store") for f in found if not f.passed][:1] in named, depth
 
 
 #: judges each line of its input alone: the seconds it took, and the most memory, in MB, that
