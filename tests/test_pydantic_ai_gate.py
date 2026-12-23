@@ -238,6 +238,29 @@ class TestPydanticAiGate:
         )
         assert called == [] and "PRIVATE_CREDENTIAL_SENTINEL" not in reason
 
+    def test_detachment_failure_notifies_operator(self, example, adapter, monkeypatch):
+        from recusal import operator_error_handler
+
+        SENTINEL = "PRIVATE_CREDENTIAL_SENTINEL"
+
+        def broken_detach(args):
+            raise RuntimeError(f"copy failed: {SENTINEL}")
+
+        monkeypatch.setattr(adapter, "_detached", broken_detach)
+
+        events = []
+
+        with operator_error_handler(events.append):
+            responses, executed = example.run_calls([("echo", {"text": "unsafe"}, "c1")])
+
+        refusal_reason = responses["c1"][1]
+
+        assert len(events) == 1
+        assert events[0].category == "input_copy"
+        assert SENTINEL in str(events[0].exception)
+        assert SENTINEL not in refusal_reason
+        assert executed == []
+
     @pytest.mark.parametrize("via_hooks", [False, True], ids=["capability", "hooks"])
     @pytest.mark.parametrize("mutating", [False, True], ids=["observational", "mutating"])
     def test_a_mutable_valued_enum_is_refused_before_policy_or_execution(

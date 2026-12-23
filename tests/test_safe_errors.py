@@ -22,10 +22,10 @@ import json
 import pytest
 
 import recusal._adjudicate as adjudicate
-from recusal import AuditLog, Finding
+from recusal import AuditLog, Finding, decide
 from recusal.audit import load, verify_file
 from recusal.claude import gate_tool_use, tool_confirmation
-from recusal.claude_code import decide, run_pretooluse_hook
+from recusal.claude_code import run_pretooluse_hook
 
 SENTINEL = "postgres://svc:PRIVATE_CREDENTIAL_SENTINEL@db.internal/prod"
 SURFACE = "my_runtime.tool_gate"
@@ -434,3 +434,187 @@ def test_the_plugin_and_the_example_hooks_select_safe_errors():
     for name in ("claude_code_gate.py", "allowlist_gate.py"):
         source = (root / "examples" / name).read_text(encoding="utf-8")
         assert "run_pretooluse_hook(policy, safe_errors=True)" in source, name
+
+
+def test_operator_callback_receives_original_policy_exception_and_audit_hash(tmp_path):
+    events = []
+    path = tmp_path / "operator.jsonl"
+
+    decision, reason = decide(
+        "run_sql",
+        {"sql": "SELECT 1"},
+        _raising,
+        audit=AuditLog(path=str(path)),
+        surface=SURFACE,
+        tool_use_id="call-123",
+        safe_errors=True,
+        on_error=events.append,
+    )
+
+    assert decision == "deny"
+    assert SENTINEL not in reason
+    assert "PRIVATE" not in _file_bytes(path)
+
+    assert len(events) == 1
+    event = events[0]
+
+    assert event.category == "policy"
+    assert isinstance(event.exception, VendorError)
+    assert SENTINEL in str(event.exception)
+    assert event.tool_name == "run_sql"
+    assert event.tool_use_id == "call-123"
+    assert isinstance(event.audit_hash, str)
+    assert event.audit_hash
+
+
+def test_operator_callback_failure_does_not_change_refusal(tmp_path):
+    path = tmp_path / "callback-failure.jsonl"
+
+    def broken_callback(event):
+        raise RuntimeError(f"operator destination failed: {SENTINEL}")
+
+    decision, reason = decide(
+        "run_sql",
+        {"sql": "SELECT 1"},
+        _raising,
+        audit=AuditLog(path=str(path)),
+        surface=SURFACE,
+        safe_errors=True,
+        on_error=broken_callback,
+    )
+
+    assert decision == "deny"
+    assert "RECUSAL_POLICY_ERROR (VendorError)" in reason
+    assert SENTINEL not in reason
+    assert "PRIVATE" not in _file_bytes(path)
+
+
+def test_operator_callback_receives_audit_failure_without_assuming_a_hash(tmp_path):
+    events = []
+
+    decision, reason = decide(
+        "Read",
+        {},
+        _passing,
+        audit=AuditLog(
+            path=str(tmp_path / "audit.jsonl"),
+            sinks=[_SinkThatFails()],
+        ),
+        surface=SURFACE,
+        tool_use_id="call-audit-failure",
+        safe_errors=True,
+        on_error=events.append,
+    )
+
+    assert decision == "deny"
+    assert "RECUSAL_AUDIT_UNAVAILABLE" in reason
+
+    assert len(events) == 1
+    event = events[0]
+
+    assert event.category == "audit"
+    assert isinstance(event.exception, VendorError)
+    assert SENTINEL in str(event.exception)
+    assert event.tool_use_id == "call-audit-failure"
+    assert event.audit_hash is None or (
+        isinstance(event.audit_hash, str) and bool(event.audit_hash)
+    )
+
+
+def test_operator_error_handler_receives_errors_from_decide():
+    from recusal import operator_error_handler
+
+    events = []
+
+    with operator_error_handler(events.append):
+        decision, reason = decide(
+            "run_sql",
+            {},
+            _raising,
+            safe_errors=True,
+        )
+
+    assert decision == "deny"
+    assert SENTINEL not in reason
+    assert len(events) == 1
+    assert events[0].category == "policy"
+    assert SENTINEL in str(events[0].exception)
+
+
+@pytest.mark.parametrize("audited", [False, True], ids=["no-audit", "audit"])
+@pytest.mark.parametrize("event_kind", ["policy", "malformed_event"])
+def test_the_hook_answers_first_and_tells_the_operator_once(tmp_path, capsys, audited, event_kind):
+    """A callback that prints to the hook's own stdout never comes ahead of the answer."""
+    from recusal import operator_error_handler
+
+    path = tmp_path / "hook.jsonl"
+    text = "{not json"
+    if event_kind == "policy":
+        text = json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t1"}
+        )
+    events = []
+
+    def printing_callback(event):
+        events.append(event)
+        print("operator:", event.category)
+
+    with operator_error_handler(printing_callback):
+        run_pretooluse_hook(
+            _raising,
+            stdin=io.StringIO(text),
+            audit=AuditLog(path=str(path)) if audited else None,
+            safe_errors=True,
+        )
+
+    first, *rest = capsys.readouterr().out.splitlines()
+    assert json.loads(first)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert rest == [f"operator: {event_kind}"]
+    assert [event.category for event in events] == [event_kind]
+    if audited:
+        assert events[0].audit_hash == load(str(path))[-1]["hash"]
+    else:
+        assert events[0].audit_hash is None
+
+
+@pytest.mark.parametrize("audited", [False, True], ids=["no-audit", "audit"])
+@pytest.mark.parametrize("event_kind", ["policy", "malformed_event"])
+def test_the_codex_hook_answers_first_and_tells_the_operator_once(
+    tmp_path, capsys, audited, event_kind
+):
+    from recusal import operator_error_handler
+    from recusal.codex import run_codex_hook
+
+    path = tmp_path / "codex.jsonl"
+    text = "{not json"
+    if event_kind == "policy":
+        text = json.dumps(
+            {
+                "hook_event_name": "PreToolUse",
+                "cwd": str(tmp_path),
+                "tool_name": "Bash",
+                "tool_input": {"command": "ls"},
+                "tool_use_id": "t1",
+            }
+        )
+    events, answered = [], []
+    err = io.StringIO()
+
+    def callback(event):
+        events.append(event)
+        answered.append(bool(err.getvalue()))
+
+    with operator_error_handler(callback):
+        run_codex_hook(
+            _raising,
+            stdin=io.StringIO(text),
+            stdout=io.StringIO(),
+            stderr=err,
+            audit=AuditLog(path=str(path)) if audited else None,
+            safe_errors=True,
+        )
+
+    assert answered == [True]
+    assert [event.category for event in events] == [event_kind]
+    if audited:
+        assert events[0].audit_hash == load(str(path))[-1]["hash"]

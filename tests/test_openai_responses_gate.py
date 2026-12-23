@@ -2046,14 +2046,21 @@ class TestWhatCannotBeTiedToWhatRuns:
             for name, parameter in inspect.signature(decide).parameters.items()
             if parameter.kind is inspect.Parameter.KEYWORD_ONLY
         }
-        assert module._RECORD_KEYWORDS == keywords - {"safe_errors", "tool_use_id", "fail_closed"}
-        assert module._CALL_KEYWORDS == keywords - {"safe_errors", "fail_closed"}
-        assert set(module._NOT_TAKEN) == {"tool_use_id", "fail_closed"}
+        assert module._RECORD_KEYWORDS == keywords - {
+            "safe_errors",
+            "tool_use_id",
+            "fail_closed",
+            "on_error",
+        }
+        assert module._CALL_KEYWORDS == keywords - {"safe_errors", "fail_closed", "on_error"}
+        assert set(module._NOT_TAKEN) == {"tool_use_id", "fail_closed", "on_error"}
+
         assert set(module._NEED_AUDIT) == keywords - {
             "audit",
             "allow_on_pass",
             "safe_errors",
             "fail_closed",
+            "on_error",
         }
 
     # --- the copy the policy judges -------------------------------------------------------

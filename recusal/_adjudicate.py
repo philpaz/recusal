@@ -16,8 +16,20 @@ function's history is in that file's.
 """
 
 from collections.abc import Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    ContextManager,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+)
 
 from .authorization import fingerprint as _strict_fingerprint
 from .evidence import Finding, Verdict, compute_verdict
@@ -27,6 +39,98 @@ if TYPE_CHECKING:  # runtime never needs the import; the hook only calls audit.a
 
 # A policy maps a proposed tool call to evidence findings.
 Policy = Callable[[str, dict], List[Any]]
+
+
+@dataclass(frozen=True)
+class ErrorEvent:
+    """An unexpected exception reported to the operator, never to the model."""
+
+    category: str
+    exception: BaseException
+    tool_name: Optional[str] = None
+    tool_use_id: Optional[str] = None
+    audit_hash: Optional[str] = None
+
+
+ErrorCallback = Callable[[ErrorEvent], None]
+
+_OPERATOR_ERROR_HANDLER: ContextVar[Optional[ErrorCallback]] = ContextVar(
+    "recusal_operator_error_handler",
+    default=None,
+)
+
+
+@contextmanager
+def operator_error_handler(callback: ErrorCallback) -> Iterator[None]:
+    """Route unexpected gate exceptions to an operator callback for this execution scope.
+
+    Useful with framework adapters that call ``decide`` internally:
+
+        with operator_error_handler(my_callback):
+            agent.run(...)
+
+    The callback is best-effort. Its exceptions never affect the gate.
+    """
+    if not callable(callback):
+        raise TypeError("callback must be callable")
+
+    token = _OPERATOR_ERROR_HANDLER.set(callback)
+    try:
+        yield
+    finally:
+        _OPERATOR_ERROR_HANDLER.reset(token)
+
+
+def _notify_operator_error(
+    exc: BaseException,
+    *,
+    category: str,
+    tool_name: Optional[str] = None,
+    tool_use_id: Optional[str] = None,
+    audit_hash: Optional[str] = None,
+    on_error: Optional[ErrorCallback] = None,
+) -> None:
+    """Deliver one original exception to the configured operator channel.
+
+    This function must never affect the enforcement decision.
+    """
+    callback = on_error if on_error is not None else _OPERATOR_ERROR_HANDLER.get()
+    if callback is None:
+        return
+
+    event = ErrorEvent(
+        category=category,
+        exception=exc,
+        tool_name=tool_name,
+        tool_use_id=tool_use_id,
+        audit_hash=audit_hash,
+    )
+
+    try:
+        callback(event)
+    except BaseException:  # noqa: BLE001 - operator reporting must never change the gate
+        pass
+
+
+def _notify_operator_errors(
+    errors: List[Tuple[str, BaseException]],
+    *,
+    tool_name: Optional[str] = None,
+    tool_use_id: Optional[str] = None,
+    audit_hash: Optional[str] = None,
+    on_error: Optional[ErrorCallback] = None,
+) -> None:
+    """Deliver errors captured during one adjudication."""
+    for category, exc in errors:
+        _notify_operator_error(
+            exc,
+            category=category,
+            tool_name=tool_name,
+            tool_use_id=tool_use_id,
+            audit_hash=audit_hash,
+            on_error=on_error,
+        )
+
 
 #: Return values that are not a collection of findings and must not be read as "none".
 _NOT_FINDINGS = (bool, int, float, complex, str, bytes, bytearray)
@@ -89,6 +193,7 @@ def _adjudicate(
     allow_on_pass: bool,
     fail_closed: bool,
     safe_errors: bool = False,
+    errors: Optional[List[Tuple[str, BaseException]]] = None,
 ) -> Tuple[str, str, Verdict]:
     """``decide`` plus the Verdict that drove it, so a caller can put it on the record.
 
@@ -100,6 +205,9 @@ def _adjudicate(
         # status/passed) fails closed here rather than silently degrading to PASS.
         verdict = compute_verdict(findings, strict=True)
     except Exception as exc:  # noqa: BLE001, a buggy policy must not silently disable the gate
+        if errors is not None:
+            errors.append(("policy", exc))
+
         detail = _error_detail(exc, code=_POLICY_ERROR, safe_errors=safe_errors)
         if fail_closed:
             verdict = compute_verdict(
@@ -138,6 +246,7 @@ def decide(
     actor: Optional[str] = None,
     control: Optional[Dict[str, Any]] = None,
     safe_errors: bool = False,
+    on_error: Optional[ErrorCallback] = None,
 ) -> Tuple[str, str]:
     """Run the policy, fold to a verdict, return ``(decision, reason)``.
 
@@ -179,9 +288,14 @@ def decide(
     invocation apart from what it passes here. The framework adapters under ``examples/``
     do this at their execution seam; the conformance suite's invariant 11 holds them to it.
     """
+    if on_error is not None and not callable(on_error):
+        raise TypeError("on_error must be callable")
+
+    errors: List[Tuple[str, BaseException]] = []
     if audit is None:
         if any(v is not None for v in (surface, tool_use_id, actor, control)):
             raise ValueError("surface, tool_use_id, actor and control require audit=")
+
         decision, reason, _ = _adjudicate(
             tool_name,
             tool_input,
@@ -189,7 +303,15 @@ def decide(
             allow_on_pass=allow_on_pass,
             fail_closed=fail_closed,
             safe_errors=safe_errors,
+            errors=errors,
         )
+
+        _notify_operator_errors(
+            errors,
+            tool_name=tool_name,
+            on_error=on_error,
+        )
+
         return decision, reason
     if not isinstance(surface, str) or not surface or surface != surface.strip():
         raise ValueError("audit= requires surface, a nonempty name of the adjudicating runtime")
@@ -204,7 +326,10 @@ def decide(
     # it, so a policy that mutates its argument cannot write the mutation onto the record
     # while the caller executes the proposal.
     input_sha256, refused = _bind_input(
-        tool_input, fail_closed=fail_closed, safe_errors=safe_errors
+        tool_input,
+        fail_closed=fail_closed,
+        safe_errors=safe_errors,
+        errors=errors,
     )
     if refused is not None:
         decision, reason, verdict = refused
@@ -216,6 +341,7 @@ def decide(
             allow_on_pass=allow_on_pass,
             fail_closed=fail_closed,
             safe_errors=safe_errors,
+            errors=errors,
         )
     return _record(
         audit,
@@ -231,6 +357,8 @@ def decide(
         actor=actor,
         fail_closed=fail_closed,
         safe_errors=safe_errors,
+        errors=errors,
+        on_error=on_error,
     )
 
 
@@ -295,6 +423,10 @@ def _record(
     fail_closed: bool,
     safe_errors: bool = False,
     guard: Optional[Callable[[Dict[str, Any]], ContextManager[Any]]] = None,
+    errors: Optional[List[Tuple[str, BaseException]]] = None,
+    on_error: Optional[ErrorCallback] = None,
+    notify_errors: bool = True,
+    audit_hash_out: Optional[List[Optional[str]]] = None,
 ) -> Tuple[str, str]:
     """Append one adjudication to ``audit``: the ONE recording path for every surface.
 
@@ -318,9 +450,14 @@ def _record(
     receipt = _Receipt()
     receipt.guard = guard
     token = _RECEIPT.set(receipt)
+    result = (decision, reason)
+
     try:
         audit.append(verdict, action=action, actor=actor)
     except Exception as exc:  # noqa: BLE001 - an unwritable log must not go unnoticed
+        if errors is not None:
+            errors.append(("audit", exc))
+
         if fail_closed:
             detail = _error_detail(exc, code=_AUDIT_UNAVAILABLE, safe_errors=safe_errors)
             refused = (
@@ -329,13 +466,29 @@ def _record(
             )
             # one line, as a hook writes it: the correction records the words the caller gives
             refused = " ".join(refused.split())
+
             if receipt.seq is not None and (decision != "deny" or "decided_by" in action):
                 _correct(audit, receipt, action, actor, refused, detail)
-            return "deny", refused
+
+            result = ("deny", refused)
+
     finally:
         _RECEIPT.reset(token)
         receipt.log = False  # no log: a task a sink started keeps this context
-    return decision, reason
+
+    if audit_hash_out is not None:
+        audit_hash_out.append(receipt.hash)
+
+    if notify_errors:
+        _notify_operator_errors(
+            errors or [],
+            tool_name=tool_name,
+            tool_use_id=event_ids.get("tool_use_id"),
+            audit_hash=receipt.hash,
+            on_error=on_error,
+        )
+
+    return result
 
 
 def _correct(
@@ -463,7 +616,11 @@ def _input_fingerprint(tool_input: dict) -> str:
 
 
 def _bind_input(
-    tool_input: dict, *, fail_closed: bool, safe_errors: bool = False
+    tool_input: dict,
+    *,
+    fail_closed: bool,
+    safe_errors: bool = False,
+    errors: Optional[List[Tuple[str, BaseException]]] = None,
 ) -> Tuple[Optional[str], Optional[Tuple[str, str, Verdict]]]:
     """Fingerprint a proposed input for its audit record, before the policy sees it.
 
@@ -475,8 +632,12 @@ def _bind_input(
     try:
         return _input_fingerprint(tool_input), None
     except Exception as exc:  # noqa: BLE001 - an input the record cannot bind must not slip through
+        if errors is not None:
+            errors.append(("input_binding", exc))
+
         if not fail_closed:
             return None, None
+
         detail = _error_detail(exc, code=_INPUT_BINDING_ERROR, safe_errors=safe_errors)
         verdict = compute_verdict(
             [Finding.fail("recusal_unfingerprintable_input", severity="CRITICAL", message=detail)]

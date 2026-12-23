@@ -1326,6 +1326,24 @@ Article 12 record-keeping: in a regulated deployment, this can provide one audit
 decision artifact within the broader system of records, controls, evidence retention,
 and deployment governance.
 
+### Operator error reporting
+
+When `safe_errors=True` hides exception details from model-facing responses, use
+`operator_error_handler()` to receive the original errors separately.
+
+```python
+from recusal import ErrorEvent, operator_error_handler
+
+
+def report_error(event: ErrorEvent) -> None:
+    # Route this to a protected operator logging or monitoring destination.
+    print(event.category, event.tool_name, event.tool_use_id)
+
+
+with operator_error_handler(report_error):
+    agent.run(...)
+```
+
 ## Why an independent gate
 
 The reflex fix for agent safety is another model asking "does this action look OK?", but a

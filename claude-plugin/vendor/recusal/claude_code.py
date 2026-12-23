@@ -73,6 +73,7 @@ from ._adjudicate import (  # noqa: F401, re-exported: the public path is this m
     _AUTHORITATIVE_CONTROL_KEYS,
     _HOOK_SURFACE,
     _MALFORMED_EVENT,
+    ErrorCallback,
     Policy,
     _adjudicate,
     _bind_input,
@@ -81,6 +82,7 @@ from ._adjudicate import (  # noqa: F401, re-exported: the public path is this m
     _findings_of,
     _identity_getter,
     _input_fingerprint,
+    _notify_operator_errors,
     _record,
     _reset_control_identity,
     findings_of,
@@ -109,6 +111,7 @@ def decide(
     actor: Optional[str] = None,
     control: Optional[Dict[str, Any]] = None,
     safe_errors: bool = False,
+    on_error: Optional[ErrorCallback] = None,
 ) -> Tuple[str, str]:
     return _decide_impl(
         tool_name,
@@ -122,6 +125,7 @@ def decide(
         actor=actor,
         control=control,
         safe_errors=safe_errors,
+        on_error=on_error,
     )
 
 
@@ -252,6 +256,8 @@ def run_pretooluse_hook(
     tool_name: Optional[str] = None
     input_sha256: Optional[str] = None
     event_ids: Dict[str, Any] = {}
+    errors: List[Tuple[str, BaseException]] = []
+    audit_hash: List[Optional[str]] = []
     try:
         if own_stdin and hasattr(stdin, "reconfigure"):
             # the event is UTF-8; Windows would read it in its own code page, and a path with a
@@ -296,7 +302,10 @@ def run_pretooluse_hook(
             # BEFORE the policy sees the input, so the record binds the proposal and not
             # whatever a mutating policy left in the dict
             input_sha256, refused = _bind_input(
-                tool_input, fail_closed=fail_closed, safe_errors=safe_errors
+                tool_input,
+                fail_closed=fail_closed,
+                safe_errors=safe_errors,
+                errors=errors,
             )
         # the folder the call runs in, taken once: the event's, else the process's. The
         # guard and the settings (call_folder) judge the call in this same folder. The
@@ -321,8 +330,10 @@ def run_pretooluse_hook(
                     allow_on_pass=allow_on_pass,
                     fail_closed=fail_closed,
                     safe_errors=safe_errors,
+                    errors=errors,
                 )
     except Exception as exc:  # noqa: BLE001 - a malformed event must not silently disable the gate
+        errors.append(("malformed_event", exc))
         detail = _error_detail(exc, code=_MALFORMED_EVENT, safe_errors=safe_errors)
         if not fail_closed:
             # fail-open: defer to Claude Code's normal flow. Still a decision: if a log
@@ -353,7 +364,16 @@ def run_pretooluse_hook(
                     control=control,
                     actor=actor,
                     fail_closed=False,
+                    errors=errors,
+                    notify_errors=False,
+                    audit_hash_out=audit_hash,
                 )
+
+            _notify_operator_errors(
+                errors,
+                tool_name=tool_name,
+                audit_hash=audit_hash[0] if audit_hash else None,
+            )
             return None
         decision, reason = "deny", f"Recusal failed closed: malformed PreToolUse event ({detail})"
         verdict = compute_verdict(
@@ -375,9 +395,18 @@ def run_pretooluse_hook(
             actor=actor,
             fail_closed=fail_closed,
             safe_errors=safe_errors,
+            errors=errors,
+            notify_errors=False,  # the operator hears after the answer is written
+            audit_hash_out=audit_hash,
         )
 
     if decision == "defer":
+        _notify_operator_errors(
+            errors,
+            tool_name=tool_name,
+            tool_use_id=event_ids.get("tool_use_id"),
+            audit_hash=audit_hash[0] if audit_hash else None,
+        )
         return None
 
     output = {
@@ -389,6 +418,13 @@ def run_pretooluse_hook(
     }
     json.dump(output, stdout)
     stdout.write("\n")
+
+    _notify_operator_errors(
+        errors,
+        tool_name=tool_name,
+        tool_use_id=event_ids.get("tool_use_id"),
+        audit_hash=audit_hash[0] if audit_hash else None,
+    )
     return output
 
 

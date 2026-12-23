@@ -55,6 +55,7 @@ from ._adjudicate import (
     _bind_input,
     _control_identity,
     _error_detail,
+    _notify_operator_errors,
     _record,
     _reset_control_identity,
 )
@@ -539,6 +540,8 @@ def _run_codex_hook(
     decided_by = DECIDED_BY_POLICY
     if watchdog is not None:
         watchdog.context = {"actor": actor, "control": control}
+    errors: List[Tuple[str, BaseException]] = []
+    audit_hash: List[Optional[str]] = []
     try:
         event = _read_event(stdin, own_stdin)
         tool_name = event["tool_name"]
@@ -556,7 +559,7 @@ def _run_codex_hook(
         refused = None
         if audit is not None:
             input_sha256, refused = _bind_input(
-                tool_input, fail_closed=fail_closed, safe_errors=safe_errors
+                tool_input, fail_closed=fail_closed, safe_errors=safe_errors, errors=errors
             )
         if watchdog is not None:
             watchdog.context = {
@@ -585,10 +588,12 @@ def _run_codex_hook(
                 allow_on_pass=False,
                 fail_closed=fail_closed,
                 safe_errors=safe_errors,
+                errors=errors,
             )
             if any(f.check == "recusal_policy_error" for f in verdict.failures):
                 decided_by = "gate:policy_error"
     except BaseException as exc:  # noqa: BLE001 - nothing may end the gate with a pass
+        errors.append(("malformed_event", exc))
         # BaseException: a policy that calls sys.exit(0) would otherwise end this process
         # with exit 0 and no output, which Codex reads as a pass
         detail = _error_detail(exc, code=_MALFORMED_EVENT, safe_errors=safe_errors)
@@ -631,14 +636,31 @@ def _run_codex_hook(
             fail_closed=fail_closed,
             safe_errors=safe_errors,
             guard=watchdog.commit if watchdog is not None else None,
+            errors=errors,
+            notify_errors=False,
+            audit_hash_out=audit_hash,
         )
     if watchdog is not None and not watchdog.claim():
         # the watchdog answered first, and its answer ends the process: write nothing
         threading.Event().wait()
 
     if decision != "deny":
+        _notify_operator_errors(
+            errors,
+            tool_name=tool_name,
+            tool_use_id=event_ids.get("tool_use_id"),
+            audit_hash=audit_hash[0] if audit_hash else None,
+        )
         return 0
+
     _answer(stdout, stderr, " ".join(str(reason).split()) or _DEFAULT_REASON)
+
+    _notify_operator_errors(
+        errors,
+        tool_name=tool_name,
+        tool_use_id=event_ids.get("tool_use_id"),
+        audit_hash=audit_hash[0] if audit_hash else None,
+    )
     return 2
 
 
