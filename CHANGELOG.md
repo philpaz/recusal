@@ -45,6 +45,19 @@ adapter is a separate distribution on PyPI under its own version and tag.
   page, with two changes beside them: `recusal-langchain` requires `recusal-langgraph` 0.3.1, and
   `recusal-llamaindex` has a clearer reason where none of the arguments' names can be shown. What
   is refused does not change.
+- **The timed test of long lines judges how a line's time grows and what it costs, not its
+  seconds** (`tests/test_deny_list_protected_tools.py`). Each of the 48 lines kept to the
+  length limit had to be judged within 0.5 seconds, a fixed wall that a busy runner crossed
+  with no change to the gate. Each line is now judged beside a quarter and an eighth of itself
+  and beside a short reference line, in the same child process. Its time may grow at most 2.5
+  times faster than its length, and its cost (its time over the reference's) is bounded per
+  line at twice the largest of 18 readings: two runs on each system and Python CI tests
+  (Linux on 3.9 to 3.15, macOS and Windows on 3.12). Across those readings a line's cost moved
+  by at most 1.40 times, and its growth was at most 1.66. The reference's own time over a
+  plain Python loop is kept within 1.75 to 12.75 (measured 3.59 to 6.31), and a line over 4
+  seconds fails whatever the reference (the slowest measured was 0.56). The gate as it
+  stood before each of the two slowdowns these lines were written for fails these bounds.
+  What is refused does not change.
 
 ### Fixed
 
