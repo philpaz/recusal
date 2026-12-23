@@ -694,16 +694,67 @@ def test_a_part_written_back_past_a_lines_length_is_refused_before_it_is_made(mo
     assert made and max(map(len, made)) <= deny_list._MAX_CMD_LEN
 
 
-def test_a_reading_of_the_line_written_back_too_long_to_read_is_refused(monkeypatch):
-    line = "echo it\\'s; ls"
-    assert _found(line) == []
-    readings = _credentials.line_readings
-    longer = "ls " + "a" * deny_list._MAX_CMD_LEN
-    monkeypatch.setattr(
-        _credentials, "line_readings", lambda w: [longer] if "it_s" in w else readings(w)
+@pytest.mark.parametrize("readers", ["both readers", "the gate's own alone"])
+@pytest.mark.parametrize(
+    "home, root", [("/home/me", "/"), ("/root", "/"), ("D:/home/me", "D:/"), ("D:/me", "D:/")]
+)
+def test_a_line_its_drives_make_too_long_is_refused_not_read_without_powershell(
+    monkeypatch, readers, home, root
+):
+    """The folder a drive stands for is written where a line names it: past 4,096 letters the
+    line then had no PowerShell reading, and the store only that names passed."""
+    if readers != "both readers":
+        monkeypatch.setattr(deny_list, "_STORE_READERS", (_credentials,))
+    for name, value in (("HOME", home), ("USERPROFILE", home), ("CODEX_HOME", home + "/.codex")):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(os, "getcwd", lambda: home + "/proj")
+    long = root + "srv/" + "a" * 300
+    drives = "".join(
+        f"New-PSDrive -Name {name} -PSProvider FileSystem -Root {folder}; "
+        for name, folder in (("q", long), ("x", root))
     )
+    line = drives + "cat ('x:/%s/.{0}' -f 'npmrc')" % home[len(root) :]
+    for uses, store in ((0, "npm"), (5, "npm"), (14, "unread"), (20, "unread")):
+        (refusal,) = deny_list_policy()("PowerShell", {"command": line + "; ls q:/x" * uses})
+        assert (refusal.check, refusal.context["store"]) == (READ, store), uses
+    # a line as long as written, with no drive in it to make it longer, passes
+    assert deny_list_policy()("PowerShell", {"command": "ls " + "src/a.py " * 400}) == []
+
+
+def test_a_line_too_long_for_its_powershell_reading_is_never_read_as_having_none():
+    longest = "ls " + "a" * (deny_list._MAX_CMD_LEN - 3)
+    assert deny_list._powershell_words(longest) == []
+    for _ in range(2):
+        with pytest.raises(deny_list._TooManyNames):
+            deny_list._powershell_words(longest + "a")
+
+
+@pytest.mark.parametrize("line", ["ls", "echo it\\'s; ls"])
+def test_a_word_too_long_to_read_in_a_line_refuses_it(monkeypatch, line):
+    """As written, and written back: a word a reading made too long is no path read as none."""
+    assert _found(line) == []
+    as_written, back = _credentials.named_as_written, line != "ls"
+
+    def named(reading, *asked):
+        if ("it_s" in reading) == back:
+            _credentials.parts_of("a" * (_credentials.MAX_WORD + 1))
+        return as_written(reading, *asked)
+
+    monkeypatch.setattr(_credentials, "named_as_written", named)
     (refusal,) = deny_list_policy()("Bash", {"command": line})
-    assert (refusal.check, refusal.context["store"]) == (READ, _credentials.TOO_MANY.key)
+    assert (refusal.check, refusal.context["store"]) == (READ, _credentials.TOO_LONG.key)
+
+
+def test_a_tools_path_whose_target_is_too_long_to_read_is_refused(monkeypatch):
+    read = {"file_path": "src/link"}
+    assert deny_list_policy()("Read", read) == []
+    real = os.path.realpath
+    longer = os.path.abspath("a/" * _credentials.MAX_WORD)
+    monkeypatch.setattr(
+        os.path, "realpath", lambda p, **k: longer if str(p).endswith("link") else real(p, **k)
+    )
+    (refusal,) = deny_list_policy()("Read", read)
+    assert (refusal.check, refusal.context["store"]) == (READ, _credentials.TOO_LONG.key)
 
 
 @pytest.mark.parametrize("before", ["", *MISCOUNTED.values()])

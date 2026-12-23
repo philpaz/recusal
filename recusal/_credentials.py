@@ -423,7 +423,8 @@ def parts_of(word: str, known: Sequence[Tuple[str, str]] = (), read: bool = True
     a part read as :data:`COMPUTED`. An empty list for a word that is no path, or all
     computed. ``read`` off: a path written in full is kept as written (``c:/users/me``
     stays so; ``~``, a variable and ``~bob`` are still read), for a join that climbs from
-    where a folder is (:func:`_walked`); :func:`_read` reads it."""
+    where a folder is (:func:`_walked`); :func:`_read` reads it. Raises
+    :class:`TooLongToRead` for a word longer than :data:`MAX_WORD`."""
     return list(_parts_of(word, tuple(known), read, os.name == "nt"))
 
 
@@ -433,7 +434,9 @@ def _parts_of(
 ) -> List[str]:
     # its answer is kept by all it depends on: where the home folder is comes in ``known``
     # (:func:`places`, read from the environment each time it is asked), never from here
-    if not word or len(word) > MAX_WORD or "\n" in word or COMPUTED in word:
+    if len(word) > MAX_WORD:
+        raise TooLongToRead  # never as no path: the line, or the tool's path, is refused
+    if not word or "\n" in word or COMPUTED in word:
         return []
     text = _folded(_slashes(word.strip()).lower())
     if windows:
@@ -1278,6 +1281,11 @@ _JUDGED_BY: "contextvars.ContextVar[float]" = contextvars.ContextVar(
 
 class TooMuchWork(Exception):
     """Reading a line took more than :data:`WORK_BUDGET` steps (:func:`counted_work`)."""
+
+
+class TooLongToRead(Exception):
+    """A word of more than :data:`MAX_WORD` letters stood where a path is read
+    (:func:`parts_of`): a reading of the line made it longer than the line itself may be."""
 
 
 class TooSlowToJudge(Exception):

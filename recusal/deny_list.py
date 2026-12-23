@@ -2471,7 +2471,8 @@ def _powershell_words(
     protected items of a folder ``Get-ChildItem`` lists.
 
     Every line is read: there is no form a line must hold first. Raises
-    :class:`_TooManyNames`, refusing the line, past ``_POWERSHELL_COPIES`` copies,
+    :class:`_TooManyNames`, refusing the line, past ``_MAX_CMD_LEN`` letters in it,
+    ``_POWERSHELL_COPIES`` copies,
     ``_POWERSHELL_READINGS`` readings in all, ``_POWERSHELL_CHARS`` letters in them, or a
     cap of the reader's own (the steps all the
     readings may take together, a value's length, the variables set, the depth of
@@ -2482,7 +2483,7 @@ def _powershell_words(
     is read anew where they are more than are left. ``bare``: given the readings there are
     for no ``needles``, or that they are not known (:class:`recusal._powershell.Bare`)."""
     if len(cmd) > _MAX_CMD_LEN:
-        return []
+        raise _TooManyNames  # never as no reading: a reading of the line grew past its limit
     line = _powershell.unbroken(cmd)
     # every reading is read from its start, and all of them from one budget of steps
     budget = [_powershell.MAX_STEPS]
@@ -5894,6 +5895,8 @@ def deny_list_policy(
                     found = stores_named(command, reader)
         except _credentials.TooMuchWork:
             return [too_much_work(command)]
+        except _credentials.TooLongToRead:
+            return [credential_finding(_credentials.TOO_LONG)]
         if reader is _credentials:
             call.lines[command] = work[0]
         return found
@@ -5916,6 +5919,8 @@ def deny_list_policy(
                         found = stores_written_back(command)
             except _credentials.TooMuchWork:
                 found = [too_much_work(command)]
+            except _credentials.TooLongToRead:
+                found = [credential_finding(_credentials.TOO_LONG)]
             _judging_in_time()
             if found:
                 return found
@@ -5937,9 +5942,6 @@ def deny_list_policy(
         again = dict.fromkeys(r for w in lines for r in (w, *_credentials.line_readings(w)))
         for read in (spoken, *_credentials.line_readings(spoken)):
             again.pop(read, None)  # read before, and nothing found
-        if any(len(reading) > _MAX_CMD_LEN for reading in again):
-            # a link's or a name's text written into it: too long for its PowerShell reading
-            return [credential_finding(_credentials.TOO_MANY)]
         return stores_in(again, _credentials, call.started + _JUDGE_SECONDS)
 
     def stores_named(command: str, reader: Any) -> List[Any]:
@@ -6002,6 +6004,8 @@ def deny_list_policy(
             # the copies (the reader before this one may have used it) nothing else refuses
             # either: the line is unread
             copies, late = [judged], by is not None or time.monotonic() > deadline
+        # a copy longer than a line may be has no PowerShell reading: unread
+        late = late or any(len(copy) > _MAX_CMD_LEN for copy in copies)
         # a bash loop's variable has its value in the copies; its items are words of the
         # line as written, read there as the shell reads them
         looped = [m.group(1) for m in _SH_LOOP_NAME.finditer(judged)] if copies != [judged] else []
@@ -6188,9 +6192,12 @@ def deny_list_policy(
             except (OSError, ValueError):
                 pass
             for path in paths:
-                found = reader.named_path(
-                    path, known, here, env_file_reads, folders, filters, deep=True
-                )
+                try:
+                    found = reader.named_path(
+                        path, known, here, env_file_reads, folders, filters, deep=True
+                    )
+                except _credentials.TooLongToRead:  # the value is not, the whole path is
+                    found = _credentials.TOO_LONG
                 if found is not None:
                     acted = _TOOL_ACTIONS.get(low) or _tool_action(low, folders)
                     if written in destinations:

@@ -305,8 +305,12 @@ def test_the_parts_of_a_path(home):
     assert cr.parts_of("/etc/passwd") == ["", "etc", "passwd"]
     assert cr.parts_of("../x") == ["..", "x"]
     assert cr.parts_of("~/..") == ["~", ".."]
-    for no_path in ("", "$x", "${x}", "$(cmd)", "a\nb", "x" * (cr.MAX_WORD + 1), "\x01"):
+    for no_path in ("", "$x", "${x}", "$(cmd)", "a\nb", "\x01"):
         assert cr.parts_of(no_path) == []
+    for _ in range(2):  # raised each time, never kept as an answer
+        with pytest.raises(cr.TooLongToRead):
+            cr.parts_of("x" * (cr.MAX_WORD + 1))
+    assert cr.parts_of("x" * cr.MAX_WORD) == ["x" * cr.MAX_WORD]
 
 
 def test_a_variable_that_moves_a_store_is_read_where_the_gate_runs(tmp_path, monkeypatch):
