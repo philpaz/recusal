@@ -23,8 +23,11 @@ CODEX_HOME point at a temporary folder."""
 import builtins
 import json
 import os
+import random
+import re
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 
 import pytest
@@ -683,6 +686,23 @@ def test_what_is_written_back_stays_within_a_lines_length_at_any_depth(nest):
         assert took < 1 and held < 60, (tool, line, took, held)
         # some shallow ones the reader of PowerShell reads to their end, and they pass
         assert refused == [_credentials.TOO_MANY.key] or (depth <= 8 and not refused), (tool, line)
+
+
+def test_an_escaped_command_is_written_as_it_was_and_in_one_pass(monkeypatch):
+    """A run of backslashes is read from its first one alone; from each of them, it wrote the
+    same and took the square of the run in steps."""
+    monkeypatch.setattr(deny_list, "_TEXT_IN_TWO", re.compile(r"(?!)"))  # the quotes alone
+    drawn = random.Random(23)
+    for _ in range(4000):
+        run = "".join(
+            drawn.choice(["\\" * drawn.randrange(1, 9), '"', '"', "a", " ", "\n", "'", "$(", ")"])
+            for _ in range(drawn.randrange(24))
+        )
+        as_it_was = re.sub(r'(\\*)"', lambda m: m.group(1) * 2 + '\\"', run)
+        assert deny_list._escaped(run) == as_it_was, run
+    began = time.perf_counter()
+    assert deny_list._escaped("\\" * 200_000) == "\\" * 200_000  # 20 billion steps, from each
+    assert time.perf_counter() - began < 1
 
 
 def test_a_part_written_back_past_a_lines_length_is_refused_before_it_is_made(monkeypatch):

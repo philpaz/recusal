@@ -2328,7 +2328,8 @@ def _escaped(run: str) -> str:
     text at the first quote that is not escaped, and reads an escaped one in a command of the
     text as a letter (``"$(grep -r "x" src)"``)."""
     run = _TEXT_IN_TWO.sub(_in_single, run)
-    return re.sub(r'(\\*)"', lambda m: m.group(1) * 2 + '\\"', run)
+    # from the first backslash of a run alone: from each, a long run took its square in steps
+    return re.sub(r'(?<!\\)(\\*)"', lambda m: m.group(1) * 2 + '\\"', run)
 
 
 def _in_step(line: str, powershell: bool) -> List[str]:
