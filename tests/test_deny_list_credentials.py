@@ -576,7 +576,9 @@ def test_a_variable_is_read_as_each_of_its_values_in_every_pairing():
     assert spell("$x$y", {"x": ["1", "2"], "y": ["a", "b"]}) == ["1a", "1b", "2a", "2b"]
     assert spell(r"a\b", {}) == [r"a\b", "ab"]
     assert spell("$x", {"x": ["$y"], "y": ["$x"]}) == ["$()"]
-    assert spell("$x", {"x": ["v" * cr.MAX_WORD + "v"]}) == []
+    assert spell("$x", {"x": ["v" * cr.MAX_WORD]}) == ["v" * cr.MAX_WORD]
+    with pytest.raises(cr.TooLongToRead):  # it was left out, and so was the store it may name
+        spell("$x", {"x": ["v" * cr.MAX_WORD + "v"]})
     # more pairings than are read: the word is read with its variables computed too
     values = {name: [name + str(n) for n in range(5)] for name in "abc"}
     assert len(spell("$a$b$c", values)) == cr.MAX_SPELLINGS + 1

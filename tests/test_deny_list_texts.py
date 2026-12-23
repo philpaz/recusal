@@ -765,6 +765,27 @@ def test_a_word_too_long_to_read_in_a_line_refuses_it(monkeypatch, line):
     assert (refusal.check, refusal.context["store"]) == (READ, _credentials.TOO_LONG.key)
 
 
+@pytest.mark.parametrize("readers", ["both readers", "the gate's own alone"])
+@pytest.mark.parametrize(
+    "tool, line",
+    [
+        ("Bash", "p=" + "./" * 1000 + "; cat $p$p$p../.npmrc"),
+        ("Bash", "p=" + "./" * 1000 + "; q=$p$p; cat $q$p../.npmrc"),
+        # PowerShell's own `$p = '...'` was refused already, for the length of its readings
+        ("PowerShell", "p=" + "./" * 1000 + "; gc $p$p$p../.npmrc"),
+        ("mcp__shell__run", "p=" + "./" * 1000 + '; cat "$p$p$p../.npmrc"'),
+    ],
+)
+def test_a_word_its_values_make_too_long_to_read_is_refused(monkeypatch, readers, tool, line):
+    if readers != "both readers":
+        monkeypatch.setattr(deny_list, "_STORE_READERS", (_credentials,))
+    assert [f.check for f in deny_list_policy()(tool, {"command": line})] == [READ]
+    for short in (line.replace("./" * 1000, "./"), line.replace(".npmrc", "x.py", 1)):
+        short = short.replace("./" * 1000, "./" * 9)
+        found = [f.check for f in deny_list_policy()(tool, {"command": short})]
+        assert found == ([READ] if ".npmrc" in short else [])
+
+
 def test_a_tools_path_whose_target_is_too_long_to_read_is_refused(monkeypatch):
     read = {"file_path": "src/link"}
     assert deny_list_policy()("Read", read) == []

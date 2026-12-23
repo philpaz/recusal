@@ -1285,7 +1285,8 @@ class TooMuchWork(Exception):
 
 class TooLongToRead(Exception):
     """A word of more than :data:`MAX_WORD` letters stood where a path is read
-    (:func:`parts_of`): a reading of the line made it longer than the line itself may be."""
+    (:func:`parts_of`), or was made of a variable's values (:func:`_spellings`): a reading of
+    the line made it longer than the line itself may be."""
 
 
 class TooSlowToJudge(Exception):
@@ -3140,7 +3141,8 @@ def _spellings(word: str, assigned: Dict[str, List[str]]) -> List[str]:
     bash's escape, and each variable the line set read as each of its values, in every
     pairing of them. Past :data:`MAX_SPELLINGS`, and for a value that names variables
     :data:`MAX_NESTED` deep, the word is also read with those variables as pieces
-    computed when the line runs: what is written beside them still names a store."""
+    computed when the line runs: what is written beside them still names a store. Raises
+    :class:`TooLongToRead` for a word its values make longer than :data:`MAX_WORD`."""
     forms = [word]
     if "\\" in word:
         forms.append(_unescaped(word))
@@ -3158,8 +3160,9 @@ def _spellings(word: str, assigned: Dict[str, List[str]]) -> List[str]:
         first = next((m for m in _VARIABLE.finditer(text) if name_of(m) in assigned), None)
         if first is None or depth > MAX_NESTED:
             final = text if first is None else computed(text)
-            if len(final) <= MAX_WORD:
-                out.setdefault(final)
+            if len(final) > MAX_WORD:
+                raise TooLongToRead  # never left out: the word may name a store
+            out.setdefault(final)
             return
         name = name_of(first)
         values: Dict[str, None] = {}
