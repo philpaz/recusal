@@ -2969,7 +2969,10 @@ def _is_prose(command: Sequence[str], position: int) -> bool:
         acts = _ACTION_OF.get(program) in ("copy", "move", "remove", "archive", "send")
         return not (acts or program in _COPIERS or program in _NO_SWITCH)
     if option == "-m":
-        return program in _COMMITS or _COMMITS_WITH.get(program, "-m -") in words
+        # its command stands anywhere among the words (`docker container commit`, `npm --prefix
+        # x version`): an option's value of that name is taken for it (`docker run --name
+        # commit -m X`), and docker's and npm's `-m` takes no folder in any command
+        return program in _COMMITS or (program in _COMMITS_WITH and _COMMITS_WITH[program] in words)
     return option == "-p" and program == "read"
 
 
@@ -4423,11 +4426,12 @@ def home_kept(command: Sequence[str]) -> FrozenSet[int]:
     ``-Destination`` names), the folder ``unzip -d`` unpacks into, and a folder an option
     of :data:`CHDIR_OPTIONS` moves into (``tar -C ~``, ``git -C ~``: what is named from
     there is judged as itself). Any other position fails closed."""
-    return _home_kept(tuple(command))
+    return _home_kept(tuple(command), _SHELL.get())
 
 
 @functools.lru_cache(maxsize=_CACHE_SIZE)
-def _home_kept(command: Tuple[str, ...]) -> FrozenSet[int]:
+def _home_kept(command: Tuple[str, ...], shell: str) -> FrozenSet[int]:
+    # its answer is kept by the shell too, which `copied_to` asks for itself
     if not command:
         return frozenset()
     program = command[0].lower()
@@ -4922,37 +4926,71 @@ def _program_of(first: str) -> str:
 
 #: `-t` as cp, mv, install and ln take it: last of a cluster (`-rt DIR`), or with the folder
 #: glued to it (`-t/o`, `-rt/o`). Any letter may stand before it but those that take the rest
-#: of the word as their own value (`-S`, `-g`, `-m`, `-o`). Case tells it from `-T`. No name of
-#: PowerShell's own `cp` and `mv` matches: each `t` in one has a letter after it (`-Filter`,
-#: `-LiteralPath`, `-Destination`) and none begins with a small one
+#: of the word as their own value (`-S`, `-g`, `-m`, `-o`). Case tells it from `-T`. The names of
+#: PowerShell's own `cp` and `mv` match only cut short (`-Lit`, `-What`): :data:`_SHELL`
 _TARGET = re.compile(
     r"-[A-RT-Za-fh-lnp-su-z]*t(?P<folder>[^A-Za-z].*)?|-t(?P<name>\w.*)", re.DOTALL
 )
 
 
-def names_target(word: str) -> Optional[bool]:
+#: the shell the call's lines are for, "bash" or "powershell", or "" where it may be either
+_SHELL: "contextvars.ContextVar[str]" = contextvars.ContextVar("recusal_shell", default="bash")
+#: a program that runs a line of the other shell, in a line of each
+_RUNS_OTHER = {
+    "bash": re.compile(r"\b(?:pwsh|powershell)\b", re.IGNORECASE),
+    "powershell": re.compile(r"(?<![\w.-])(?:bash|sh|zsh|wsl)\b", re.IGNORECASE),
+}
+
+
+@contextlib.contextmanager
+def lines_for(shell: str, text: str) -> Iterator[None]:
+    """The lines read within are for ``shell`` (:data:`_SHELL`), or for either where ``text``,
+    the line the call is given, runs the other one."""
+    other = _RUNS_OTHER.get(shell)
+    token = _SHELL.set("" if other is None or other.search(text) else shell)
+    try:
+        yield
+    finally:
+        _SHELL.reset(token)
+
+
+def cluster_readings() -> Tuple[bool, ...]:
+    """Whether a cluster of ``cp`` or ``mv`` may name where things go, in each shell the line
+    may be for: to bash ``-Lit`` is ``-L -i -t``, to PowerShell ``-LiteralPath`` cut short."""
+    return {"bash": (True,), "powershell": (False,)}.get(_SHELL.get(), (True, False))
+
+
+def names_target(word: str, cluster: bool = True) -> Optional[bool]:
     """Whether a word of ``cp``, ``mv``, ``install`` or ``ln`` names the folder things go to:
-    True where the next word is that folder, False where it is in this one, else None."""
+    True where the next word is that folder, False where it is in this one, else None.
+    ``cluster`` off: a ``-t`` alone does, never a word with more in it."""
     name, given, _folder = word.partition("=")
     if len(name) > 2 and "--target-directory".startswith(name):
         return not given
-    glued = _TARGET.fullmatch(word)
+    glued = _TARGET.fullmatch(word) if cluster or word == "-t" else None
     return None if glued is None else not (glued["folder"] or glued["name"])
 
 
 def copied_to(command: Sequence[str]) -> FrozenSet[int]:
     """The positions of ``command`` where a copy or a move puts what it is given: the
     folder ``-t``/``--target-directory`` or PowerShell's ``-Destination`` names, else the
-    last of its plain words (robocopy's second folder)."""
+    last of its plain words (robocopy's second folder). Where the line may be for either
+    shell, only what is that place to both (:func:`cluster_readings`)."""
+    # PowerShell has a `cp` and a `mv` of its own, and no `install` or `ln`
+    readings = cluster_readings() if _program(command) in ("cp", "mv") else (True,)
+    return frozenset.intersection(*(_copied_to(command, cluster) for cluster in readings))
+
+
+def _copied_to(command: Sequence[str], cluster: bool) -> FrozenSet[int]:
     program = _program(command)
     if program not in _COPIERS:
         return frozenset()
     if program in ("cp", "mv", "install", "ln"):
         # a `-t` that ends the line names the place after its last word: nothing is there
         named_to = [
-            n + bool(names_target(command[n]))
+            n + bool(names_target(command[n], cluster))
             for n in range(1, len(command))
-            if names_target(command[n]) is not None
+            if names_target(command[n], cluster) is not None
         ]
     else:
         named_to = [

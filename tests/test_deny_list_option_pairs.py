@@ -8,7 +8,7 @@ import os
 
 import pytest
 
-from recusal import _credentials
+from recusal import _credentials, deny_list
 from recusal.deny_list import PROTECTED_FOLDER, deny_list_policy
 
 HOME = "/home/me"
@@ -194,6 +194,61 @@ def test_a_protected_folder_is_told_from_where_a_move_goes(tmp_path, monkeypatch
     (tmp_path / "audit").mkdir()
     policy = deny_list_policy(protected_paths=(PROTECTED_FOLDER + str(tmp_path / "audit"),))
     assert bool(policy("Bash", {"command": line})) is held
+
+
+# --- one word, two shells: `-Lit` is `-L -i -t` to bash, `-LiteralPath` to PowerShell ---------
+
+
+@pytest.fixture
+def alone(monkeypatch):
+    """The gate's own reader of stores, without 0.23.0's: it answers for itself."""
+    monkeypatch.setattr(deny_list, "_STORE_READERS", (_credentials,))
+
+
+SHELLS = ("Bash", "PowerShell", "mcp__shell__run")
+
+
+@pytest.mark.parametrize(
+    "line, refused_in",
+    [
+        # the folder is what PowerShell copies; bash puts `D:/o` there
+        ("cp -Lit ~ D:/o -Recurse", "PowerShell mcp__shell__run"),
+        ("cp -Recurse -Lit ~ D:/o", "PowerShell mcp__shell__run"),
+        ("mv -Lit ~ D:/o", "PowerShell mcp__shell__run"),
+        ("mv -What ~ D:/o", "PowerShell mcp__shell__run"),
+        ("cp -rt ~ D:/o", "PowerShell mcp__shell__run"),
+        # bash copies the folder; to PowerShell it is where `D:/o` goes
+        ("cp -Lit D:/o ~", "Bash mcp__shell__run"),
+        ("cp -Rt D:/o ~", "Bash mcp__shell__run"),
+        ("cp -rt D:/o ~", "Bash mcp__shell__run"),
+        ("cp -rt/o ~", "Bash mcp__shell__run"),
+        # the same to both
+        ("cp -t D:/o ~", "Bash PowerShell mcp__shell__run"),
+        ("cp --target-directory D:/o ~", "Bash PowerShell mcp__shell__run"),
+        ("cp -t ~ D:/o", ""),
+        ("cp -Recurse D:/o ~", ""),
+        # PowerShell has no `ln` and no `install` of its own: the program reads the cluster
+        ("ln -st D:/o ~", "Bash PowerShell mcp__shell__run"),
+        ("install -Dt D:/o ~", "Bash PowerShell mcp__shell__run"),
+        # a line of the other shell, run by this one
+        ("pwsh -c 'cp -Lit ~ D:/o -Recurse'", "Bash PowerShell mcp__shell__run"),
+        ("powershell.exe -c 'mv -Lit ~ D:/o'", "Bash PowerShell mcp__shell__run"),
+        ("bash -c 'cp -rt D:/o ~'", "Bash PowerShell mcp__shell__run"),
+        ("cp -Lit x.sh ~", "Bash mcp__shell__run"),
+    ],
+)
+def test_a_cluster_is_read_as_the_shell_of_the_line_reads_it(judged, alone, line, refused_in):
+    for tool in SHELLS:
+        assert bool(judged(line, tool)) is (tool in refused_in.split()), tool
+
+
+@pytest.mark.parametrize("line", ["mv -Lit audit /tmp", "mv -vt /tmp audit"])
+def test_a_protected_folder_moved_in_either_shell_is_held(tmp_path, monkeypatch, line):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "audit").mkdir()
+    policy = deny_list_policy(protected_paths=(PROTECTED_FOLDER + str(tmp_path / "audit"),))
+    held = {tool for tool in SHELLS if policy(tool, {"command": line})}
+    assert held == {"mcp__shell__run", "PowerShell" if "-Lit" in line else "Bash"}
 
 
 # --- PowerShell's own name for the folder itself ----------------------------------------------

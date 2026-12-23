@@ -4524,7 +4524,14 @@ def _rooted(name: str) -> bool:
 def _moved_or_removed(words: List[str]) -> List[str]:
     """What a simple command moves or removes: every path a remove names, and every path a
     move names but its destination (its last, or the value of ``-Destination`` or ``-t``,
-    also last of a cluster or glued: :func:`recusal._credentials.names_target`)."""
+    also last of a cluster or glued: :func:`recusal._credentials.names_target`). Where the
+    line may be for either shell, what it moves in one of them."""
+    readings = [_moved_as(words, c) for c in _credentials.cluster_readings()]
+    return list(dict.fromkeys(path for named in readings for path in named))
+
+
+def _moved_as(words: List[str], cluster: bool) -> List[str]:
+    """:func:`_moved_or_removed`, with the clusters of a move read or not."""
     lowered = [os.path.basename(w.replace("\\", "/")).lower() for w in words]
     for i, word in enumerate(lowered):
         stem = word[:-4] if word.endswith(".exe") else word
@@ -4541,7 +4548,7 @@ def _moved_or_removed(words: List[str]) -> List[str]:
                 skip = False
                 continue
             low = arg.lower()
-            target = _credentials.names_target(arg)
+            target = _credentials.names_target(arg, cluster)
             if stem in _MOVE_WORDS and (low.startswith("-destination") or target is not None):
                 destination = True
                 # its value is the next word
@@ -6361,6 +6368,11 @@ def deny_list_policy(
         )
 
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
+        # a tool that is neither `Bash` nor `PowerShell` may run a line of either
+        with _credentials.lines_for(tool_name.lower(), str(tool_input.get("command", ""))):
+            return judged_whole(tool_name, tool_input)
+
+    def judged_whole(tool_name: str, tool_input: dict) -> List[Any]:
         call = _Call(protected, listed_now, tool_name != "Bash")
         current = _CALL.set(call)
         try:
