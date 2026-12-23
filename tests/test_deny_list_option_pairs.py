@@ -9,7 +9,7 @@ import os
 import pytest
 
 from recusal import _credentials
-from recusal.deny_list import deny_list_policy
+from recusal.deny_list import PROTECTED_FOLDER, deny_list_policy
 
 HOME = "/home/me"
 
@@ -147,6 +147,34 @@ def test_what_is_copied_is_told_from_where_it_goes(judged, line, folder, store):
 )
 def test_where_things_go_is_named_by_a_small_t_alone(word, named):
     assert _credentials.names_target(word) is named
+
+
+@pytest.mark.parametrize(
+    "line, held",
+    [
+        # the protected folder is moved
+        ("mv -vt /tmp audit", True),
+        ("mv -t/tmp audit", True),
+        ("mv -vt/tmp audit", True),
+        ("mv -t /tmp audit", True),
+        ("mv --target-directory=/tmp audit", True),
+        ("mv --target /tmp audit", True),
+        ("mv -T audit /tmp/a", True),
+        ("git mv -v audit old", True),
+        # something is moved into it
+        ("mv -vt audit notes.txt", False),
+        ("mv -taudit notes.txt", False),
+        ("mv -t audit notes.txt", False),
+        ("mv -T notes.txt audit", False),
+        ("mv --target-directory=audit notes.txt", False),
+        ("mv notes.txt audit", False),
+    ],
+)
+def test_a_protected_folder_is_told_from_where_a_move_goes(tmp_path, monkeypatch, line, held):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "audit").mkdir()
+    policy = deny_list_policy(protected_paths=(PROTECTED_FOLDER + str(tmp_path / "audit"),))
+    assert bool(policy("Bash", {"command": line})) is held
 
 
 # --- what still passes ------------------------------------------------------------------------

@@ -4523,7 +4523,8 @@ def _rooted(name: str) -> bool:
 
 def _moved_or_removed(words: List[str]) -> List[str]:
     """What a simple command moves or removes: every path a remove names, and every path a
-    move names but its destination (its last, or the value of ``-Destination`` or ``-t``)."""
+    move names but its destination (its last, or the value of ``-Destination`` or ``-t``,
+    also last of a cluster or glued: :func:`recusal._credentials.names_target`)."""
     lowered = [os.path.basename(w.replace("\\", "/")).lower() for w in words]
     for i, word in enumerate(lowered):
         stem = word[:-4] if word.endswith(".exe") else word
@@ -4540,14 +4541,11 @@ def _moved_or_removed(words: List[str]) -> List[str]:
                 skip = False
                 continue
             low = arg.lower()
-            if stem in _MOVE_WORDS and (
-                low.startswith("-destination") or low in ("-t", "--target-directory")
-            ):
+            target = _credentials.names_target(arg.split("=")[0])
+            if stem in _MOVE_WORDS and (low.startswith("-destination") or target is not None):
                 destination = True
-                skip = ":" not in low and "=" not in low  # its value is the next word
-                continue
-            if low.startswith("--target-directory="):
-                destination = True
+                # its value is the next word
+                skip = target is not False and ":" not in low and "=" not in low
                 continue
             path = _path_word(arg)
             if path is not None:
