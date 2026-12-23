@@ -6,6 +6,7 @@ points the home folder and the variables that move a store into a temporary fold
 nothing is read from the real one.
 """
 
+import io
 import itertools
 import json
 import os
@@ -13,6 +14,7 @@ import os
 import pytest
 
 from recusal import _credentials as cr
+from recusal import codex
 from recusal.deny_list import analyze_command, deny_list_policy
 
 
@@ -490,7 +492,6 @@ ORDINARY_LINES = [
 ORDINARY_POWERSHELL = [
     r"Get-Content ~\.ssh\config",
     r"gc (Join-Path $HOME '.ssh\known_hosts')",
-    r"gc ('{0}\.ssh\{1}' -f $HOME,'authorized_keys')",
     r"Set-Location (Join-Path $HOME '.ssh'); gc 'known_hosts'",
     r'$d = "$HOME\.ssh"; gc $d\known_hosts',
     r"$n = 'config'; gc ~\.ssh\$n",
@@ -511,6 +512,26 @@ ORDINARY_POWERSHELL = [
 def test_a_line_that_names_no_store_is_not_refused(line):
     assert bash(line) == []
     assert powershell(line) == []
+
+
+def test_a_format_that_names_no_store_passes_where_the_line_is_powershells(home, monkeypatch):
+    line = r"gc ('{0}\.ssh\{1}' -f $HOME,'authorized_keys')"
+    policy = deny_list_policy()
+    assert powershell(line) == []
+    # Codex on Windows calls its shell tool `Bash`: the line may be PowerShell's
+    monkeypatch.setattr(codex, "_WINDOWS", True)
+    event = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "cwd": os.getcwd(),
+        "tool_input": {"command": line},
+    }
+    stdin, out, err = io.StringIO(json.dumps(event)), io.StringIO(), io.StringIO()
+    assert codex.run_codex_hook(policy, stdin=stdin, stdout=out, stderr=err) == 0
+    # of `Bash` itself no host said the line is PowerShell's, and bash has no format
+    # operator: `-f` is the program's own option, given the home folder
+    refused = [f for f in policy("Bash", {"command": line}) if not f.passed]
+    assert [f.context.get("store") for f in refused] == ["home"]
 
 
 def test_a_line_is_read_from_the_folder_the_gate_runs_in(home, monkeypatch):

@@ -4345,8 +4345,10 @@ def _builds_path(command: Sequence[str], position: int, into: FrozenSet[int]) ->
     name's value and ``-f`` the first word). Or to an option whose value is no folder
     (:func:`_given_no_folder`). A command of :data:`_GIVES_FOLDER` in one that copies,
     moves, removes or archives gives it the folder (:func:`_folder_given`)."""
+    # bash has no format operator: `-f` after a text with an item is the program's own option
+    # (`mv '{0}x' -f ~ /o`), unless the line runs PowerShell too (:data:`_SHELL`)
     if command[position - 1].lower() == "-f" and (
-        position == 1 or _FORMAT_ITEM.search(command[position - 2])
+        position == 1 or (_SHELL.get() != "bash" and _FORMAT_ITEM.search(command[position - 2]))
     ):
         return True
     if _given_no_folder(command, position):

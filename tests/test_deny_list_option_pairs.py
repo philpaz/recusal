@@ -263,6 +263,11 @@ def test_no_answer_made_for_one_shell_is_given_to_another(
         'echo "$(cp -Lit ~ D:/o -Recurse)"': ([], ["home"], ["home"]),
         "cp -rt /o ~": (["home"], rooted, rooted or ["home"]),
         "cp -rt D:/o ~": (["home"], [], ["home"]),
+        # PowerShell writes the folder into a text with `-f`; bash gives it to the program
+        "mv '{0}x' -f ~ D:/o": (["home"], [], []),
+        "gzip '{0}x' -f ~": (["home"], [], []),
+        "cp -r '{0}' -f ~ D:/o": (["home"], [], []),
+        "echo \"$(mv '{0}x' -f ~ D:/o)\"": (["home"], [], []),
     }
     for line, answers in asked.items():
         expected = dict(zip(SHELLS, answers))
@@ -270,9 +275,12 @@ def test_no_answer_made_for_one_shell_is_given_to_another(
     _credentials.forget()
 
 
-def test_a_nested_answer_is_kept_by_the_shell_it_is_for(judged):
+@pytest.mark.parametrize(
+    "line, either",
+    [('echo "$(cp -rt D:/o ~)"', True), ("echo \"$(mv '{0}x' -f ~ D:/o)\"", False)],
+)
+def test_a_nested_answer_is_kept_by_the_shell_it_is_for(judged, line, either):
     """One reading of one line, asked for each shell while its answers are still held."""
-    line = 'echo "$(cp -rt D:/o ~)"'
     for order in itertools.permutations(("bash", "powershell", "")):
         with _credentials.counted_work():
             found = {}
@@ -282,7 +290,7 @@ def test_a_nested_answer_is_kept_by_the_shell_it_is_for(judged):
                     found[shell] = bool(_credentials.named(line, (), "D:/w"))
                 finally:
                     _credentials._SHELL.reset(token)
-        assert found == {"bash": True, "powershell": False, "": True}, order
+        assert found == {"bash": True, "powershell": False, "": either}, order
 
 
 @pytest.mark.parametrize("line", ["mv -Lit audit /tmp", "mv -vt /tmp audit"])
@@ -483,11 +491,11 @@ def test_m_is_a_message_of_one_command_of_docker_and_npm(judged, line):
 
 @pytest.mark.parametrize(
     "line",
-    ["rsync -a sort -t / h:b", "echo $(cp -r readlink -f ~ /o/x)", "cp -r '{0}' -f ~ /o/x"],
+    ["rsync -a sort -t / h:b", "echo $(cp -r readlink -f ~ /o/x)"],
 )
 def test_a_folder_beside_a_pairs_own_word_still_passes_and_pins_a_gap(judged, line):
     """The words of a bare ``$( )`` are read as the outer command's, with no mark of where they
-    begin, so a word that is a program's name, or a format, before the option is taken for it."""
+    begin, so a word that is a program's name before the option is taken for it."""
     assert judged(line) == []
 
 
