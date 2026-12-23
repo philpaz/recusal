@@ -379,7 +379,7 @@ def run_pretooluse_hook(
         verdict = compute_verdict(
             [Finding.fail("recusal_malformed_event", severity="CRITICAL", message=detail)]
         )
-    audit_hash: List[Optional[str]] = []
+
     if audit is not None:
         decision, reason = _record(
             audit,
@@ -396,6 +396,8 @@ def run_pretooluse_hook(
             fail_closed=fail_closed,
             safe_errors=safe_errors,
             errors=errors,
+            notify_errors=False,  # the operator hears after the answer is written
+            audit_hash_out=audit_hash,
         )
 
     if decision == "defer":

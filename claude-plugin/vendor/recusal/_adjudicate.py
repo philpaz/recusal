@@ -425,6 +425,8 @@ def _record(
     guard: Optional[Callable[[Dict[str, Any]], ContextManager[Any]]] = None,
     errors: Optional[List[Tuple[str, BaseException]]] = None,
     on_error: Optional[ErrorCallback] = None,
+    notify_errors: bool = True,
+    audit_hash_out: Optional[List[Optional[str]]] = None,
 ) -> Tuple[str, str]:
     """Append one adjudication to ``audit``: the ONE recording path for every surface.
 
@@ -462,6 +464,7 @@ def _record(
                 f"Recusal failed closed: audit log unavailable ({detail}); "
                 "the record is part of the control"
             )
+            # one line, as a hook writes it: the correction records the words the caller gives
             refused = " ".join(refused.split())
 
             if receipt.seq is not None and (decision != "deny" or "decided_by" in action):
@@ -471,15 +474,19 @@ def _record(
 
     finally:
         _RECEIPT.reset(token)
-        receipt.log = False
+        receipt.log = False  # no log: a task a sink started keeps this context
 
-    _notify_operator_errors(
-        errors or [],
-        tool_name=tool_name,
-        tool_use_id=event_ids.get("tool_use_id"),
-        audit_hash=receipt.hash,
-        on_error=on_error,
-    )
+    if audit_hash_out is not None:
+        audit_hash_out.append(receipt.hash)
+
+    if notify_errors:
+        _notify_operator_errors(
+            errors or [],
+            tool_name=tool_name,
+            tool_use_id=event_ids.get("tool_use_id"),
+            audit_hash=receipt.hash,
+            on_error=on_error,
+        )
 
     return result
 

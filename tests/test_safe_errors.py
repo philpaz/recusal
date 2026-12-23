@@ -539,3 +539,82 @@ def test_operator_error_handler_receives_errors_from_decide():
     assert len(events) == 1
     assert events[0].category == "policy"
     assert SENTINEL in str(events[0].exception)
+
+
+@pytest.mark.parametrize("audited", [False, True], ids=["no-audit", "audit"])
+@pytest.mark.parametrize("event_kind", ["policy", "malformed_event"])
+def test_the_hook_answers_first_and_tells_the_operator_once(tmp_path, capsys, audited, event_kind):
+    """A callback that prints to the hook's own stdout never comes ahead of the answer."""
+    from recusal import operator_error_handler
+
+    path = tmp_path / "hook.jsonl"
+    text = "{not json"
+    if event_kind == "policy":
+        text = json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t1"}
+        )
+    events = []
+
+    def printing_callback(event):
+        events.append(event)
+        print("operator:", event.category)
+
+    with operator_error_handler(printing_callback):
+        run_pretooluse_hook(
+            _raising,
+            stdin=io.StringIO(text),
+            audit=AuditLog(path=str(path)) if audited else None,
+            safe_errors=True,
+        )
+
+    first, *rest = capsys.readouterr().out.splitlines()
+    assert json.loads(first)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert rest == [f"operator: {event_kind}"]
+    assert [event.category for event in events] == [event_kind]
+    if audited:
+        assert events[0].audit_hash == load(str(path))[-1]["hash"]
+    else:
+        assert events[0].audit_hash is None
+
+
+@pytest.mark.parametrize("audited", [False, True], ids=["no-audit", "audit"])
+@pytest.mark.parametrize("event_kind", ["policy", "malformed_event"])
+def test_the_codex_hook_answers_first_and_tells_the_operator_once(
+    tmp_path, capsys, audited, event_kind
+):
+    from recusal import operator_error_handler
+    from recusal.codex import run_codex_hook
+
+    path = tmp_path / "codex.jsonl"
+    text = "{not json"
+    if event_kind == "policy":
+        text = json.dumps(
+            {
+                "hook_event_name": "PreToolUse",
+                "cwd": str(tmp_path),
+                "tool_name": "Bash",
+                "tool_input": {"command": "ls"},
+                "tool_use_id": "t1",
+            }
+        )
+    events, answered = [], []
+    err = io.StringIO()
+
+    def callback(event):
+        events.append(event)
+        answered.append(bool(err.getvalue()))
+
+    with operator_error_handler(callback):
+        run_codex_hook(
+            _raising,
+            stdin=io.StringIO(text),
+            stdout=io.StringIO(),
+            stderr=err,
+            audit=AuditLog(path=str(path)) if audited else None,
+            safe_errors=True,
+        )
+
+    assert answered == [True]
+    assert [event.category for event in events] == [event_kind]
+    if audited:
+        assert events[0].audit_hash == load(str(path))[-1]["hash"]

@@ -464,6 +464,7 @@ def _record(
                 f"Recusal failed closed: audit log unavailable ({detail}); "
                 "the record is part of the control"
             )
+            # one line, as a hook writes it: the correction records the words the caller gives
             refused = " ".join(refused.split())
 
             if receipt.seq is not None and (decision != "deny" or "decided_by" in action):
@@ -473,7 +474,7 @@ def _record(
 
     finally:
         _RECEIPT.reset(token)
-        receipt.log = False
+        receipt.log = False  # no log: a task a sink started keeps this context
 
     if audit_hash_out is not None:
         audit_hash_out.append(receipt.hash)
