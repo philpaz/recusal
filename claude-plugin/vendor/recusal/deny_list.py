@@ -4541,11 +4541,11 @@ def _moved_or_removed(words: List[str]) -> List[str]:
                 skip = False
                 continue
             low = arg.lower()
-            target = _credentials.names_target(arg.split("=")[0])
+            target = _credentials.names_target(arg)
             if stem in _MOVE_WORDS and (low.startswith("-destination") or target is not None):
                 destination = True
                 # its value is the next word
-                skip = target is not False and ":" not in low and "=" not in low
+                skip = target is True or (target is None and ":" not in low and "=" not in low)
                 continue
             path = _path_word(arg)
             if path is not None:

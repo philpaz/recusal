@@ -2907,16 +2907,17 @@ MAX_NESTED = 3
 #: commands the agent then runs come to the gate themselves
 _TAKES_A_PROMPT = frozenset({"codex", "claude", "gemini", "aider", "llm"})
 _AWKS = frozenset({"awk", "gawk", "mawk", "nawk"})
+#: long options whose value is a message, for any program that does not act on folders: only
+#: `-m` and `-p` are other options too, and are read with their program (:func:`_is_prose`)
+_MESSAGES = frozenset({"--message", "--title", "--body", "--prompt"})
+_COMMITS = frozenset({"git", "hg", "svn", "jj", "alembic"})
+#: the same with one command of theirs (`docker commit -m`, `npm version -m`)
+_COMMITS_WITH = {"docker": "commit", "npm": "version"}
 #: each option whose value is no folder a program acts on, by the programs it is one of: a
-#: message, a prompt, a file's place it prints, a file or folder of settings it reads. The
-#: same letters given to any other program say nothing of the word after them (`cp -r -f ~ x`)
+#: file's place it prints, a file or folder of settings it reads. The same letters given to
+#: any other program say nothing of the word after them (`cp -r -f ~ x`)
 _NO_FOLDER: Dict[str, FrozenSet[str]] = {
     "-f": frozenset({"readlink", "kubectl", "docker", "docker-compose"}),
-    "-m": frozenset({"git"}),
-    "--message": frozenset({"git", "aws"}),
-    "--title": frozenset({"gh"}),
-    "--body": frozenset({"gh"}),
-    "-p": frozenset({"read"}),
 }
 #: the same for a separator (`cut -d /`, `awk -F /`). Its program may stand anywhere before
 #: it: the words of a bare `$( )` are read as the outer command's (`cp $(cut -d / -f1 f) x`)
@@ -2926,7 +2927,7 @@ _SEPARATOR_OF: Dict[str, FrozenSet[str]] = {
     "-d": frozenset({"cut", "paste", "tr"}),
     "--delimiter": frozenset({"cut"}),
     "-t": frozenset({"sort", "join"}),
-    "-s": frozenset({"column"}),
+    "-s": frozenset({"column", "nl"}),
     "--separator": frozenset({"column"}),
 }
 #: what a bare `$( )` is given to that only sets a name or prints: the program before the
@@ -2957,10 +2958,19 @@ def _is_prose(command: Sequence[str], position: int) -> bool:
     """Whether the quoted word at ``position`` is text a person or an agent reads: a
     prompt given to an agent's own program, or the value of a message option. Every item
     of a home folder spelled in it is no folder given to a program; a store spelled in it
-    is still named."""
-    if position and _given_no_folder(command, position):
+    is still named. The program is read behind a wrapper (``sudo git commit -m``), and is
+    asked: ``cp -p`` and ``rsync -m`` take no message."""
+    words = _unwrapped_any(list(command))
+    program = _program(words)
+    if program in _TAKES_A_PROMPT:
         return True
-    return bool(command) and _program(_unwrapped_any(list(command))) in _TAKES_A_PROMPT
+    option = command[position - 1] if position else ""
+    if option in _MESSAGES:
+        acts = _ACTION_OF.get(program) in ("copy", "move", "remove", "archive", "send")
+        return not (acts or program in _COPIERS or program in _NO_SWITCH)
+    if option == "-m":
+        return program in _COMMITS or _COMMITS_WITH.get(program, "-m -") in words
+    return option == "-p" and program == "read"
 
 
 #: PowerShell's place for an item in a format (``'{0}\.ssh\{1}' -f``)
@@ -4911,18 +4921,21 @@ def _program_of(first: str) -> str:
 
 
 #: `-t` as cp, mv, install and ln take it: last of a cluster (`-rt DIR`), or with the folder
-#: glued to it (`-t/o`, `-rt/o`). Case tells it from `-T`; PowerShell's own `cp -PassThru` and
-#: its kin are no cluster with a folder
+#: glued to it (`-t/o`, `-rt/o`). Any letter may stand before it but those that take the rest
+#: of the word as their own value (`-S`, `-g`, `-m`, `-o`). Case tells it from `-T`. No name of
+#: PowerShell's own `cp` and `mv` matches: each `t` in one has a letter after it (`-Filter`,
+#: `-LiteralPath`, `-Destination`) and none begins with a small one
 _TARGET = re.compile(
-    r"-[abdfilnprsuvxCDFHLPRZ]*t(?P<folder>[^A-Za-z].*)?|-t(?P<name>\w.*)", re.DOTALL
+    r"-[A-RT-Za-fh-lnp-su-z]*t(?P<folder>[^A-Za-z].*)?|-t(?P<name>\w.*)", re.DOTALL
 )
 
 
 def names_target(word: str) -> Optional[bool]:
     """Whether a word of ``cp``, ``mv``, ``install`` or ``ln`` names the folder things go to:
     True where the next word is that folder, False where it is in this one, else None."""
-    if len(word) > 2 and "--target-directory".startswith(word):
-        return True
+    name, given, _folder = word.partition("=")
+    if len(name) > 2 and "--target-directory".startswith(name):
+        return not given
     glued = _TARGET.fullmatch(word)
     return None if glued is None else not (glued["folder"] or glued["name"])
 
@@ -4935,6 +4948,7 @@ def copied_to(command: Sequence[str]) -> FrozenSet[int]:
     if program not in _COPIERS:
         return frozenset()
     if program in ("cp", "mv", "install", "ln"):
+        # a `-t` that ends the line names the place after its last word: nothing is there
         named_to = [
             n + bool(names_target(command[n]))
             for n in range(1, len(command))

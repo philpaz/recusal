@@ -50,6 +50,10 @@ def judged(tmp_path, monkeypatch):
         "restic backup -f {}",
         "$MV -f {} /o/x",
         "a={}; cp -r -f $a /o/x",
+        "ln -s {} /o/x",
+        "ln -s -f {} link",
+        "echo $(cp -r -f {} /o/x)",
+        "export H=$(cp -r -f {} /o/x)",
     ],
 )
 def test_a_folder_after_a_programs_own_f_is_judged(judged, line, folder, store):
@@ -110,6 +114,9 @@ def test_the_root_after_a_programs_own_option_is_no_separator(judged, line):
         "cp -tout -r {}",
         "cp -r --target-directory=/o/x {}",
         "cp -r --target=/o/x {}",
+        "install -ct /o/x {}",
+        "install -Dt /o/x {}",
+        "cp -split /o/x {}",
         "mv -vt /o/x {}",
         "mv -t/o/x {}",
         "rsync -a -t {} h:b",
@@ -129,6 +136,11 @@ def test_what_is_copied_is_told_from_where_it_goes(judged, line, folder, store):
         ("-Dvt", True),
         ("--target-directory", True),
         ("--target", True),
+        ("-ct", True),
+        ("-Dt", True),
+        ("-split", True),
+        ("--target-directory=/o", False),
+        ("--target=/o", False),
         ("-t/o", False),
         ("-rt/o", False),
         ("-tout", False),
@@ -140,9 +152,14 @@ def test_what_is_copied_is_told_from_where_it_goes(judged, line, folder, store):
         # an option whose value is glued to it, and PowerShell's own
         ("-Dm755", None),
         ("-S.t", None),
+        ("-gt", None),
+        ("-mt", None),
+        ("-ot", None),
         ("-LiteralPath", None),
         ("-PassThru", None),
         ("-Destination", None),
+        ("-Filter", None),
+        ("-Container", None),
     ],
 )
 def test_where_things_go_is_named_by_a_small_t_alone(word, named):
@@ -160,12 +177,14 @@ def test_where_things_go_is_named_by_a_small_t_alone(word, named):
         ("mv --target-directory=/tmp audit", True),
         ("mv --target /tmp audit", True),
         ("mv -T audit /tmp/a", True),
+        ("mv -T audit /tmp", True),
         ("git mv -v audit old", True),
         # something is moved into it
         ("mv -vt audit notes.txt", False),
         ("mv -taudit notes.txt", False),
         ("mv -t audit notes.txt", False),
         ("mv -T notes.txt audit", False),
+        ("mv -T x audit", False),
         ("mv --target-directory=audit notes.txt", False),
         ("mv notes.txt audit", False),
     ],
@@ -227,6 +246,47 @@ def test_a_resolved_path_that_hands_no_folder_over_passes(judged, line):
     assert judged(line, "PowerShell") == []
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "robocopy (Resolve-Path ~) D:\\o /E",
+        "Compress-Archive -Path (Resolve-Path ~) -DestinationPath D:\\o.zip",
+        "Copy-Item -Recurse (Resolve-Path ~) ~\\backup",
+        "Copy-Item -Recurse (Get-Item ~) D:/o/x",
+        "Copy-Item -Recurse (gi ~) D:/o/x",
+        "Copy-Item -Recurse (Get-Item ~).FullName D:/o/x",
+        "Copy-Item -Recurse (Join-Path ~ '') D:/o/x",
+        "Copy-Item -Recurse (Join-Path ~ 'proj\\..') D:/o/x",
+        "Copy-Item -Recurse ([Environment]::GetFolderPath('UserProfile')) D:/o/x",
+    ],
+)
+def test_the_home_folder_given_by_another_command_is_judged(judged, line):
+    assert judged(line, "PowerShell") == ["home"]
+
+
+@pytest.mark.parametrize("folder", ["(Get-Location)", "(pwd)", "$PWD", "(Resolve-Path .)"])
+def test_the_folder_stood_in_given_by_a_command_is_judged(judged, folder):
+    line = f"Copy-Item -Recurse {folder} D:/o/x"
+    assert judged(line, "PowerShell", at=HOME) == ["home"]
+    assert judged(line, "PowerShell") == []
+
+
+def test_a_folder_copied_into_itself_by_its_resolved_path_passes(judged):
+    assert judged("Copy-Item (Resolve-Path D:\\o) D:\\o", "PowerShell") == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Copy-Item -Recurse ((Resolve-Path ~).Path + '\\proj\\..') D:/o/x",
+        "Copy-Item -Recurse (Split-Path ~\\x) D:/o/x",
+    ],
+)
+def test_a_home_folder_worked_out_of_a_longer_path_still_passes_and_pins_a_gap(judged, line):
+    """The path these build is not worked out, so the home folder it comes back to is not seen."""
+    assert judged(line, "PowerShell") == []
+
+
 # --- a drive written as a switch --------------------------------------------------------------
 
 
@@ -276,6 +336,63 @@ def test_one_letter_after_a_slash_that_is_no_drive_taken_passes(judged, line):
     assert judged(line) == []
 
 
+# --- messages ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "git commit -m {}",
+        "hg commit -m {}",
+        "svn commit -m {}",
+        "jj describe -m {}",
+        "alembic revision -m {}",
+        "docker commit -m {} c i",
+        "npm version -m {} patch",
+        "sudo svn commit -m {}",
+        "mytool --message {}",
+        "mytool --title {}",
+        "mytool --body {}",
+        "mytool --prompt {}",
+        "glab mr create --title {}",
+        "python x.py --prompt {}",
+        "aws sns publish --message {}",
+    ],
+)
+def test_a_message_may_speak_of_the_home_folder(judged, line):
+    assert judged(line.format("'use ~ here'")) == []
+    assert judged(line.format('"in /home/my user"')) == []
+
+
+@pytest.mark.parametrize("option", ["--message", "--title", "--body", "--prompt"])
+def test_a_store_a_message_names_is_still_named(judged, option):
+    assert judged(f"mytool {option} 'see ~/.ssh'") == ["ssh"]
+
+
+@pytest.mark.parametrize(
+    "folder, store", [("~", "home"), ('"/home/my user"', "home"), ("/", "holds")]
+)
+@pytest.mark.parametrize("option", ["--message", "--title", "--body", "--prompt"])
+@pytest.mark.parametrize("program", ["cp -r", "mv", "rsync -a", "scp -r", "tar -c -z"])
+def test_a_program_that_takes_folders_away_takes_no_message(judged, program, option, folder, store):
+    assert judged(f"{program} {option} {folder} h:b") == [store]
+
+
+@pytest.mark.parametrize("line", ["docker run -m {} i", "npm install -m {}"])
+def test_m_is_a_message_of_one_command_of_docker_and_npm(judged, line):
+    assert judged(line.format("'use ~ here'")) == ["home"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["rsync -a sort -t / h:b", "echo $(cp -r readlink -f ~ /o/x)", "cp -r '{0}' -f ~ /o/x"],
+)
+def test_a_folder_beside_a_pairs_own_word_still_passes_and_pins_a_gap(judged, line):
+    """The words of a bare ``$( )`` are read as the outer command's, with no mark of where they
+    begin, so a word that is a program's name, or a format, before the option is taken for it."""
+    assert judged(line) == []
+
+
 # --- what still passes ------------------------------------------------------------------------
 
 
@@ -290,6 +407,9 @@ def test_one_letter_after_a_slash_that_is_no_drive_taken_passes(judged, line):
         "paste -d / a b",
         "join -t / a b",
         "column -s / -t f",
+        "nl -s / f",
+        "seq -s / 1 3",
+        "tr -s / < f",
         "column -s / -t f | xargs rm",
         "cp $(cut -d / -f1 f) dst",
         "cp $(awk -F '~' '{print $1}' f) dst",
@@ -309,6 +429,8 @@ def test_one_letter_after_a_slash_that_is_no_drive_taken_passes(judged, line):
         'read -p "copy ~ now? " x',
         'claude -p "summarize ~ now"',
         'timeout 60 claude -p "summarize ~ now"',
+        "sudo claude -p 'x ~ y'",
+        "/usr/bin/claude -p 'x ~ y'",
         # a destination
         "cp x -t /",
         "cp -t ~ x",
@@ -354,7 +476,7 @@ def test_a_powershell_format_a_split_or_a_destination_passes(judged, line):
         ("$fmt -f $HOME", "PowerShell"),
         ("Copy-Item ($fmt -f $HOME) D:/o/x", "PowerShell"),
         ('npx claude -p "summarize ~ now"', "Bash"),
-        ('hg commit -m "back up ~ now"', "Bash"),
+        ("python x.py -m 'use ~ here'", "Bash"),
         ("mv $(readlink -f ~) /o/x", "Bash"),
     ],
 )
