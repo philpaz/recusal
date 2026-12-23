@@ -14,6 +14,8 @@ The made lines (none taken from a real session):
   letter that ends a protected name: `k` and U+0130 raised IndexError in
   ``_powershell._Names.uses_of``, which found places in the small-letter text and used
   them on the text as written.
+- an empty folder name given to ``Get-ChildItem`` and piped on (`gci '' | rm`): the reader
+  could not join a pattern to it and raised ``Unread``.
 """
 
 import json
@@ -68,6 +70,14 @@ MADE = [
     "ssh -o Ident\u0130tyFile=~/.ssh/id_rsa; echo done",
     "ssh -o Ident\u0130tyFile=~/.ssh/id_rsa host",
     "ssh -o Ident\u0130tyFile=~/.ssh/id_rsa;cat ~/.aws/credentials",
+    "gci '' | rm",
+    "gci '' -Recurse | Remove-Item",
+    'Get-ChildItem "" -Force | % { sc $_ x }',
+    "$p = gci ''; $p | Remove-Item",
+    "gci Microsoft.PowerShell.Core\\FileSystem:: | rm",
+    "ls '' | rm",
+    "gci FileSystem:: | rm",
+    "gci -LiteralPath '' | rm",
 ] + [f"{c}rc {c}" for c in LONG]
 
 ACME = ProtectedTool(

@@ -2283,7 +2283,10 @@ class _Names:
                 unknown = unknown or slot in ("path", "literalpath", "filter", "include")
                 nowhere = nowhere or slot in ("path", "literalpath")
             elif slot in ("path", "literalpath"):
-                folders.append(_PROVIDER.sub("", text, 1) if "::" in text else text)
+                # an empty folder name, or a provider's name alone, is the folder the line
+                # runs in: `gci ''` lists it, as `gci .` does (a provider's name alone and
+                # `-LiteralPath ''` fail in Windows PowerShell 5.1 and are read so too)
+                folders.append((_PROVIDER.sub("", text, 1) if "::" in text else text) or ".")
             elif slot in ("filter", "include"):
                 patterns.append(text)
         if nowhere and (
