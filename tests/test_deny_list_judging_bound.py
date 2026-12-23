@@ -1,8 +1,9 @@
 """The bound on reading and judging a call (SECURITY.md): 30 seconds
 (``_JUDGE_SECONDS``), checked between pieces of the work and once more as judging ends. A
 call whose judging ran past it is refused as it ends (``too_slow_to_judge``), whatever was
-found, by the policy every gate builds and an application embeds (``deny_list_policy``),
-for every tool. Before this, a piece of work that ran long between two checks of the bound
+found, or, where a look inside the work finds it past, there and for that alone, by the
+policy every gate builds and an application embeds (``deny_list_policy``), for every
+tool. Before this, a piece of work that ran long between two checks of the bound
 (following a line's moves) let a call through after it: in an earlier build,
 the Claude Code plugin's gate allowed a line of brackets after 49 seconds. The docs name
 this refusal, and the work budget that stops a line's work early and its refusal
@@ -186,10 +187,13 @@ def test_a_note_is_worked_out_for_each_nested_line_refused_and_is_no_work_of_the
 
 @pytest.mark.parametrize(("seconds", "late"), [(30.0, False), (31.0, True), (400.0, True)])
 def test_a_line_of_many_notes_is_ended_by_the_bound(project, monkeypatch, seconds, late):
-    # the notes have budgets of their own, and the one clock of the call holds them all
+    # the notes have budgets of their own, and the one clock of the call holds them all:
+    # the reading stops at its first step after the note that took it past the bound, no
+    # note after that one is worked out, and the call is refused for that alone
     steps = _noted(monkeypatch, seconds / NESTED)
-    assert _stores(MANY_NOTES) == ["npm"] + ["too_slow_to_judge"] * late
-    assert len(steps) == NESTED
+    past = next((n for n in range(1, NESTED + 1) if seconds / NESTED * n > 30.0), None)
+    assert _stores(MANY_NOTES) == (["too_slow_to_judge"] if late else ["npm"])
+    assert len(steps) == (NESTED if past is None else past)
 
 
 @pytest.mark.parametrize("doc", ["SECURITY.md", "CHANGELOG.md"])

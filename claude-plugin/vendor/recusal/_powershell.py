@@ -41,6 +41,8 @@ import binascii
 import re
 from typing import Callable, Dict, FrozenSet, List, NamedTuple, Optional, Tuple, Union
 
+from ._credentials import TooSlowToJudge
+
 #: the longest value worked out; a longer one refuses the line
 MAX_VALUE = 4096
 #: the most items a list may hold
@@ -61,6 +63,11 @@ class Unread(Exception):
 
 class TooMuch(Exception):
     """A line past one of the caps: it is refused, never read in part."""
+
+
+class TooDeep(TooMuch):
+    """Past the depth of the stack, which is the asker's as much as the line's: another
+    asker may have room for the same line."""
 
 
 Value = Union[str, List[str]]
@@ -1705,7 +1712,7 @@ def read_line(
     try:
         return _Line(text, budget).run()
     except RecursionError:
-        raise TooMuch from None
+        raise TooDeep from None
 
 
 def unbroken(text: str) -> str:
@@ -2046,6 +2053,13 @@ class _Names:
         #: some command of the line lists or gets items: set by :func:`named` once the
         #: line is read, and until then taken to be so
         self.items_named = True
+
+    def named_by(self, needles: Tuple[str, ...]) -> None:
+        """Write for ``needles`` from here on, as if none had been written for: these are
+        read and set where names are written, never where the line is read."""
+        self.index, self.folders = _index(needles), _index(_folders(needles))
+        self.uses, self.folder_uses, self.spelled = {}, {}, {}
+        self.written, self.scripts = 0, {}
 
     def step(self, count: int = 1) -> None:
         self.budget[0] -= count
@@ -2973,6 +2987,42 @@ class _Names:
         return out
 
 
+class Bare:
+    """A line's readings where no name is protected, written from the reading of the line
+    that looks for names: reading it is most of the work, and nothing read depends on the
+    names (:meth:`_Names.named_by`)."""
+
+    def __init__(self) -> None:
+        self.texts: List[str] = []
+        self.scripts: List[str] = []
+        #: how many steps more these readings take than those with the names, made alone
+        self.steps = 0
+        #: they are not known to be what they are when made alone: too many steps, or an
+        #: error that is raised where they are
+        self.refused = False
+
+    def take(self, reader: _Names, top: _Script, needles: Tuple[str, ...]) -> None:
+        """The line ``reader`` has read, written with no name; ``reader`` is left to write
+        it with ``needles``, with as many steps as it had."""
+        if self.refused:
+            return
+        left = reader.budget[0]
+        reader.named_by(())
+        try:
+            self.texts += [top.s, reader.render(top)]
+            if reader.runs:
+                self.scripts.extend(reader.scripts)
+            self.steps += left - reader.budget[0]
+        except TooSlowToJudge:
+            raise  # the call is past its time: refused for that, never read on
+        except Exception:  # noqa: BLE001 - raised again where these readings are made alone
+            self.refused = True
+        finally:
+            # whatever stopped it, nothing of it is seen by what is written next
+            reader.budget[0] = left
+            reader.named_by(needles)
+
+
 def _names_items(reader: _Names) -> bool:
     """Whether a command of the line ``reader`` has read lists or gets items. Every
     command is read by then (each is kept in ``reader.all``)."""
@@ -2986,6 +3036,7 @@ def named(
     evaluated: Optional[Callable[[str], List[str]]] = None,
     budget: Optional[List[int]] = None,
     scripts: Optional[List[str]] = None,
+    bare: Optional[Bare] = None,
 ) -> Optional[str]:
     """``text`` with the protected names its commands' texts spell written after each
     command (:class:`_Names`), or None where they spell none. ``needles``: the protected
@@ -2998,15 +3049,21 @@ def named(
     ``scripts``: a list that is given each string of the line read as a script, where the
     line holds what may run one (``Invoke-Expression``, ``powershell -Command``, a call
     operator): a line of its own, to be judged as one (it may move to a folder and write
-    there)."""
+    there). ``bare``: given what this is for no protected name, from the same reading of
+    the line."""
     reader = _Names(needles, listed, evaluated, [MAX_STEPS] if budget is None else budget)
     reader.runs = _RUNS.search(text) is not None
     try:
         top = reader.script(text, None, 0, None)
         reader.items_named = _names_items(reader)
+        if bare is not None:
+            bare.take(reader, top, needles)
+        left = reader.budget[0]
         out = reader.render(top)
+        if bare is not None:
+            bare.steps -= left - reader.budget[0]
     except RecursionError:
-        raise TooMuch from None
+        raise TooDeep from None
     if scripts is not None and reader.runs:
         scripts.extend(reader.scripts)
     return None if out == text else out

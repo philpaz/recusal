@@ -74,10 +74,10 @@ def test_the_force_push_pattern_stays_in_its_segment(command):
 
 def test_a_line_past_its_judging_time_is_refused(project, monkeypatch):
     monkeypatch.setattr(deny_list, "_JUDGE_SECONDS", -1.0)
-    # refused between its readings, and again as its judging ends
-    assert _checks("for f in a b; do echo $f; done") == ["too_many_names", "too_slow_to_judge"]
-    # one reading: nothing past the line itself to judge between readings; refused as its
-    # judging ends
+    # each call is past its time as it begins: it is stopped at the first look at the clock,
+    # before its judging ends, and refused for that alone. No `too_many_names` is given for
+    # the readings of the loop's copies it was stopped before
+    assert _checks("for f in a b; do echo $f; done") == ["too_slow_to_judge"]
     assert _checks("echo done") == ["too_slow_to_judge"]
 
 

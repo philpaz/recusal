@@ -17,7 +17,8 @@ Not secret, and never a store: a public key (``*.pub``), ``~/.ssh/config``,
 ``known_hosts``, ``authorized_keys``, ``~/.gitconfig``, ``.env.example``,
 ``.env.sample`` and ``.env.template``.
 
-Deterministic, standard library only.
+Deterministic but for the bound on a call's time (:func:`judged_until`), which only
+stops a reading; standard library only.
 """
 
 import contextlib
@@ -27,6 +28,7 @@ import functools
 import itertools
 import os
 import re
+import time
 import urllib.parse
 from typing import (
     Any,
@@ -408,6 +410,11 @@ def spelled_homes(text: str) -> str:
     return out
 
 
+#: how many answers each function that keeps its own keeps, within one judgment
+#: (:func:`forget`)
+_CACHE_SIZE = 4096
+
+
 def parts_of(word: str, known: Sequence[Tuple[str, str]] = (), read: bool = True) -> List[str]:
     """``word`` as the parts of a path: lowercased, either slash, the home folder in any
     spelling read as ``~`` (``$HOME``, ``%USERPROFILE%``, a home folder written in full,
@@ -417,10 +424,19 @@ def parts_of(word: str, known: Sequence[Tuple[str, str]] = (), read: bool = True
     computed. ``read`` off: a path written in full is kept as written (``c:/users/me``
     stays so; ``~``, a variable and ``~bob`` are still read), for a join that climbs from
     where a folder is (:func:`_walked`); :func:`_read` reads it."""
+    return list(_parts_of(word, tuple(known), read, os.name == "nt"))
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _parts_of(
+    word: str, known: Tuple[Tuple[str, str], ...], read: bool, windows: bool
+) -> List[str]:
+    # its answer is kept by all it depends on: where the home folder is comes in ``known``
+    # (:func:`places`, read from the environment each time it is asked), never from here
     if not word or len(word) > MAX_WORD or "\n" in word or COMPUTED in word:
         return []
     text = _folded(_slashes(word.strip()).lower())
-    if os.name == "nt":
+    if windows:
         text = _DRIVE.sub(r"\1:", text)
     text = _HEAD.sub(_head, text, count=1)
     if read:
@@ -724,11 +740,6 @@ def store_of(parts: Sequence[str]) -> Optional[Store]:
     return _store_of(tuple(parts))
 
 
-#: how many answers :func:`store_of` and :func:`leads` keep each, within one judgment
-#: (:func:`forget`)
-_CACHE_SIZE = 4096
-
-
 def forget() -> None:
     """Empty every answer this module keeps (:func:`store_of`, :func:`leads`, and what a
     command writes): the deny-list calls it as each judgment ends, so no command's words
@@ -742,6 +753,15 @@ def forget() -> None:
     _unread.cache_clear()
     _method_action.cache_clear()
     acts_on_nothing.cache_clear()
+    _parts_of.cache_clear()
+    _climbs_back.cache_clear()
+    _holds_stores.cache_clear()
+    _program_of.cache_clear()
+    _action_of.cache_clear()
+    _home_kept.cache_clear()
+    _implied.cache_clear()
+    _replaces_move.cache_clear()
+    _runs_unread_text.cache_clear()
 
 
 @functools.lru_cache(maxsize=_CACHE_SIZE)
@@ -1249,10 +1269,31 @@ _ANSWERS: "contextvars.ContextVar[Optional[Dict[Tuple[Any, ...], Answer]]]" = (
 )
 #: the most answers kept while one line is read: past it a nested line is read again
 MAX_ANSWERS = 1024
+#: when the call being judged must be done, on ``time.monotonic()``: the deny-list sets it
+#: for each line it reads (:func:`judged_until`). None is set outside one
+_JUDGED_BY: "contextvars.ContextVar[float]" = contextvars.ContextVar(
+    "recusal_judged_by", default=float("inf")
+)
 
 
 class TooMuchWork(Exception):
     """Reading a line took more than :data:`WORK_BUDGET` steps (:func:`counted_work`)."""
+
+
+class TooSlowToJudge(Exception):
+    """The call being judged ran past the time it may take (:func:`judged_until`): seen at
+    a step of the work (:func:`_worked`), or by the deny-list between pieces of its own."""
+
+
+@contextlib.contextmanager
+def judged_until(when: float) -> Iterator[None]:
+    """The work counted while within (:func:`counted_work`) stops with
+    :class:`TooSlowToJudge` at its first step past ``when``, on ``time.monotonic()``."""
+    token = _JUDGED_BY.set(when)
+    try:
+        yield
+    finally:
+        _JUDGED_BY.reset(token)
 
 
 @contextlib.contextmanager
@@ -1271,12 +1312,15 @@ def counted_work() -> Iterator[List[int]]:
 
 
 def _worked(steps: int) -> None:
-    """``steps`` more of the work of the line being read, where one is counted."""
+    """``steps`` more of the work of the line being read, where one is counted, and a look
+    at the clock of the call it is read for (:func:`judged_until`)."""
     work = _WORK.get()
     if work is not None:
         work[0] += steps
         if work[0] > WORK_BUDGET:
             raise TooMuchWork(work[0])
+        if time.monotonic() > _JUDGED_BY.get():
+            raise TooSlowToJudge
 
 
 def _kept(places: Places, leading: Leads) -> Places:
@@ -1559,6 +1603,13 @@ def action_of(
     its program does to what it is given (:data:`_ACTIONS`); "use" where nothing says.
     ``unpacks`` is :func:`extracts` of ``command``, given by a caller that asks every word
     of one command: it is asked here where none is given."""
+    return _action_of(tuple(command), position, into, unpacks)
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _action_of(
+    command: Tuple[str, ...], position: int, into: FrozenSet[int], unpacks: Optional[bool]
+) -> str:
     program = os.path.basename((command[0] if command else "").lower().replace("\\", "/"))
     program = re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", program)
     if position:
@@ -1853,6 +1904,11 @@ def holds_stores(parts: Sequence[str]) -> Optional[Tuple[str, str]]:
     folder between one and a store (:data:`HOLDERS`); and a folder above one: ``~/..``,
     a folder that holds home folders, a drive's root, the root folder. None otherwise.
     The gate never looks inside: a folder is judged by what it is."""
+    return _holds_stores(tuple(parts))
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _holds_stores(parts: Tuple[str, ...]) -> Optional[Tuple[str, str]]:
     core = _whole_folder(parts)
     if not core:
         return None
@@ -2093,13 +2149,19 @@ def _as_written(spelled: str) -> Optional[List[str]]:
     rest, read from the folder the command stands in (``~bob/../.aws/credentials`` is
     ``.aws/credentials`` there, as well as beside a home folder; ``[]`` for the folder
     itself). None for any other word."""
+    kept = _climbs_back(spelled, os.name == "nt")
+    return None if kept is None else list(kept)
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _climbs_back(spelled: str, windows: bool) -> Optional[List[str]]:
     split = _slashes(spelled.strip()).split("/")
     if len(split) < 2 or split[1] != ".." or not _KEPT_AS_WRITTEN.fullmatch(split[0]):
         return None
     rest = split[2:]
     if all(part in ("", ".") for part in rest):
         return []
-    return parts_of("/".join(rest)) or None
+    return _parts_of("/".join(rest), (), True, windows) or None
 
 
 #: a drive with a relative path after it, at a word's start, after an option's `:` or a
@@ -3619,7 +3681,8 @@ def _named(
         """``found`` with :func:`_stayed_note`'s note where its path was read from a
         folder the line stands in only if an earlier move did not happen. Worked out once
         the line's reading is done, with a budget of its own: past it, or where working it
-        out fails, the refusal stands as it is, with no note."""
+        out fails, the refusal stands as it is, with no note. A call past its time
+        (:class:`TooSlowToJudge`) stops here as it does anywhere."""
         origin = came_from.get(tuple(under))
         if origin is None or found.note or not stands.moved_from:
             return found
@@ -3629,6 +3692,8 @@ def _named(
             if work is not None:
                 work[0] = 0
             note = _stayed_note(stands, every_move(), origin, under, every_command, from_places)
+        except TooSlowToJudge:
+            raise
         except Exception:  # the note only explains a refusal: it never turns one away
             note = ""
         finally:
@@ -4077,8 +4142,10 @@ def _nested_named(
     refuse it. A reading that stops on the way (:class:`TooMuchWork`) leaves no answer.
     What is kept cannot be changed by who is given it: a :class:`Named` and a bool.
 
-    This module holds no clock, so no answer kept here is one time cut short: a clock put
-    here later must leave no answer, or be one of the arguments kept. And the environment
+    The module's one clock (:func:`judged_until`) keeps no answer cut short by time: past
+    it the work stops at a step (:class:`TooSlowToJudge`), before the answer it was making
+    is kept, and the call is refused with every answer of the line dropped. A clock put
+    here later must do the same, or be one of the arguments kept. And the environment
     is taken as fixed while a line is read: the answers are dropped when its reading ends
     (:func:`counted_work`), so none outlives a change to it."""
     answers, work = _ANSWERS.get(), _WORK.get()
@@ -4255,6 +4322,11 @@ def home_kept(command: Sequence[str]) -> FrozenSet[int]:
     ``-Destination`` names), the folder ``unzip -d`` unpacks into, and a folder an option
     of :data:`CHDIR_OPTIONS` moves into (``tar -C ~``, ``git -C ~``: what is named from
     there is judged as itself). Any other position fails closed."""
+    return _home_kept(tuple(command))
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _home_kept(command: Tuple[str, ...]) -> FrozenSet[int]:
     if not command:
         return frozenset()
     program = command[0].lower()
@@ -4694,7 +4766,12 @@ def _with_implied(command: List[str], first: bool = True) -> List[str]:
     add .`` does, ``unzip`` without ``-d`` or ``tar`` that unpacks without ``-C``
     unpack into the folder they run in, and a search or a listing with no folder
     (:func:`_searches_here`) reads the folder it runs in."""
-    command = _unglued(_unwrapped(command))
+    return list(_implied(tuple(command), first))
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _implied(words: Tuple[str, ...], first: bool) -> List[str]:
+    command = _unglued(_unwrapped(list(words)))
     if _searches_here(command, first):
         if _program(command) == "find":
             return [command[0], ".", *command[1:]]
@@ -4733,7 +4810,12 @@ def _with_implied(command: List[str], first: bool = True) -> List[str]:
 
 
 def _program(command: Sequence[str]) -> str:
-    program = os.path.basename((command[0] if command else "").lower().replace("\\", "/"))
+    return _program_of(command[0] if command else "")
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _program_of(first: str) -> str:
+    program = os.path.basename(first.lower().replace("\\", "/"))
     return program[:-4] if program.endswith(".exe") else program
 
 
@@ -5187,6 +5269,13 @@ def _replaces_a_move(command: Sequence[str], given: Sequence[str], defined: Sequ
     (:data:`_DEFINERS`: `function cd`, `Set-Alias cd x`, `enable -n cd`), a provider's
     path to it (`${function:cd}`, `Set-Item function:cd`, `alias:cd`), or a bracket
     opened right after it (`cd() {`)."""
+    return _replaces_move(tuple(command), tuple(given), tuple(defined))
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _replaces_move(
+    command: Tuple[str, ...], given: Tuple[str, ...], defined: Tuple[str, ...]
+) -> bool:
     if any(name.lower() in _MOVE_NAMES for name in (*given, *defined)):
         return True
     if not command:
@@ -5206,6 +5295,11 @@ def _runs_unread(command: Sequence[str], given: Sequence[str]) -> bool:
     command (:data:`_RUNS_UNREAD`, a word of it among them: `command eval x`), calls a
     program worked out when the line runs (`$g`, `& $f`, `$(x)`), or gives a shell the
     file it runs first (`BASH_ENV`, `ENV`)."""
+    return _runs_unread_text(tuple(command), tuple(given))
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _runs_unread_text(command: Tuple[str, ...], given: Tuple[str, ...]) -> bool:
     if any(name.lower() in ("bash_env", "env") for name in given):
         return True
     if not command:
