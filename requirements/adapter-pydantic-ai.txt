@@ -1,4 +1,4 @@
-# roots: pytest>=8 ruff==0.17.6 mypy>=1.8,<2 hypothesis>=6 pydantic-ai-slim==2.67.0 | python>=3.11
+# roots: pytest>=8 ruff==0.17.7 mypy>=1.8,<2 hypothesis>=6 pydantic-ai-slim==2.67.0 | python>=3.11
 # Hash-locked by tools/lock.py; do not edit. Releases newer than 2026-11-30T00:00:00Z were
 # not considered. Install: python -m pip install --require-hashes -r requirements/adapter-pydantic-ai.txt
 annotated-types==0.8.0 \
@@ -461,7 +461,7 @@ pygments==2.21.0 \
 pytest==9.2.0 \
     --hash=sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588 \
     --hash=sha256:97c4f3b1f3c7414aa36465e09b8220f1d03627993bd51b1282e193753c80557b
-ruff==0.17.6 \
+ruff==0.17.7 \
     --hash=sha256:0692088e6b33455572fb18465e891b443f196e98dc1986825685c77ff6f4c5ac \
     --hash=sha256:084d9c8f5ec718e7eba007dba339e7cb4f7571d2f267558ae080bf428fb6a69b \
     --hash=sha256:1939b3d701c7b6981b7cf93473de5bf88b129b9ba84efaed5154cc517c44634d \
