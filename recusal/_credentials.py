@@ -2906,8 +2906,51 @@ MAX_NESTED = 3
 #: programs whose quoted word is a prompt an agent reads, never a line it runs: the
 #: commands the agent then runs come to the gate themselves
 _TAKES_A_PROMPT = frozenset({"codex", "claude", "gemini", "aider", "llm"})
-#: options whose value is a message or a prompt (`git commit -m "..."`)
-_PROSE_OPTIONS = frozenset({"-m", "--message", "--body", "--title", "--prompt", "-p"})
+_AWKS = frozenset({"awk", "gawk", "mawk", "nawk"})
+#: each option whose value is no folder a program acts on, by the programs it is one of: a
+#: message, a prompt, a file's place it prints, a file or folder of settings it reads. The
+#: same letters given to any other program say nothing of the word after them (`cp -r -f ~ x`)
+_NO_FOLDER: Dict[str, FrozenSet[str]] = {
+    "-f": frozenset({"readlink", "kubectl", "docker", "docker-compose"}),
+    "-m": frozenset({"git"}),
+    "--message": frozenset({"git", "aws"}),
+    "--title": frozenset({"gh"}),
+    "--body": frozenset({"gh"}),
+    "-p": frozenset({"read"}),
+}
+#: the same for a separator (`cut -d /`, `awk -F /`). Its program may stand anywhere before
+#: it: the words of a bare `$( )` are read as the outer command's (`cp $(cut -d / -f1 f) x`)
+_SEPARATOR_OF: Dict[str, FrozenSet[str]] = {
+    "-F": _AWKS,
+    "--field-separator": _AWKS | {"sort"},
+    "-d": frozenset({"cut", "paste", "tr"}),
+    "--delimiter": frozenset({"cut"}),
+    "-t": frozenset({"sort", "join"}),
+    "-s": frozenset({"column"}),
+    "--separator": frozenset({"column"}),
+}
+#: what a bare `$( )` is given to that only sets a name or prints: the program before the
+#: option is then the one asked (`export H=$(readlink -f ~)`)
+_SETS_OR_PRINTS = PRINTS | {"export", "local", "declare", "readonly", "typeset"}
+#: PowerShell's operators and option whose value is a separator
+_SPLITS = frozenset({"-join", "-split", "-delimiter"})
+
+
+def _given_no_folder(command: Sequence[str], position: int) -> bool:
+    """Whether the option before ``position`` is one of its program's whose value is no
+    folder the program acts on (:data:`_NO_FOLDER`, :data:`_SEPARATOR_OF`): a pair of program
+    and option, never an option alone. A program behind a wrapper (``sudo git``) is read."""
+    option = command[position - 1]
+    programs = _SEPARATOR_OF.get(option)
+    if programs is not None:
+        return not programs.isdisjoint(map(_program_of, command[: position - 1]))
+    programs = _NO_FOLDER.get(option)
+    if programs is None:
+        return False
+    program = _program(_unwrapped_any(list(command)))
+    if program in _SETS_OR_PRINTS and position > 1:
+        program = _program_of(command[position - 2])
+    return program in programs
 
 
 def _is_prose(command: Sequence[str], position: int) -> bool:
@@ -2915,9 +2958,9 @@ def _is_prose(command: Sequence[str], position: int) -> bool:
     prompt given to an agent's own program, or the value of a message option. Every item
     of a home folder spelled in it is no folder given to a program; a store spelled in it
     is still named."""
-    if position and command[position - 1].lower() in _PROSE_OPTIONS:
+    if position and _given_no_folder(command, position):
         return True
-    return bool(command) and command[0].lower() in _TAKES_A_PROMPT
+    return bool(command) and _program(_unwrapped_any(list(command))) in _TAKES_A_PROMPT
 
 
 #: PowerShell's place for an item in a format (``'{0}\.ssh\{1}' -f``)
@@ -3947,11 +3990,9 @@ def _named(
                         if (
                             position
                             and (_ROOT_WORD.fullmatch(spelled) or _CLIMBS_TO_ROOT.match(spelled))
-                            and (
-                                command[position - 1].lower() not in _SEPARATOR_OPTIONS
-                                # `unzip -d /` unpacks into the root: no separator
-                                or command[position - 1] in _UNPACK_INTO.get(program, ())
-                            )
+                            and not _given_no_folder(command, position)
+                            # rsync reads `-split` as five options of its own
+                            and (program == "rsync" or command[position - 1].lower() not in _SPLITS)
                         ):
                             readings = [[""]]  # the root folder, given whole or every item
                         elif (
@@ -4248,15 +4289,6 @@ _SWITCH = re.compile(r"/[a-z]", re.IGNORECASE)
 #: a folder of one letter below the current drive's root (`\x\*`): Git Bash makes a
 #: drive of `/x/` only, never of `\x\`
 _BACKSLASH_LETTER = re.compile(r"\\[a-z](?:\\|$)", re.IGNORECASE)
-#: options and operators whose value is a separator, never a folder, in lower case
-#: (`cut -d /`, `awk -F /`, `sort -t /`, `column -s /`, PowerShell's `-join '/'`,
-#: `-split '\'`, `-Delimiter`; also `-f`, whose values are written into a format)
-_SEPARATOR_OPTIONS = frozenset(
-    {
-        "-d", "--delimiter", "-f", "--field-separator", "-t", "-s", "--separator",
-        "-join", "-split", "-delimiter",
-    }
-)  # fmt: skip
 #: a word of one part after backslashes (`\`, `\home`, `\\home`): in bash a backslash
 #: escapes the letter after it (`for f in \ home`), and PowerShell writes `\` as a
 #: separator; a folder above a home folder is written with its drive or as `/home`
@@ -4281,8 +4313,14 @@ def _builds_path(command: Sequence[str], position: int) -> bool:
     """Whether the word at ``position`` is given to a command that builds a path of it: a
     word of :data:`_BUILDS_PATH` or a ``::Combine`` before it in the command (PowerShell's
     brackets are read as one command: ``gc (Join-Path $HOME x)``), or the ``-f`` before it
-    that writes it into a format (``'{0}\\x' -f $HOME``)."""
-    if command[position - 1].lower() == "-f":
+    that writes it into a format (``'{0}\\x' -f $HOME``; after ``$p =`` the format is the
+    name's value and ``-f`` the first word). Or to an option whose value is no folder
+    (:func:`_given_no_folder`)."""
+    if command[position - 1].lower() == "-f" and (
+        position == 1 or _FORMAT_ITEM.search(command[position - 2])
+    ):
+        return True
+    if _given_no_folder(command, position):
         return True
     # code's own join of a home folder with more (`os.path.join(os.path.expanduser('~'),
     # 'proj')`): the path it builds is judged as code_paths writes it. A home folder code
@@ -4830,6 +4868,23 @@ def _program_of(first: str) -> str:
     return program[:-4] if program.endswith(".exe") else program
 
 
+#: `-t` as cp, mv, install and ln take it: last of a cluster (`-rt DIR`), or with the folder
+#: glued to it (`-t/o`, `-rt/o`). Case tells it from `-T`; PowerShell's own `cp -PassThru` and
+#: its kin are no cluster with a folder
+_TARGET = re.compile(
+    r"-[abdfilnprsuvxCDFHLPRZ]*t(?P<folder>[^A-Za-z].*)?|-t(?P<name>\w.*)", re.DOTALL
+)
+
+
+def names_target(word: str) -> Optional[bool]:
+    """Whether a word of ``cp``, ``mv``, ``install`` or ``ln`` names the folder things go to:
+    True where the next word is that folder, False where it is in this one, else None."""
+    if len(word) > 2 and "--target-directory".startswith(word):
+        return True
+    glued = _TARGET.fullmatch(word)
+    return None if glued is None else not (glued["folder"] or glued["name"])
+
+
 def copied_to(command: Sequence[str]) -> FrozenSet[int]:
     """The positions of ``command`` where a copy or a move puts what it is given: the
     folder ``-t``/``--target-directory`` or PowerShell's ``-Destination`` names, else the
@@ -4837,16 +4892,20 @@ def copied_to(command: Sequence[str]) -> FrozenSet[int]:
     program = _program(command)
     if program not in _COPIERS:
         return frozenset()
-    named_to = [
-        n + 1
-        for n in range(1, len(command) - 1)
-        if command[n] in ("-t", "--target-directory")
-        or (
-            program in _PS_COPIERS
+    if program in ("cp", "mv", "install", "ln"):
+        named_to = [
+            n + bool(names_target(command[n]))
+            for n in range(1, len(command))
+            if names_target(command[n]) is not None
+        ]
+    else:
+        named_to = [
+            n + 1
+            for n in range(1, len(command) - 1)
+            if program in _PS_COPIERS
             and len(command[n]) > 2
             and "-destinationpath".startswith(command[n].lower())
-        )
-    ]
+        ]
     if named_to:
         return frozenset(named_to)
     plain = [

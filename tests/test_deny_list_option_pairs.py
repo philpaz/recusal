@@ -1,0 +1,237 @@
+"""An option's letters say nothing of the word after them until the program is known: ``-f`` is
+a format in PowerShell, a file's place to ``readlink`` and "force" to ``cp``. So a home folder,
+a folder that holds stores or a root after an option is let go only for a pair of program and
+option, or for a shape such as a format item, and is judged everywhere else as it is without the
+option. Lines are given to the policy as text; none is run."""
+
+import os
+
+import pytest
+
+from recusal import _credentials
+from recusal.deny_list import deny_list_policy
+
+HOME = "/home/me"
+
+
+@pytest.fixture
+def judged(tmp_path, monkeypatch):
+    """The stores a line is refused for, and the other checks that refuse it."""
+    for name in ("CDPATH", "OLDPWD", "HOMEDRIVE", "HOMEPATH", "APPDATA"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, HOME)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex"))
+
+    def stores(line, tool="Bash", at=f"{HOME}/proj", **options):
+        with monkeypatch.context() as there:
+            there.setattr(os, "getcwd", lambda: at)
+            found = deny_list_policy(**options)(tool, {"command": line})
+        return [f.context.get("store") or f.check for f in found if not f.passed]
+
+    return stores
+
+
+# --- an option a copier takes, apart, before the folder ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    "folder, store", [("~", "home"), ("~/.config", "holds"), ("/home", "holds")]
+)
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cp -r -f {} /o/x",
+        "sudo cp -r -f {} /o/x",
+        "mv -f {} /o/x",
+        "rsync -a -F {} h:b",
+        "ln -s -f {} /o/x",
+        "gzip -f {}",
+        "restic backup -f {}",
+        "$MV -f {} /o/x",
+        "a={}; cp -r -f $a /o/x",
+    ],
+)
+def test_a_folder_after_a_programs_own_f_is_judged(judged, line, folder, store):
+    assert judged(line.format(folder)) == [store]
+
+
+def test_the_folder_stood_in_is_judged_after_f_too(judged):
+    assert judged("cp -r -f . /o/x", at=HOME) == judged("cp -r . /o/x", at=HOME) == ["home"]
+    assert judged("cp -r -f . /o/x") == []
+
+
+@pytest.mark.parametrize("given", ['"/home/my user"', '"$(tar cz ~)"'])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cp -r -p {} /o/x",
+        "rsync -a -p {} h:b",
+        "rsync -a -m {} h:b",
+        "scp -r -p {} h:b",
+        "tar -c -z -p {}",
+        "gsutil cp -r -p {} gs://b",
+    ],
+)
+def test_a_quoted_folder_after_a_programs_own_p_or_m_is_no_message(judged, line, given):
+    assert judged(line.format(given)) == ["home"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cp -r -f / /o/x",
+        "cp -a -T / /o/x",
+        "mv -f / ./o",
+        "scp -r -T / h:b",
+        "scp -r -s / h:b",
+        "rsync -a -t / h:b",
+        "rsync -a -s / h:b",
+        "rsync -a -d / h:b",
+        "rsync -a -split / h:b",
+        "tar -c -z -s /",
+    ],
+)
+def test_the_root_after_a_programs_own_option_is_no_separator(judged, line):
+    assert judged(line) == ["holds"]
+
+
+# --- the destination written first ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("folder, store", [("~", "home"), ("~/.config", "holds")])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cp -rt /o/x {}",
+        "cp -Rvt /o/x {}",
+        "cp -t/o/x -r {}",
+        "cp -rt/o/x {}",
+        "cp -tout -r {}",
+        "cp -r --target-directory=/o/x {}",
+        "cp -r --target=/o/x {}",
+        "mv -vt /o/x {}",
+        "mv -t/o/x {}",
+        "rsync -a -t {} h:b",
+        "rsync -a -t {} /o/x",
+        "cp -rT {} /o/x",
+    ],
+)
+def test_what_is_copied_is_told_from_where_it_goes(judged, line, folder, store):
+    assert judged(line.format(folder)) == [store]
+
+
+@pytest.mark.parametrize(
+    "word, named",
+    [
+        ("-t", True),
+        ("-rt", True),
+        ("-Dvt", True),
+        ("--target-directory", True),
+        ("--target", True),
+        ("-t/o", False),
+        ("-rt/o", False),
+        ("-tout", False),
+        ("-T", None),
+        ("-rT", None),
+        ("--t", True),
+        ("--", None),
+        ("--no-target-directory", None),
+        # an option whose value is glued to it, and PowerShell's own
+        ("-Dm755", None),
+        ("-S.t", None),
+        ("-LiteralPath", None),
+        ("-PassThru", None),
+        ("-Destination", None),
+    ],
+)
+def test_where_things_go_is_named_by_a_small_t_alone(word, named):
+    assert _credentials.names_target(word) is named
+
+
+# --- what still passes ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # a separator, also in a command whose output another is given
+        "awk -F '~' '{print $1}' f",
+        "gawk -F / '{print $1}' f",
+        "cut -d / -f 1 f",
+        "sort -t / -k 2 f",
+        "paste -d / a b",
+        "join -t / a b",
+        "column -s / -t f",
+        "column -s / -t f | xargs rm",
+        "cp $(cut -d / -f1 f) dst",
+        "cp $(awk -F '~' '{print $1}' f) dst",
+        "cp $(tr -d / < f) dst",
+        # a file's place, printed
+        "readlink -f ~",
+        "sudo readlink -f ~",
+        "H=$(readlink -f ~)",
+        'H="$(readlink -f ~)"',
+        "export H=$(readlink -f ~)",
+        "echo $(readlink -f ~)",
+        # a message or a prompt
+        'git commit -m "move $(date) ~ away"',
+        'sudo git commit -m "move $(date) ~ away"',
+        "gh issue create --title 'a ~ b' --body 'c ~ d'",
+        "aws sns publish --message 'back up ~ now'",
+        'read -p "copy ~ now? " x',
+        'claude -p "summarize ~ now"',
+        'timeout 60 claude -p "summarize ~ now"',
+        # a destination
+        "cp x -t /",
+        "cp -t ~ x",
+        "mv -t ~ x",
+        "install -Dm755 -t ~ x",
+        "cp -rt /o/x src",
+        "mv -vt /o/x src",
+        "rsync -a -t src h:b",
+        "cp -r -f src dst",
+    ],
+)
+def test_a_pair_of_program_and_option_keeps_its_line(judged, line):
+    assert judged(line) == []
+
+
+@pytest.mark.parametrize("line", ["kubectl apply -f .", "docker compose -f . up"])
+def test_settings_read_from_the_home_folder_pass(judged, line):
+    assert judged(line, at=HOME) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "'{0}/x' -f $HOME",
+        "$p = '{0}/x' -f $HOME",
+        "$p = $fmt -f $HOME",
+        "Copy-Item ('{0}/x' -f $HOME) D:/o/x",
+        "$x -split '/'",
+        "'a','b' -join '/'",
+        "Copy-Item ($p -split '/')[0] D:/o/x",
+        "Import-Csv f -Delimiter '/'",
+        "cp x -Destination ~",
+        "cp -LiteralPath x ~",
+    ],
+)
+def test_a_powershell_format_a_split_or_a_destination_passes(judged, line):
+    assert judged(line, "PowerShell") == []
+
+
+@pytest.mark.parametrize(
+    "line, tool",
+    [
+        ("$fmt -f $HOME", "PowerShell"),
+        ("Copy-Item ($fmt -f $HOME) D:/o/x", "PowerShell"),
+        ('npx claude -p "summarize ~ now"', "Bash"),
+        ('hg commit -m "back up ~ now"', "Bash"),
+        ("mv $(readlink -f ~) /o/x", "Bash"),
+    ],
+)
+def test_a_pair_that_is_not_listed_is_refused_a_stated_cost(judged, line, tool):
+    """The rule fails closed: a program the list does not hold is refused, though some of these
+    copy nothing. The last one does."""
+    assert judged(line, tool) == ["home"]
