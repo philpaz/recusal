@@ -4,6 +4,7 @@ a folder that holds stores or a root after an option is let go only for a pair o
 option, or for a shape such as a format item, and is judged everywhere else as it is without the
 option. Lines are given to the policy as text; none is run."""
 
+import itertools
 import os
 
 import pytest
@@ -234,12 +235,54 @@ SHELLS = ("Bash", "PowerShell", "mcp__shell__run")
         ("pwsh -c 'cp -Lit ~ D:/o -Recurse'", "Bash PowerShell mcp__shell__run"),
         ("powershell.exe -c 'mv -Lit ~ D:/o'", "Bash PowerShell mcp__shell__run"),
         ("bash -c 'cp -rt D:/o ~'", "Bash PowerShell mcp__shell__run"),
+        ("git-bash.exe -c 'cp -rt D:/o ~'", "Bash PowerShell mcp__shell__run"),
         ("cp -Lit x.sh ~", "Bash mcp__shell__run"),
     ],
 )
 def test_a_cluster_is_read_as_the_shell_of_the_line_reads_it(judged, alone, line, refused_in):
     for tool in SHELLS:
         assert bool(judged(line, tool)) is (tool in refused_in.split()), tool
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(SHELLS)))
+@pytest.mark.parametrize("kept_on", [False, True], ids=["as run", "answers kept on"])
+def test_no_answer_made_for_one_shell_is_given_to_another(
+    judged, alone, monkeypatch, order, kept_on
+):
+    """The same line asked for each shell in one process. Answers are dropped as a call ends,
+    but one judged in another thread may find them: ``kept_on`` drops none. ``cp -rt D:/o ~``
+    passes in PowerShell, whose own ``cp`` on Windows knows no ``-t``: off Windows PowerShell
+    runs the program, the cluster is real, and the line passes all the same (a limit)."""
+    if kept_on:
+        monkeypatch.setattr(deny_list, "_forget_paths", lambda: None)
+    _credentials.forget()
+    # to PowerShell `/o` is what is copied: on Windows a root of a drive, as `/d` is one
+    rooted = judged("cp -r /o D:/x", "PowerShell")
+    asked = {
+        "cp -Lit ~ D:/o -Recurse": ([], ["home"], ["home"]),
+        'echo "$(cp -Lit ~ D:/o -Recurse)"': ([], ["home"], ["home"]),
+        "cp -rt /o ~": (["home"], rooted, rooted or ["home"]),
+        "cp -rt D:/o ~": (["home"], [], ["home"]),
+    }
+    for line, answers in asked.items():
+        expected = dict(zip(SHELLS, answers))
+        assert {tool: judged(line, tool) for tool in order} == expected, line
+    _credentials.forget()
+
+
+def test_a_nested_answer_is_kept_by_the_shell_it_is_for(judged):
+    """One reading of one line, asked for each shell while its answers are still held."""
+    line = 'echo "$(cp -rt D:/o ~)"'
+    for order in itertools.permutations(("bash", "powershell", "")):
+        with _credentials.counted_work():
+            found = {}
+            for shell in order:
+                token = _credentials._SHELL.set(shell)
+                try:
+                    found[shell] = bool(_credentials.named(line, (), "D:/w"))
+                finally:
+                    _credentials._SHELL.reset(token)
+        assert found == {"bash": True, "powershell": False, "": True}, order
 
 
 @pytest.mark.parametrize("line", ["mv -Lit audit /tmp", "mv -vt /tmp audit"])

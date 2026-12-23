@@ -1663,6 +1663,8 @@ def _action_of(
                 break
     if position in into and (action in ("copy", "move") or program == "ln"):
         return "overwrite"  # a link put where a store is (`ln -sf x STORE`) replaces it
+    # `empties` is true of rsync and robocopy alone, whose place is the same to each shell: so
+    # this answer is not kept by :data:`_SHELL`
     if position and action == "copy" and empties(command) and position in copied_to(command):
         return "remove"  # what it holds and is not given is removed
     return action
@@ -4204,8 +4206,8 @@ def _nested_named(
     item (``for a in ...; do for b in ...; do echo "$(x)"``), and nearly every copy holds
     the same nested lines. An answer is kept by everything the reading asks: the text, each
     of the arguments, the folders the line begins in with their order and which of them are
-    a guess, :data:`_IF_FAILED`, :data:`_MOVES_UNSURE`, :data:`_NESTED_LINE` and the gate's
-    own ``CDPATH`` (:func:`_plain_move`). The steps the reading took are counted again each time it is
+    a guess, :data:`_IF_FAILED`, :data:`_MOVES_UNSURE`, :data:`_NESTED_LINE`, the shell the
+    line is for (:data:`_SHELL`) and the gate's own ``CDPATH`` (:func:`_plain_move`). The steps the reading took are counted again each time it is
     given, so a line is refused as too much work exactly where reading it again would
     refuse it. A reading that stops on the way (:class:`TooMuchWork`) leaves no answer.
     What is kept cannot be changed by who is given it: a :class:`Named` and a bool.
@@ -4231,6 +4233,7 @@ def _nested_named(
         _IF_FAILED.get(),
         _MOVES_UNSURE.get(),
         _NESTED_LINE.get(),
+        _SHELL.get(),
         os.environ.get("CDPATH"),
     )
     kept = answers.get(key)
@@ -4933,12 +4936,14 @@ _TARGET = re.compile(
 )
 
 
-#: the shell the call's lines are for, "bash" or "powershell", or "" where it may be either
+#: the shell the call's lines are for, "bash" or "powershell", or "" where it may be either.
+#: PowerShell has a `cp` and a `mv` of its own on Windows alone. Off Windows its line runs the
+#: program, which reads the cluster: `cp -rt D:/o ~` passes there too, a limit
 _SHELL: "contextvars.ContextVar[str]" = contextvars.ContextVar("recusal_shell", default="bash")
 #: a program that runs a line of the other shell, in a line of each
 _RUNS_OTHER = {
     "bash": re.compile(r"\b(?:pwsh|powershell)\b", re.IGNORECASE),
-    "powershell": re.compile(r"(?<![\w.-])(?:bash|sh|zsh|wsl)\b", re.IGNORECASE),
+    "powershell": re.compile(r"(?<![\w.-])(?:(?:git-)?bash|sh|zsh|wsl)\b", re.IGNORECASE),
 }
 
 
