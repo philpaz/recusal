@@ -23,6 +23,8 @@ CODEX_HOME point at a temporary folder."""
 import builtins
 import json
 import os
+import subprocess
+import sys
 from contextlib import contextmanager
 
 import pytest
@@ -588,6 +590,137 @@ def test_a_line_past_the_depth_or_the_letters_is_refused_as_unread(monkeypatch):
     monkeypatch.setattr(deny_list, "_TEXT_STEPS", 10)
     (refusal,) = deny_list_policy()("Bash", {"command": line})
     assert (refusal.check, refusal.context["store"]) == (READ, _credentials.TOO_MANY.key)
+
+
+#: a command in a text of another, as each may hold one: what is written back of the inner one
+#: has its quotes escaped once more by each around it
+NESTS = {
+    "an argument": 'printf %s "$({})"',
+    "a value": 'export a="$({})"',
+    "a case": 'case "$({})" in a) ls;; esac',
+    "a loop's item": 'for f in "$({})"; do ls; done',
+    "a default": 'echo "${{a:-$({})}}"',
+}
+#: what is miscounted before them, so that the line is written back
+MISCOUNTED = {"an apostrophe": "echo it\\'s; ", "a here-document": "cat <<E\nit's\nE\n"}
+#: a store after the nest, and three before it that only the PowerShell readings name
+BESIDE_A_NEST = {
+    "after": "{nest}; cat ../.npmrc",
+    "added": "$a='../.np'; cat ($a+'mrc'); {nest}",
+    "a format": "cat ('{{0}}/.npmrc' -f '..'); {nest}",
+    "replaced": "cat ('../.xpmrc' -replace 'x','n'); {nest}",
+}
+
+
+def _nested(form, depth, inner="ls aaaa.py"):
+    for _ in range(depth):
+        inner = form.format(inner)
+    return inner
+
+
+@pytest.mark.parametrize("readers", ["both readers", "the gate's own alone"])
+@pytest.mark.parametrize("before", MISCOUNTED)
+@pytest.mark.parametrize("beside", BESIDE_A_NEST)
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell", "mcp__shell__run"])
+def test_no_depth_of_texts_hides_a_store_beside_them(monkeypatch, readers, before, beside, tool):
+    """Written back, a line whose texts stand 11 deep was past the length the PowerShell reader
+    reads, which then gave no reading and no refusal: the store beside them passed."""
+    if readers != "both readers":
+        monkeypatch.setattr(deny_list, "_STORE_READERS", (_credentials,))
+    policy = deny_list_policy()
+    # every depth, by one tool and the shipped readers; by the others, each side of the limits
+    every = tool == "Bash" and readers == "both readers"
+    for depth in range(1, 25) if every else (1, 4, 10, 11, 16, 24):
+        line = BESIDE_A_NEST[beside].format(nest=_nested(NESTS["an argument"], depth))
+        found = policy(tool, {"command": MISCOUNTED[before] + line})
+        assert [f.context.get("store") for f in found if not f.passed][:1] in (
+            ["npm"],
+            [_credentials.TOO_MANY.key],
+        ), depth
+
+
+#: judges each line of its input alone: the seconds it took, and the most memory, in MB, that
+#: judging it once more held at one time
+MEASURE = """
+import json, sys, time, tracemalloc
+sys.path.insert(0, sys.argv[1])
+from recusal.deny_list import deny_list_policy
+policy = deny_list_policy()
+for tool, line in json.load(sys.stdin):
+    began = time.perf_counter()
+    refused = [f.context.get("store") for f in policy(tool, {"command": line}) if not f.passed]
+    took = time.perf_counter() - began
+    tracemalloc.start()
+    policy(tool, {"command": line})
+    print(json.dumps([took, tracemalloc.get_traced_memory()[1] / 2**20, refused]), flush=True)
+    tracemalloc.stop()
+"""
+
+
+@pytest.mark.parametrize("nest", [*NESTS, "backticks"])
+def test_what_is_written_back_stays_within_a_lines_length_at_any_depth(nest):
+    """0.05 s for a line whose texts stand 24 deep, not 2 to the 24 letters. Each line is
+    judged in a process of its own for all of them, stopped where it does not answer."""
+    lines, tools = [], ("Bash", "PowerShell", "mcp__shell__run")
+    for depth in (4, 8, 16, 20, 24):
+        if nest == "backticks":  # they stand once in a text here: each inner one is escaped
+            line = 'a="`' + _nested(NESTS["a value"], depth).replace('"', '\\"') + '`"'
+        else:
+            line = _nested(NESTS[nest], depth)
+        lines += [(tool, "echo it\\'s; " + line, depth) for tool in tools]
+    root = os.path.dirname(os.path.dirname(os.path.abspath(deny_list.__file__)))
+    ran = subprocess.run(
+        [sys.executable, "-c", MEASURE, root],
+        input=json.dumps([line[:2] for line in lines]),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert ran.returncode == 0, ran.stderr
+    answers = [json.loads(answer) for answer in ran.stdout.splitlines()]
+    assert len(answers) == len(lines)
+    for (tool, line, depth), (took, held, refused) in zip(lines, answers):
+        assert took < 1 and held < 60, (tool, line, took, held)
+        # some shallow ones the reader of PowerShell reads to their end, and they pass
+        assert refused == [_credentials.TOO_MANY.key] or (depth <= 8 and not refused), (tool, line)
+
+
+def test_a_part_written_back_past_a_lines_length_is_refused_before_it_is_made(monkeypatch):
+    made = []
+    escaped = deny_list._escaped
+    monkeypatch.setattr(deny_list, "_escaped", lambda run: made.append(run) or escaped(run))
+    with pytest.raises(deny_list._TooManyNames):
+        deny_list._in_step("echo it\\'s; " + _nested(NESTS["an argument"], 24), True)
+    assert made and max(map(len, made)) <= deny_list._MAX_CMD_LEN
+
+
+def test_a_reading_of_the_line_written_back_too_long_to_read_is_refused(monkeypatch):
+    line = "echo it\\'s; ls"
+    assert _found(line) == []
+    readings = _credentials.line_readings
+    longer = "ls " + "a" * deny_list._MAX_CMD_LEN
+    monkeypatch.setattr(
+        _credentials, "line_readings", lambda w: [longer] if "it_s" in w else readings(w)
+    )
+    (refusal,) = deny_list_policy()("Bash", {"command": line})
+    assert (refusal.check, refusal.context["store"]) == (READ, _credentials.TOO_MANY.key)
+
+
+@pytest.mark.parametrize("before", ["", *MISCOUNTED.values()])
+@pytest.mark.parametrize(
+    "line",
+    [
+        'v="$(basename "$(dirname "$PWD")")"',
+        'echo "$(basename "$(dirname "$(git rev-parse --git-dir)")")"',
+        'echo "$(echo "$(echo "$(echo "$(date)")")")"',
+        'if [ "$(wc -l < "$(ls | head -1)")" -gt 3 ]; then ls; fi',
+        'for f in "$(basename "$(ls | head -1)")"; do echo "$f"; done',
+        # nearly as long as a line may be, and longer written back, by a letter for each quote
+        'echo "$(echo "' + "word " * 760 + '")"',
+    ],
+)
+def test_ordinary_commands_in_each_others_texts_pass(before, line):
+    assert _found(before + line) == []
 
 
 def test_the_line_written_back_counts_against_the_lines_one_budget(monkeypatch):

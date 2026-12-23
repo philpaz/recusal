@@ -2051,6 +2051,9 @@ class _InStep:
     store, a reading too few lets one through. So a quote that never closes is left out and
     the rest is read; a command that never closes goes on to the end.
 
+    Each text inside another has its quotes escaped once more, so what is written doubles at
+    each: every part is held to the length a line may have (:meth:`within`).
+
     ``shell``: read as bash's line, else as PowerShell's (a backtick escapes, a backslash
     does not). ``differs``: the line holds what the reader would miscount."""
 
@@ -2066,6 +2069,16 @@ class _InStep:
             raise _TooManyNames
         if before // _TEXT_LOOK != self.steps // _TEXT_LOOK:
             _judging_in_time()
+
+    @staticmethod
+    def within(parts: List[str]) -> str:
+        """``parts``, what is written back of a command or a text, as one: counted before it
+        is made and before the text around it writes it again. More than a line may be long is
+        more than the readers of stores read (:func:`_powershell_words`, and
+        :data:`recusal._credentials.MAX_WORD`): the line is refused as unread."""
+        if sum(map(len, parts)) > _MAX_CMD_LEN:
+            raise _TooManyNames
+        return "".join(parts)
 
     def miscounts(self, text: str) -> None:
         """A part of the line that is no text to the reader: it miscounts a quote in it, and
@@ -2175,7 +2188,7 @@ class _InStep:
                     opened -= 1
                 elif ch == ")" and close and not braces:
                     if not cases:
-                        return "".join(out), i + 1
+                        return self.within(out), i + 1
                     ch = ";"  # a pattern's end: to the reader it would end the command
                 if ch in ";&|)\n" or (ch == "(" and (value < 0 or not self.shell)):
                     begins, place = i + 1, len(out) + 1
@@ -2199,7 +2212,7 @@ class _InStep:
                         out.append(s[i])
                         i += 1
         self.differs = self.differs or close == ")"
-        return "".join(out), i
+        return self.within(out), i
 
     def empty(self, out: List[str], place: int, s: str, i: int) -> bool:
         """Whether the ``A=`` at the end of ``out`` gives a name nothing: for the command
@@ -2289,7 +2302,7 @@ class _InStep:
             else:
                 held.append(s[i])
                 i += 1
-        return "".join(held), i if i < len(s) else -1
+        return self.within(held), i if i < len(s) else -1
 
 
 def _in_single(m: "re.Match[str]") -> str:
@@ -2321,7 +2334,8 @@ def _escaped(run: str) -> str:
 def _in_step(line: str, powershell: bool) -> List[str]:
     """``line`` as :class:`_InStep` writes it back, as bash's line and, with
     ``powershell``, as PowerShell's, where either differs to the reader. Raises
-    :class:`_TooManyNames` past :data:`_TEXT_DEPTH` or :data:`_TEXT_STEPS`. Looks at the
+    :class:`_TooManyNames` past :data:`_TEXT_DEPTH` or :data:`_TEXT_STEPS`, or where a part
+    written back is longer than a line may be (:meth:`_InStep.within`). Looks at the
     call's clock before each, and in it at every :data:`_TEXT_LOOK` letters."""
     steps = []
     for shell in (True, False) if powershell else (True,):
@@ -5923,6 +5937,9 @@ def deny_list_policy(
         again = dict.fromkeys(r for w in lines for r in (w, *_credentials.line_readings(w)))
         for read in (spoken, *_credentials.line_readings(spoken)):
             again.pop(read, None)  # read before, and nothing found
+        if any(len(reading) > _MAX_CMD_LEN for reading in again):
+            # a link's or a name's text written into it: too long for its PowerShell reading
+            return [credential_finding(_credentials.TOO_MANY)]
         return stores_in(again, _credentials, call.started + _JUDGE_SECONDS)
 
     def stores_named(command: str, reader: Any) -> List[Any]:
