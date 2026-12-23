@@ -4101,7 +4101,10 @@ def _named(
                                     # the root listed, entered or given to a program that
                                     # says nothing of it; its items handed on are not
                                     (acting() in ("", "use") and not hands_items(pipeline, index))
-                                    or _SWITCH.fullmatch(spelled)
+                                    or (
+                                        _SWITCH.fullmatch(spelled)
+                                        and (position in into or program not in _NO_SWITCH)
+                                    )
                                     or _BACKSLASH_LETTER.match(spelled)
                                 )
                             )
@@ -4286,6 +4289,10 @@ _CLIMBS_TO_ROOT = re.compile(r"[/\\].*\.\.")
 #: a cmd.exe switch (`robocopy src x /E`, `del /q x`, `rd /s`), which Git Bash would read
 #: as a drive (`/e` for `E:`): a drive's root is given as `E:`, `E:\`, `/e/` or `/mnt/e`
 _SWITCH = re.compile(r"/[a-z]", re.IGNORECASE)
+#: programs that take no such switch: there `/c` is the drive, but for where things go (`/o`)
+_NO_SWITCH = frozenset(
+    {"cp", "mv", "rsync", "scp", "tar", "bsdtar", "gtar", "zip", "rm", "install"}
+)
 #: a folder of one letter below the current drive's root (`\x\*`): Git Bash makes a
 #: drive of `/x/` only, never of `\x\`
 _BACKSLASH_LETTER = re.compile(r"\\[a-z](?:\\|$)", re.IGNORECASE)

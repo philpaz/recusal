@@ -227,6 +227,55 @@ def test_a_resolved_path_that_hands_no_folder_over_passes(judged, line):
     assert judged(line, "PowerShell") == []
 
 
+# --- a drive written as a switch --------------------------------------------------------------
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Git Bash on Windows reads /c as a drive")
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cp -r {} /o",
+        "cp -r {} ./o",
+        "mv {} ./o",
+        "rsync -a {} h:b",
+        "scp -r {} h:b",
+        "tar -c -z {}",
+        "zip -r o.zip {}",
+        "install {} ./o",
+    ],
+)
+def test_a_drive_given_to_a_program_that_takes_no_switch_is_judged(judged, line):
+    assert judged(line.format("/c")) == judged(line.format("/c/")) == ["holds"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # where things go
+        "cp src/* /o",
+        "cp -t /o src",
+        "cp -rt /o src",
+        "mv src /o",
+        "rsync -a src/ /o",
+        "scp h:x /o",
+        "install -m 755 x /o",
+        # a switch
+        "cmd /c copy x y",
+        "copy /y x y",
+        "move /y x y",
+        "xcopy src D:/o/x /e /i",
+        "robocopy src D:/o/x /e",
+        "findstr /s /i key f",
+        "taskkill /f /im x",
+        # looked at, not taken
+        "ls /c",
+        "cd /c && ls",
+    ],
+)
+def test_one_letter_after_a_slash_that_is_no_drive_taken_passes(judged, line):
+    assert judged(line) == []
+
+
 # --- what still passes ------------------------------------------------------------------------
 
 
