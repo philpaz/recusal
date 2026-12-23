@@ -177,6 +177,56 @@ def test_a_protected_folder_is_told_from_where_a_move_goes(tmp_path, monkeypatch
     assert bool(policy("Bash", {"command": line})) is held
 
 
+# --- PowerShell's own name for the folder itself ----------------------------------------------
+
+
+@pytest.mark.parametrize("folder, store", [("~", "home"), ("~/.config", "holds"), ("/", "holds")])
+@pytest.mark.parametrize("cmdlet", ["Resolve-Path", "Convert-Path", "rvpa", "cvpa"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Copy-Item -Recurse ({}) D:/o/x",
+        "Copy-Item -Recurse ({}).Path D:/o/x",
+        "Copy-Item -Recurse ({}) -Destination D:/o/x",
+        "Copy-Item -Recurse (({}).Path + '/*') D:/o/x",
+        "Move-Item ({}) ./o",
+        "Compress-Archive ({}) o.zip",
+        "robocopy ({}) D:/o/x /E",
+        "tar -c -z ({})",
+        "scp -r ({}) h:b",
+    ],
+)
+def test_a_folder_given_by_its_resolved_path_is_judged(judged, line, cmdlet, folder, store):
+    assert judged(line.format(f"{cmdlet} {folder}"), "PowerShell") == [store]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Resolve-Path ~",
+        "$h = Resolve-Path ~",
+        "Join-Path ~ proj",
+        "Split-Path ~/proj",
+        "cd (Resolve-Path ~)",
+        "Write-Host (Resolve-Path ~)",
+        "git -C (Resolve-Path ~) status",
+        "Copy-Item -Recurse (Resolve-Path .) D:/o/x",
+        "Copy-Item -Recurse (Resolve-Path ~/proj) D:/o/x",
+        # where things go
+        "Copy-Item x -Destination (Resolve-Path ~)",
+        "Copy-Item x (Resolve-Path ~)",
+        "Copy-Item (Resolve-Path x) (Resolve-Path ~).Path",
+        "robocopy (Resolve-Path src) (Resolve-Path ~) /E",
+        # a folder below it
+        "Copy-Item (Join-Path (Resolve-Path ~) proj) D:/o/x",
+        "Copy-Item -Recurse ((Resolve-Path ~).Path + '/proj') D:/o/x",
+        "Copy-Item -Recurse ((Resolve-Path ~).Path+'/.vscode') D:/o/x",
+    ],
+)
+def test_a_resolved_path_that_hands_no_folder_over_passes(judged, line):
+    assert judged(line, "PowerShell") == []
+
+
 # --- what still passes ------------------------------------------------------------------------
 
 

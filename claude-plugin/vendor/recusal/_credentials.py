@@ -4114,7 +4114,7 @@ def _named(
                             and not (
                                 position in into and not lands_store(command, position, reading)
                             )
-                            and not _builds_path(command, position)
+                            and not _builds_path(command, position, into)
                             and not (
                                 (program in FOLDER_PASS or program in _GETS_THE_FOLDER)
                                 and acts_on_nothing(line)
@@ -4307,15 +4307,21 @@ _NAMES_A_PATTERN = re.compile(
 _BUILDS_PATH = frozenset(
     {"join-path", "split-path", "resolve-path", "rvpa", "convert-path", "cvpa"}
 )
+#: of those, the ones that give the folder itself and build nothing on it
+_GIVES_FOLDER = frozenset({"resolve-path", "rvpa", "convert-path", "cvpa"})
+#: the path of what they give, and a name added to it (`(Resolve-Path ~).Path + '\\proj'`)
+_ITS_PATH = re.compile(r"\.(?:(?:provider)?path|fullname)", re.IGNORECASE)
+_ADDS_A_NAME = re.compile(rf"(?:{_ITS_PATH.pattern})?\+[\\/]*(?:\.\w|[^\\/.*?])", re.IGNORECASE)
 
 
-def _builds_path(command: Sequence[str], position: int) -> bool:
+def _builds_path(command: Sequence[str], position: int, into: FrozenSet[int]) -> bool:
     """Whether the word at ``position`` is given to a command that builds a path of it: a
     word of :data:`_BUILDS_PATH` or a ``::Combine`` before it in the command (PowerShell's
     brackets are read as one command: ``gc (Join-Path $HOME x)``), or the ``-f`` before it
     that writes it into a format (``'{0}\\x' -f $HOME``; after ``$p =`` the format is the
     name's value and ``-f`` the first word). Or to an option whose value is no folder
-    (:func:`_given_no_folder`)."""
+    (:func:`_given_no_folder`). A command of :data:`_GIVES_FOLDER` in one that copies,
+    moves, removes or archives gives it the folder (:func:`_folder_given`)."""
     if command[position - 1].lower() == "-f" and (
         position == 1 or _FORMAT_ITEM.search(command[position - 2])
     ):
@@ -4336,11 +4342,40 @@ def _builds_path(command: Sequence[str], position: int) -> bool:
             and not part.startswith(("/", "\\", "~", "$"))
             and (":" not in part[:3])
         )
-    for word in command[:position]:
+    gives = -1
+    for n, word in enumerate(command[:position]):
         low = word.lower().lstrip("(")
-        if low in _BUILDS_PATH or low.endswith("::combine"):
+        if low in _GIVES_FOLDER:
+            gives = n
+        elif low in _BUILDS_PATH or low.endswith("::combine"):
             return True
-    return False
+    return gives >= 0 and not (gives and _folder_given(command, gives, position, into))
+
+
+def _folder_given(command: Sequence[str], gives: int, position: int, into: FrozenSet[int]) -> bool:
+    """Whether the folder at ``position``, given by the command of :data:`_GIVES_FOLDER` at
+    ``gives``, is what the line copies, moves, removes or archives: not where things go, and
+    with no name added to it."""
+    if _ACTION_OF.get(_program(command)) not in ("copy", "move", "remove", "archive"):
+        return False
+    # what a bracket gives is also read once more after the line's own words
+    first = command.index(command[position], gives)
+    if gives in into or _ADDS_A_NAME.match("".join(command[first + 1 : first + 4])):
+        return False
+    begins: Dict[str, int] = {}
+    for n, word in enumerate(command):
+        begins.setdefault(word, n)
+    # the brackets' own words are none the outer command is given
+    kept = [
+        n
+        for n, word in enumerate(command)
+        if not (
+            word.lower().lstrip("(") in _GIVES_FOLDER
+            or _ITS_PATH.fullmatch(word)
+            or (n > first and begins[word] < n)
+        )
+    ]
+    return kept.index(first) not in copied_to([command[n] for n in kept])
 
 
 #: programs that copy or move what they are given to their last word, or to the folder an
