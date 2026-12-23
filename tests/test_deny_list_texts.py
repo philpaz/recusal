@@ -757,6 +757,81 @@ def test_a_tools_path_whose_target_is_too_long_to_read_is_refused(monkeypatch):
     assert (refusal.check, refusal.context["store"]) == (READ, _credentials.TOO_LONG.key)
 
 
+PATCH = "*** Begin Patch\n*** {} File: {}\n+x\n*** End Patch"
+#: every place a call can carry a word: the tool, its input, and whether the policy is Codex's
+CARRIES_A_WORD = {
+    "a Bash command": ("Bash", lambda w: {"command": f"cat {w}"}, False),
+    "a Bash command's folder": ("Bash", lambda w: {"command": f"cd {w}; cat x"}, False),
+    "a Bash value": ("Bash", lambda w: {"command": f"p={w}; cat $p"}, False),
+    "a PowerShell command": ("PowerShell", lambda w: {"command": f"gc {w}"}, False),
+    "a PowerShell value": ("PowerShell", lambda w: {"command": f"$p = '{w}'; gc $p"}, False),
+    "a Codex command": ("Bash", lambda w: {"command": f"cat {w}"}, True),
+    "a Write path": ("Write", lambda w: {"file_path": w, "content": "x"}, False),
+    "an Edit path": ("Edit", lambda w: {"file_path": w, "old_string": "a"}, False),
+    "a Read path": ("Read", lambda w: {"file_path": w}, False),
+    "a notebook path": ("NotebookEdit", lambda w: {"notebook_path": w}, False),
+    "a Glob pattern": ("Glob", lambda w: {"pattern": w}, False),
+    "a Glob path": ("Glob", lambda w: {"pattern": "*", "path": w}, False),
+    "a Grep pattern": ("Grep", lambda w: {"pattern": w, "path": "src"}, False),
+    "a Grep path": ("Grep", lambda w: {"pattern": "x", "path": w}, False),
+    "a Grep glob": ("Grep", lambda w: {"pattern": "x", "glob": w}, False),
+    "a patch's new file": ("apply_patch", lambda w: {"command": PATCH.format("Add", w)}, True),
+    "a patch's file": ("apply_patch", lambda w: {"command": PATCH.format("Update", w)}, True),
+    "another host's patch": ("apply_patch", lambda w: {"command": PATCH.format("Add", w)}, False),
+    "an MCP path": ("mcp__fs__read_file", lambda w: {"path": w}, False),
+    "an MCP text": ("mcp__x__do", lambda w: {"note": w}, False),
+    "an MCP command": ("mcp__shell__run", lambda w: {"cmd": f"cat {w}"}, False),
+    "an MCP argument list": ("mcp__shell__run", lambda w: {"cmd": "cat", "args": [w]}, False),
+}
+
+
+@pytest.mark.parametrize("readers", ["both readers", "the gate's own alone"])
+@pytest.mark.parametrize("place", CARRIES_A_WORD)
+def test_a_word_too_long_to_read_is_answered_wherever_a_call_carries_it(
+    monkeypatch, readers, place
+):
+    """Refused or passed, never an error: the host is given nothing but an answer."""
+    if readers != "both readers":
+        monkeypatch.setattr(deny_list, "_STORE_READERS", (_credentials,))
+    tool, given, codex = CARRIES_A_WORD[place]
+    policy = deny_list_policy(patch_tool=codex)
+    for word in ("a" * 4097, "a" * 20000, "a/" * 2100 + "a", "~/" + "a" * 20000):
+        refused = [f.check for f in policy(tool, given(word)) if not f.passed]
+        if "patch's" in place:  # the whole path it lands on is longer than the gate reads
+            assert refused == [READ], len(word)
+        assert all(isinstance(check, str) for check in refused)
+
+
+def test_a_settings_files_entry_too_long_to_read_is_answered(project):
+    """The project's settings file, and the home folder's, each with such an entry."""
+    for folder in (project, project.parent):
+        for word in ("a" * 4097 + "/", "a" * 20000 + "/"):
+            written = json.dumps({"version": 1, "protect": [word]})
+            (folder / settings.SETTINGS_NAME).write_text(written, encoding="utf-8")
+            policy = settings.settings_policy(str(project))
+            for tool, given in (("Bash", {"command": "ls"}), ("Read", {"file_path": "x"})):
+                assert all(isinstance(f.check, str) for f in policy(tool, given))
+        (folder / settings.SETTINGS_NAME).unlink()
+
+
+@pytest.mark.parametrize("raised", [deny_list._TooManyNames, deny_list._TooDeep])
+def test_a_powershell_reading_not_made_leaves_the_line_unread(monkeypatch, raised):
+    """The reading that looks for no name, when it alone is not made: it was passed over, and
+    what only it would have named went unsaid."""
+    line = "cat 'note's.txt"
+    assert _found(line) == []
+    as_made = deny_list._powershell_words
+
+    def words(text, deadline=float("inf"), needles=(), *rest):
+        if text == line and not needles:
+            raise raised
+        return as_made(text, deadline, needles, *rest)
+
+    monkeypatch.setattr(deny_list, "_powershell_words", words)
+    (refusal,) = deny_list_policy()("Bash", {"command": line})
+    assert (refusal.check, refusal.context["store"]) == (READ, _credentials.TOO_MANY.key)
+
+
 @pytest.mark.parametrize("before", ["", *MISCOUNTED.values()])
 @pytest.mark.parametrize(
     "line",

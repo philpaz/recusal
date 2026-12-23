@@ -5651,6 +5651,21 @@ def deny_list_policy(
         # a secret file, or a name that a symlink lands on a protected path
         return write_findings(path, "delete" if operation == "delete" else "write to")
 
+    def path_named(
+        reader: Any,
+        path: str,
+        known: Sequence[Tuple[str, str]],
+        here: str,
+        contents: bool,
+        within: Sequence[str],
+    ) -> Any:
+        """What a path a tool or a patch is given names to ``reader``. One too long to read,
+        as it is written or as the whole path it is, is refused as that."""
+        try:
+            return reader.named_path(path, known, here, env_file_reads, contents, within, deep=True)
+        except _credentials.TooLongToRead:
+            return _credentials.TOO_LONG
+
     def patch_store_findings(path: str, written: str, action: str) -> List[Any]:
         """A patch path that lands on a credential store, judged as a write tool's file:
         the absolute path it lands on and the one a link resolves it to. A relative path
@@ -5677,7 +5692,7 @@ def deny_list_policy(
         for reader in _STORE_READERS:
             known = reader.places()
             for landed in paths:
-                found = reader.named_path(landed, known, here, env_file_reads, True, [], deep=True)
+                found = path_named(reader, landed, known, here, True, [])
                 if found is not None:
                     return [credential_finding(found._replace(path=written, action=action))]
         return []
@@ -6004,8 +6019,6 @@ def deny_list_policy(
             # the copies (the reader before this one may have used it) nothing else refuses
             # either: the line is unread
             copies, late = [judged], by is not None or time.monotonic() > deadline
-        # a copy longer than a line may be has no PowerShell reading: unread
-        late = late or any(len(copy) > _MAX_CMD_LEN for copy in copies)
         # a bash loop's variable has its value in the copies; its items are words of the
         # line as written, read there as the shell reads them
         looped = [m.group(1) for m in _SH_LOOP_NAME.finditer(judged)] if copies != [judged] else []
@@ -6024,7 +6037,7 @@ def deny_list_policy(
                 try:
                     worked += words(copy)
                 except _TooManyNames:
-                    pass
+                    unread = True  # a reading not made is none that was read
             try:
                 spelled += made_once(_powershell_words, whole, deadline, reader.NEEDLES)
             except _TooManyNames:
@@ -6192,12 +6205,7 @@ def deny_list_policy(
             except (OSError, ValueError):
                 pass
             for path in paths:
-                try:
-                    found = reader.named_path(
-                        path, known, here, env_file_reads, folders, filters, deep=True
-                    )
-                except _credentials.TooLongToRead:  # the value is not, the whole path is
-                    found = _credentials.TOO_LONG
+                found = path_named(reader, path, known, here, folders, filters)
                 if found is not None:
                     acted = _TOOL_ACTIONS.get(low) or _tool_action(low, folders)
                     if written in destinations:
