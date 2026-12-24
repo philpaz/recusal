@@ -15,6 +15,8 @@ Every case here plants one sentinel in an exception and holds three things:
 - the decision, the severity and the fail-open behavior are the same in both modes.
 """
 
+import ast
+import collections
 import inspect
 import io
 import json
@@ -376,6 +378,24 @@ def test_the_codes_are_the_published_ones():
     )
 
 
+def _handed_on(module):
+    """Each use of a caught exception in ``module``, by the function it is given to."""
+    tree, found = ast.parse(inspect.getsource(module)), collections.Counter()
+    for handler in ast.walk(tree):
+        if not isinstance(handler, ast.ExceptHandler) or handler.name is None:
+            continue
+        given = {
+            id(arg): getattr(node.func, "id", "?")
+            for node in ast.walk(handler)
+            if isinstance(node, ast.Call)
+            for arg in node.args
+        }
+        for node in ast.walk(handler):
+            if isinstance(node, ast.Name) and node.id == handler.name:
+                found[given.get(id(node), "?")] += 1
+    return found
+
+
 def test_no_exception_text_site_in_the_decision_boundary_bypasses_the_formatter():
     """A new ``except`` that formats its exception into a reason must go through
     ``_error_detail``; this fails when one is added that does not."""
@@ -389,6 +409,15 @@ def test_no_exception_text_site_in_the_decision_boundary_bypasses_the_formatter(
         )
     hook = inspect.getsource(claude_code.run_pretooluse_hook)
     assert "{exc}" not in hook and "str(exc)" not in hook
+    # and whatever the exception is called and wherever the handler stands: what is caught is
+    # given to the formatter and to nothing else, but for an allowlist's own words of a patch
+    assert {
+        module.__name__: _handed_on(module) for module in (adjudicate, claude, claude_code)
+    } == {
+        "recusal._adjudicate": {"_error_detail": 3},
+        "recusal.claude": {"_error_detail": 2},
+        "recusal.claude_code": {"_error_detail": 1, "str": 1},
+    }
 
 
 # --- the deployment entry points select it -----------------------------------------------------
