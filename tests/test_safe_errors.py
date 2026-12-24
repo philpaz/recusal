@@ -411,6 +411,7 @@ def test_no_exception_text_site_in_the_decision_boundary_bypasses_the_formatter(
     assert "{exc}" not in hook and "str(exc)" not in hook
     # and whatever the exception is called and wherever the handler stands: what is caught is
     # given to the formatter and to nothing else, but for an allowlist's own words of a patch
+    # (a new handler means this table is edited on purpose, never to make the test pass)
     assert {
         module.__name__: _handed_on(module) for module in (adjudicate, claude, claude_code)
     } == {
