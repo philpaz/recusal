@@ -71,19 +71,38 @@ def _checks(policy, call):
     return [f.check for f in policy(tool, dict(tool_input)) if not f.passed]
 
 
-def _judged_for(monkeypatch, seconds):
+#: the policy's own return path: the function that judges a call and reads the clock as
+#: judging ends. Every clock below hangs on it
+RETURN_PATH = "judged_whole"
+
+
+def _return_path():
+    """The code of :data:`RETURN_PATH`, the same in every policy made. Where no function of
+    the policy has that name, or it reads no clock, each test that hangs on it fails here: it
+    would hold nothing."""
+    held = [cell.cell_contents for cell in deny_list_policy().__closure__ or ()]
+    named = [f.__code__ for f in held if getattr(f, "__name__", None) == RETURN_PATH]
+    assert len(named) == 1, f"the policy asks no function named {RETURN_PATH}"
+    assert "monotonic" in named[0].co_names, f"{RETURN_PATH} reads no clock"
+    return named[0]
+
+
+def _judged_for(monkeypatch, seconds, after=0):
     """A clock that stands still while a call is judged, and reads ``seconds`` later where
-    the policy's own return path reads it, as judging ends: a judging that took that long,
-    all of it after the last check of the bound between pieces of the work."""
+    the policy's own return path (:data:`RETURN_PATH`) reads it, as judging ends: a judging
+    that took that long, all of it after the last check of the bound between pieces of the
+    work. It reads so from the start of that path, or once the path has read it ``after``
+    times. Returns what the path read, so a test knows it was read at all."""
+    path, read = _return_path(), []
 
     def monotonic():
-        caller = sys._getframe(1)
-        ends = caller.f_code.co_name == "policy" and caller.f_globals.get("__name__") == (
-            deny_list.__name__
-        )
-        return 1000.0 + (seconds if ends else 0.0)
+        if sys._getframe(1).f_code is not path:
+            return 1000.0
+        read.append(seconds if len(read) >= after else 0.0)
+        return 1000.0 + read[-1]
 
     monkeypatch.setattr(deny_list.time, "monotonic", monotonic)
+    return read
 
 
 @pytest.mark.parametrize("seconds", [31.0, 3600.0])
@@ -94,8 +113,9 @@ def test_a_call_judged_past_the_bound_is_refused_as_judging_ends(
 ):
     policy = POLICIES[make](project)
     found = _checks(policy, call)
-    _judged_for(monkeypatch, seconds)
+    read = _judged_for(monkeypatch, seconds)
     assert _checks(policy, call) == found + ["too_slow_to_judge"]
+    assert read == [seconds]  # refused at the first check, and judged no further
 
 
 @pytest.mark.parametrize("seconds", [0.0, 29.0, 30.0])
@@ -106,8 +126,26 @@ def test_a_call_judged_inside_the_bound_keeps_its_verdict(
 ):
     policy = POLICIES[make](project)
     found = _checks(policy, call)
-    _judged_for(monkeypatch, seconds)
+    read = _judged_for(monkeypatch, seconds)
     assert _checks(policy, call) == found
+    # read as judging ends, and once more where nothing refused the call
+    assert read == [seconds] * (1 if found else 2)
+
+
+@pytest.mark.parametrize(("seconds", "late"), [(30.0, False), (31.0, True), (3600.0, True)])
+@pytest.mark.parametrize("call", sorted(CALLS))
+@pytest.mark.parametrize("make", sorted(POLICIES))
+def test_a_call_past_the_bound_only_after_its_findings_are_made_is_refused(
+    project, monkeypatch, make, call, seconds, late
+):
+    # a call nothing refused is read once more, written back, after the first check of the
+    # bound: the time that takes is judged by a check of its own. One refused is read no
+    # further, so it has no such time
+    policy = POLICIES[make](project)
+    found = _checks(policy, call)
+    read = _judged_for(monkeypatch, seconds, after=1)
+    assert _checks(policy, call) == (found or ["too_slow_to_judge"] * late)
+    assert read == ([0.0] if found else [0.0, seconds])
 
 
 @pytest.mark.parametrize(("seconds", "refused"), [(29.0, False), (31.0, True)])
@@ -124,9 +162,10 @@ def test_a_cleanup_the_settings_allow_is_refused_once_its_judging_ran_past_the_b
     )
     policy = settings_policy(str(project))
     assert [f.check for f in policy("Bash", {"command": "rm -rf build"}) if not f.passed] == []
-    _judged_for(monkeypatch, seconds)
+    read = _judged_for(monkeypatch, seconds)
     checks = [f.check for f in policy("Bash", {"command": "rm -rf build"}) if not f.passed]
     assert checks == (["destructive_command", "too_slow_to_judge"] if refused else [])
+    assert read == [seconds]  # the removal is found, and waived by the settings after it
 
 
 #: from a folder outside the home folder: each nested line reads the user's npmrc only where
