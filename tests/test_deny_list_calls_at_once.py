@@ -91,6 +91,7 @@ KEEPS = {
     "stores_written_back",
     "line_findings",
     "judged",
+    "judged_whole",
     "policy",
 }
 #: the line judged, and the one begun inside it
@@ -115,7 +116,7 @@ def test_a_call_begun_at_any_line_of_another_changes_neither(which):
         assert _judged(policy, one) == alone[one]
     lines = [at for at in passed.lines if at[0] in KEEPS]
     names = {name for name, _ in lines}
-    assert {"made_once", "keep_made", "make_both", "judged", "policy"} <= names
+    assert {"made_once", "keep_made", "make_both", "judged", "judged_whole", "policy"} <= names
     # a line that joins its paths asks for what is kept of them
     assert which == "a loop of stores" or {"__call__", "reaches"} <= names
     for at in lines:
@@ -341,7 +342,7 @@ def test_each_helper_asked_with_no_call_under_way_answers_from_a_state_of_its_ow
     functions = _functions(policy)
     readers = {n for n, f in functions.items() if "this_call" in f.__code__.co_freevars}
     assert readers == set(READS)
-    cells = functions["policy"]
+    cells = functions["judged_whole"]
     held = dict(zip(cells.__code__.co_freevars, (c.cell_contents for c in cells.__closure__)))
     for name, asked in READS.items():
         function, args = functions[name], asked(str(project.parent).replace("\\", "/"))
@@ -524,27 +525,65 @@ AT_ONCE = [
 ]
 
 
-@pytest.mark.parametrize(("one", "other"), AT_ONCE)
-def test_two_threads_that_share_a_policy_are_judged_as_each_alone(one, other):
-    policy, rounds = deny_list_policy(), 25
-    alone = {line: _judged(policy, line) for line in (one, other)}
-    assert any("Severity.CRITICAL" in f and "passed=False" in f for f in alone[one] + alone[other])
-    meet, seen = threading.Barrier(2), {one: [], other: []}
+def _refused(findings):
+    return any("Severity.CRITICAL" in f and "passed=False" in f for f in findings)
 
-    def run(line):
+
+def _at_once(policy, asked, rounds):
+    """What each of ``asked``, a line and the tool it is given to, is answered in each of
+    ``rounds`` in which a thread for each asks ``policy`` at once."""
+    meet, seen = threading.Barrier(len(asked)), {one: [] for one in asked}
+
+    def run(one):
         for _ in range(rounds):
             meet.wait(timeout=60)
-            seen[line].append(_judged(policy, line))
+            seen[one].append(_judged(policy, *one))
 
     switch = sys.getswitchinterval()
     sys.setswitchinterval(1e-6)
     try:
-        calls = [threading.Thread(target=run, args=(line,)) for line in (one, other)]
+        calls = [threading.Thread(target=run, args=(one,)) for one in asked]
         for call in calls:
             call.start()
         for call in calls:
             call.join()
     finally:
         sys.setswitchinterval(switch)
+    return seen
+
+
+@pytest.mark.parametrize(("one", "other"), AT_ONCE)
+def test_two_threads_that_share_a_policy_are_judged_as_each_alone(one, other):
+    policy, rounds = deny_list_policy(), 25
+    alone = {line: _judged(policy, line) for line in (one, other)}
+    assert _refused(alone[one] + alone[other])
+    seen = _at_once(policy, [(one, "Bash"), (other, "Bash")], rounds)
     for line in (one, other):
-        assert seen[line] == [alone[line]] * rounds, line
+        assert seen[line, "Bash"] == [alone[line]] * rounds, line
+
+
+#: a line and the one shell it is refused in, where `src` is a protected folder: a cluster of
+#: `cp` or `mv` names where things go to bash alone (to PowerShell `-Lit` is `-LiteralPath` cut
+#: short), and `-f` after a format is PowerShell's alone
+BY_SHELL = {
+    "mv -Lit src /tmp": "PowerShell",
+    "mv -vt /tmp src": "Bash",
+    "cp -Lit D:/o ~ -Recurse": "Bash",
+    'echo "$(cp -rt D:/o ~)"': "Bash",
+    "mv '{0}x' -f ~ D:/o": "Bash",
+}
+
+
+@pytest.mark.parametrize("line", BY_SHELL)
+def test_two_threads_with_a_line_of_each_shell_are_judged_as_each_alone(line, project):
+    # one line in the two tools at once, on one policy: neither is read as the other's shell
+    # reads it, and no answer kept for one is given to the other
+    folder = deny_list.PROTECTED_FOLDER + str(project / "src")
+    policy, rounds = deny_list_policy(protected_paths=[folder]), 50
+    asked = [(line, "Bash"), (line, "PowerShell")]
+    alone = {one: _judged(policy, *one) for one in asked}
+    assert [tool for _, tool in asked if _refused(alone[line, tool])] == [BY_SHELL[line]]
+    seen = _at_once(policy, asked, rounds)
+    for one in asked:
+        crossed = [n for n, said in enumerate(seen[one]) if said != alone[one]]
+        assert len(seen[one]) == rounds and not crossed, (one, crossed)
