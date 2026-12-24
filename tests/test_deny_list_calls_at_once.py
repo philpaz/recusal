@@ -76,6 +76,8 @@ class _Begin:
 #: the functions that read what a call keeps
 KEEPS = {
     "__call__",
+    "this_call",
+    "under_home",
     "reaches",
     "self_reached",
     "folder_reached",
@@ -89,6 +91,8 @@ KEEPS = {
     "line_stores_named",
     "written_back_findings",
     "stores_written_back",
+    "tool_stores_named",
+    "patch_store_findings",
     "line_findings",
     "judged",
     "judged_whole",
@@ -103,26 +107,41 @@ TWO = {
     ),
     "a listing": ("Get-ChildItem . -Recurse | Remove-Item", "gci .. | ri; cd src; rm x"),
     "nothing refused": ("cd src; for f in a b; do cp $f ..; done", "cp ~/.ssh/id_rsa x"),
+    "a protected folder, moved": ("cd src; mv . /tmp/o", "mv src/a /tmp/o; cat ../.npmrc"),
+    "a line of PowerShell": ("gci ~ | % { gc $_ }; cat x", "cd src; cat ../../.npmrc"),
+    "a patch": ("*** Begin Patch\n*** Add File: ../.npmrc\n+x\n*** End Patch\n", "cat ../.npmrc"),
 }
+#: the tool the first is given to, where that is not `Bash`
+GIVEN_TO = {"a line of PowerShell": "PowerShell", "a patch": "apply_patch"}
+
+
+def _policy_of(which, project):
+    """The policy the two are judged by: one that reads a patch, and holds `src` where a
+    protected folder is moved."""
+    if which != "a protected folder, moved":
+        return deny_list_policy(patch_tool=True)
+    return deny_list_policy(protected_paths=[deny_list.PROTECTED_FOLDER + str(project / "src")])
 
 
 @pytest.mark.parametrize("which", sorted(TWO))
-def test_a_call_begun_at_any_line_of_another_changes_neither(which):
-    one, other = TWO[which]
-    policy = deny_list_policy()
-    alone = {line: _judged(policy, line) for line in (one, other)}
+def test_a_call_begun_at_any_line_of_another_changes_neither(which, project):
+    (one, other), tool = TWO[which], GIVEN_TO.get(which, "Bash")
+    policy = _policy_of(which, project)
+    alone = {one: _judged(policy, one, tool), other: _judged(policy, other)}
     assert any("Severity.CRITICAL" in f and "passed=False" in f for f in alone[one] + alone[other])
     with _Begin() as passed:
-        assert _judged(policy, one) == alone[one]
+        assert _judged(policy, one, tool) == alone[one]
     lines = [at for at in passed.lines if at[0] in KEEPS]
     names = {name for name, _ in lines}
-    assert {"made_once", "keep_made", "make_both", "judged", "judged_whole", "policy"} <= names
+    assert {"judged", "judged_whole", "policy"} <= names
+    assert which == "a patch" or {"made_once", "keep_made", "make_both"} <= names
     # a line that joins its paths asks for what is kept of them
-    assert which == "a loop of stores" or {"__call__", "reaches"} <= names
+    joins = {"a protected path, joined", "a listing", "nothing refused"}
+    assert which not in joins or {"__call__", "reaches"} <= names
     for at in lines:
         inner = []
         with _Begin(lambda: inner.append(_judged(policy, other)), lambda *now: now == at) as begun:
-            outer = _judged(policy, one)
+            outer = _judged(policy, one, tool)
         assert begun.begun, at
         assert outer == alone[one], at
         assert inner == [alone[other]], at
@@ -308,6 +327,24 @@ def _functions(policy):
         cells = [cell.cell_contents for cell in function.__closure__ or ()]
         left += [held for held in cells if hasattr(held, "__closure__")]
     return found
+
+
+def test_a_second_call_is_begun_in_every_function_that_reads_what_a_call_keeps(project):
+    # the names above are those the policy has now: a function given another name, or a new
+    # one that holds a part of the work, is not left out with nothing said
+    functions = _functions(deny_list_policy())
+    asks = {
+        name
+        for name, function in functions.items()
+        if "this_call" in function.__code__.co_freevars or "_CALL" in function.__code__.co_names
+    }
+    assert "__call__" in vars(deny_list._CallMemo) and {"judged", "policy"} <= set(functions)
+    assert KEEPS == asks | {"__call__", "judged", "policy"}
+    # and the lines judged above pass through each of them
+    with _Begin() as passed:
+        for which, (line, _) in TWO.items():
+            _judged(_policy_of(which, project), line, GIVEN_TO.get(which, "Bash"))
+    assert KEEPS <= {name for name, _ in passed.lines}
 
 
 #: every function of a policy that reads what the call keeps, and what one is asked. Three
