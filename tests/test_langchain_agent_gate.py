@@ -679,7 +679,7 @@ class TestLangChainAgentGate:
         kernel's walk makes by name (a kernel later than 0.15.1) reach the model as what
         they are: a decorator that holds a second wrapper with a parameter of its own, and
         a single-dispatch function that can run more than its base. Beside 0.15.0 neither
-        is found, and both outcomes are held here."""
+        is found; what the first gives there is held here too."""
         import functools
 
         from langchain_core.tools import tool
@@ -737,10 +737,6 @@ class TestLangChainAgentGate:
         else:
             assert seen == [("fetch", {"url": "u", "timeout": 9999})] and ran == [("u", 5)]
 
-        if not hasattr(invocation, "DispatchedAtCallTime"):
-            # beside 0.15.0 the gate does not refuse it; the call then fails in Python,
-            # which wants a single-dispatch function's first argument by position
-            return
         del ran[:], seen[:]
         calls = [self.call("lookup", {"key": "k"})]
         messages, _ = example.run_calls(calls, policy=recording, tools=[tool(lookup)])
