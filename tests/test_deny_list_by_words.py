@@ -7,10 +7,12 @@ refused, and letters inside a name are no option.
 No line is run: the gate judges text, from a made-up home folder.
 """
 
+import hashlib
 import io
 import itertools
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -231,8 +233,11 @@ BESIDE = {
     " \"$('a;b')\"": True,
     " ${a;b}": False,
 }
-#: How many lines of the sample pass. It may go down, and is then written lower here.
-STILL_PASS = 169
+#: The lines of the sample that pass, one SHA-256 for each, sorted, so that no ready list of them
+#: is printed. Which they are can be worked out from the sample below. The commit that closes a
+#: line takes its digest out: one left behind would let the line open again unseen. None is put
+#: in.
+STILL_PASS = Path(__file__).parent / "fixtures" / "powershell_lines_still_passing.json"
 
 
 def sample():
@@ -245,13 +250,31 @@ def sample():
             yield f"{before}Remove-Item{beside} 'a;b'{option} -Force"
 
 
+def digest(line):
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
 def test_the_words_powershell_reads_lose_no_ground(refused):
     """The words of a PowerShell line are read through a pattern. It closes the shapes found and
-    leaves others, so what this holds is a count: a change to the pattern may not raise it."""
+    leaves others, so this holds which lines pass, exactly: each line that passes has a digest,
+    and no line that is refused has one."""
     lines = list(dict.fromkeys(sample()))
     assert len(lines) == 970
-    passing = [line for line in lines if not refused(line, POWERSHELL)]
-    assert len(passing) <= STILL_PASS, passing[:20]
+    known = json.loads(STILL_PASS.read_text(encoding="utf-8"))
+    assert known == sorted(set(known)), "the digests are not sorted, or one stands twice"
+    made = {digest(line) for line in lines}
+    assert set(known) <= made, "a digest of no line that the sample makes"
+    passing = {line for line in lines if not refused(line, POWERSHELL)}
+    listed = {line for line in lines if digest(line) in known}
+    opened, closed = sorted(passing - listed), sorted(listed - passing)
+    said = []
+    if opened:
+        said.append(f"{len(opened)} passes and has no digest: {opened[:20]}")
+    if closed:
+        said.append(
+            f"{len(closed)} has a digest and is refused now: take its digest out: {closed[:20]}"
+        )
+    assert not said, "; ".join(said)
 
 
 def test_nested_past_the_depth_is_refused_by_its_own_name(refused):
