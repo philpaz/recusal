@@ -60,13 +60,19 @@ replaced silently. Use a separate server object per policy.
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import dataclasses
+from collections.abc import Awaitable
 from json.encoder import encode_basestring_ascii as _as_ascii_json
 from typing import Any, Callable, Iterator, List, Optional
 
-from agents import Agent, HostedMCPTool, MCPToolApprovalRequest
+from agents import (
+    Agent,
+    HostedMCPTool,
+    MCPToolApprovalFunction,
+    MCPToolApprovalFunctionResult,
+    MCPToolApprovalRequest,
+)
 from agents.mcp import MCPServer
 from mcp.types import CallToolResult, TextContent
 from recusal_openai_agents import gate_tools
@@ -623,7 +629,11 @@ def is_gated_mcp_server(server: Any) -> bool:
 # --- hosted MCP -------------------------------------------------------------------------------
 
 
-def recusal_approval(policy: Policy, then: Any = None, recording: Optional[Recording] = None):
+def recusal_approval(
+    policy: Policy,
+    then: Optional[MCPToolApprovalFunction] = None,
+    recording: Optional[Recording] = None,
+) -> MCPToolApprovalFunction:
     """Return an ``on_approval_request`` callback that judges each hosted call OpenAI asks about.
 
     A refusal answers ``{"approve": False, "reason": reason}``. An allowed call is passed to
@@ -632,7 +642,7 @@ def recusal_approval(policy: Policy, then: Any = None, recording: Optional[Recor
     ``then`` answers is not Recusal's decision and is not on the log.
     """
 
-    async def gate(request: MCPToolApprovalRequest) -> dict:
+    async def gate(request: MCPToolApprovalRequest) -> MCPToolApprovalFunctionResult:
         try:
             record = dict(recording("hosted_mcp", request)) if recording is not None else {}
         except Exception as exc:  # noqa: BLE001, a gate that cannot record must not approve
@@ -643,7 +653,7 @@ def recusal_approval(policy: Policy, then: Any = None, recording: Optional[Recor
         if then is None:
             return {"approve": True}
         result = then(request)
-        if asyncio.iscoroutine(result):
+        if isinstance(result, Awaitable):
             result = await result
         return result
 
