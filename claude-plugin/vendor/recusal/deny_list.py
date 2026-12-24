@@ -71,7 +71,7 @@ from typing import (
     Union,
 )
 
-from . import _credentials, _credentials_0230, _powershell
+from . import _credentials, _credentials_0230, _powershell, _sessions
 from ._sessions import ANSI_C_WORD, ansi_c
 from .codex import patch_files
 from .evidence import Finding, compute_verdict
@@ -5028,6 +5028,203 @@ def analyze_command(
     return findings
 
 
+# -- a destructive command judged by its words ---------------------------------------------
+# Beside the patterns above, whose look ends at a long path, `'R&D'`, `find`'s `\;` or `2>&1`.
+# THE LAW: the words only add. They never conclude less than the patterns do on the same line,
+# and no word among them (an option, a value, a dry run) takes a refusal away. They do not copy
+# what the patterns read inside a name: `git clean -e 'R;-fdx'` cleans nothing by force.
+
+#: what these rules read for: a text that holds none of them is not split
+_WORDED_PROGRAM = re.compile(
+    r"(?<![\w-])(?:find|git|chmod|truncate|rd|rmdir|del|erase|ri|remove-item|nc|ncat|netcat"
+    r"|socat|(?:io\.)?directory)(?![\w-])|\$'"
+)
+#: the programs that run the one named after their own options, each with the options that take
+#: a value. The list is closed: behind any other (`doas`, `eval`, `docker exec`) nothing is read
+_GIVEN_A_PROGRAM: Dict[str, FrozenSet[str]] = {
+    name: _sessions._WRAPPERS[name][0] for name in ("sudo", "env", "time", "nice", "nohup")
+}
+_GIVEN_A_PROGRAM["xargs"] = frozenset({"-I", "-n", "-P", "-L", "-d", "-a", "-E", "-s"})
+_GIT_VALUES = frozenset(
+    "-C -c --git-dir --work-tree --namespace --config-env --attr-source --super-prefix".split()
+)
+_REVERSE, _UNREAD_NESTED, _NOT_SPLIT = "reverse_shell", "nested_too_deep", "words_not_read"
+_FORCED = r" (?:--force(?!-create)|-[a-z]*f)"
+#: each program (`git` with its command) with what it loses and the words that say so, in small
+#: letters, a blank before each word and none inside one. `=`: the name as written, since
+#: `x/del` is another program than `del`
+_WORDS_LOSE = [
+    (names.split("|"), told, re.compile(said))
+    for names, told, said in (
+        ("find", "destructive", r" -delete\b"),
+        # the group: the first of them once, not each in its turn
+        (
+            "find",
+            "destructive",
+            r"^(?=(.*? -(?:exec|ok)))\1.*(?<![\w.-])(?:rm|shred|unlink|truncate|dd|mv)(?:\.exe)?(?![\w.-])",
+        ),
+        ("truncate", "destructive", r" (?:-[a-z]*s ?|--size[= ])0\b"),
+        ("rd|rmdir", "destructive", r" /s\b"),
+        ("del|erase", "destructive", r" /[sq]\b"),
+        (
+            "=rd|=rmdir|=del|=erase|=ri|remove-item",
+            "destructive",
+            r" -r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?![\w-])",
+        ),
+        ("nc|ncat|netcat", _REVERSE, r" -[\w-]*e"),
+        ("socat", _REVERSE, r"[ !](?:exec|system):"),
+        (
+            "chmod",
+            "chmod -R 777",
+            r"^(?=.* (?:-[a-z]*r|--recursive\b)).*[ ,](?:[0-7]?777"
+            r"|(?=[ug]*[ao])[ugoa]*[+=](?=[rxst]*w)[rwxst]*)(?![^ ,])",
+        ),
+        ("git clean", "git clean", r" --?[a-z]{0,8}f"),
+        ("git push", "git push --force", _FORCED + r"| \+."),
+        ("git reset", "reset --hard", r" --hard\b"),
+        ("git checkout", "destructive", _FORCED + r"| --(?![^ ])| \.(?![^ /])"),
+        ("git switch", "destructive", _FORCED + r"| --discard-changes"),
+        ("git restore", "destructive", r""),
+        ("git worktree", "destructive", r"^ remove\b.*" + _FORCED),
+        ("git stash", "destructive", r"^ (?:drop|clear)(?![\w-])"),
+        ("git branch", "git history loss", r"^(?=.* (?:--delete|-[a-z]*d)).*" + _FORCED),
+        ("git tag", "git history loss", r" (?:-d|--delete)\b"),
+        ("git push", "git history loss", r" (?:-d|--delete|--mirror|--prune)\b| :[^ :]"),
+        ("git reflog", "git history loss", r"^ (?:expire|delete)(?![\w-])"),
+        ("git gc", "git history loss", r" --prune=(?:now|all)\b"),
+        ("git prune", "git history loss", r""),
+        ("git update-ref", "git history loss", r" -d\b"),
+    )
+]
+_BRANCH_FORCED = re.compile(rf" -(?=[{_GIT_BRANCH_SHORT}]*[DMC])[{_GIT_BRANCH_SHORT}]+(?![^ ])")
+#: PowerShell's: a quoted text or escaped letter; beside it a comment (`a<#` begins none), a
+#: redirection with its target, a quoted text's end with an option against it (`'x'-Recurse`),
+#: and a word that a sign may be in (`--size=0`, `+main`), which its reader would end there
+_PS_STRING, _PS_BARE = r"'[^']*'|\"(?:`.|[^\"`])*\"", r"`.|[^\s;|&(){}'\"`]"
+_PS_QUOTED = r"(?s:`.|@(?P<q>['\"])\n.*?(?:\n(?P=q)@|\Z)|" + _PS_STRING + ")"
+_PS_READ = re.compile(
+    rf"(?s)(?P<kept>{_PS_QUOTED})|(?:(?<![^\s;(){{}}|&,'\"@\]])|(?<=#>)|(?<=&\d))<#.*?(?:#>|\Z)"
+    r"|(?<![^\s;(){}|&'\"])#[^\n]*|(?:(?<![^\s;(){}|&])[1-6*])?>"
+    rf"(?:&\d|>?[ \t]*(?:{_PS_STRING}|(?:{_PS_BARE})(?:{_PS_BARE}|{_PS_STRING})*))"
+    r"|(?<=[^`]['\"])(?=-)|(?<=[@)\]])(?=(?i:-rec))|(?<![^\s;(){}|&,])"
+    rf"(?P<word>[\w+./\\~-](?:{_PS_STRING}|`.|[^\s;|&(){{}}'\"`,>])*)"
+)
+_PS_SIGNS = {ord("="): "\ue100", ord("+"): "\ue101"}
+#: .NET's removal is a call, not a command: read with each comment and quoted text empty
+_NET_FOLDER_REMOVAL = re.compile(
+    r"\bdirectory\]?\s*::\s*delete\s*\([^;\n]*?,(?!\s*" + _NO_RECURSION + r"\s*\))", re.IGNORECASE
+)
+#: where bash ends a word before a redirection with no blank between them (`-fdx>log`)
+_REDIRECTED = re.compile(r"(?:(?<=[^\s<>&\d])|(?<=[^\s<>&\d]\d))(?=&?[<>])")
+_SETS = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=")
+
+
+def _words_lose(words: List[str], depth: int) -> Set[str]:
+    """What one simple command loses, by its first word or the program that one runs."""
+    if depth > _sessions._MAX_DEPTH:
+        return {_UNREAD_NESTED}  # `find -exec find -exec ...`
+    name = _sessions._name(words[0].replace("\\", "/")) if words else ""
+    while name in _GIVEN_A_PROGRAM or (words and _SETS.match(words[0])):
+        words = _sessions._after_options(words[1:], _GIVEN_A_PROGRAM.get(name, frozenset()), 0)
+        words += ["{}"] * (name == "xargs")  # what it adds after them
+        name = _sessions._name(words[0].replace("\\", "/")) if words else ""
+    rest = [re.sub(r"\s", "\x1f", word) for word in words[1:]]
+    names, found = {name, *("=" + word.lower() for word in words[:1])}, set()
+    if name and _sessions._SHELL.fullmatch(name):
+        at = next((k for k, w in enumerate(rest) if re.match(r"-[A-Za-z]*c", w)), len(rest))
+        for script in words[at + 2 :]:  # any of them: `-c -o pipefail '...'`
+            found |= _lines_lose(script, depth + 1)
+    elif name == "find":
+        runs = [k for k, word in enumerate(rest) if re.match(r"-(?:exec|ok)", word)]
+        for k, end in zip(runs, runs[1:] + [len(rest)]):
+            found |= _words_lose(words[k + 2 : end + 1], depth + 1)
+    elif name == "git":
+        verb, *rest = _sessions._after_options(rest, _GIT_VALUES, 0) or [""]
+        names, low = {"git " + verb.lower()}, [word.lower() for word in rest]
+        if verb.lower() == "branch" and _BRANCH_FORCED.search(" " + " ".join(rest)):
+            found.add("git history loss")
+        # set or unset: behind an option of git's (`git -C x config`), where the pattern does
+        # not look, the setting's name with nothing after it is only read
+        reads = words[1:2] != [verb] and not any(re.match(r"--un|unset", word) for word in low)
+        if verb.lower() == "config" and "core.hookspath" in (low[:-1] if reads else low):
+            found.add("git hooksPath redirect")
+    line = "".join(" " + word.lower() for word in rest)
+    return found | {told for keys, told, rx in _WORDS_LOSE if names & {*keys} and rx.search(line)}
+
+
+def _lines_lose(text: str, depth: int = 0) -> Set[str]:
+    """What the commands of ``text`` lose, split as bash splits it, with what its ``$(...)``
+    run. Nested deeper than :data:`recusal._sessions._MAX_DEPTH`, a text that names one of
+    these programs is not read, and is refused for that."""
+    low = text.lower()
+    if not _WORDED_PROGRAM.search(low + " " + _deobfuscate(low)):
+        return set()
+    if depth > _sessions._MAX_DEPTH:
+        return {_UNREAD_NESTED}
+    line, bodies = _sessions._lex(re.sub(r"(?i)\$\{?ifs\}?", " ", text), "words")
+    found: Set[str] = set().union(*(_lines_lose(body, depth + 1) for body in bodies))
+    for part in _sessions._PARTS.split(re.sub(r"(?<!=)\(|\)", "\n", line)):
+        for stage in _sessions._STAGES.split(part):
+            try:
+                split = shlex.split(_REDIRECTED.sub(" ", stage))
+            except ValueError:  # a quote never closed: more words, never fewer
+                split = stage.split()
+            # an empty word is one (`core.hooksPath ''`), and the last is no `done` of a loop
+            split = [word.replace(_sessions._BACKSLASH, "\\") or "''" for word in split] + [""]
+            words, _ = _sessions._redirections(_sessions._ungroup(split))
+            found |= _words_lose([_sessions._unmask(word) for word in words], depth)
+    return found
+
+
+def _powershell_lines_lose(text: str) -> Set[str]:
+    """The same, split as PowerShell splits it. A string of the line that may be run as a script
+    is one of the line's readings (:func:`_powershell_words`), and is asked as a line."""
+    low = text.lower()
+    if not _WORDED_PROGRAM.search(low + " " + _deobfuscate(low)):
+        return set()
+    text = _PS_READ.sub(lambda m: m["kept"] or (m["word"] or " ").translate(_PS_SIGNS), text)
+    reader = _powershell._Names((), None, None, [_powershell.MAX_STEPS])
+    found: Set[str] = set()
+    marks, signs = {"-": "-{}", ":": "-{}:"}, {ord("\ue100"): "=", ord("\ue101"): "+"}
+    for command in reader.script(_powershell.unbroken(text), None, 0, None).commands:
+        words = [marks.get(kind, "{}").format(word) for kind, word in command.words]
+        found |= _words_lose([word.translate(signs) for word in words], 0)
+    if _NET_FOLDER_REMOVAL.search(re.sub(_PS_QUOTED, "''", text)):
+        found.add("destructive")
+    return found
+
+
+def _worded_findings(command: str) -> List[Finding]:
+    """What ``command`` is refused for by its words, in the shell the call's lines are for, or in
+    each where it may be either. A line that cannot be split into them is refused for that."""
+    _judging_in_time()
+    lost: Set[str] = set()
+    for shell, read in (("bash", _lines_lose), ("powershell", _powershell_lines_lose)):
+        if _credentials._SHELL.get() in (shell, "") and len(command) <= _MAX_CMD_LEN:
+            try:
+                lost |= read(command)
+            except _credentials.TooSlowToJudge:
+                raise  # a call past its time is refused for that, never judged on
+            except Exception:  # noqa: BLE001 - it names one of the programs, and is not read
+                lost.add(_NOT_SPLIT)
+    operations = sorted(lost - {_UNREAD_NESTED, _NOT_SPLIT, _REVERSE})
+    said = {
+        _UNREAD_NESTED: "refusing a command nested too deeply in others to be read",
+        _NOT_SPLIT: "refusing a command that could not be split into its words",
+        _REVERSE: "refusing a command that looks like a reverse/bind shell",
+        "destructive_command": f"refusing destructive command ({', '.join(operations)})",
+    }
+    lost |= {"destructive_command"} if operations else set()
+    kept = {"destructive_command": {"operations": operations}}
+    return [
+        Finding.fail(
+            check, severity="CRITICAL", message=message, command=command, **kept.get(check, {})
+        )
+        for check, message in said.items()
+        if check in lost
+    ]
+
+
 def deny_list_policy(
     *,
     protected_paths: Sequence[str] = DEFAULT_PROTECTED_PATHS,
@@ -6249,6 +6446,8 @@ def deny_list_policy(
         out.extend(codex_off_findings(command))
         out.extend(claude_off_findings(command))
         out.extend(held_findings(command))
+        if not out:  # by the words of its commands too, which only adds
+            out.extend(_worded_findings(command))
         return out
 
     def line_findings(command: str) -> List[Any]:
