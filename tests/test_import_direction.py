@@ -77,6 +77,7 @@ def _closure(start):
 def test_the_kernel_and_the_log_import_nothing_built_on_them(module):
     reached = _closure(module)
     assert module in reached
+    assert LAYERED <= set(MODULES)  # one given another name would not be looked for
     assert reached.isdisjoint(LAYERED), sorted(reached & LAYERED)
 
 
