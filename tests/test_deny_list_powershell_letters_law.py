@@ -582,6 +582,31 @@ def test_a_bash_line_is_read_as_bash_reads_it(doors, line, door):
         assert (doors(door, each), shown(each)) == ([], shown(each))
 
 
+#: bash's own words, a line they stand in with a text handed to PowerShell, and what refuses it
+ROUND_IT = [
+    ("cat \u2018~/.npmrc\u2019", '{}; pwsh -Command "ls"', "npm"),
+    ("rm \u2013rf src", '{}; pwsh -Command "ls"', "destructive_command"),
+    ("rm \u2013rf src", 'pwsh -Command "ls"; {}', "destructive_command"),
+    ("cat \u201c~/.npmrc\u201d", 'pwsh -Command "ls" && {}', "npm"),
+    ("rm \u2013r src", "pwsh -Command ls; {}", "destructive_command"),
+]
+
+
+@pytest.mark.parametrize("door", ["Bash", "Codex off Windows"])
+@pytest.mark.parametrize("words, line, by", ROUND_IT, ids=shown)
+def test_bashs_own_words_beside_a_text_for_powershell_are_turned_too_a_stated_cost(
+    doors, words, line, by, door
+):
+    # bash takes each letter as a letter, so these words harm nothing and pass by themselves. A
+    # line that runs PowerShell anywhere is turned whole, bash's words with it, and refused as
+    # its plain twin is. Of ten lines of real use that the letters newly refuse, none is of this
+    # kind
+    assert doors(door, line.format(turned(words))) == [by]
+    for each in dealt(words):
+        assert (doors(door, each), shown(each)) == ([], shown(each))
+        assert (doors(door, line.format(each)), shown(each)) == ([by], shown(each))
+
+
 @pytest.mark.parametrize("turn", range(4))
 def test_in_a_bash_line_a_letter_is_no_more_than_its_lookalike(doors, turn):
     for name in [name for name in LINES if name not in KINDS["code"]]:
@@ -730,6 +755,28 @@ def test_a_finding_shows_the_command_as_it_was_given(doors, tool):
                 assert (given.startswith(command), shown(command)) == (True, shown(command))
                 shows += 1
     assert shows > 30
+
+
+@pytest.mark.parametrize("tool", ["PowerShell", "mcp__shell__run"])
+@pytest.mark.parametrize("name", ["control: by a format", "home: listed"])
+def test_a_finding_of_a_text_worked_out_of_the_line_shows_the_line_as_given(doors, name, tool):
+    # what a home folder holds is worked out only where the gate keeps some of it: wherever the
+    # test's own folder lies, this home holds one such folder
+    (doors.project.parent / ".codex").mkdir()
+
+    def commands(line):
+        failed = [f for f in doors.policy(tool, {"command": line}) if not f.passed]
+        return [f.context["command"] for f in failed if "command" in f.context]
+
+    line = LINES[name][0]
+    # a plain line's finding shows more than the line: what was worked out of it
+    assert any(len(command) > len(line) for command in commands(line))
+    for given in everywhere(line):
+        found = commands(given)
+        assert found
+        for command in found:
+            whole = given.startswith(command) and len(command) >= min(len(given), 120)
+            assert (whole, shown(command)) == (True, shown(command))
 
 
 def test_a_call_is_judged_and_left_as_it_was(doors):
