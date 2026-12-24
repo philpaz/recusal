@@ -475,11 +475,44 @@ def test_a_parameter_joined_to_its_long_dash_and_run_later_passes_a_stated_limit
     assert _found(line.format("-"), tool) == ["destructive_command"]
 
 
-def test_a_line_of_dashes_is_turned_in_no_time():
-    for line in ("\u2013" * 4000, "-\u2013" * 2000, ("\u2013" * 63 + " ") * 62):
-        began = time.process_time()
-        deny_list._POWERSHELL_TURNED.sub("x", line)
-        assert time.process_time() - began < 2
+#: what a long line can be made of, for the pattern that finds the signs to turn
+LONG_RUNS = {
+    "plain dashes": "-",
+    "long dashes": "\u2013",
+    "every dash": "-\u2013\u2014\u2015",
+    "a dash and a long dash in turn": "-\u2013",
+    "dashes with a digit": "\u20131",
+    "dashes with a question mark": "\u2013?",
+    "dashes with a letter": "\u2013a",
+    "dashes with a blank": "\u2013 ",
+    "letters past ASCII": "\u00e9",
+    "curly quotes": "\u201c",
+    "special blanks": "\xa0",
+}
+
+
+@pytest.mark.parametrize(
+    "end", ["", "a", "?"], ids=["as it is", "a letter after it", "a question mark after it"]
+)
+@pytest.mark.parametrize("run", LONG_RUNS)
+def test_the_signs_to_turn_are_found_in_one_pass_of_a_long_line(run, end):
+    """The work grows with the line, not with the square of a run in it: the letters are turned
+    before anything asks how long the line is. By the square, 100,000 dashes take a minute."""
+    piece = LONG_RUNS[run]
+    line = piece * (100_000 // len(piece)) + end
+    began = time.perf_counter()
+    deny_list._POWERSHELL_TURNED.sub("x", line)
+    assert time.perf_counter() - began < 5  # a hundredth of a second: room for a busy machine
+
+
+@pytest.mark.parametrize("tool", ["Bash", *TURNING])
+@pytest.mark.parametrize("run", LONG_RUNS)
+def test_a_line_too_long_to_judge_is_refused_at_once_whatever_it_is_made_of(tool, run):
+    piece = LONG_RUNS[run]
+    line = "rm " + piece * (50_000 // len(piece))
+    began = time.perf_counter()
+    assert "command_too_long" in _found(line, tool)
+    assert time.perf_counter() - began < 5
 
 
 @pytest.mark.parametrize("tool", TURNING)
