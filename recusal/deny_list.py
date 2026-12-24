@@ -277,10 +277,10 @@ _POWERSHELL_LETTERS = str.maketrans(
     "\u202f\u205f\u3000" + "".join(map(chr, range(0x2000, 0x200B))),
     "''''\"\"\"---" + " " * 19,
 )
-#: which of them is turned: a dash only before a letter, `_` or `?`, where PowerShell reads one
-#: (5.1's parser, asked of every character; 7's source), and a run of dashes there, as `--force`
-#: is written: PowerShell gives a program those as they are, so refusing them is a stated cost
-_POWERSHELL_TURNED = re.compile("[^\x00-\x7f\u2013-\u2015]+|[-\u2013-\u2015]+(?=[^\\W\\d]|\\?)")
+#: a dash is turned only before a letter, `_` or `?` (5.1's parser, every character; 7's source)
+_POWERSHELL_TURNED = re.compile(  # and a run there (`--force`), a stated cost; each run tried once
+    "[^\x00-\x7f\u2013-\u2015]+|(?<![-\u2013-\u2015])[-\u2013-\u2015]+(?=[^\\W\\d]|\\?)"
+)
 # \S{0,256} (bounded), not \S*, so a long run of '>' can't make this O(n^2) (ReDoS guard).
 _REDIRECT_TO_SECRET = re.compile(
     r">>?\s*\S{0,256}(\.env(?:\.[^\s'\"/\\]{1,64})?|\.pem|\.key|\.p12|id_rsa|id_ed25519)"
