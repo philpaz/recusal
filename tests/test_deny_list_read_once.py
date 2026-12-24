@@ -10,6 +10,7 @@ step, and refused for nothing else. So every line here is read both ways, at the
 budget, at exactly what each reading takes and one step short. No line is run and no store
 is opened."""
 
+import itertools
 import json
 import os
 import sys
@@ -132,12 +133,14 @@ def test_a_reader_given_other_names_is_as_one_made_for_them():
     assert not left.pop("index") and not left.pop("folders") and all(left.values()), left
 
 
+#: a line whose listing is given a folder of no name (:func:`nameless`)
+NAMELESS = "gci no-name | rm"
 #: a line for each kind of error that writing a line's names can raise, with no name as well
 #: as with them, and what the policy makes of it: a folder of no name (an error of the
 #: reader's own, which the policy raises), and a cap (more names than are written, a reading
-#: too long, too many steps), which refuses the line. The same in 0.23.1
+#: too long, too many steps), which refuses the line. The caps are the same in 0.23.1
 STOPPED = {
-    "gci '' | rm": None,
+    NAMELESS: None,
     "; ".join(f"gci a{k} | rm" for k in range(33)): {"credential_read"},
     "; ".join(f"gci {'b' * 900}{k} -Force -Recurse | rm" for k in range(4)): {
         "destructive_command",
@@ -145,6 +148,37 @@ STOPPED = {
     },
     "gci a | " + "% { $_ } | " * 340 + "rm": {"too_many_names"},
 }
+
+
+@pytest.fixture
+def nameless(monkeypatch):
+    """The folder ``no-name`` is listed as one of no name, which the reader cannot join a
+    pattern to: it raises an error of its own (``Unread``). In 0.23.1 `gci '' | rm` was such
+    a line. An empty name is now read as the folder the line runs in, and no line is known
+    that raises (``test_deny_list_answers_never_raise.py``), so the error is made here."""
+    listing = _powershell._Names.listing
+
+    def listed(self, cmd):
+        listing(self, cmd)
+        cmd.sources[:] = [
+            (*found[:2], "" if found[2] == "no-name" else found[2], *found[3:])
+            for found in cmd.sources
+        ]
+
+    monkeypatch.setattr(_powershell._Names, "listing", listed)
+
+
+def test_only_the_listing_of_no_name_raises_and_the_line_it_stands_for_is_read(
+    nameless, monkeypatch
+):
+    empty = NAMELESS.replace("no-name", "''")
+    for needles in ((), STORES):
+        with pytest.raises(_powershell.Unread):
+            _powershell.named(NAMELESS, needles)
+        assert _powershell.named(empty, needles) == f"{empty[:-2]}rm .\\* .\\.* "
+    monkeypatch.undo()
+    for needles in ((), STORES):
+        assert _powershell.named(NAMELESS, needles).startswith(NAMELESS)
 
 
 def _parsed(line):
@@ -181,7 +215,7 @@ def _held(top):
 
 
 @pytest.mark.parametrize("lines", (LINES[::9], [*SPELLED, *STOPPED]), ids=("some", "spelled"))
-def test_a_reading_with_the_names_sees_nothing_of_the_one_before_it(lines):
+def test_a_reading_with_the_names_sees_nothing_of_the_one_before_it(lines, nameless):
     # one line read, written twice: whole, or cut short after any number of steps, the
     # first leaves nothing the second reads
     cut = ran = 0
@@ -449,7 +483,9 @@ def test_a_reading_refused_by_its_size_is_refused_again_and_made_once(call, monk
 
 @pytest.mark.parametrize("line", STOPPED)
 @pytest.mark.parametrize("readers", ("both", "the first", "the second"))
-def test_an_error_is_kept_by_no_one_and_raised_for_each_asker(line, readers, call, monkeypatch):
+def test_an_error_is_kept_by_no_one_and_raised_for_each_asker(
+    line, readers, call, nameless, monkeypatch
+):
     said, state = STOPPED[line], call["state"]
     kind = _powershell.Unread if said is None else deny_list._TooManyNames
     reader, top = _parsed(line)
@@ -697,6 +733,8 @@ COMMANDS = [
     ["&", "$f", "x"],
     ["$(x)"],
     ["echo", "a", ">", "~/.netrc"],
+    # where things go is `~` to bash, `D:/o` to PowerShell, and neither where it may be both
+    ["cp", "-Lit", "~", "D:/o"],
     [],
 ]
 WORDS_ASKED = [
@@ -749,6 +787,8 @@ def _as_kept(name, args):
     if name == "_program":
         return [args[0][0] if args[0] else ""]
     words = [tuple(a) if isinstance(a, list) else a for a in args]
+    if name == "home_kept":
+        return [*words, _credentials._SHELL.get()]  # the shell the line is for
     # a path is read as this system reads one
     return [*words, os.name == "nt"] if name in ("parts_of", "_as_written") else words
 
@@ -776,6 +816,30 @@ def test_a_path_kept_as_one_system_reads_it_is_not_given_for_another(monkeypatch
     for name, parts in (("nt", ["c:", "x"]), ("posix", ["", "c", "x"]), ("nt", ["c:", "x"])):
         monkeypatch.setattr(_credentials, "os", SimpleNamespace(name=name, path=os.path))
         assert _credentials.parts_of("/c/x") == parts, name
+    _credentials.forget()
+
+
+@pytest.mark.parametrize("name", KEPT)
+def test_a_small_answer_kept_for_one_shell_is_never_given_to_a_line_of_another(name):
+    # in every order the shells may ask in, each twice, each is answered as when it is alone
+    function, asked = getattr(_credentials, name), KEPT[name][1]
+    shells = ("bash", "powershell", "")
+
+    def answers(shell):
+        with _credentials.lines_for(shell, ""):
+            assert _credentials._SHELL.get() == shell
+            return [repr(function(*args)) for args in asked]
+
+    alone = {}
+    for shell in shells:
+        _credentials.forget()
+        alone[shell] = answers(shell)
+    # where things go is told apart by the shell; no other of these answers is
+    assert len(set(map(tuple, alone.values()))) == (3 if name == "home_kept" else 1)
+    for order in itertools.permutations(shells):
+        _credentials.forget()
+        for shell in order * 2:
+            assert answers(shell) == alone[shell], (order, shell)
     _credentials.forget()
 
 
