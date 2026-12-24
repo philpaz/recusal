@@ -31,7 +31,7 @@ wildcard or a brace list, a variable (``$PWD``, ``%TEMP%``) or a control charact
 name with a blank at either end, is an error: it would protect no folder. On Windows, so
 is a name no folder there can have or that is not a folder's own name: a device name
 (``CON``, ``nul``), a name of dots only, ``<>"|``, a short name (``INFRA~1``). A call
-that changes it is refused, naming the project entry: a file tool writing a file in it, an ``apply_patch`` naming one, or a shell line that
+that changes it is refused, naming the project entry: one of the host's own file tools writing a file in it, an ``apply_patch`` naming one, or a shell line that
 writes, moves or removes anything and names a path in it (read from the folder the call runs
 in and from each folder the line ``cd``s into); a line that moves or removes is also refused
 where it names a folder holding a protected one. As the deny-list judges its own controls, a
@@ -56,8 +56,8 @@ program's own folder option (``git -C``, ``make -C``, ``tar -C``, ``unzip -d``).
 ``refuse`` names commands the default deny-list lets through that a person wants refused,
 in either file (it only tightens): a ``program`` and the ``words`` that, with it, make the
 refused command, each a word or a few words split by one blank (``"push origin main"``).
-The command is refused wherever the program is a command word (by any path, and through
-``sudo``, ``env``, ``npx``, a shell's ``-c`` and the other words that run a command) and the
+The command is refused where the gate reads the program as a command word (by any path, and
+through ``sudo``, ``env``, ``npx``, a shell's ``-c`` and others) and the
 entry's words are all among the program's words that are no options, in any order (a
 refuse entry only tightens, so ``git push origin feature main`` is refused by
 ``"push origin main"``); an option does not hide them (``npm --registry r publish``).

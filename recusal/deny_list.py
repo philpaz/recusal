@@ -2655,7 +2655,7 @@ _NTFS_STREAM = re.compile(r":(?:\$i30)?:\$(?:index_allocation|data)\b", re.IGNOR
 def _forget_paths() -> None:
     """Empty the answers kept for one judgment (:func:`_norm_path`,
     :func:`recusal._credentials.store_of`, :func:`recusal._credentials.leads`): each call
-    starts as a hook's own process does, and no command's text is kept past its call. Each
+    starts as a hook's own process does, and none of these is kept past its call. Each
     depends on the text alone, so a call in another thread loses time by it and no answer;
     what depends on more is held by the call (:class:`_Call`)."""
     _NORM_PATH_CACHE.cache_clear()
@@ -4237,7 +4237,7 @@ class _Call:
     """What judging one call works out once and asks again. Made as the call begins and
     dropped as it ends (:func:`deny_list_policy`), so a call judged in another thread or
     task, or begun inside this one, has its own: none can empty a table this one reads from,
-    move its clock, or give it a path read from another folder, and no command's text is
+    move its clock, or give it a path read from another folder, and nothing it holds is
     kept past its call. ``protected`` and ``listed_now`` are the policy's."""
 
     def __init__(
@@ -5249,7 +5249,7 @@ def deny_list_policy(
     Coverage is tool-agnostic where it matters: the Bash command analysis also runs on any
     tool that carries a command under a command-like key (an MCP shell), and a generic
     kill-switch guard refuses any non-read tool (Write/Edit or an MCP filesystem tool) that
-    touches a protected control path, so the gate cannot be disabled through a side channel.
+    touches a protected control path, to close the side channels found so far.
 
     - ``protected_paths``: control-path substrings whose edit/removal is refused (default:
       the dogfood gate's ``.claude/settings``, ``.claude/hooks``, ``recusal/``, ``.git/hooks``,
@@ -5258,8 +5258,8 @@ def deny_list_policy(
     - ``protected_packages``: distribution names whose package-manager mutation is refused
       (default: ``recusal``, the package the gate imports; ``pip uninstall recusal`` or an
       install-time shadow changes the enforcement code without touching a protected path).
-      An install is refused through pip and uv; a removal through every Python package
-      manager: pip, uv, ``uv tool``, pipx, poetry, pdm, pipenv, conda, mamba, micromamba.
+      An install is refused through pip and uv; a removal by name through pip,
+      uv, ``uv tool``, pipx, poetry, pdm, pipenv, conda, mamba or micromamba.
       Names are compared canonically (PEP 503: case-insensitive, ``-``/``_``/``.`` runs
       are one separator) and substring-over-refusing, so a source argument that merely
       *contains* a protected name (``./fake-recusal``) is refused toward safety. An
@@ -6531,8 +6531,9 @@ def deny_list_policy(
             findings.extend(lettered_findings(command))
         else:
             # A non-Bash tool that carries a shell command (MCP shell, task runner) is analyzed
-            # exactly like Bash, so it cannot become a second, ungated shell. Command-like keys
-            # are found case-insensitively and at any nesting depth, and argv arrays are joined.
+            # exactly like Bash, so that a command under one of those keys is not left ungated.
+            # Command-like keys are found case-insensitively and at any nesting depth, and argv
+            # arrays are joined.
             for val in _iter_command_values(tool_input, cmd_keys):
                 findings.extend(lettered_findings(val))
 

@@ -803,7 +803,7 @@ def init(
     out.write(
         "\nDone. Start a Claude Code session in this project; Claude Code will ask you\n"
         "to confirm the new hook (a permission-changing hook is a deliberate step).\n"
-        "The gate refuses destructive calls before they run, even under bypassPermissions.\n"
+        "The gate refuses known destructive calls before they run, even under bypassPermissions.\n"
         "Edit your policy in .claude/hooks/recusal_gate.py; recipes: docs/COOKBOOK.md.\n"
     )
     return 0
