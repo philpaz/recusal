@@ -114,7 +114,10 @@ class Log:
             "Handle", (io.BufferedRandom,), {n: method(n) for n in ("write", "flush", "close")}
         )
 
+        asked = []
+
         def opened(name, mode="r", opener=None, **kwargs):
+            asked.append(mode)
             if mode == "ab+":
                 return handle(io.FileIO(name, mode, opener=opener))
             return open(name, mode, opener=opener, **kwargs)
@@ -128,6 +131,7 @@ class Log:
                 self.unknown.add(self.number)
             else:
                 self.told.append(self.number)
+        assert "ab+" in asked, "the log was opened by another name, and nothing was interrupted"
 
     def sink(self, writer, renames):
         """The sink fails, so the caller is told deny. The record says so, wherever it is."""
