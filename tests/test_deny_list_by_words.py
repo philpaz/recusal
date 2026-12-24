@@ -8,6 +8,7 @@ No line is run: the gate judges text, from a made-up home folder.
 """
 
 import io
+import itertools
 import json
 import os
 
@@ -191,6 +192,66 @@ def test_an_ordinary_line_passes_in_bash(refused, line):
 @pytest.mark.parametrize("line", KEPT_IN_POWERSHELL)
 def test_an_ordinary_line_passes_in_powershell(refused, line):
     assert not refused(line, POWERSHELL)
+
+
+#: What stands before the removal, on the same line or the line above it.
+BEFORE = [
+    "",
+    "echo `'s; ",
+    "# it's\n",
+    "<# it's; #> ",
+    "echo $x<# ; ",
+    "echo x >a`'b; ",
+    'echo x >"a`"b"\n',
+    "@'\n'<#'\n'@; ",
+    "echo \"$('a;b')\"; ",
+    "echo ${it's}; ",
+]
+#: What stands beside the name, and whether an option against its end is still an option.
+BESIDE = {
+    "": True,
+    " 2>&1": True,
+    " 2>&1<# ; #>": True,
+    " *>$null": False,
+    " >c`;d": False,
+    " >c';'d": False,
+    ' 2>> "c;`"d"': True,
+    " <# ; #>": True,
+    " <# ' #>": True,
+    " <# x #><# ; #>": True,
+    " 'c'<# ; #>": True,
+    " (1)": True,
+    " @(1;2)": True,
+    " $x[0]": True,
+    " 'c;'": True,
+    ' "it\'s"': True,
+    " 'c`'": True,
+    " >@'\na;b\n'@": True,
+    " @'\nit's;\n'@": True,
+    " \"$('a;b')\"": True,
+    " ${a;b}": False,
+}
+#: How many lines of the sample pass. It may go down, and is then written lower here.
+STILL_PASS = 169
+
+
+def sample():
+    """Lines made of the pieces above. In each, PowerShell's own parser finds a removal of
+    `a;b` with `-Recurse`: it was asked once, when the sample was made, and is not run here."""
+    for before, (beside, against) in itertools.product(BEFORE, BESIDE.items()):
+        for option in (" -Recurse", "-Recurse", "-r") if against else (" -Recurse",):
+            yield f"{before}Remove-Item 'a;b'{beside}{option}"
+        for option in (" -Recurse", "-Recurse"):
+            yield f"{before}Remove-Item{beside} 'a;b'{option} -Force"
+
+
+def test_the_words_powershell_reads_lose_no_ground(refused):
+    """The words of a PowerShell line are read through a pattern. It closes the shapes found and
+    leaves others, so what this holds is a count: a change to the pattern may not raise it."""
+    lines = list(dict.fromkeys(sample()))
+    assert len(lines) == 970
+    passing = [line for line in lines if not refused(line, POWERSHELL)]
+    assert len(passing) <= STILL_PASS, passing[:20]
 
 
 def test_nested_past_the_depth_is_refused_by_its_own_name(refused):
