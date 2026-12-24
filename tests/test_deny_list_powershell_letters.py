@@ -1,10 +1,12 @@
 """PowerShell reads a curly quote as a quote, a long dash as a dash and every special blank as a
 blank. A line that may be PowerShell's is judged as written and, where nothing refuses it, once
-more with those letters turned (:data:`recusal.deny_list._POWERSHELL_LETTERS`). Every letter
-here is written as an escape."""
+more with those letters turned (:data:`recusal.deny_list._POWERSHELL_LETTERS`), a dash only
+where PowerShell reads one (:data:`recusal.deny_list._POWERSHELL_TURNED`). Every letter here is
+written as an escape."""
 
 import io
 import json
+import time
 
 import pytest
 
@@ -60,6 +62,19 @@ def project(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "me" / ".codex"))
     monkeypatch.chdir(folder)
     return folder
+
+
+@pytest.fixture
+def judged(monkeypatch):
+    """The lines :func:`analyze_command` is asked of, in order: each reading begins there."""
+    asked, analyze = [], deny_list.analyze_command
+
+    def seen(command, *rest):
+        asked.append(command)
+        return analyze(command, *rest)
+
+    monkeypatch.setattr(deny_list, "analyze_command", seen)
+    return asked
 
 
 def _named(findings):
@@ -361,6 +376,120 @@ def test_a_line_refused_as_written_is_not_read_again_so_a_reason_may_be_missing(
     assert _found(_written(line, PLAIN), tool) == plain
 
 
+# --- which dash is turned ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tool", TURNING)
+@pytest.mark.parametrize("dash", DASHES, ids=ascii)
+@pytest.mark.parametrize(
+    "after", ["F", "f", "_", "?", "\u00e9", "\u00df", "\u0436", "\u4e2d"], ids=ascii
+)
+def test_a_long_dash_is_turned_before_a_letter_an_underscore_and_a_question_mark(
+    judged, tool, dash, after
+):
+    """A letter as PowerShell's parser takes one: of any script, not a to z alone."""
+    assert _found(f"Write-Host x {dash}{after}a", tool) == []
+    assert f"Write-Host x -{after}a" in judged
+
+
+@pytest.mark.parametrize("tool", TURNING)
+@pytest.mark.parametrize("dash", DASHES, ids=ascii)
+@pytest.mark.parametrize(
+    "rest",
+    ["", " y", "\xa0y", '"y"', "'y'", "`y", "$y", "($y)", "{y}", "@y", "0", ".5", "=y", "/y"],
+)
+def test_a_long_dash_before_anything_else_is_not_turned(judged, tool, dash, rest):
+    """PowerShell reads no parameter there, so the line is not read again for it."""
+    line = f"Write-Host x {dash}{rest}"
+    assert _found(line, tool) == []
+    assert not any(text.startswith("Write-Host x -") for text in judged)
+    assert "\xa0" in rest or judged.count(line) == 1
+
+
+@pytest.mark.parametrize("tool", TURNING)
+@pytest.mark.parametrize("dash", DASHES, ids=ascii)
+def test_a_search_for_a_long_dash_is_read_once(judged, tool, dash):
+    line = f'for f in a b c; do grep -c "{dash}" $f.md; done; echo "a {dash} b"'
+    assert _found(line, tool) == []
+    count = len(judged)
+    judged.clear()
+    assert _found(line, "Bash") == []
+    assert len(judged) == count
+
+
+@pytest.mark.parametrize("tool", ["Bash", *TURNING])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "git commit -m 'fast~nbut right'",
+        'git commit -m "one word~manother, and ~nthis"',
+        "Write-Host <<a well~nknown word>>",
+    ],
+)
+def test_a_word_joined_by_a_long_dash_passes_in_prose(tool, line):
+    assert _found(_written(line), tool) == []
+
+
+@pytest.mark.parametrize("tool", TURNING)
+@pytest.mark.parametrize("dashes", ["~n~n", "~m~n", "-~n", "~n-"])
+def test_dashes_in_a_row_before_a_name_are_refused_a_stated_cost(tool, dashes):
+    """No PowerShell command takes them as a parameter, and a program is given them as they
+    are: 5.1, run. They are how `--force` comes out of an editor, so they stay refused."""
+    line = _written(f"git push {dashes}force")
+    assert _found(line, tool) == ["destructive_command"]
+
+
+@pytest.mark.parametrize("tool", TURNING)
+@pytest.mark.parametrize(
+    "line",
+    [
+        'Remove-Item x ~n"Recurse"',
+        "Remove-Item x ~n'Recurse'",
+        "Remove-Item x ~n`Recurse",
+        'git clean ~n"fdx"',
+        'git push ~n~n"force"',
+    ],
+)
+def test_a_long_dash_before_a_quote_or_a_backtick_passes_as_no_parameter(tool, line):
+    """5.1, run: `Remove-Item` refuses the word and keeps the folder, and a program is given
+    the long dash."""
+    assert _found(_written(line), tool) == []
+
+
+@pytest.mark.parametrize("tool", TURNING)
+def test_a_program_given_a_long_dash_from_a_variable_passes(tool):
+    line = '$d="{0}"; git push "$d${{d}}force"'
+    assert _found(line.format("\u2013"), tool) == []  # 5.1, run: it is given the long dashes
+    assert _found(line.format("-"), tool) == ["destructive_command"]
+
+
+@pytest.mark.parametrize("tool", TURNING)
+@pytest.mark.parametrize(
+    "line",
+    ['iex ("Remove-Item x {}" + "Recurse")', 'iex ("rm x {}" + "Recurse")'],
+)
+def test_a_parameter_joined_to_its_long_dash_and_run_later_passes_a_stated_limit(tool, line):
+    """The dash and the name are parted on the line, and PowerShell joins and runs them: 5.1
+    does remove the folder. The same line with a plain dash is refused."""
+    assert _found(line.format("\u2013"), tool) == []
+    assert _found(line.format("-"), tool) == ["destructive_command"]
+
+
+def test_a_line_of_dashes_is_turned_in_no_time():
+    for line in ("\u2013" * 4000, "-\u2013" * 2000, ("\u2013" * 63 + " ") * 62):
+        began = time.process_time()
+        deny_list._POWERSHELL_TURNED.sub("x", line)
+        assert time.process_time() - began < 2
+
+
+@pytest.mark.parametrize("tool", TURNING)
+def test_a_curly_apostrophe_ends_a_single_quoted_message_a_stated_cost(tool):
+    """As it does for PowerShell: what follows it is no text any more."""
+    line = _written("git commit -m 'don}}t read ~/.npmrc'")
+    assert _found(line, tool) == _found("git commit -m 'don't read ~/.npmrc'", tool) == ["npm"]
+    assert _found(line, "Bash") == []
+
+
 # --- what a finding shows -----------------------------------------------------------------------------------
 
 
@@ -374,20 +503,24 @@ def test_a_finding_shows_the_line_as_it_was_given(tool):
     assert len(findings) == len({f.check for f in findings})  # each said once
 
 
+@pytest.mark.parametrize("tool", TURNING)
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Get-ChildItem <<$HOME>> | Copy-Item ~nDestination D:/o",  # what the folder holds
+        "Set-Content (<<.cla{0}/settings.json>> ~nf <<ude>>) x",  # what the format makes
+    ],
+)
+def test_a_finding_of_a_text_worked_out_shows_the_line_as_it_was_given(tool, line):
+    line = _written(line)
+    findings = [f for f in deny_list_policy()(tool, {"command": line}) if not f.passed]
+    shown = [f.context["command"] for f in findings if "command" in f.context]
+    assert shown and all(
+        line.startswith(text) and len(text) >= min(len(line), 120) for text in shown
+    )
+
+
 # --- the work ------------------------------------------------------------------------------------------------
-
-
-@pytest.fixture
-def judged(monkeypatch):
-    """The lines :func:`analyze_command` is asked of, in order: each reading begins there."""
-    asked, analyze = [], deny_list.analyze_command
-
-    def seen(command, *rest):
-        asked.append(command)
-        return analyze(command, *rest)
-
-    monkeypatch.setattr(deny_list, "analyze_command", seen)
-    return asked
 
 
 @pytest.mark.parametrize("tool", ["Bash", *TURNING])

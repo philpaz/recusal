@@ -277,6 +277,10 @@ _POWERSHELL_LETTERS = str.maketrans(
     "\u202f\u205f\u3000" + "".join(map(chr, range(0x2000, 0x200B))),
     "''''\"\"\"---" + " " * 19,
 )
+#: which of them is turned: a dash only before a letter, `_` or `?`, where PowerShell reads one
+#: (5.1's parser, asked of every character; 7's source), and a run of dashes there, as `--force`
+#: is written: PowerShell gives a program those as they are, so refusing them is a stated cost
+_POWERSHELL_TURNED = re.compile("[^\x00-\x7f\u2013-\u2015]+|[-\u2013-\u2015]+(?=[^\\W\\d]|\\?)")
 # \S{0,256} (bounded), not \S*, so a long run of '>' can't make this O(n^2) (ReDoS guard).
 _REDIRECT_TO_SECRET = re.compile(
     r">>?\s*\S{0,256}(\.env(?:\.[^\s'\"/\\]{1,64})?|\.pem|\.key|\.p12|id_rsa|id_ed25519)"
@@ -6500,14 +6504,14 @@ def deny_list_policy(
         """:func:`line_findings`, and where nothing refuses a line that may be PowerShell's, of
         it with :data:`_POWERSHELL_LETTERS` turned, for PowerShell. Shows the line as given."""
         out = line_findings(command)
-        turned = command.translate(_POWERSHELL_LETTERS)
+        turned = _POWERSHELL_TURNED.sub(lambda m: m[0].translate(_POWERSHELL_LETTERS), command)
         if _credentials._SHELL.get() == "bash" or not compute_verdict(out).passed:
             turned = command
         if turned != command:
             with _credentials.lines_for("powershell", turned):
                 for f in line_findings(turned):
-                    if turned.startswith(f.context.get("command", turned + ".")):
-                        f.context["command"] = command[: len(f.context["command"])]
+                    if "command" in f.context:  # of the line, or of a text worked out of it
+                        f.context["command"] = command[: max(120, len(f.context["command"]))]
                     out.append(f)
         return out
 
