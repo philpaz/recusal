@@ -270,6 +270,13 @@ _EXTRA_DESTRUCTIVE_NOT_CLEAN = re.compile(
     _EXTRA_DESTRUCTIVE.pattern.replace("|" + _GIT + _GIT_WORKTREE_LOSS[0], "", 1)
 )
 _MAX_CMD_LEN = 4096  # commands longer than this are refused, not adjudicated (DoS guard)
+#: what PowerShell reads as a quote (four single, three double), a dash (three) and a blank, by
+#: its own parser (5.1, asked of every character) and PowerShell 7's source: none ends a line
+_POWERSHELL_LETTERS = str.maketrans(
+    "\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u2013\u2014\u2015\x85\xa0\u1680\u2028\u2029"
+    "\u202f\u205f\u3000" + "".join(map(chr, range(0x2000, 0x200B))),
+    "''''\"\"\"---" + " " * 19,
+)
 # \S{0,256} (bounded), not \S*, so a long run of '>' can't make this O(n^2) (ReDoS guard).
 _REDIRECT_TO_SECRET = re.compile(
     r">>?\s*\S{0,256}(\.env(?:\.[^\s'\"/\\]{1,64})?|\.pem|\.key|\.p12|id_rsa|id_ed25519)"
@@ -6290,6 +6297,21 @@ def deny_list_policy(
             out.extend(f for f in command_findings(other) if f.check not in failed)
         return once(out)
 
+    def lettered_findings(command: str) -> List[Any]:
+        """:func:`line_findings`, and where nothing refuses a line that may be PowerShell's, of
+        it with :data:`_POWERSHELL_LETTERS` turned, for PowerShell. Shows the line as given."""
+        out = line_findings(command)
+        turned = command.translate(_POWERSHELL_LETTERS)
+        if _credentials._SHELL.get() == "bash" or not compute_verdict(out).passed:
+            turned = command
+        if turned != command:
+            with _credentials.lines_for("powershell", turned):
+                for f in line_findings(turned):
+                    if turned.startswith(f.context.get("command", turned + ".")):
+                        f.context["command"] = command[: len(f.context["command"])]
+                    out.append(f)
+        return out
+
     def judged(tool_name: str, tool_input: dict) -> List[Any]:
         findings: List[Any] = []
         tl = tool_name.lower()
@@ -6303,13 +6325,13 @@ def deny_list_policy(
 
         if tool_name == "Bash":
             command = str(tool_input.get("command", ""))
-            findings.extend(line_findings(command))
+            findings.extend(lettered_findings(command))
         else:
             # A non-Bash tool that carries a shell command (MCP shell, task runner) is analyzed
             # exactly like Bash, so it cannot become a second, ungated shell. Command-like keys
             # are found case-insensitively and at any nesting depth, and argv arrays are joined.
             for val in _iter_command_values(tool_input, cmd_keys):
-                findings.extend(line_findings(val))
+                findings.extend(lettered_findings(val))
 
         if tool_name in _WRITE_TOOLS:
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
