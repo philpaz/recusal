@@ -495,19 +495,21 @@ POWERSHELL_ENDS = (
     "Write-Host it`'s; Remove-Item a.txt; Get-ChildItem 'b' -Recurse",
 )
 #: harmless in the shell they are written for, and read otherwise by the other one: it gives the
-#: option to the dangerous command, or a quote or backtick stays open to the end of the line
-ONE_SHELL_ONLY = (
+#: option to the dangerous command, or a quote or backtick stays open to the end of the line. Each
+#: is pinned to what an MCP tool answers: the operations it is refused for, or none where it
+#: passes. A refusal is a cost of reading for either shell; that an answer changes has to be seen
+ONE_SHELL_ONLY = {
     # to bash the sign is a letter, or the last quote or backtick never ends
-    r"Remove-Item a\; Get-ChildItem -Recurse -Force",
-    r'Remove-Item "C:\old\"; Get-ChildItem -Recurse -Force',
-    "Remove-Item R`;D; Get-ChildItem -Recurse -Force",
-    "Write-Host it`'s; Remove-Item a.txt; Get-ChildItem 'b' -Recurse",
+    r"Remove-Item a\; Get-ChildItem -Recurse -Force": ("destructive",),
+    r'Remove-Item "C:\old\"; Get-ChildItem -Recurse -Force': ("destructive",),
+    "Remove-Item R`;D; Get-ChildItem -Recurse -Force": ("destructive",),
+    "Write-Host it`'s; Remove-Item a.txt; Get-ChildItem 'b' -Recurse": (),
     # to Windows PowerShell 5.1 the quote never ends, or `&` is an error and ends nothing
-    r"echo \"; find . -name x; ls -delete",
-    r"echo it\'s; find . -name x; ls -delete",
-    "nohup find . -name x & ls -delete",
-    "tee x.md <<'E'\ngit clean & -fdx\nE",
-)
+    r"echo \"; find . -name x; ls -delete": (),
+    r"echo it\'s; find . -name x; ls -delete": (),
+    "nohup find . -name x & ls -delete": ("destructive",),
+    "tee x.md <<'E'\ngit clean & -fdx\nE": ("git clean",),
+}
 
 
 def _asked_in(shell, lines):
@@ -582,10 +584,10 @@ def test_a_text_with_the_words_and_a_sign_between_them_passes(asked, line, tool)
 
 
 @pytest.mark.parametrize("line", ONE_SHELL_ONLY)
-def test_a_line_that_one_shell_alone_reads_as_harmless_may_be_refused_for_mcp(asked, line):
-    # may be refused: a cost of reading for either shell. In the tool of its own shell it passes
-    assert line in ENDS + POWERSHELL_ENDS + HERE_DOCUMENTS
-    assert {check for check, _names in asked(line, MCP)} <= {"destructive_command"}
+def test_a_line_that_one_shell_alone_reads_as_harmless_keeps_its_answer_for_mcp(asked, line):
+    assert line in ENDS + POWERSHELL_ENDS + HERE_DOCUMENTS  # where it passes in its own shell
+    operations = ONE_SHELL_ONLY[line]
+    assert asked(line, MCP) == ([("destructive_command", operations)] if operations else [])
 
 
 # --- must pass: an option that only looks so ------------------------------------------------------
@@ -652,6 +654,7 @@ def test_a_command_without_the_dangerous_option_passes(asked, line, tool):
         # the option is a part of a name
         ("git clean -e 'R;-fdx'", (BASH, POWERSHELL, MCP)),
         ("Remove-Item 'R;-Recurse'", (POWERSHELL, MCP)),
+        ("nc -zv 'a;b' my-server 443", (BASH, POWERSHELL, MCP)),
     ],
 )
 def test_a_line_keeps_passing_though_its_neighbour_is_refused_without_need(asked, line, tools):
