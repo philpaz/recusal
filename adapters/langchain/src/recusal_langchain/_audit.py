@@ -43,7 +43,7 @@ def audited_gate_middleware(
     *,
     actor: Optional[str] = None,
     control: Optional[dict[str, Any]] = None,
-):
+) -> _GateMiddleware:
     """The audited gate as create_agent middleware, for ``invoke`` and ``ainvoke`` alike.
     List it LAST in ``middleware=``."""
     return _GateMiddleware(
@@ -65,7 +65,7 @@ def audited_agate_middleware(
     *,
     actor: Optional[str] = None,
     control: Optional[dict[str, Any]] = None,
-):
+) -> _GateMiddleware:
     """The same middleware as ``audited_gate_middleware``, kept under the name earlier
     releases asked for with ``agent.ainvoke``. One of the two is enough. List it LAST."""
     return audited_gate_middleware(policy, log, actor=actor, control=control)
