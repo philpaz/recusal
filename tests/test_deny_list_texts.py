@@ -21,6 +21,7 @@ No line is run and no store is opened: the gate judges text. HOME, USERPROFILE a
 CODEX_HOME point at a temporary folder."""
 
 import builtins
+import itertools
 import json
 import os
 import random
@@ -717,9 +718,23 @@ def test_a_part_written_back_past_a_lines_length_is_refused_before_it_is_made(mo
     assert made and max(map(len, made)) <= deny_list._MAX_CMD_LEN
 
 
+_WINDOWS_HOME = pytest.mark.skipif(
+    os.name != "nt",
+    reason="a home on a drive letter cannot exist here; the drive step of _folder runs on "
+    "Windows only",
+)
+
+
 @pytest.mark.parametrize("readers", ["both readers", "the gate's own alone"])
 @pytest.mark.parametrize(
-    "home, root", [("/home/me", "/"), ("/root", "/"), ("D:/home/me", "D:/"), ("D:/me", "D:/")]
+    "home, root",
+    [
+        # these two run on every system: a skip here would hide a home the gate does not see
+        ("/home/me", "/"),
+        ("/root", "/"),
+        pytest.param("D:/home/me", "D:/", marks=_WINDOWS_HOME),
+        pytest.param("D:/me", "D:/", marks=_WINDOWS_HOME),
+    ],
 )
 def test_a_line_its_drives_make_too_long_is_refused_not_read_without_powershell(
     monkeypatch, readers, home, root
@@ -742,6 +757,23 @@ def test_a_line_its_drives_make_too_long_is_refused_not_read_without_powershell(
         assert (refusal.check, refusal.context["store"]) == (READ, store), uses
     # a line as long as written, with no drive in it to make it longer, passes
     assert deny_list_policy()("PowerShell", {"command": "ls " + "src/a.py " * 400}) == []
+
+
+def test_the_test_above_runs_eight_cases_on_windows_and_four_elsewhere():
+    """Counted from that test's own marks, so that no skip can quietly take its cases."""
+    marks = test_a_line_its_drives_make_too_long_is_refused_not_read_without_powershell.pytestmark
+    cases = list(itertools.product(*(m.args[1] for m in marks if m.name == "parametrize")))
+
+    def skipped(case):
+        own = [mark for value in case for mark in getattr(value, "marks", ())]
+        return any(
+            mark.name == "skip"
+            or (mark.name == "skipif" and any((*mark.args, mark.kwargs.get("condition"))))
+            for mark in [*marks, *own]
+        )
+
+    left_out = sum(map(skipped, cases))
+    assert (len(cases) - left_out, left_out) == ((8, 0) if os.name == "nt" else (4, 4))
 
 
 def test_a_line_too_long_for_its_powershell_reading_is_never_read_as_having_none():

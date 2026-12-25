@@ -6,6 +6,7 @@ written as an escape."""
 
 import io
 import json
+import os
 import time
 
 import pytest
@@ -540,7 +541,13 @@ def test_a_finding_shows_the_line_as_it_was_given(tool):
 @pytest.mark.parametrize(
     "line",
     [
-        "Get-ChildItem <<$HOME>> | Copy-Item ~nDestination D:/o",  # what the folder holds
+        pytest.param(  # what the folder holds
+            "Get-ChildItem <<$HOME>> | Copy-Item ~nDestination D:/o",
+            marks=pytest.mark.skipif(
+                os.name != "nt", reason="PowerShell lists no dot name here without -Force"
+            ),
+        ),
+        "Get-ChildItem <<$HOME>> -Force | Copy-Item ~nDestination D:/o",  # and on every system
         "Set-Content (<<.cla{0}/settings.json>> ~nf <<ude>>) x",  # what the format makes
     ],
 )
