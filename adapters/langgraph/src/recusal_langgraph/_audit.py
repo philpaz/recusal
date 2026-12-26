@@ -30,9 +30,13 @@ the gate.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional, Sequence
 
+from langchain_core.messages import ToolMessage
+from langchain_core.tools import BaseTool
 from langgraph.prebuilt import ToolNode
+from langgraph.prebuilt.tool_node import AsyncToolCallWrapper, ToolCallRequest, ToolCallWrapper
+from langgraph.types import Command
 
 from recusal.audit import AuditLog
 
@@ -52,12 +56,12 @@ SURFACE = "langgraph.toolnode"
 
 
 def _recording(
-    request,
+    request: ToolCallRequest,
     actor: Optional[str],
     control: Optional[dict[str, Any]],
     log: AuditLog,
     surface: str = SURFACE,
-):
+) -> dict[str, Any]:
     """The recording arguments for one call, built in one place for both gates."""
     return {
         "audit": log,
@@ -75,13 +79,16 @@ def recusal_audited_gate(
     actor: Optional[str] = None,
     control: Optional[dict[str, Any]] = None,
     surface: str = SURFACE,
-):
+) -> ToolCallWrapper:
     """Return a synchronous ToolNode hook that records, then gates, each call.
 
     ``surface`` names the runtime on the record; another host of the same hook
     (LangChain's ``create_agent`` middleware) passes its own."""
 
-    def gate(request, execute):
+    def gate(
+        request: ToolCallRequest,
+        execute: Callable[[ToolCallRequest], ToolMessage | Command],
+    ) -> ToolMessage | Command:
         _require_sync_slot("recusal_audited_gate", execute)
         record = _recording(request, actor, control, log, surface)
         return _gated(request, execute, policy, **record)
@@ -89,8 +96,17 @@ def recusal_audited_gate(
     return _marked(gate, "sync", policy, log)
 
 
-def _audited_agate(policy, log, actor, control, surface):
-    async def gate(request, execute):
+def _audited_agate(
+    policy: Policy,
+    log: AuditLog,
+    actor: str | None,
+    control: dict[str, Any] | None,
+    surface: str,
+) -> AsyncToolCallWrapper:
+    async def gate(
+        request: ToolCallRequest,
+        execute: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
+    ) -> ToolMessage | Command:
         record = _recording(request, actor, control, log, surface)
         return await _agated(request, execute, policy, **record)
 
@@ -105,7 +121,7 @@ def recusal_audited_agate(
     control: Optional[dict[str, Any]] = None,
     surface: str = SURFACE,
     host_refuses_sync_runs: bool = False,
-):
+) -> AsyncToolCallWrapper:
     """Return the asynchronous recording hook on its own, for a host that refuses a sync
     run itself. A ToolNode is not one (see ``recusal_agate``), so this raises ``TypeError``
     unless ``host_refuses_sync_runs=True``. For a ToolNode use ``recusal_audited_gates`` or
@@ -135,7 +151,7 @@ def recusal_audited_gates(
 
 
 def audited_tool_node(
-    tools,
+    tools: Sequence[BaseTool | Callable[..., Any]],
     policy: Policy,
     log: AuditLog,
     *,
