@@ -89,21 +89,21 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.23.1**
+> **New with 0.23.2**
 >
-> The credential rule now reads each path from the folder its own command may stand in. A
-> store named after a move that may not have happened is refused (`cd build; cd ..; cp -r
-> .ssh /tmp/out` from `~/proj`, where there may be no `build`), and so is another user's home
-> folder reached by a climb (`cat ../../../bob/.npmrc` from `~/a/b`). A line whose loop
-> copies cannot all be made in time is refused as unread. The
-> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0231---2026-12-18)
-> says what this costs in ordinary lines newly refused and what a line can still hide.
+> The deny-list reads more of a line. A dangerous option is found after a long list of names,
+> and after a `;`, `|` or `&` that ends no command (`git clean 2>&1 -fdx`). A copy of a whole
+> home folder is refused with its options written apart too (`cp -r -f ~ /o`). A quote the
+> shell takes for a letter hides less of what follows it (`echo it\'s; cat ~/.npmrc` is
+> refused). PowerShell's curly quotes and long dashes are read as PowerShell reads them. The
+> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0232---TO-FILL-DATE)
+> says what this costs in ordinary lines newly refused, and
+> [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md) what a line can still hide.
 > **Existing projects:** nothing to repair.
-> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.23.1
-> differs from 0.23.0 in the credential reader (`_credentials`), 0.23.0's reader kept
-> whole beside it (`_credentials_0230`, new), `deny_list` and `_powershell`. Earlier
-> releases are in the
-> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md) too.
+> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.23.2
+> differs from 0.23.1 in `deny_list`, `_credentials`, `_powershell`, `codex` and
+> `_sessions`, in the words of `settings` and `__main__`, and in `__init__` for the version.
+> Earlier releases are in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md) too.
 
 <p align="center">
   <img alt="Two verbatim terminal transcripts: the dogfooded hook refuses rm -rf in a live Claude Code session running under --dangerously-skip-permissions, then recusal demo, installed from PyPI, refuses a write to the wrong customer and allows the corrected call" src="https://raw.githubusercontent.com/philpaz/recusal/main/assets/demo-refusal.gif" width="880">
@@ -361,7 +361,7 @@ pip install recusal
 
 ### Claude Code, drop-in `PreToolUse` hook
 
-Refuse destructive tool calls *before* Claude Code runs them, even in auto / bypass mode.
+Refuse known destructive calls *before* they run, even in auto / bypass mode.
 
 **One command:**
 
@@ -404,8 +404,8 @@ For production, pin the runtime the gate runs on: a dedicated venv with
 `pip install "recusal==<version>"`, registered explicitly, protected from agent writes.
 `pip install recusal` is the quick start, not the governance deployment. (Inside a
 governed session, the deny-list refuses pip and uv commands that install, reinstall, or
-shadow the `recusal` package; its removal through any Python package manager (pip, uv,
-`uv tool`, pipx, poetry, pdm, pipenv, conda, mamba, micromamba); and `claude plugin` commands that uninstall
+shadow the `recusal` package; its removal by name through pip, uv, `uv tool`, pipx, poetry,
+pdm, pipenv, conda, mamba or micromamba; and `claude plugin` commands that uninstall
 or disable the `recusal-gate` plugin or remove the `recusal` marketplace: managing the
 gate's own runtime is the operator's job, outside the session. An agent's attempt to
 install or reinstall the gate (`pip install recusal`, `claude plugin install
@@ -420,8 +420,8 @@ instead; an older registration or an older Claude Code keeps the fail-open outco
 shipped policies adjudicate most calls in milliseconds; a line whose wildcards the deny-list
 reads from disk is bounded, across all its readings together, by 65,536 entries read,
 1,048,576 names compared and 65,536 names resolved, a line past any of them is refused
-rather than read, and a call is refused once its reading from disk passes 15 seconds or its
-reading and judging pass 30, all the commands it carries together. On Codex, the gate
+rather than read, and a call whose reading from disk passes 15 seconds, or all its judging
+30, is refused, at times later than that. On Codex, the gate
 process, when it reads the call itself and fails closed, as the gate `init` writes does,
 refuses a call whose policy and audit record have not finished in 45 seconds and ends,
 inside Codex's 60-second hook limit (an audited gate spends at most 5 more seconds putting
@@ -477,7 +477,8 @@ non-blocking exit code, i.e. the gate silently disables (live-verified). `recusa
 therefore registers a PowerShell-native launcher with an explicit `"shell": "powershell"`
 on Windows; the POSIX form above is for macOS/Linux and Windows-with-Git-Bash. For a
 `settings.json` shared across operating systems, `recusal init --launcher both` registers
-the pair, and `recusal doctor` validates the registered launcher against the host.
+the pair. `recusal doctor` says when a launcher that `recusal init` registers is not the
+one for this system; it reads the launcher and does not run it.
 
 </details>
 
@@ -540,12 +541,13 @@ hash chain. The gate protects its own log wherever it is, in either posture: an 
 write, truncation, move or delete of the log or its `.lock` file is refused when a command
 or a file tool names it by its absolute path, from the project folder or from the home
 folder (`~`), and reading it stays allowed. The deny-list also reads a command's words
-under each folder it moves into with `cd`, `pushd` or `Set-Location`, with each variable
-the line sets read as its value, and from the folder the call runs in (`cd audit && rm
+under each folder it moves into with `cd`, `pushd` or `Set-Location`, with variables read as
+set, to 1,024 characters, and from the folder the call runs in (`cd audit && rm
 recusal.jsonl`, `D=audit; rm $D/recusal.jsonl`), and it refuses moving or removing the
-log's folder or a folder between it and the project. What it cannot see is a path a
-program computes (`python -c` joining the name from parts): the deny-list reads what is
-written, and the allowlist posture, which refuses such a program, covers it. Keep the log
+log's folder or a folder between it and the project. It does not see the log named by a
+wildcard (`rm audit/recusal.jsonl` is refused), nor a path a program computes
+(`python -c`): the deny-list reads what is written, and the allowlist posture, which
+refuses such a program, covers it. Keep the log
 under `.codex/hooks`, which every gate protects, as the first example does.
 
 Each entry is one decision, and it is the answer written to Codex. `action.decision` is
@@ -742,7 +744,7 @@ the way holds: `gci .. -Directory | % { $_.MoveTo('x') }` is refused where the l
 folder holds `.codex`. With `-Force`, a wildcard given to `Get-Item` gets the names that
 begin with a dot too, and so does a listing with `-Recurse`, one folder down.
 
-A folder removed with all it holds is refused whatever the folder, as `Remove-Item -Recurse`
+A folder removed whole is refused in the forms given here, as `Remove-Item -Recurse`
 and `rm -r` are, because what is under it is not read: by the aliases `ri`, `rd`, `rmdir`,
 `del` and `erase`, with `-Recurse` shortened or not (`ri build -r`), given in a hashtable
 written on the line (`$h = @{Recurse = $true}; ri build @h`) or made a default
@@ -944,8 +946,10 @@ text too: a name built at run time, or a tool that unpacks files (`git apply`, `
 empty inside a path (`> .codex/${u}hooks.json`), a replacing form on a variable set empty
 (`u=; > ${u/#/.codex}/hooks.json`), and a loop inside a loop whose items come from the outer
 loop's. A project hook does not cover a Codex the agent
-starts in another folder (`codex -C`); `--scope user` does. On Windows the hook
-expects PowerShell as Codex's shell; under `cmd` or a bash shell it refuses every call.
+starts in another folder (`codex -C`); `--scope user` does. On Windows the hook expects
+PowerShell as Codex's session shell; started under `cmd` or a bash shell it refuses every
+call. The model can name another shell for one command and the hook is not told which, so a
+line there is read for either.
 **Status:**
 offline tests in this repository's CI, including the gate started through PowerShell and a
 POSIX shell exactly as Codex starts it, and one live Codex session on 2026-12-06, run on
@@ -1012,8 +1016,8 @@ uninstalling or disabling the `recusal-gate` Claude Code plugin. Exactly
 what is and is not covered, form by form: [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md) and
 [`docs/HOWTO.md`](https://github.com/philpaz/recusal/blob/main/docs/HOWTO.md).
 
-**Credential stores (Beta).** The deny-list refuses a call that names one of 17 default
-credential stores, whatever program is given the name (`credential_read`): the AWS shared
+**Credential stores (Beta).** The deny-list refuses a call in which it reads the name of one
+of 17 credential stores, whatever the program (`credential_read`): the AWS shared
 credentials file and the AWS CLI's caches, Google Cloud's application default credentials,
 gcloud's credential store, the Azure CLI's token cache and service principal secrets,
 OpenSSH private keys, `.netrc`, `.pgpass`, Git's stored credentials, the GitHub CLI's
@@ -1056,7 +1060,8 @@ Project `.env` files (`.env`, `.env.local` and the like) are not on the default 
 `deny_list_policy(env_file_reads=True)` adds them, and `credential_reads=False` turns the
 whole rule off.
 
-A home folder holds the stores, so every item of one is refused too, whatever is on disk:
+A home folder holds the stores, so a call in which it reads one taken whole is refused too,
+whatever is on disk:
 a home folder given to a program that copies, moves, archives, removes or reads what it
 holds (`cp -r ~ /tmp/x`, `tar czf x.tgz ~`, `rm -rf ~/*`, `Compress-Archive ~ x.zip`, `gci
 ~ -Force | Remove-Item`, and `cp -r . x` or `git add .` run from the home folder itself).
@@ -1122,7 +1127,8 @@ high-stakes one. Choose by the channel. Both ship, and both are pinned as tests.
 > allowlists, injection quarantine, action budgets) that drop straight into the hook above.
 
 > **Recusal governs *this* repository exactly this way**: a real hook refuses `rm -rf`,
-> force-pushes, and secret-file writes to its own maintainers. Verbatim, reproducible,
+> force-pushes, and common writes to secret files to its own maintainers. Verbatim,
+> reproducible,
 > CI-locked proof: [`docs/PROVEN.md`](https://github.com/philpaz/recusal/blob/main/docs/PROVEN.md).
 
 ### Change the default without code: `.recusal.json` (Beta)
@@ -1152,8 +1158,8 @@ home folder, for every project, and `.recusal.json` at a project's root.
   leaves reads settings files and has a project root (`--allow-cleanup yes|no` answers
   it, a yes confirmed at the terminal; a confirmed `yes` elsewhere still writes it and says
   that gate does not use it); it never writes the `git clean` one.
-- **A project's file only tightens.** `protect` names folders a call may not change, and a
-  `protect` entry over a cleanup folder wins. It matches the paths a call names, in the
+- **A project's file only tightens.** `protect` closes folders to shell lines, patches and
+  host file tools, and wins over cleanup. It matches the paths a call names, in the
   spellings `SECURITY.md` lists, not every way a program can write into a folder. `refuse`
   names a command the deny-list lets through, refused in either file. A repository someone
   clones can never loosen the gate.
@@ -1162,8 +1168,8 @@ home folder, for every project, and `.recusal.json` at a project's root.
   not know, a file over 65,536 bytes or a list over 64 entries, or a `protect` entry that
   would protect no folder (one holding a wildcard or a brace list, or a name with a blank at
   either end).
-- **The agent's file and shell edits of it are refused.** A shell line, a file tool or a
-  patch that would change either file is refused, like the gate's other control files.
+- **The agent's file and shell edits of it are refused.** A file tool, a patch or a common
+  writing command that names either file is refused, like other control files.
   Granting cleanup is an operator's act: `recusal init` writes the grant only after a yes
   typed at a terminal (stdin and stdout both a terminal; on Windows, a console), however it
   is started. With no terminal it writes nothing and exits 1; for a setup with no one at a
@@ -1195,9 +1201,9 @@ applies to a policy built after it. The full rules are in the module documentati
 MCP server tools reach Claude Code as ordinary tools (`mcp__<server>__<tool>`), so the
 `.*` matcher above already routes every MCP call through the same
 `policy(tool_name, tool_input)` seam: no MCP-specific adapter, no extra wiring.
-Destructive-operation refusal, repository/record scope, write-path confinement, egress
-and action budgets, and the tamper-evident audit record apply to MCP exactly as to
-`Bash`; in allowlist mode an MCP tool is **refused unless affirmatively named**.
+Repository/record scope, write paths, egress, action budgets and the audit record apply to
+MCP too, and destructive commands under `command`, `cmd`, `shell` or `script`; in allowlist
+mode an MCP tool is **refused unless affirmatively named**.
 
 **The three MCP tool-call boundaries, stated plainly.** A call-time policy adjudicates
 the proposed tool name and arguments; MCP has two more boundaries, and Recusal covers
@@ -1740,10 +1746,13 @@ Thank you to the people who have made Recusal better:
 - [@ZYZ666-RGB](https://github.com/ZYZ666-RGB) (yuzhou): Hypothesis property tests for
   the MCP name helpers, in [#183](https://github.com/philpaz/recusal/pull/183).
 - [@hananbahi527](https://github.com/hananbahi527): complete type annotations and strict
-  mypy checks for three adapters, `recusal-pydantic-ai`, `recusal-google-adk` and
-  `recusal-crewai`, in [#270](https://github.com/philpaz/recusal/pull/270),
-  [#301](https://github.com/philpaz/recusal/pull/301) and
-  [#303](https://github.com/philpaz/recusal/pull/303); and the check that the
+  mypy checks for six adapters, `recusal-pydantic-ai`, `recusal-google-adk`,
+  `recusal-crewai`, `recusal-openai`, `recusal-openai-agents` and
+  `recusal-openai-agents-mcp`, in [#270](https://github.com/philpaz/recusal/pull/270),
+  [#301](https://github.com/philpaz/recusal/pull/301),
+  [#303](https://github.com/philpaz/recusal/pull/303),
+  [#427](https://github.com/philpaz/recusal/pull/427) and
+  [#428](https://github.com/philpaz/recusal/pull/428); and the check that the
   wheel of every adapter installs, runs and type-checks on its minimum Python as well as
   on 3.12, in [#310](https://github.com/philpaz/recusal/pull/310) and
   [#320](https://github.com/philpaz/recusal/pull/320); the `recusal audit repair` command

@@ -160,8 +160,9 @@ around it.
 
 > **Don't hand-roll the common protections.** The destructive-shell, secret-write, and
 > kill-switch recipes below ship hardened and red-team-tested as one importable policy,
-> `recusal.deny_list.deny_list_policy()` (de-obfuscation, pipe-into-any-interpreter,
-> reverse shells, `cd`/variable indirection, symlink resolution), which also refuses reads
+> `recusal.deny_list.deny_list_policy()` (de-obfuscation, a pipe into a common shell or
+> interpreter, reverse shells, `cd`/variable indirection, symlink resolution), which also
+> refuses reads
 > of credential stores (SSH keys, cloud credentials, tokens). Use it as your baseline
 > and add the domain-specific recipes on top; the recipes below are here to show the shape
 > and to adapt when you need something the ready-made policy does not cover:
@@ -179,7 +180,7 @@ around it.
 
 ## 1. Block destructive shell commands
 
-Refuse `rm -rf`, disk wipes, recursive `chmod`, and pipe-to-shell installs before they run.
+Refuse `rm -rf`, `mkfs`, `chmod -R 777` and `curl ... | sh` installs before they run.
 
 The tested wrapper in [`examples/destructive_shell_policy.py`](../examples/destructive_shell_policy.py)
 uses `recusal.deny_list.deny_list_policy()` so its shell checks stay aligned with

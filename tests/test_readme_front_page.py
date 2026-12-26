@@ -63,16 +63,20 @@ def test_the_opening_counts_the_adapters_that_exist():
     assert f"[{WORDS[len(adapters)].lower()} adapter packages]" in opening
 
 
-#: the sha256 of each file under ``recusal/`` that the note names as changed since 0.23.0,
-#: as ``git show v0.23.0:recusal/<name>`` gives it
-_NAMED_AS_IN_0_23_0 = {
-    "_credentials.py": "7dec505ca7f7100e236f3f3b18bba251c97f22c280582b14db41f8be52cad693",
-    "_powershell.py": "134ac8cce627a138d7ec63a4a56a983dda67f092b6fb4b75660834c51f04efea",
-    "deny_list.py": "5c5ae68b09f517f6178a763c62be811934ab2ac9c199d55366131dad320bba0a",
+#: the sha256 of each file under ``recusal/`` that the note names as changed since 0.23.1,
+#: as ``git show v0.23.1:recusal/<name>`` gives it
+_NAMED_AS_IN_0_23_1 = {
+    "__main__.py": "eec664155a8cc8f9027a6966d870501c354110a4fb1b67e77eac5c4c4878628c",
+    "_credentials.py": "c0ca0e4da38c4e3d6101e758a900de92cbe54fdf8a6fc167583c5d28074ed122",
+    "_powershell.py": "6e85e3e9455453fbbb0520f8bc3110ca69d3c1b10d18ac0d9d4c5f4544291770",
+    "_sessions.py": "5af511bfe5608690560632c64a38f91b681573da11204e91c147f947449301dc",
+    "codex.py": "fcadc235166fc74c37b79418d88a21a65c0b64076d38725d41c1d54acc0923b2",
+    "deny_list.py": "8fa71fd919c957dfe4d77cb6085c5b459cf0e478cb321ebe86513091ec698614",
+    "settings.py": "05ca7585ced2c2c3cfaec5c3fdc16224353ed9d37a9d64d0d22f50096430dd21",
 }
-#: the sha256 of every other file under ``recusal/`` in v0.23.0, one line each of its name
+#: the sha256 of every other file under ``recusal/`` in v0.23.1, one line each of its name
 #: and its sha256 in name order (:func:`_the_rest`)
-_THE_REST_AS_IN_0_23_0 = "c6f7fd878cf8e85bf92074d6b7f3a847af3bba2d2bb3495d5e23dbf2fa765867"
+_THE_REST_AS_IN_0_23_1 = "7a8d19434677bcbb8d2500c0513379a00fe68f555e2eb0944308ba3aef6177de"
 
 
 def _the_rest(package, named):
@@ -90,20 +94,23 @@ def _the_rest(package, named):
 def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatch):
     flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
     for claim in (
-        # what 0.23.1 refuses that 0.23.0 let through, and what the changelog says of it
-        "The credential rule now reads each path from the folder its own command may stand in",
-        "A store named after a move that may not have happened is refused (`cd build; cd ..; "
-        "cp -r .ssh /tmp/out` from `~/proj`, where there may be no `build`)",
-        "and so is another user's home folder reached by a climb (`cat ../../../bob/.npmrc` "
-        "from `~/a/b`)",
-        "A line whose loop copies cannot all be made in time is refused as unread",
-        "says what this costs in ordinary lines newly refused and what a line can still hide",
+        # what 0.23.2 refuses that 0.23.1 let through, and what the changelog and
+        # SECURITY.md say of it
+        "A dangerous option is found after a long list of names, and after a `;`, `|` or `&` "
+        "that ends no command (`git clean 2>&1 -fdx`)",
+        "A copy of a whole home folder is refused with its options written apart too "
+        "(`cp -r -f ~ /o`)",
+        "A quote the shell takes for a letter hides less of what follows it "
+        "(`echo it\\'s; cat ~/.npmrc` is refused)",
+        "PowerShell's curly quotes and long dashes are read as PowerShell reads them",
+        "says what this costs in ordinary lines newly refused",
+        "what a line can still hide",
         "**Existing projects:** nothing to repair",
         # the packages
         "Each adapter is on PyPI under its own name and version",
-        "Under `recusal/`, 0.23.1 differs from 0.23.0 in the credential reader "
-        "(`_credentials`), 0.23.0's reader kept whole beside it (`_credentials_0230`, new), "
-        "`deny_list` and `_powershell`",
+        "Under `recusal/`, 0.23.2 differs from 0.23.1 in `deny_list`, `_credentials`, "
+        "`_powershell`, `codex` and `_sessions`, in the words of `settings` and "
+        "`__main__`, and in `__init__` for the version",
     ):
         assert claim in flat, claim
 
@@ -270,22 +277,45 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
             re.M,
         ), pyproject
 
-    # under recusal/, the files that differ from 0.23.0's are those the note names: each of
-    # them differs, 0.23.0's reader is kept whole beside them, new, and every other file is
-    # 0.23.0's, `__init__.py` but for its version
+    # under recusal/, the files that differ from 0.23.1's are those the note names: each of
+    # them differs, and every other file is 0.23.1's, `__init__.py` but for its version
     package = {
         path.relative_to(ROOT / "recusal").as_posix(): path.read_bytes()
         for path in (ROOT / "recusal").rglob("*")
         if path.is_file() and "__pycache__" not in path.parts
     }
-    for name, was in _NAMED_AS_IN_0_23_0.items():
+    for name, was in _NAMED_AS_IN_0_23_1.items():
         assert hashlib.sha256(package[name]).hexdigest() != was, name
-    kept = hashlib.sha256(package["_credentials_0230.py"]).hexdigest()
-    assert kept == _NAMED_AS_IN_0_23_0["_credentials.py"]
-    named = [*_NAMED_AS_IN_0_23_0, "_credentials_0230.py"]
-    assert _the_rest(package, named) == _THE_REST_AS_IN_0_23_0
+    assert _the_rest(package, _NAMED_AS_IN_0_23_1) == _THE_REST_AS_IN_0_23_1
 
-    # each example through the real policy, from the folder the note names, the home folder
+    # the note's own examples, each beside the plain line that was refused before it
+    for tool, line, plain, check in (
+        ("Bash", "git clean 2>&1 -fdx", "git clean -fdx", "destructive_command"),
+        (
+            "Bash",
+            f"git clean {'-e kept ' * 60}-fdx",
+            "git clean -e kept -fdx",
+            "destructive_command",
+        ),
+        ("Bash", "cp -r -f ~ /o", "cp -rf ~ /o", "credential_read"),
+        ("Bash", "echo it\\'s; cat ~/.npmrc", "echo its; cat ~/.npmrc", "credential_read"),
+        (
+            "PowerShell",
+            "Remove-Item x \u2013Recurse -Force",
+            "Remove-Item x -Recurse -Force",
+            "destructive_command",
+        ),
+        (
+            "PowerShell",
+            "Get-Content \u2018~/.npmrc\u2019",
+            "Get-Content '~/.npmrc'",
+            "credential_read",
+        ),
+    ):
+        for said in (line, plain):
+            assert check in [f.check for f in policy(tool, {"command": said})], said
+
+    # what 0.23.1's note named, through the real policy, from the folder it named, the home folder
     # in a folder of home folders: refused now, and let through by 0.23.0's reader alone
     from recusal import _credentials_0230
     from recusal import deny_list as gate

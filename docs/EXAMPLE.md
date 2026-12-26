@@ -15,7 +15,7 @@ anyone looks:
 - a write to a secrets file (`.env`, a private key)
 - `curl ... | sh` (a pipe-to-shell install)
 
-You want the agent to stay autonomous but be unable to take those specific actions. That is
+You want the agent to stay autonomous but have those specific actions refused. That is
 the job of a Recusal `PreToolUse` hook: it adds refusals for the actions you have named as
 off limits (and, in this policy, for any file write outside `./workspace`), and it stays
 silent (defers) on everything else, so Claude Code's normal

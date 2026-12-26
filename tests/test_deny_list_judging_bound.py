@@ -1,5 +1,6 @@
 """The bound on reading and judging a call (SECURITY.md): 30 seconds
-(``_JUDGE_SECONDS``), checked between pieces of the work and once more as judging ends. A
+(``_JUDGE_SECONDS``), checked at each counted step of the reading, between other pieces of the
+work, and once more as judging ends. A
 call whose judging ran past it is refused as it ends (``too_slow_to_judge``), whatever was
 found, or, where a look inside the work finds it past, there and for that alone, by the
 policy every gate builds and an application embeds (``deny_list_policy``), for every
@@ -235,6 +236,15 @@ def test_a_line_of_many_notes_is_ended_by_the_bound(project, monkeypatch, second
     assert len(steps) == (NESTED if past is None else past)
 
 
+#: where each document says the 30 seconds are looked at. The changelog's is 0.23.1's entry,
+#: which says what that release did
+LOOKED_AT = {
+    "SECURITY.md": "checked at each counted step of the reading, between other pieces of the "
+    "work, and once more as judging ends",
+    "CHANGELOG.md": "checked between pieces of the work and once more as judging ends",
+}
+
+
 @pytest.mark.parametrize("doc", ["SECURITY.md", "CHANGELOG.md"])
 def test_the_docs_name_the_work_budget_and_both_refusals_the_code_makes(doc):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -242,7 +252,12 @@ def test_the_docs_name_the_work_budget_and_both_refusals_the_code_makes(doc):
         text = " ".join(f.read().split())
     assert f"{_credentials.WORK_BUDGET:,} steps" in text
     assert "`too_much_work`" in text and "`too_slow_to_judge`" in text
-    assert "checked between pieces of the work and once more as judging ends" in text
+    assert LOOKED_AT[doc] in text
+    # the page says it wherever it names the look, and nowhere what an earlier release did
+    assert doc != "SECURITY.md" or LOOKED_AT["CHANGELOG.md"] not in text
+    # the changelog says where 0.23.2 looks too
+    now = "Now they are looked at at each counted step of the reading as well"
+    assert doc != "CHANGELOG.md" or now in text
 
 
 def test_the_refusal_names_the_bound_under_its_own_check(project, monkeypatch):

@@ -16,9 +16,9 @@ The governance library is the thing governing its own development. That is the d
 - [`.claude/hooks/recusal_gate.py`](../.claude/hooks/recusal_gate.py): the hook, a thin shim
   that wires the repo-protection policy from `recusal.deny_list` (`deny_list_policy()`, the
   installable, unit-tested engine) into `PreToolUse`. That policy refuses `rm -rf` and its
-  flag variants, force-push, `reset --hard`, `curl … | sh`, writes to `.env` / `*.pem` /
-  `*.key` and shell redirects to them, reads of credential stores such as `~/.ssh/id_rsa`,
-  and edits to the gate's own settings/hook so an agent can't disable it. It is a
+  flag variants, force-push, `reset --hard`, `curl … | sh`, common writes to `.env` /
+  `*.pem` / `*.key` and shell redirects to them, reads of credential stores such as
+  `~/.ssh/id_rsa`, and edits it reads as made to the gate's own settings or hook. It is a
   substring/regex
   deny-list, a *baseline*, not a guarantee: an obfuscated command can evade any literal
   matcher, and for a narrow high-stakes channel the refuse-by-default allowlist path fits
@@ -156,8 +156,8 @@ every other check):
 {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "Recusal refused `Bash` [FAIL]: refusing a package-manager command that uninstalls, reinstalls, or shadows the gate's enforcement package (recusal); manage it outside the governed session"}}
 ```
 
-**A non-Bash tool carrying a command-like key** (an MCP shell cannot be a second,
-ungated shell), payload `{"tool_name": "mcp__runner__execute", "tool_input": {"args":
+**A non-Bash tool carrying a command-like key** (an MCP shell's command is judged as a shell
+line), payload `{"tool_name": "mcp__runner__execute", "tool_input": {"args":
 {"Command": "pip uninstall recusal"}}}`:
 ```json
 {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "Recusal refused `mcp__runner__execute` [FAIL]: refusing a package-manager command that uninstalls, reinstalls, or shadows the gate's enforcement package (recusal); manage it outside the governed session"}}

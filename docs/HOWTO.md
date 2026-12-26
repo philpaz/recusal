@@ -112,11 +112,12 @@ run_pretooluse_hook(
 )  # or protected_paths=DEFAULT_PROTECTED_PATHS + (".mygate/",)
 ```
 
-`deny_list_policy` refuses destructive shell, writes to secret files, reads of credential
+`deny_list_policy` refuses known destructive shell, common writes to secret files, reads of
+credential
 stores (`credential_reads=False` turns that off; `env_file_reads=True` also refuses reading
 a project `.env`; see SECURITY.md, "credential_read"), and edits *or deletions* of the
-gate's own control paths, with uniform de-obfuscation, pipe-into-any-
-interpreter, reverse-shell, `cd`/variable-indirection, and best-effort symlink coverage. It
+gate's own control paths, with de-obfuscation, and coverage of a pipe into a common shell or
+interpreter, reverse shells, `cd` and variable indirection and, best-effort, symlinks. It
 is the engine behind `.claude/hooks/recusal_gate.py`, versioned and unit-tested in the
 package (`tests/test_deny_list.py`), so a fix reaches you via `pip install -U`.
 
