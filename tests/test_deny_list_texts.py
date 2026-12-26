@@ -596,6 +596,28 @@ def test_a_line_past_the_depth_or_the_letters_is_refused_as_unread(monkeypatch):
     assert (refusal.check, refusal.context["store"]) == (READ, _credentials.TOO_MANY.key)
 
 
+@pytest.mark.parametrize("shape", SHAPES)
+def test_a_command_24_deep_is_read_and_one_25_deep_is_refused_as_unread(monkeypatch, shape):
+    """How deep a command stands here is how many `$( )` it stands in. The name given nothing
+    before it hides its store until the line is written back, so what names it is that reading.
+    24 is the most: other caps (a line's length written back, the PowerShell reader's own)
+    refuse some nests sooner."""
+
+    def stores(depth, command):
+        nest = "$(" * depth + "LC_ALL= " + command + ")" * depth
+        policy, tool, payload = SHAPES[shape](f'echo "{nest}"')
+        return [f.context.get("store") for f in policy(tool, payload) if not f.passed]
+
+    for depth in (1, 23, 24):
+        assert (stores(depth, NEAR), stores(depth, NEAR_FILE)) == (["npm"], []), depth
+    unread = [_credentials.TOO_MANY.key]
+    for depth in (25, 26):
+        assert (stores(depth, NEAR), stores(depth, NEAR_FILE)) == (unread, unread), depth
+    assert deny_list._TEXT_DEPTH == 24
+    monkeypatch.setattr(deny_list, "_in_step", lambda line, powershell: [])
+    assert stores(24, NEAR) == []
+
+
 #: a command in a text of another, as each may hold one: what is written back of the inner one
 #: has its quotes escaped once more by each around it
 NESTS = {

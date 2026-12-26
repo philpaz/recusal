@@ -782,6 +782,20 @@ KEPT = {
 }
 
 
+def test_the_small_answers_kept_since_0231_are_nine_and_each_is_in_the_table():
+    """Counted from the gate: every answer the credential reader keeps, but for the eight that
+    0.23.0's reader keeps and the one 0.23.1 kept beside them."""
+
+    def kept(reader):
+        return {name for name, value in vars(reader).items() if hasattr(value, "cache_clear")}
+
+    before = kept(_credentials_0230) | {"_in_a_store"}
+    assert len(before) == 9 and before < kept(_credentials)
+    since = kept(_credentials) - before
+    assert since == {name for name, _asked in KEPT.values()}
+    assert len(since) == len(KEPT) == 9
+
+
 def _as_kept(name, args):
     """What the kept function of ``name`` is asked with, where ``name`` is asked ``args``."""
     if name == "_program":
