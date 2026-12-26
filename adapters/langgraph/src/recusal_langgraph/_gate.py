@@ -57,17 +57,27 @@ import sys
 import typing
 import uuid
 import weakref
-from typing import Any, Callable, List
+from typing import Any, Awaitable, Callable, List, Sequence, TypeVar, cast
 
 from langchain_core.callbacks import BaseCallbackManager
 from langchain_core.callbacks.manager import BaseRunManager
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import ToolCall, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.runnables.config import run_in_executor
 from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool, Tool, ToolException
-from langchain_core.tools.base import FILTERED_ARGS, _get_runnable_config_param
+from langchain_core.tools.base import (
+    FILTERED_ARGS,
+    ToolExceptionHandlerOutput,
+    _get_runnable_config_param,
+)
 from langgraph.prebuilt import ToolNode, ToolRuntime
-from langgraph.prebuilt.tool_node import _get_all_injected_args
+from langgraph.prebuilt.tool_node import (
+    AsyncToolCallWrapper,
+    ToolCallRequest,
+    ToolCallWrapper,
+    _get_all_injected_args,
+)
+from langgraph.types import Command
 from pydantic import BaseModel, ValidationError
 
 import recusal.invocation as _invocation
@@ -77,6 +87,8 @@ from recusal.invocation import reached_parameters as _reached_parameters
 
 #: A Recusal policy: ``policy(tool_name, tool_input)`` returns a list of findings.
 Policy = Callable[[str, dict], List[Any]]
+
+_HookT = TypeVar("_HookT", bound=Callable[..., Any])
 
 
 class _NotInThisKernel(Exception):
@@ -141,7 +153,7 @@ _HOLDER_BODIES = {
 }
 
 
-def _lifecycle_refusal(tool) -> str | None:
+def _lifecycle_refusal(tool: BaseTool) -> str | None:
     """Why this tool's execution path cannot be judged at the parse seam, or None."""
     for name in _LIFECYCLE:
         if name in vars(tool):
@@ -157,7 +169,7 @@ def _lifecycle_refusal(tool) -> str | None:
     return None
 
 
-def _host_keys(tool) -> frozenset[str]:
+def _host_keys(tool: BaseTool) -> frozenset[str]:
     """The argument names the host supplies, never the model.
 
     ToolNode strips every ``InjectedToolArg``-annotated key from the model's arguments and
@@ -183,7 +195,7 @@ def _host_keys(tool) -> frozenset[str]:
     return frozenset(injected.all_injected_keys) | frozenset(own)
 
 
-def _node_fills(tool) -> frozenset[str]:
+def _node_fills(tool: BaseTool) -> frozenset[str]:
     """The argument names ToolNode itself puts a value under: the tool's state, store and
     runtime parameters.
 
@@ -208,7 +220,7 @@ def _node_fills(tool) -> frozenset[str]:
     return frozenset(name for name in names if name)
 
 
-def _schema_fields(tool) -> frozenset[str]:
+def _schema_fields(tool: BaseTool) -> frozenset[str]:
     """The parameter names the tool's ``args_schema`` declares (host-injected ones included;
     they are excluded elsewhere). A tool that declares no schema (a ``BaseTool`` subclass
     with only ``_run``) has the one LangChain infers from ``_run``, read through the public
@@ -241,7 +253,7 @@ def _schema_fields(tool) -> frozenset[str]:
 _RESERVED = frozenset(FILTERED_ARGS)
 
 
-def _execution_callable(tool, is_async: bool):
+def _execution_callable(tool: BaseTool, is_async: bool) -> Callable[..., Any]:
     """The function the active route finally calls, chosen as the SDK chooses it.
 
     ``StructuredTool._run`` and ``Tool._run`` call ``func`` and their ``_arun`` calls
@@ -262,7 +274,7 @@ def _execution_callable(tool, is_async: bool):
     return tool._run
 
 
-def _framework_keys(func) -> frozenset[str]:
+def _framework_keys(func: Callable[..., Any]) -> frozenset[str]:
     """The parameter names the framework fills on ``func`` at call time: the reserved names
     and the parameter annotated ``RunnableConfig``, found exactly as the SDK finds it."""
     config_param = _get_runnable_config_param(func)
@@ -314,7 +326,7 @@ _TYPE_ALIAS = getattr(typing, "TypeAliasType", ())
 _RESOLVED, _BY_NAME = "resolved", "by name"
 
 
-def _innermost(func):
+def _innermost(func: Callable[..., Any]) -> Callable[..., Any]:
     """The function at the end of ``func``'s ``functools.wraps`` chain, the one whose
     parameters the forwarder rule reads, with a ``functools.partial`` opened to the
     function it holds."""
@@ -328,7 +340,7 @@ def _innermost(func):
     return func
 
 
-def _hints(func) -> dict[str, Any]:
+def _hints(func: Callable[..., Any]) -> dict[str, Any]:
     """The innermost function's annotations as the frameworks read them: resolved with
     ``typing.get_type_hints``, so an alias under ``from __future__ import annotations``, a
     quoted name and a forward reference inside ``Optional`` are the types they name. An
@@ -340,14 +352,14 @@ def _hints(func) -> dict[str, Any]:
         return {}
 
 
-def _namespace(func) -> dict[str, Any]:
+def _namespace(func: Callable[..., Any]) -> dict[str, Any]:
     """The globals a forward reference in the innermost function's annotations is resolved
     against: its module's."""
     found = getattr(_innermost(func), "__globals__", None)
     return found if isinstance(found, dict) else {}
 
 
-def _filled_type(annotation, namespace: dict[str, Any], _depth: int = 0) -> str | None:
+def _filled_type(annotation: Any, namespace: dict[str, Any], _depth: int = 0) -> str | None:
     """How ``annotation`` relates to a type the framework or the host fills: ``"resolved"``
     when it is one or is built from one, ``"by name"`` when it is text that could not be
     resolved and holds the name of one, ``None`` when it does not.
@@ -402,7 +414,7 @@ def _filled_type(annotation, namespace: dict[str, Any], _depth: int = 0) -> str 
 
 def _not_its_own(
     name: str,
-    parameter,
+    parameter: inspect.Parameter,
     filled: frozenset[str],
     hints: dict[str, Any],
     namespace: dict[str, Any],
@@ -427,11 +439,11 @@ def _not_its_own(
     return _filled_type(hints.get(name, parameter.annotation), namespace)
 
 
-def _variadic(parameter) -> bool:
+def _variadic(parameter: inspect.Parameter) -> bool:
     return parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD)
 
 
-def _reached(func) -> list:
+def _reached(func: Callable[..., Any]) -> list[dict[str, inspect.Parameter]]:
     """The parameters of every callable a call to ``func`` reaches, ``func``'s own first.
 
     ``inspect.signature`` reads a ``functools.wraps`` wrapper as the function it wraps and
@@ -509,13 +521,14 @@ def _reached(func) -> list:
 _READ_DEPTH = 31
 
 
-def _stacked(func) -> int:
+def _stacked(func: Callable[..., Any]) -> int:
     """How many ``__wrapped__`` steps lead inward from ``func``, counted to one past
     :data:`_READ_DEPTH`."""
+    current: Any = func
     depth = 0
     while depth <= _READ_DEPTH:
-        func = getattr(func, "__wrapped__", None)
-        if func is None:
+        current = getattr(current, "__wrapped__", None)
+        if current is None:
             break
         depth += 1
     return depth
@@ -592,7 +605,7 @@ def _read_to_the_end(
         )
 
 
-def _closed_to_the_model(tool) -> bool:
+def _closed_to_the_model(tool: BaseTool) -> bool:
     """Whether the tool's schema lets the model put nothing through to the function.
 
     True only for a Pydantic v2 ``args_schema`` that declares no field and does not set
@@ -622,7 +635,7 @@ _THREAD_TAKES = frozenset(
 )
 
 
-def _runs_on_a_thread(tool, is_async: bool) -> bool:
+def _runs_on_a_thread(tool: BaseTool, is_async: bool) -> bool:
     """Whether this route hands the tool's arguments, as keywords, to ``run_in_executor``:
     the async route of a ``BaseTool`` subclass that has no ``_arun`` of its own. A
     ``StructuredTool`` or ``Tool`` without a coroutine does not: its ``ainvoke`` runs the
@@ -640,7 +653,7 @@ _MCP_BUILDER = "convert_mcp_tool_to_langchain_tool"
 _MCP_INTERCEPTORS = "tool_interceptors"
 
 
-def _calls_an_mcp_server(func) -> bool:
+def _calls_an_mcp_server(func: Callable[..., Any]) -> bool:
     """Whether ``func`` is the function ``langchain-mcp-adapters`` defines to call an MCP
     server, built with no tool interceptor.
 
@@ -686,7 +699,7 @@ def _calls_an_mcp_server(func) -> bool:
     return True
 
 
-def _fills_itself(tool, func) -> frozenset[str]:
+def _fills_itself(tool: BaseTool, func: Callable[..., Any]) -> frozenset[str]:
     """The keyword names under which ``func`` would not receive a value the parse step
     produced, because LangChain writes its own value there or keeps the name for itself.
 
@@ -721,7 +734,7 @@ def _fills_itself(tool, func) -> frozenset[str]:
 
 
 def _completed(
-    kwargs: dict[str, Any], tool, host_keys: frozenset[str], is_async: bool
+    kwargs: dict[str, Any], tool: BaseTool, host_keys: frozenset[str], is_async: bool
 ) -> dict[str, Any]:
     """The parsed kwargs, held to every callable the route reaches, with every suppressed
     schema parameter restored from the default that would run.
@@ -847,7 +860,9 @@ def _completed(
     return completed
 
 
-def _single_input(tool, args: tuple, kwargs: dict[str, Any], is_async: bool) -> str:
+def _single_input(
+    tool: BaseTool, args: tuple[Any, ...], kwargs: dict[str, Any], is_async: bool
+) -> str:
     """The name of the parameter a single-input ``Tool`` hands its one value to.
 
     A ``Tool`` (``Tool(name, func, description)``, ``@tool(infer_schema=False)``) calls its
@@ -989,7 +1004,7 @@ def _unjudgeable(name: str, detail: str, bound: dict, policy: Policy, record: di
     """The reason for a call that cannot be judged, recorded through ``decide`` like every
     other refusal (so an audited gate logs it)."""
 
-    def unjudgeable(_name, _input):
+    def unjudgeable(_name: str, _input: dict[str, Any]) -> list[Finding]:
         return [Finding.fail("recusal_unjudgeable_input", severity="CRITICAL", message=detail)]
 
     try:
@@ -1002,13 +1017,13 @@ def _unjudgeable(name: str, detail: str, bound: dict, policy: Policy, record: di
 
 
 def _judging(
-    tool,
-    call: dict[str, Any],
+    tool: BaseTool,
+    call: ToolCall,
     policy: Policy,
     record: dict[str, Any],
     is_async: bool,
-    entered: list | None = None,
-):
+    entered: list[bool | str | None] | None = None,
+) -> BaseTool:
     """A per-call copy of ``tool`` that judges, then runs, exactly the invocation it parsed.
 
     ``BaseTool.run``/``arun`` parse the input through ``_to_args_and_kwargs`` and hand the
@@ -1045,7 +1060,7 @@ def _judging(
     node_fills = _node_fills(tool)
     original_handler = tool.handle_tool_error
 
-    def proposal(tool_input) -> dict:
+    def proposal(tool_input: Any) -> dict[str, Any]:
         """The model-facing input, for the record of a refusal that judged nothing."""
         if isinstance(tool_input, dict):
             try:
@@ -1054,7 +1069,7 @@ def _judging(
                 pass
         return fallback if isinstance(fallback, dict) else {"input": fallback}
 
-    def from_the_host(tool_input) -> frozenset[str]:
+    def from_the_host(tool_input: Any) -> frozenset[str]:
         """The host keys the host really filled for this call.
 
         A key counts as the host's only because ToolNode strips it from the model's
@@ -1083,7 +1098,7 @@ def _judging(
             key for key in filled & fallback.keys() if _unchanged(tool_input[key], fallback[key])
         }
 
-    def seam(tool_input, tool_call_id):
+    def seam(tool_input: Any, tool_call_id: str | None) -> tuple[tuple[Any, ...], dict[str, Any]]:
         if tool_call_id != call_id:
             raise RuntimeError("Recusal: a judging copy of a tool was used for a different call")
         entered.append(None)
@@ -1095,7 +1110,7 @@ def _judging(
         entered[-1] = True
         return judged
 
-    def judge(tool_input, tool_call_id):
+    def judge(tool_input: Any, tool_call_id: str | None) -> tuple[tuple[Any, ...], dict[str, Any]]:
         hosts = from_the_host(tool_input)
         try:
             args, kwargs = parse(copy, tool_input, tool_call_id)
@@ -1130,7 +1145,7 @@ def _judging(
         allowed[:] = [(tuple(args), dict(kwargs))]
         return args, kwargs
 
-    def spend(func, args, kwargs):
+    def spend(func: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
         """Refuse a tool body unless it is entered with the invocation the parse step just
         judged and allowed: the same objects in the same positions and under the same names,
         and beyond them only the names the framework fills at call time."""
@@ -1153,26 +1168,26 @@ def _judging(
             )
             raise RecusalRefusal(_unjudgeable(name, detail, proposal(fallback), policy, record))
 
-    def guarded(func):
+    def guarded(func: Callable[..., Any] | None) -> Callable[..., Any] | None:
         if func is None:
             return None
         if inspect.iscoroutinefunction(func):
 
             @functools.wraps(func)
-            async def abody(*args, **kwargs):
+            async def abody(*args: Any, **kwargs: Any) -> Any:
                 spend(func, args, kwargs)
                 return await func(*args, **kwargs)
 
             return abody
 
         @functools.wraps(func)
-        def body(*args, **kwargs):
+        def body(*args: Any, **kwargs: Any) -> Any:
             spend(func, args, kwargs)
             return func(*args, **kwargs)
 
         return body
 
-    def handle(exc):
+    def handle(exc: ToolException) -> ToolExceptionHandlerOutput:
         if isinstance(exc, RecusalRefusal):
             return str(exc)
         if not original_handler:
@@ -1217,7 +1232,9 @@ _ANOTHER_TOOL = (
 )
 
 
-def _settled(result, entered: list, name: str) -> str | None:
+def _settled(
+    result: ToolMessage | Command, entered: list[bool | str | None], name: str
+) -> str | None:
     """Why the executor's answer cannot be passed on as the answer to the call the judging
     step handled, or None when it can.
 
@@ -1264,7 +1281,12 @@ def _shown(name: Any) -> str:
     return f"<a tool name of {len(name)} characters, not shown>"
 
 
-def _judge(request, policy: Policy, *, is_async: bool = False, **record: Any):
+def _judge(
+    request: ToolCallRequest, policy: Policy, *, is_async: bool = False, **record: Any
+) -> (
+    tuple[ToolMessage, None, None]
+    | tuple[None, ToolCallRequest, Callable[[ToolMessage | Command], ToolMessage | Command]]
+):
     """Return ``(refusal, request_to_execute, settle)``: a refusal ToolMessage for a call
     that can never reach the seam, else the request with its tool replaced by the judging
     copy, and the check the hook passes the executor's answer through.
@@ -1301,7 +1323,7 @@ def _judge(request, policy: Policy, *, is_async: bool = False, **record: Any):
     # the name every refusal is made and recorded under: the tool's own when there is one
     known = _shown(name) if tool is None else tool.name
 
-    def refuse(detail):
+    def refuse(detail: str) -> ToolMessage:
         bound = raw if isinstance(raw, dict) else {"input": raw}
         reason = _unjudgeable(known, detail, bound, policy, record)
         answered = call_id if isinstance(call_id, str) else ""
@@ -1339,29 +1361,47 @@ def _judge(request, policy: Policy, *, is_async: bool = False, **record: Any):
             None,
             None,
         )
-    entered: list[bool] = []
+    entered: list[bool | str | None] = []
     try:
         judging = _judging(tool, call, policy, record, is_async, entered)
     except TypeError as exc:
         return refuse(str(exc)), None, None
 
-    def settle(result):
+    def settle(result: ToolMessage | Command) -> ToolMessage | Command:
         why = _settled(result, entered, tool.name)
         return result if why is None else refuse(why)
 
     return None, request.override(tool=judging), settle
 
 
-def _gated(request, execute, policy: Policy, **record: Any):
+def _gated(
+    request: ToolCallRequest,
+    execute: Callable[[ToolCallRequest], ToolMessage | Command],
+    policy: Policy,
+    **record: Any,
+) -> ToolMessage | Command:
     """One sync hook call: refuse, or execute the judging copy and settle its answer."""
     refusal, judged, settle = _judge(request, policy, **record)
-    return refusal if refusal is not None else settle(execute(judged))
+    if refusal is not None:
+        return refusal
+    judged = cast(ToolCallRequest, judged)
+    settle = cast(Callable[[ToolMessage | Command], ToolMessage | Command], settle)
+    return settle(execute(judged))
 
 
-async def _agated(request, execute, policy: Policy, **record: Any):
+async def _agated(
+    request: ToolCallRequest,
+    execute: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
+    policy: Policy,
+    **record: Any,
+) -> ToolMessage | Command:
     """One async hook call, the same decision on the async route."""
     refusal, judged, settle = _judge(request, policy, is_async=True, **record)
-    return refusal if refusal is not None else settle(await execute(judged))
+    if refusal is not None:
+        return refusal
+    judged = cast(ToolCallRequest, judged)
+    settle = cast(Callable[[ToolMessage | Command], ToolMessage | Command], settle)
+    return settle(await execute(judged))
 
 
 #: Every hook this package has built, by ``id``: a weak reference to it, the ToolNode slot
@@ -1387,13 +1427,15 @@ _ASYNC_ALONE = (
 )
 
 
-def _marked(hook, slot: str, policy: Any, log: Any = None):
+def _marked(hook: _HookT, slot: str, policy: Any, log: Any = None) -> _HookT:
     key = id(hook)
     _HOOKS[key] = (weakref.ref(hook, lambda _: _HOOKS.pop(key, None)), slot, policy, log)
     return hook
 
 
-def _require_sync_slot(name: str, execute) -> None:
+def _require_sync_slot(
+    name: str, execute: Callable[[ToolCallRequest], ToolMessage | Command]
+) -> None:
     """Raise if a sync hook is running from the async slot. ToolNode hands the async slot
     an ``async def`` executor and the sync slot a plain one, on every route."""
     if inspect.iscoroutinefunction(execute):
@@ -1405,7 +1447,7 @@ def _require_sync_refusal(name: str, host_refuses_sync_runs: bool) -> None:
         raise TypeError(_ASYNC_ALONE.format(name=name))
 
 
-def recusal_gate(policy: Policy):
+def recusal_gate(policy: Policy) -> ToolCallWrapper:
     """Return a synchronous ToolNode hook that gates each call before execution.
 
     Attached alone (``wrap_tool_call=``) it covers every route: a ToolNode with no async
@@ -1417,21 +1459,27 @@ def recusal_gate(policy: Policy):
     and leaving the other open.
     """
 
-    def gate(request, execute):
+    def gate(
+        request: ToolCallRequest,
+        execute: Callable[[ToolCallRequest], ToolMessage | Command],
+    ) -> ToolMessage | Command:
         _require_sync_slot("recusal_gate", execute)
         return _gated(request, execute, policy)
 
     return _marked(gate, "sync", policy)
 
 
-def _agate(policy: Policy):
-    async def gate(request, execute):
+def _agate(policy: Policy) -> AsyncToolCallWrapper:
+    async def gate(
+        request: ToolCallRequest,
+        execute: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
+    ) -> ToolMessage | Command:
         return await _agated(request, execute, policy)
 
     return _marked(gate, "async", policy)
 
 
-def recusal_agate(policy: Policy, *, host_refuses_sync_runs: bool = False):
+def recusal_agate(policy: Policy, *, host_refuses_sync_runs: bool = False) -> AsyncToolCallWrapper:
     """Return the asynchronous hook on its own, for a host that refuses a sync run itself.
 
     A ``ToolNode`` is not such a host: given only ``awrap_tool_call`` it runs every tool
@@ -1497,7 +1545,9 @@ def _checked(node: ToolNode) -> ToolNode:
     return node
 
 
-def gated_tool_node(tools, policy: Policy, **options: Any) -> ToolNode:
+def gated_tool_node(
+    tools: Sequence[BaseTool | Callable[..., Any]], policy: Policy, **options: Any
+) -> ToolNode:
     """A ``ToolNode`` over ``tools`` with the gate on both of its hook slots.
 
     ``options`` are ToolNode's own (``name``, ``tags``, ``handle_tool_errors``,
@@ -1555,7 +1605,7 @@ def is_gated(node: Any) -> bool:
     )
 
 
-def _built(hook: Any):
+def _built(hook: Any) -> tuple[str, Any, Any] | None:
     """``(slot, policy, log)`` if ``hook`` is the very object this package built, else None.
     The lookup is by identity, so an object that only compares equal to a hook is not one."""
     entry = _HOOKS.get(id(hook))
