@@ -55,8 +55,9 @@ On Windows, Claude Code runs shell-form hooks under Git Bash when it is installe
 **falls back to PowerShell when it is not**, where this POSIX one-liner is a parse error
 with a non-blocking exit code - the gate silently disables. `recusal init` registers a
 PowerShell-native launcher (explicit `"shell": "powershell"`) on Windows instead; use
-`--launcher both` for a settings.json shared across operating systems, and `recusal
-doctor` validates the registered launcher against the host. An EXISTING install with an
+`--launcher both` for a settings.json shared across operating systems. `recusal doctor` says
+when a launcher that `recusal init` registers is not the one for this system; it reads the
+launcher and does not run it. An EXISTING install with an
 older launcher (POSIX-only, or one from 0.12.0 or earlier without the empty-directory
 check) migrates with `recusal init --repair-launcher`, which replaces
 exactly the canonical launcher and touches nothing else (plain `init` sees the existing

@@ -96,7 +96,7 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 > home folder is refused with its options written apart too (`cp -r -f ~ /o`). A quote the
 > shell takes for a letter hides less of what follows it (`echo it\'s; cat ~/.npmrc` is
 > refused). PowerShell's curly quotes and long dashes are read as PowerShell reads them. The
-> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0232---TO-FILL-DATE)
+> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0232---2026-12-29)
 > says what this costs in ordinary lines newly refused, and
 > [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md) what a line can still hide.
 > **Existing projects:** nothing to repair.

@@ -22,6 +22,16 @@ def test_citation_version_matches_the_package_and_has_a_release_date():
     assert release_date, "CITATION.cff must declare an ISO release date"
 
 
+def test_citation_date_is_the_date_of_the_changelogs_newest_release():
+    """The first numbered heading, dated or not: a release whose date is still to be filled
+    in fails here, and is never passed over for the dated one below it."""
+    heading = re.search(r"^## \[\d+\.\d+\.\d+\] - (.+)$", _read("CHANGELOG.md"), re.MULTILINE)
+    released = re.search(r'^date-released:\s*"([^"]+)"\s*$', _read("CITATION.cff"), re.MULTILINE)
+    assert heading, "CHANGELOG.md must have a numbered release heading"
+    assert released, "CITATION.cff must declare a quoted release date"
+    assert released.group(1) == heading.group(1)
+
+
 def test_ci_and_release_assert_the_python39_compatible_mypy_line():
     for path in (
         (".github", "workflows", "ci.yml"),

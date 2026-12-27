@@ -258,6 +258,12 @@ def test_the_docs_name_the_work_budget_and_both_refusals_the_code_makes(doc):
     # the changelog says where 0.23.2 looks too
     now = "Now they are looked at at each counted step of the reading as well"
     assert doc != "CHANGELOG.md" or now in text
+    # and that the time the added reading costs is not known, with no time given
+    cost = (
+        "What this costs in time against 0.23.1 is not known: a timed comparison of the two "
+        "releases was begun and not finished, and no time from it is given here."
+    )
+    assert doc != "CHANGELOG.md" or cost in text
 
 
 def test_the_refusal_names_the_bound_under_its_own_check(project, monkeypatch):

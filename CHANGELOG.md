@@ -1976,7 +1976,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
 
-## [0.23.2] - DATE
+## [0.23.2] - 2026-12-29
 
 For 0.23.2 of the kernel, a PATCH release. The deny-list reads more of a line. A dangerous
 option is found after a long list of names, and after a `;`, `|` or `&` that ends no
@@ -2029,9 +2029,19 @@ The plugin's vendored copy is regenerated. Each adapter stays on its own version
 - **How many real commands are newly refused.** The 48,036 shell commands kept from the
   sessions that built recusal (47,413 for Bash, 623 for PowerShell) were given to 0.23.1 and
   to this release as text, and none was run by it. Read from the folder each was called
-  from, TO FILL that 0.23.1 let through are refused; read as if each was called from the
-  home folder itself, TO FILL; from a project in the home folder, TO FILL; and from a folder
-  outside it, TO FILL. The entries below say which forms these are.
+  from, 5 that 0.23.1 let through are refused; read as if each was called from the home folder
+  itself, 12; from a project in the home folder, 4; and from a folder outside it, 4. 13 of the
+  48,036 in all. In all four, none that 0.23.1 refuses for what it found passes. Two commands
+  whose judging raised an error in 0.23.1, which refuses such a call by default, are judged now
+  and pass. The entries below say which forms these are.
+- **What the added reading costs in time has not been measured to the end.** Where nothing
+  refuses it, a line can now be read once more: one with a quote, a comment, a here-document,
+  an empty value or a command in backticks, as the first entry under Fixed tells, and one that
+  may be PowerShell's and holds its curly quotes, long dashes or special blanks. A line that
+  names a program such as `git` or `find` is split into its words too, and on Windows a line of
+  Codex's `Bash` tool is read for either shell. What this costs in time against 0.23.1 is not
+  known: a timed comparison of the two releases was begun and not finished, and no time from it
+  is given here.
 
 ### Fixed
 
@@ -2051,14 +2061,15 @@ The plugin's vendored copy is regenerated. Each adapter stays on its own version
     ../.np\`, then `mrc`).
   - **How.** The reader took each of those quotes for one that opens a text, and the
     commands after it for that text. Where nothing refuses a call, each of its lines is now
-    read once more, last, written back with its texts where the shell has them (`_in_step`,
-    `recusal/deny_list.py`). So what was refused before still is, for the same reason, and a
-    call that is refused is read no further. Where a quote, a command or a here-document
-    never closes, the rest is read as commands. 0.23.0's reader, kept beside it, is given
-    what it was given before and nothing more. The steps of this reading count in the line's
-    one work budget. The copies its loops make are bounded by their number and by the call's
-    30 seconds; those of the line as written are still made by 15 seconds from the call's
-    start. A line whose commands stand more than 24 deep in its texts is refused as unread.
+    written back with its texts where the shell has them (`_in_step`, `recusal/deny_list.py`),
+    and one that comes out different to the reader is read once more, last. So what was
+    refused before still is, for the same reason, and a call that is refused is read no
+    further. Where a quote, a command or a here-document never closes, the rest is read as
+    commands. 0.23.0's reader, kept beside it, is given what it was given before and nothing
+    more. The steps of this reading count in the line's one work budget. The copies its loops
+    make are bounded by their number and by the call's 30 seconds; those of the
+    line as written are still made by 15 seconds from the call's start. A line whose commands
+    stand more than 24 deep in its texts is refused as unread.
     The reading takes time, so a line's text is now read once for both of its PowerShell
     readings (`_powershell.Bare`), a text that several copies of a loop hold is read once in
     a call, and nine more small answers are kept until the judgment ends. None of these
@@ -2174,7 +2185,7 @@ The plugin's vendored copy is regenerated. Each adapter stays on its own version
     ordinary lines with the same options that keep their answer. Off Windows 11 of the 135
     are ordinary lines too, since `/c` and `/d` name no drive there.
     `tests/test_deny_list_option_pairs.py` holds the pairs of program and option, the lines
-    that keep their answer and the ones that still pass. Run on TO FILL.
+    that keep their answer and the ones that still pass.
 - **An audited Codex gate refuses a move of its log's folder however `mv` is told where it
   goes.** It concerns the gate that `recusal init --host codex --audit PATH` writes; the
   default gate names no such folder.
@@ -2193,7 +2204,7 @@ The plugin's vendored copy is regenerated. Each adapter stays on its own version
     it is.
   - **Tested.** `tests/test_deny_list_copy_options.py` asks the gate's policy, and then the
     gate file `recusal init` writes, run as Codex runs it, reading recusal from the source
-    tree. `tests/test_deny_list_option_pairs.py` holds `mv -T` both ways. Run on TO FILL.
+    tree. `tests/test_deny_list_option_pairs.py` holds `mv -T` both ways.
 - **A folder that PowerShell's `Resolve-Path` or `Convert-Path` gives is judged as the
   folder itself.**
   - **Refused now, let through before.** `Copy-Item -Recurse (Resolve-Path ~) D:/o`,
@@ -2208,8 +2219,8 @@ The plugin's vendored copy is regenerated. Each adapter stays on its own version
   - **What stays.** A home folder worked out of a longer path still passes. So does another
     command in bare `( )` in many places. `SECURITY.md` states each. `(Get-Item ~)`, and
     from the home folder `(Get-Location)` and `$PWD`, were refused already.
-  - **Tested.** `tests/test_deny_list_copy_options.py`: TO FILL lines refused, and `Copy-Item
-    -Recurse (Resolve-Path src) D:/o` passing beside them. Run on TO FILL.
+  - **Tested.** `tests/test_deny_list_copy_options.py`: 20 lines refused, and `Copy-Item
+    -Recurse (Resolve-Path src) D:/o` passing beside them.
 - **A destructive command is judged by its words too, so a long list of names or a sign
   inside a name no longer hides its option.**
   - **Refused now, let through before.** An option more than 256 characters after its
@@ -2255,7 +2266,7 @@ The plugin's vendored copy is regenerated. Each adapter stays on its own version
     `tests/test_deny_list_signs_that_end_no_command.py` and
     `tests/test_deny_list_by_words.py` are new. The last also makes a sample of PowerShell
     lines and holds a digest for each of the 167 that still pass: it fails where another one
-    begins to pass, and where one of these no longer does. Run on TO FILL.
+    begins to pass, and where one of these no longer does.
 - **PowerShell's own quotes, dashes and blanks are read as PowerShell reads them.**
   PowerShell takes a curly quote for a quote, a long dash before a name for a dash, and a
   no-break space and other special blanks for a blank.
@@ -2278,7 +2289,7 @@ The plugin's vendored copy is regenerated. Each adapter stays on its own version
     hook on Windows, of a protected folder and of a program left open. `SECURITY.md` states
     each.
   - **Tested.** `tests/test_deny_list_powershell_letters.py` and
-    `tests/test_deny_list_powershell_letters_law.py` are new. Run on TO FILL.
+    `tests/test_deny_list_powershell_letters_law.py` are new.
 - **On Windows a line of Codex's `Bash` tool is read for either shell.** Codex names its
   shell tool `Bash` whatever shell it runs, which on Windows is PowerShell unless the model
   names another for one command, and the event does not say which. The hook now says that
@@ -2304,7 +2315,6 @@ The plugin's vendored copy is regenerated. Each adapter stays on its own version
     put three times into one web address.
   - **What stays.** A drive that an earlier call mapped is not known.
   - **Tested.** `tests/test_deny_list_texts.py` and `tests/test_deny_list_text_limits.py`.
-    Run on TO FILL.
 - **The 15 seconds a call has for reading from disk are spent on reading from disk, and a
   call past its 30 seconds stops sooner.** Both limits were there in 0.23.1, and neither
   number changes.
@@ -2321,7 +2331,7 @@ The plugin's vendored copy is regenerated. Each adapter stays on its own version
   - **Cost.** A call the gate refused at 15 seconds for its disk can now take up to 30 before it
     is answered, and longer where one step or one read runs long.
   - **Tested.** `tests/test_deny_list_clock_checks.py` is new. It holds both limits with a clock
-    the test moves. TO FILL after the timed turn: the measured times, on one named machine.
+    the test moves.
 
 ## [0.23.1] - 2026-12-18
 
