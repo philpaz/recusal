@@ -2333,6 +2333,48 @@ The plugin's vendored copy is regenerated. Each adapter stays on its own version
   - **Tested.** `tests/test_deny_list_clock_checks.py` is new. It holds both limits with a clock
     the test moves.
 
+### Tested
+
+On commit 59b06835, the tree of this release before this section and the last sentences of
+`SECURITY.md` were added. The whole suite, twice in each row, with the locked development
+requirements:
+
+| System | Python | Passed | Failed | Skipped |
+|---|---|---|---|---|
+| Windows 11, 8 parallel test groups | 3.12 | 34,617 and 34,618 | 1 and 0 | 4,578 |
+| Windows 11, 8 parallel test groups | 3.10 | 34,437 and 34,436 | 0 and 1 | 4,759 |
+| Windows 11, 8 parallel test groups | 3.9 | 34,384 both times | 1 and 1 | 4,810 |
+| Windows 11, 4 parallel test groups | 3.12 | 34,618 both times | 0 | 4,578 |
+| Windows 11, 4 parallel test groups | 3.10 | 34,437 both times | 0 | 4,759 |
+| Windows 11, 4 parallel test groups | 3.9 | 34,385 both times | 0 | 4,810 |
+| Linux 6.18.44 | 3.13.18 | 34,475 both times | 0 | 4,721 |
+| Linux 6.18.44 | 3.12.3 | 34,475 both times | 0 | 4,721 |
+| Linux 6.18.44 | 3.11.18 | 34,474 both times | 0 | 4,722 |
+| Linux 6.18.44 | 3.9.25 | 34,241 both times | 0 | 4,954 |
+
+- **The machines.** Windows on an Intel Core i9-14900K; Linux on a machine with 2 processors.
+- **The failure in four of the Windows runs** is one test each time:
+  `tests/test_codex_review12.py::test_a_large_folder_of_files_is_ordinary`. It allows 10 seconds
+  to judge one line that lists a folder of 17,000 files, and the judging took 10.02 to 10.66.
+  Run alone it passed 15 of 15 times, five on each of the three Pythons, and the same judging,
+  timed by itself as many times, took 3.4 to 4.5 seconds.
+- **One other test failed once, outside these runs**, in a separate run of its file:
+  `tests/test_deny_list_texts.py::test_what_is_written_back_stays_within_a_lines_length_at_any_depth`.
+  One line took 3.09 seconds where the test allows 1. Windows was creating a scheduled restore
+  point at the time, and another test run was going on beside it. The cause is unknown. The test
+  passed in all twelve Windows runs above and in eight further runs of its file. Timed
+  separately 15 times, its lines took at most 0.11 seconds.
+- **On Linux** the test that builds the wheel and installs it was skipped with 3.9.25 and
+  3.11.18, where that machine could not fetch the tool that builds it.
+- The framework environments CI builds, each from its hash-locked requirements, Python 3.12
+  on Windows: LangChain 675 passed, OpenAI Agents 1,915, OpenAI 808, Google ADK 522, CrewAI
+  302, LlamaIndex 114, Pydantic AI 501, the MCP cookbook 57. No test failed. Some tests run in
+  several of them, so the counts are not to be added up.
+- `ruff check`, `ruff format --check`, and mypy 1.20.2 on the package (34 source files): no
+  issues.
+- Not run on that tree: macOS; on Linux, Python 3.10, 3.14 and 3.15; on Windows, Python 3.11,
+  3.13, 3.14 and 3.15.
+
 ## [0.23.1] - 2026-12-18
 
 For 0.23.1 of the kernel, a PATCH release. Within the limits below, the credential rule now
