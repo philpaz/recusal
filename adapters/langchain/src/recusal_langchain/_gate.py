@@ -82,13 +82,13 @@ class _GateMiddleware(AgentMiddleware):
         return refusal if refusal is not None else await handler(request)
 
 
-def gate_middleware(policy: Policy):
+def gate_middleware(policy: Policy) -> _GateMiddleware:
     """The gate as ``create_agent`` middleware, for ``invoke`` and ``ainvoke`` alike. List
     it LAST."""
     return _GateMiddleware(recusal_gate(policy), recusal_agate(policy, host_refuses_sync_runs=True))
 
 
-def agate_middleware(policy: Policy):
+def agate_middleware(policy: Policy) -> _GateMiddleware:
     """The same middleware as ``gate_middleware``, kept under the name earlier releases
     asked for with ``agent.ainvoke``. One of the two is enough. List it LAST."""
     return gate_middleware(policy)
