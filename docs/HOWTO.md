@@ -55,8 +55,9 @@ On Windows, Claude Code runs shell-form hooks under Git Bash when it is installe
 **falls back to PowerShell when it is not**, where this POSIX one-liner is a parse error
 with a non-blocking exit code - the gate silently disables. `recusal init` registers a
 PowerShell-native launcher (explicit `"shell": "powershell"`) on Windows instead; use
-`--launcher both` for a settings.json shared across operating systems, and `recusal
-doctor` validates the registered launcher against the host. An EXISTING install with an
+`--launcher both` for a settings.json shared across operating systems. `recusal doctor` says
+when a launcher that `recusal init` registers is not the one for this system; it reads the
+launcher and does not run it. An EXISTING install with an
 older launcher (POSIX-only, or one from 0.12.0 or earlier without the empty-directory
 check) migrates with `recusal init --repair-launcher`, which replaces
 exactly the canonical launcher and touches nothing else (plain `init` sees the existing
@@ -112,11 +113,12 @@ run_pretooluse_hook(
 )  # or protected_paths=DEFAULT_PROTECTED_PATHS + (".mygate/",)
 ```
 
-`deny_list_policy` refuses destructive shell, writes to secret files, reads of credential
+`deny_list_policy` refuses known destructive shell, common writes to secret files, reads of
+credential
 stores (`credential_reads=False` turns that off; `env_file_reads=True` also refuses reading
 a project `.env`; see SECURITY.md, "credential_read"), and edits *or deletions* of the
-gate's own control paths, with uniform de-obfuscation, pipe-into-any-
-interpreter, reverse-shell, `cd`/variable-indirection, and best-effort symlink coverage. It
+gate's own control paths, with de-obfuscation, and coverage of a pipe into a common shell or
+interpreter, reverse shells, `cd` and variable indirection and, best-effort, symlinks. It
 is the engine behind `.claude/hooks/recusal_gate.py`, versioned and unit-tested in the
 package (`tests/test_deny_list.py`), so a fix reaches you via `pip install -U`.
 

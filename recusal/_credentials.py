@@ -17,7 +17,8 @@ Not secret, and never a store: a public key (``*.pub``), ``~/.ssh/config``,
 ``known_hosts``, ``authorized_keys``, ``~/.gitconfig``, ``.env.example``,
 ``.env.sample`` and ``.env.template``.
 
-Deterministic, standard library only.
+Deterministic but for the bound on a call's time (:func:`judged_until`), which only
+stops a reading; standard library only.
 """
 
 import contextlib
@@ -27,6 +28,7 @@ import functools
 import itertools
 import os
 import re
+import time
 import urllib.parse
 from typing import (
     Any,
@@ -408,6 +410,11 @@ def spelled_homes(text: str) -> str:
     return out
 
 
+#: how many answers each function that keeps its own keeps, within one judgment
+#: (:func:`forget`)
+_CACHE_SIZE = 4096
+
+
 def parts_of(word: str, known: Sequence[Tuple[str, str]] = (), read: bool = True) -> List[str]:
     """``word`` as the parts of a path: lowercased, either slash, the home folder in any
     spelling read as ``~`` (``$HOME``, ``%USERPROFILE%``, a home folder written in full,
@@ -416,11 +423,23 @@ def parts_of(word: str, known: Sequence[Tuple[str, str]] = (), read: bool = True
     a part read as :data:`COMPUTED`. An empty list for a word that is no path, or all
     computed. ``read`` off: a path written in full is kept as written (``c:/users/me``
     stays so; ``~``, a variable and ``~bob`` are still read), for a join that climbs from
-    where a folder is (:func:`_walked`); :func:`_read` reads it."""
-    if not word or len(word) > MAX_WORD or "\n" in word or COMPUTED in word:
+    where a folder is (:func:`_walked`); :func:`_read` reads it. Raises
+    :class:`TooLongToRead` for a word longer than :data:`MAX_WORD`."""
+    return list(_parts_of(word, tuple(known), read, os.name == "nt"))
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _parts_of(
+    word: str, known: Tuple[Tuple[str, str], ...], read: bool, windows: bool
+) -> List[str]:
+    # its answer is kept by all it depends on: where the home folder is comes in ``known``
+    # (:func:`places`, read from the environment each time it is asked), never from here
+    if len(word) > MAX_WORD:
+        raise TooLongToRead  # never as no path: the line, or the tool's path, is refused
+    if not word or "\n" in word or COMPUTED in word:
         return []
     text = _folded(_slashes(word.strip()).lower())
-    if os.name == "nt":
+    if windows:
         text = _DRIVE.sub(r"\1:", text)
     text = _HEAD.sub(_head, text, count=1)
     if read:
@@ -724,11 +743,6 @@ def store_of(parts: Sequence[str]) -> Optional[Store]:
     return _store_of(tuple(parts))
 
 
-#: how many answers :func:`store_of` and :func:`leads` keep each, within one judgment
-#: (:func:`forget`)
-_CACHE_SIZE = 4096
-
-
 def forget() -> None:
     """Empty every answer this module keeps (:func:`store_of`, :func:`leads`, and what a
     command writes): the deny-list calls it as each judgment ends, so no command's words
@@ -742,6 +756,15 @@ def forget() -> None:
     _unread.cache_clear()
     _method_action.cache_clear()
     acts_on_nothing.cache_clear()
+    _parts_of.cache_clear()
+    _climbs_back.cache_clear()
+    _holds_stores.cache_clear()
+    _program_of.cache_clear()
+    _action_of.cache_clear()
+    _home_kept.cache_clear()
+    _implied.cache_clear()
+    _replaces_move.cache_clear()
+    _runs_unread_text.cache_clear()
 
 
 @functools.lru_cache(maxsize=_CACHE_SIZE)
@@ -1249,10 +1272,37 @@ _ANSWERS: "contextvars.ContextVar[Optional[Dict[Tuple[Any, ...], Answer]]]" = (
 )
 #: the most answers kept while one line is read: past it a nested line is read again
 MAX_ANSWERS = 1024
+#: when the call being judged must be done, on ``time.monotonic()``: the deny-list sets it
+#: for each line it reads (:func:`judged_until`). None is set outside one
+_JUDGED_BY: "contextvars.ContextVar[float]" = contextvars.ContextVar(
+    "recusal_judged_by", default=float("inf")
+)
 
 
 class TooMuchWork(Exception):
     """Reading a line took more than :data:`WORK_BUDGET` steps (:func:`counted_work`)."""
+
+
+class TooLongToRead(Exception):
+    """A word of more than :data:`MAX_WORD` letters stood where a path is read
+    (:func:`parts_of`), or was made of a variable's values (:func:`_spellings`): a reading of
+    the line made it longer than the line itself may be."""
+
+
+class TooSlowToJudge(Exception):
+    """The call being judged ran past the time it may take (:func:`judged_until`): seen at
+    a step of the work (:func:`_worked`), or by the deny-list between pieces of its own."""
+
+
+@contextlib.contextmanager
+def judged_until(when: float) -> Iterator[None]:
+    """The work counted while within (:func:`counted_work`) stops with
+    :class:`TooSlowToJudge` at its first step past ``when``, on ``time.monotonic()``."""
+    token = _JUDGED_BY.set(when)
+    try:
+        yield
+    finally:
+        _JUDGED_BY.reset(token)
 
 
 @contextlib.contextmanager
@@ -1271,12 +1321,15 @@ def counted_work() -> Iterator[List[int]]:
 
 
 def _worked(steps: int) -> None:
-    """``steps`` more of the work of the line being read, where one is counted."""
+    """``steps`` more of the work of the line being read, where one is counted, and a look
+    at the clock of the call it is read for (:func:`judged_until`)."""
     work = _WORK.get()
     if work is not None:
         work[0] += steps
         if work[0] > WORK_BUDGET:
             raise TooMuchWork(work[0])
+        if time.monotonic() > _JUDGED_BY.get():
+            raise TooSlowToJudge
 
 
 def _kept(places: Places, leading: Leads) -> Places:
@@ -1559,6 +1612,13 @@ def action_of(
     its program does to what it is given (:data:`_ACTIONS`); "use" where nothing says.
     ``unpacks`` is :func:`extracts` of ``command``, given by a caller that asks every word
     of one command: it is asked here where none is given."""
+    return _action_of(tuple(command), position, into, unpacks)
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _action_of(
+    command: Tuple[str, ...], position: int, into: FrozenSet[int], unpacks: Optional[bool]
+) -> str:
     program = os.path.basename((command[0] if command else "").lower().replace("\\", "/"))
     program = re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", program)
     if position:
@@ -1603,6 +1663,8 @@ def action_of(
                 break
     if position in into and (action in ("copy", "move") or program == "ln"):
         return "overwrite"  # a link put where a store is (`ln -sf x STORE`) replaces it
+    # `empties` is true of rsync and robocopy alone, whose place is the same to each shell: so
+    # this answer is not kept by :data:`_SHELL`
     if position and action == "copy" and empties(command) and position in copied_to(command):
         return "remove"  # what it holds and is not given is removed
     return action
@@ -1853,6 +1915,11 @@ def holds_stores(parts: Sequence[str]) -> Optional[Tuple[str, str]]:
     folder between one and a store (:data:`HOLDERS`); and a folder above one: ``~/..``,
     a folder that holds home folders, a drive's root, the root folder. None otherwise.
     The gate never looks inside: a folder is judged by what it is."""
+    return _holds_stores(tuple(parts))
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _holds_stores(parts: Tuple[str, ...]) -> Optional[Tuple[str, str]]:
     core = _whole_folder(parts)
     if not core:
         return None
@@ -2093,13 +2160,19 @@ def _as_written(spelled: str) -> Optional[List[str]]:
     rest, read from the folder the command stands in (``~bob/../.aws/credentials`` is
     ``.aws/credentials`` there, as well as beside a home folder; ``[]`` for the folder
     itself). None for any other word."""
+    kept = _climbs_back(spelled, os.name == "nt")
+    return None if kept is None else list(kept)
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _climbs_back(spelled: str, windows: bool) -> Optional[List[str]]:
     split = _slashes(spelled.strip()).split("/")
     if len(split) < 2 or split[1] != ".." or not _KEPT_AS_WRITTEN.fullmatch(split[0]):
         return None
     rest = split[2:]
     if all(part in ("", ".") for part in rest):
         return []
-    return parts_of("/".join(rest)) or None
+    return _parts_of("/".join(rest), (), True, windows) or None
 
 
 #: a drive with a relative path after it, at a word's start, after an option's `:` or a
@@ -2835,18 +2908,74 @@ MAX_NESTED = 3
 #: programs whose quoted word is a prompt an agent reads, never a line it runs: the
 #: commands the agent then runs come to the gate themselves
 _TAKES_A_PROMPT = frozenset({"codex", "claude", "gemini", "aider", "llm"})
-#: options whose value is a message or a prompt (`git commit -m "..."`)
-_PROSE_OPTIONS = frozenset({"-m", "--message", "--body", "--title", "--prompt", "-p"})
+_AWKS = frozenset({"awk", "gawk", "mawk", "nawk"})
+#: long options whose value is a message, for any program that does not act on folders: only
+#: `-m` and `-p` are other options too, and are read with their program (:func:`_is_prose`)
+_MESSAGES = frozenset({"--message", "--title", "--body", "--prompt"})
+_COMMITS = frozenset({"git", "hg", "svn", "jj", "alembic"})
+#: the same with one command of theirs (`docker commit -m`, `npm version -m`)
+_COMMITS_WITH = {"docker": "commit", "npm": "version"}
+#: each option whose value is no folder a program acts on, by the programs it is one of: a
+#: file's place it prints, a file or folder of settings it reads. The same letters given to
+#: any other program say nothing of the word after them (`cp -r -f ~ x`)
+_NO_FOLDER: Dict[str, FrozenSet[str]] = {
+    "-f": frozenset({"readlink", "kubectl", "docker", "docker-compose"}),
+}
+#: the same for a separator (`cut -d /`, `awk -F /`). Its program may stand anywhere before
+#: it: the words of a bare `$( )` are read as the outer command's (`cp $(cut -d / -f1 f) x`)
+_SEPARATOR_OF: Dict[str, FrozenSet[str]] = {
+    "-F": _AWKS,
+    "--field-separator": _AWKS | {"sort"},
+    "-d": frozenset({"cut", "paste", "tr"}),
+    "--delimiter": frozenset({"cut"}),
+    "-t": frozenset({"sort", "join"}),
+    "-s": frozenset({"column", "nl"}),
+    "--separator": frozenset({"column"}),
+}
+#: what a bare `$( )` is given to that only sets a name or prints: the program before the
+#: option is then the one asked (`export H=$(readlink -f ~)`)
+_SETS_OR_PRINTS = PRINTS | {"export", "local", "declare", "readonly", "typeset"}
+#: PowerShell's operators and option whose value is a separator
+_SPLITS = frozenset({"-join", "-split", "-delimiter"})
+
+
+def _given_no_folder(command: Sequence[str], position: int) -> bool:
+    """Whether the option before ``position`` is one of its program's whose value is no
+    folder the program acts on (:data:`_NO_FOLDER`, :data:`_SEPARATOR_OF`): a pair of program
+    and option, never an option alone. A program behind a wrapper (``sudo git``) is read."""
+    option = command[position - 1]
+    programs = _SEPARATOR_OF.get(option)
+    if programs is not None:
+        return not programs.isdisjoint(map(_program_of, command[: position - 1]))
+    programs = _NO_FOLDER.get(option)
+    if programs is None:
+        return False
+    program = _program(_unwrapped_any(list(command)))
+    if program in _SETS_OR_PRINTS and position > 1:
+        program = _program_of(command[position - 2])
+    return program in programs
 
 
 def _is_prose(command: Sequence[str], position: int) -> bool:
     """Whether the quoted word at ``position`` is text a person or an agent reads: a
     prompt given to an agent's own program, or the value of a message option. Every item
     of a home folder spelled in it is no folder given to a program; a store spelled in it
-    is still named."""
-    if position and command[position - 1].lower() in _PROSE_OPTIONS:
+    is still named. The program is read behind a wrapper (``sudo git commit -m``), and is
+    asked: ``cp -p`` and ``rsync -m`` take no message."""
+    words = _unwrapped_any(list(command))
+    program = _program(words)
+    if program in _TAKES_A_PROMPT:
         return True
-    return bool(command) and command[0].lower() in _TAKES_A_PROMPT
+    option = command[position - 1] if position else ""
+    if option in _MESSAGES:
+        acts = _ACTION_OF.get(program) in ("copy", "move", "remove", "archive", "send")
+        return not (acts or program in _COPIERS or program in _NO_SWITCH)
+    if option == "-m":
+        # its command stands anywhere among the words (`docker container commit`, `npm --prefix
+        # x version`): an option's value of that name is taken for it (`docker run --name
+        # commit -m X`), and docker's and npm's `-m` takes no folder in any command
+        return program in _COMMITS or (program in _COMMITS_WITH and _COMMITS_WITH[program] in words)
+    return option == "-p" and program == "read"
 
 
 #: PowerShell's place for an item in a format (``'{0}\.ssh\{1}' -f``)
@@ -3070,7 +3199,8 @@ def _spellings(word: str, assigned: Dict[str, List[str]]) -> List[str]:
     bash's escape, and each variable the line set read as each of its values, in every
     pairing of them. Past :data:`MAX_SPELLINGS`, and for a value that names variables
     :data:`MAX_NESTED` deep, the word is also read with those variables as pieces
-    computed when the line runs: what is written beside them still names a store."""
+    computed when the line runs: what is written beside them still names a store. Raises
+    :class:`TooLongToRead` for a word its values make longer than :data:`MAX_WORD`."""
     forms = [word]
     if "\\" in word:
         forms.append(_unescaped(word))
@@ -3088,8 +3218,9 @@ def _spellings(word: str, assigned: Dict[str, List[str]]) -> List[str]:
         first = next((m for m in _VARIABLE.finditer(text) if name_of(m) in assigned), None)
         if first is None or depth > MAX_NESTED:
             final = text if first is None else computed(text)
-            if len(final) <= MAX_WORD:
-                out.setdefault(final)
+            if len(final) > MAX_WORD:
+                raise TooLongToRead  # never left out: the word may name a store
+            out.setdefault(final)
             return
         name = name_of(first)
         values: Dict[str, None] = {}
@@ -3619,7 +3750,8 @@ def _named(
         """``found`` with :func:`_stayed_note`'s note where its path was read from a
         folder the line stands in only if an earlier move did not happen. Worked out once
         the line's reading is done, with a budget of its own: past it, or where working it
-        out fails, the refusal stands as it is, with no note."""
+        out fails, the refusal stands as it is, with no note. A call past its time
+        (:class:`TooSlowToJudge`) stops here as it does anywhere."""
         origin = came_from.get(tuple(under))
         if origin is None or found.note or not stands.moved_from:
             return found
@@ -3629,6 +3761,8 @@ def _named(
             if work is not None:
                 work[0] = 0
             note = _stayed_note(stands, every_move(), origin, under, every_command, from_places)
+        except TooSlowToJudge:
+            raise
         except Exception:  # the note only explains a refusal: it never turns one away
             note = ""
         finally:
@@ -3871,11 +4005,9 @@ def _named(
                         if (
                             position
                             and (_ROOT_WORD.fullmatch(spelled) or _CLIMBS_TO_ROOT.match(spelled))
-                            and (
-                                command[position - 1].lower() not in _SEPARATOR_OPTIONS
-                                # `unzip -d /` unpacks into the root: no separator
-                                or command[position - 1] in _UNPACK_INTO.get(program, ())
-                            )
+                            and not _given_no_folder(command, position)
+                            # rsync reads `-split` as five options of its own
+                            and (program == "rsync" or command[position - 1].lower() not in _SPLITS)
                         ):
                             readings = [[""]]  # the root folder, given whole or every item
                         elif (
@@ -3984,7 +4116,10 @@ def _named(
                                     # the root listed, entered or given to a program that
                                     # says nothing of it; its items handed on are not
                                     (acting() in ("", "use") and not hands_items(pipeline, index))
-                                    or _SWITCH.fullmatch(spelled)
+                                    or (
+                                        _SWITCH.fullmatch(spelled)
+                                        and (position in into or program not in _NO_SWITCH)
+                                    )
                                     or _BACKSLASH_LETTER.match(spelled)
                                 )
                             )
@@ -3997,7 +4132,7 @@ def _named(
                             and not (
                                 position in into and not lands_store(command, position, reading)
                             )
-                            and not _builds_path(command, position)
+                            and not _builds_path(command, position, into)
                             and not (
                                 (program in FOLDER_PASS or program in _GETS_THE_FOLDER)
                                 and acts_on_nothing(line)
@@ -4071,14 +4206,16 @@ def _nested_named(
     item (``for a in ...; do for b in ...; do echo "$(x)"``), and nearly every copy holds
     the same nested lines. An answer is kept by everything the reading asks: the text, each
     of the arguments, the folders the line begins in with their order and which of them are
-    a guess, :data:`_IF_FAILED`, :data:`_MOVES_UNSURE`, :data:`_NESTED_LINE` and the gate's
-    own ``CDPATH`` (:func:`_plain_move`). The steps the reading took are counted again each time it is
+    a guess, :data:`_IF_FAILED`, :data:`_MOVES_UNSURE`, :data:`_NESTED_LINE`, the shell the
+    line is for (:data:`_SHELL`) and the gate's own ``CDPATH`` (:func:`_plain_move`). The steps the reading took are counted again each time it is
     given, so a line is refused as too much work exactly where reading it again would
     refuse it. A reading that stops on the way (:class:`TooMuchWork`) leaves no answer.
     What is kept cannot be changed by who is given it: a :class:`Named` and a bool.
 
-    This module holds no clock, so no answer kept here is one time cut short: a clock put
-    here later must leave no answer, or be one of the arguments kept. And the environment
+    The module's one clock (:func:`judged_until`) keeps no answer cut short by time: past
+    it the work stops at a step (:class:`TooSlowToJudge`), before the answer it was making
+    is kept, and the call is refused with every answer of the line dropped. A clock put
+    here later must do the same, or be one of the arguments kept. And the environment
     is taken as fixed while a line is read: the answers are dropped when its reading ends
     (:func:`counted_work`), so none outlives a change to it."""
     answers, work = _ANSWERS.get(), _WORK.get()
@@ -4096,6 +4233,7 @@ def _nested_named(
         _IF_FAILED.get(),
         _MOVES_UNSURE.get(),
         _NESTED_LINE.get(),
+        _SHELL.get(),
         os.environ.get("CDPATH"),
     )
     kept = answers.get(key)
@@ -4167,18 +4305,13 @@ _CLIMBS_TO_ROOT = re.compile(r"[/\\].*\.\.")
 #: a cmd.exe switch (`robocopy src x /E`, `del /q x`, `rd /s`), which Git Bash would read
 #: as a drive (`/e` for `E:`): a drive's root is given as `E:`, `E:\`, `/e/` or `/mnt/e`
 _SWITCH = re.compile(r"/[a-z]", re.IGNORECASE)
+#: programs that take no such switch: there `/c` is the drive, but for where things go (`/o`)
+_NO_SWITCH = frozenset(
+    {"cp", "mv", "rsync", "scp", "tar", "bsdtar", "gtar", "zip", "rm", "install"}
+)
 #: a folder of one letter below the current drive's root (`\x\*`): Git Bash makes a
 #: drive of `/x/` only, never of `\x\`
 _BACKSLASH_LETTER = re.compile(r"\\[a-z](?:\\|$)", re.IGNORECASE)
-#: options and operators whose value is a separator, never a folder, in lower case
-#: (`cut -d /`, `awk -F /`, `sort -t /`, `column -s /`, PowerShell's `-join '/'`,
-#: `-split '\'`, `-Delimiter`; also `-f`, whose values are written into a format)
-_SEPARATOR_OPTIONS = frozenset(
-    {
-        "-d", "--delimiter", "-f", "--field-separator", "-t", "-s", "--separator",
-        "-join", "-split", "-delimiter",
-    }
-)  # fmt: skip
 #: a word of one part after backslashes (`\`, `\home`, `\\home`): in bash a backslash
 #: escapes the letter after it (`for f in \ home`), and PowerShell writes `\` as a
 #: separator; a folder above a home folder is written with its drive or as `/home`
@@ -4197,14 +4330,28 @@ _NAMES_A_PATTERN = re.compile(
 _BUILDS_PATH = frozenset(
     {"join-path", "split-path", "resolve-path", "rvpa", "convert-path", "cvpa"}
 )
+#: of those, the ones that give the folder itself and build nothing on it
+_GIVES_FOLDER = frozenset({"resolve-path", "rvpa", "convert-path", "cvpa"})
+#: the path of what they give, and a name added to it (`(Resolve-Path ~).Path + '\\proj'`)
+_ITS_PATH = re.compile(r"\.(?:(?:provider)?path|fullname)", re.IGNORECASE)
+_ADDS_A_NAME = re.compile(rf"(?:{_ITS_PATH.pattern})?\+[\\/]*(?:\.\w|[^\\/.*?])", re.IGNORECASE)
 
 
-def _builds_path(command: Sequence[str], position: int) -> bool:
+def _builds_path(command: Sequence[str], position: int, into: FrozenSet[int]) -> bool:
     """Whether the word at ``position`` is given to a command that builds a path of it: a
     word of :data:`_BUILDS_PATH` or a ``::Combine`` before it in the command (PowerShell's
     brackets are read as one command: ``gc (Join-Path $HOME x)``), or the ``-f`` before it
-    that writes it into a format (``'{0}\\x' -f $HOME``)."""
-    if command[position - 1].lower() == "-f":
+    that writes it into a format (``'{0}\\x' -f $HOME``; after ``$p =`` the format is the
+    name's value and ``-f`` the first word). Or to an option whose value is no folder
+    (:func:`_given_no_folder`). A command of :data:`_GIVES_FOLDER` in one that copies,
+    moves, removes or archives gives it the folder (:func:`_folder_given`)."""
+    # bash has no format operator: `-f` after a text with an item is the program's own option
+    # (`mv '{0}x' -f ~ /o`), unless the line runs PowerShell too (:data:`_SHELL`)
+    if command[position - 1].lower() == "-f" and (
+        position == 1 or (_SHELL.get() != "bash" and _FORMAT_ITEM.search(command[position - 2]))
+    ):
+        return True
+    if _given_no_folder(command, position):
         return True
     # code's own join of a home folder with more (`os.path.join(os.path.expanduser('~'),
     # 'proj')`): the path it builds is judged as code_paths writes it. A home folder code
@@ -4220,11 +4367,40 @@ def _builds_path(command: Sequence[str], position: int) -> bool:
             and not part.startswith(("/", "\\", "~", "$"))
             and (":" not in part[:3])
         )
-    for word in command[:position]:
+    gives = -1
+    for n, word in enumerate(command[:position]):
         low = word.lower().lstrip("(")
-        if low in _BUILDS_PATH or low.endswith("::combine"):
+        if low in _GIVES_FOLDER:
+            gives = n
+        elif low in _BUILDS_PATH or low.endswith("::combine"):
             return True
-    return False
+    return gives >= 0 and not (gives and _folder_given(command, gives, position, into))
+
+
+def _folder_given(command: Sequence[str], gives: int, position: int, into: FrozenSet[int]) -> bool:
+    """Whether the folder at ``position``, given by the command of :data:`_GIVES_FOLDER` at
+    ``gives``, is what the line copies, moves, removes or archives: not where things go, and
+    with no name added to it."""
+    if _ACTION_OF.get(_program(command)) not in ("copy", "move", "remove", "archive"):
+        return False
+    # what a bracket gives is also read once more after the line's own words
+    first = command.index(command[position], gives)
+    if gives in into or _ADDS_A_NAME.match("".join(command[first + 1 : first + 4])):
+        return False
+    begins: Dict[str, int] = {}
+    for n, word in enumerate(command):
+        begins.setdefault(word, n)
+    # the brackets' own words are none the outer command is given
+    kept = [
+        n
+        for n, word in enumerate(command)
+        if not (
+            word.lower().lstrip("(") in _GIVES_FOLDER
+            or _ITS_PATH.fullmatch(word)
+            or (n > first and begins[word] < n)
+        )
+    ]
+    return kept.index(first) not in copied_to([command[n] for n in kept])
 
 
 #: programs that copy or move what they are given to their last word, or to the folder an
@@ -4255,6 +4431,12 @@ def home_kept(command: Sequence[str]) -> FrozenSet[int]:
     ``-Destination`` names), the folder ``unzip -d`` unpacks into, and a folder an option
     of :data:`CHDIR_OPTIONS` moves into (``tar -C ~``, ``git -C ~``: what is named from
     there is judged as itself). Any other position fails closed."""
+    return _home_kept(tuple(command), _SHELL.get())
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _home_kept(command: Tuple[str, ...], shell: str) -> FrozenSet[int]:
+    # its answer is kept by the shell too, which `copied_to` asks for itself
     if not command:
         return frozenset()
     program = command[0].lower()
@@ -4694,7 +4876,12 @@ def _with_implied(command: List[str], first: bool = True) -> List[str]:
     add .`` does, ``unzip`` without ``-d`` or ``tar`` that unpacks without ``-C``
     unpack into the folder they run in, and a search or a listing with no folder
     (:func:`_searches_here`) reads the folder it runs in."""
-    command = _unglued(_unwrapped(command))
+    return list(_implied(tuple(command), first))
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _implied(words: Tuple[str, ...], first: bool) -> List[str]:
+    command = _unglued(_unwrapped(list(words)))
     if _searches_here(command, first):
         if _program(command) == "find":
             return [command[0], ".", *command[1:]]
@@ -4733,27 +4920,118 @@ def _with_implied(command: List[str], first: bool = True) -> List[str]:
 
 
 def _program(command: Sequence[str]) -> str:
-    program = os.path.basename((command[0] if command else "").lower().replace("\\", "/"))
+    return _program_of(command[0] if command else "")
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _program_of(first: str) -> str:
+    program = os.path.basename(first.lower().replace("\\", "/"))
     return program[:-4] if program.endswith(".exe") else program
+
+
+#: `-t` as cp, mv, install and ln take it: last of a cluster (`-rt DIR`), or with the folder
+#: glued to it (`-t/o`, `-rt/o`). Any letter may stand before it but those that take the rest
+#: of the word as their own value (`-S`, `-g`, `-m`, `-o`). Case tells it from `-T`. The names of
+#: PowerShell's own `cp` and `mv` match only cut short (`-Lit`, `-What`): :data:`_SHELL`
+_TARGET = re.compile(
+    r"-[A-RT-Za-fh-lnp-su-z]*t(?P<folder>[^A-Za-z].*)?|-t(?P<name>\w.*)", re.DOTALL
+)
+
+
+#: the shell the call's lines are for, "bash" or "powershell", or "" where it may be either.
+#: PowerShell has a `cp` and a `mv` of its own on Windows alone. Off Windows its line runs the
+#: program, which reads the cluster: `cp -rt D:/o ~` passes there too, a limit
+_SHELL: "contextvars.ContextVar[str]" = contextvars.ContextVar("recusal_shell", default="bash")
+#: the shell a call of the tool `Bash` runs its line in, where the host says it is another than
+#: the tool's name does (:func:`bash_lines_for`)
+_BASH_LINES: "contextvars.ContextVar[str]" = contextvars.ContextVar(
+    "recusal_bash_lines", default="bash"
+)
+#: a program that runs a line of the other shell, in a line of each
+_RUNS_OTHER = {
+    "bash": re.compile(r"\b(?:pwsh|powershell)\b", re.IGNORECASE),
+    "powershell": re.compile(r"(?<![\w.-])(?:(?:git-)?bash|sh|zsh|wsl)\b", re.IGNORECASE),
+}
+
+
+@contextlib.contextmanager
+def lines_for(shell: str, text: str) -> Iterator[None]:
+    """The lines read within are for ``shell`` (:data:`_SHELL`), or for either where ``text``,
+    the line the call is given, runs the other one."""
+    other = _RUNS_OTHER.get(shell)
+    token = _SHELL.set("" if other is None or other.search(text) else shell)
+    try:
+        yield
+    finally:
+        _SHELL.reset(token)
+
+
+@contextlib.contextmanager
+def bash_lines_for(shell: str) -> Iterator[None]:
+    """The host judging a call within runs a `Bash` line in ``shell``: "bash", "powershell", or
+    "" where it may be either. Only the host knows: Codex names its shell tool `Bash` whatever
+    shell it runs."""
+    token = _BASH_LINES.set(shell)
+    try:
+        yield
+    finally:
+        _BASH_LINES.reset(token)
+
+
+def shell_of(tool_name: str) -> str:
+    """The shell a line of ``tool_name`` is for: `Bash`'s as the host says it
+    (:func:`bash_lines_for`), any other tool's by its name. A tool that is neither `Bash` nor
+    `PowerShell` may run a line of either."""
+    name = tool_name.lower()
+    return _BASH_LINES.get() if name == "bash" else name
+
+
+def cluster_readings() -> Tuple[bool, ...]:
+    """Whether a cluster of ``cp`` or ``mv`` may name where things go, in each shell the line
+    may be for: to bash ``-Lit`` is ``-L -i -t``, to PowerShell ``-LiteralPath`` cut short."""
+    return {"bash": (True,), "powershell": (False,)}.get(_SHELL.get(), (True, False))
+
+
+def names_target(word: str, cluster: bool = True) -> Optional[bool]:
+    """Whether a word of ``cp``, ``mv``, ``install`` or ``ln`` names the folder things go to:
+    True where the next word is that folder, False where it is in this one, else None.
+    ``cluster`` off: a ``-t`` alone does, never a word with more in it."""
+    name, given, _folder = word.partition("=")
+    if len(name) > 2 and "--target-directory".startswith(name):
+        return not given
+    glued = _TARGET.fullmatch(word) if cluster or word == "-t" else None
+    return None if glued is None else not (glued["folder"] or glued["name"])
 
 
 def copied_to(command: Sequence[str]) -> FrozenSet[int]:
     """The positions of ``command`` where a copy or a move puts what it is given: the
     folder ``-t``/``--target-directory`` or PowerShell's ``-Destination`` names, else the
-    last of its plain words (robocopy's second folder)."""
+    last of its plain words (robocopy's second folder). Where the line may be for either
+    shell, only what is that place to both (:func:`cluster_readings`)."""
+    # PowerShell has a `cp` and a `mv` of its own, and no `install` or `ln`
+    readings = cluster_readings() if _program(command) in ("cp", "mv") else (True,)
+    return frozenset.intersection(*(_copied_to(command, cluster) for cluster in readings))
+
+
+def _copied_to(command: Sequence[str], cluster: bool) -> FrozenSet[int]:
     program = _program(command)
     if program not in _COPIERS:
         return frozenset()
-    named_to = [
-        n + 1
-        for n in range(1, len(command) - 1)
-        if command[n] in ("-t", "--target-directory")
-        or (
-            program in _PS_COPIERS
+    if program in ("cp", "mv", "install", "ln"):
+        # a `-t` that ends the line names the place after its last word: nothing is there
+        named_to = [
+            n + bool(names_target(command[n], cluster))
+            for n in range(1, len(command))
+            if names_target(command[n], cluster) is not None
+        ]
+    else:
+        named_to = [
+            n + 1
+            for n in range(1, len(command) - 1)
+            if program in _PS_COPIERS
             and len(command[n]) > 2
             and "-destinationpath".startswith(command[n].lower())
-        )
-    ]
+        ]
     if named_to:
         return frozenset(named_to)
     plain = [
@@ -5187,6 +5465,13 @@ def _replaces_a_move(command: Sequence[str], given: Sequence[str], defined: Sequ
     (:data:`_DEFINERS`: `function cd`, `Set-Alias cd x`, `enable -n cd`), a provider's
     path to it (`${function:cd}`, `Set-Item function:cd`, `alias:cd`), or a bracket
     opened right after it (`cd() {`)."""
+    return _replaces_move(tuple(command), tuple(given), tuple(defined))
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _replaces_move(
+    command: Tuple[str, ...], given: Tuple[str, ...], defined: Tuple[str, ...]
+) -> bool:
     if any(name.lower() in _MOVE_NAMES for name in (*given, *defined)):
         return True
     if not command:
@@ -5206,6 +5491,11 @@ def _runs_unread(command: Sequence[str], given: Sequence[str]) -> bool:
     command (:data:`_RUNS_UNREAD`, a word of it among them: `command eval x`), calls a
     program worked out when the line runs (`$g`, `& $f`, `$(x)`), or gives a shell the
     file it runs first (`BASH_ENV`, `ENV`)."""
+    return _runs_unread_text(tuple(command), tuple(given))
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _runs_unread_text(command: Tuple[str, ...], given: Tuple[str, ...]) -> bool:
     if any(name.lower() in ("bash_env", "env") for name in given):
         return True
     if not command:
@@ -6183,10 +6473,17 @@ def _used(program: str, words: List[Tuple[int, int, str]]) -> List[Tuple[int, in
                     m = _IDENTITY.match(_unquoted(value))
                     if not m:
                         break
-                    inner = value.lower().rfind(m.group(1).lower())
+                    low, key = value.lower(), m.group(1).lower()
+                    inner = low.rfind(key)
                     if inner < 0 or not _is_store(m.group(1), True):
                         break
-                    at, stop = at + inner, at + inner + len(m.group(1))
+                    over = inner + len(key)
+                    if len(low) != len(value):
+                        # a letter lowered to two (U+0130 to `i` and a combining dot): the
+                        # key's place in ``low`` as its place in ``value``
+                        begin = [i for i, c in enumerate(value) for _ in c.lower()]
+                        inner, over = begin[inner], begin[over - 1] + 1
+                    at, stop = at + inner, at + over
                     spans.append((at, stop))
                 elif flag == "i" and (_is_store(value, True) or _all_computed(value)):
                     # a key named when the line runs (`ssh -i $k`, `-i ./$k`) is used as

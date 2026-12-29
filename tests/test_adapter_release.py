@@ -220,9 +220,12 @@ def test_a_refusal_from_the_resolver_cannot_be_hidden_by_a_pipe():
     """A step's default shell reports the status of the last command in a pipe, so piping
     the resolver into anything would let a refused tag through."""
     for name in ("release-adapter.yml", "build-adapter-dist.yml"):
-        for line in _effective(_workflow(name)).splitlines():
-            if "adapter_meta.py" in line:
-                assert "|" not in line and "$(" not in line, f"{name}: {line.strip()}"
+        asked = [
+            line for line in _effective(_workflow(name)).splitlines() if "adapter_meta.py" in line
+        ]
+        assert asked, f"{name} runs no resolver"
+        for line in asked:
+            assert "|" not in line and "$(" not in line, f"{name}: {line.strip()}"
     for line in _effective(_workflow("release-adapter.yml")).splitlines():
         if line.strip().startswith("pytest"):
             assert "|" not in line, line.strip()

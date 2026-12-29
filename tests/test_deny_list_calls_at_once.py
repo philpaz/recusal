@@ -76,16 +76,26 @@ class _Begin:
 #: the functions that read what a call keeps
 KEEPS = {
     "__call__",
+    "this_call",
+    "under_home",
     "reaches",
     "self_reached",
     "folder_reached",
     "listed_names",
     "made_once",
+    "keep_made",
+    "make_both",
     "long_names",
     "reading_findings",
     "credential_reading",
+    "line_stores_named",
+    "written_back_findings",
+    "stores_written_back",
+    "tool_stores_named",
+    "patch_store_findings",
     "line_findings",
     "judged",
+    "judged_whole",
     "policy",
 }
 #: the line judged, and the one begun inside it
@@ -97,25 +107,41 @@ TWO = {
     ),
     "a listing": ("Get-ChildItem . -Recurse | Remove-Item", "gci .. | ri; cd src; rm x"),
     "nothing refused": ("cd src; for f in a b; do cp $f ..; done", "cp ~/.ssh/id_rsa x"),
+    "a protected folder, moved": ("cd src; mv . /tmp/o", "mv src/a /tmp/o; cat ../.npmrc"),
+    "a line of PowerShell": ("gci ~ | % { gc $_ }; cat x", "cd src; cat ../../.npmrc"),
+    "a patch": ("*** Begin Patch\n*** Add File: ../.npmrc\n+x\n*** End Patch\n", "cat ../.npmrc"),
 }
+#: the tool the first is given to, where that is not `Bash`
+GIVEN_TO = {"a line of PowerShell": "PowerShell", "a patch": "apply_patch"}
+
+
+def _policy_of(which, project):
+    """The policy the two are judged by: one that reads a patch, and holds `src` where a
+    protected folder is moved."""
+    if which != "a protected folder, moved":
+        return deny_list_policy(patch_tool=True)
+    return deny_list_policy(protected_paths=[deny_list.PROTECTED_FOLDER + str(project / "src")])
 
 
 @pytest.mark.parametrize("which", sorted(TWO))
-def test_a_call_begun_at_any_line_of_another_changes_neither(which):
-    one, other = TWO[which]
-    policy = deny_list_policy()
-    alone = {line: _judged(policy, line) for line in (one, other)}
+def test_a_call_begun_at_any_line_of_another_changes_neither(which, project):
+    (one, other), tool = TWO[which], GIVEN_TO.get(which, "Bash")
+    policy = _policy_of(which, project)
+    alone = {one: _judged(policy, one, tool), other: _judged(policy, other)}
+    assert any("Severity.CRITICAL" in f and "passed=False" in f for f in alone[one] + alone[other])
     with _Begin() as passed:
-        assert _judged(policy, one) == alone[one]
+        assert _judged(policy, one, tool) == alone[one]
     lines = [at for at in passed.lines if at[0] in KEEPS]
     names = {name for name, _ in lines}
-    assert {"made_once", "judged", "policy"} <= names
+    assert {"judged", "judged_whole", "policy"} <= names
+    assert which == "a patch" or {"made_once", "keep_made", "make_both"} <= names
     # a line that joins its paths asks for what is kept of them
-    assert which == "a loop of stores" or {"__call__", "reaches"} <= names
+    joins = {"a protected path, joined", "a listing", "nothing refused"}
+    assert which not in joins or {"__call__", "reaches"} <= names
     for at in lines:
         inner = []
         with _Begin(lambda: inner.append(_judged(policy, other)), lambda *now: now == at) as begun:
-            outer = _judged(policy, one)
+            outer = _judged(policy, one, tool)
         assert begun.begun, at
         assert outer == alone[one], at
         assert inner == [alone[other]], at
@@ -303,11 +329,33 @@ def _functions(policy):
     return found
 
 
-#: every function of a policy that reads what the call keeps, and what one is asked
+def test_a_second_call_is_begun_in_every_function_that_reads_what_a_call_keeps(project):
+    # the names above are those the policy has now: a function given another name, or a new
+    # one that holds a part of the work, is not left out with nothing said
+    functions = _functions(deny_list_policy())
+    asks = {
+        name
+        for name, function in functions.items()
+        if "this_call" in function.__code__.co_freevars or "_CALL" in function.__code__.co_names
+    }
+    assert "__call__" in vars(deny_list._CallMemo) and {"judged", "policy"} <= set(functions)
+    assert KEEPS == asks | {"__call__", "judged", "policy"}
+    # and the lines judged above pass through each of them
+    with _Begin() as passed:
+        for which, (line, _) in TWO.items():
+            _judged(_policy_of(which, project), line, GIVEN_TO.get(which, "Bash"))
+    assert KEEPS <= {name for name, _ in passed.lines}
+
+
+#: every function of a policy that reads what the call keeps, and what one is asked. Three
+#: answer nothing there: what they do is held by
+#: ``test_the_helpers_that_answer_nothing_work_on_the_call_under_way_and_no_other``
 READS = {
     "under_home": lambda home: (home + "/.codex/x",),
     "listed_names": lambda home: (".", "*", True, True, True),
     "made_once": lambda home: (deny_list._loop_words, "for f in a b; do cat $f; done", 1e12),
+    "keep_made": lambda home: ((deny_list._loop_words, "echo a", ()), ("echo a",)),
+    "make_both": lambda home: ("gc ('.np' + 'mrc')", 1e12, _credentials.NEEDLES),
     "long_names": lambda home: ("cat s*c/x",),
     "patch_store_findings": lambda home: ("../.aws/credentials", "x", "write"),
     "reading_findings": lambda home: ("cp x .claude/sett''ings.json", (), ()),
@@ -315,6 +363,9 @@ READS = {
     "self_reached": lambda home: (["x"], [], [".git/hooks"]),
     "folder_reached": lambda home: ([["rm", "-r", "src"]], {}, [".."]),
     "credential_reading": lambda home: ("cat ../.aws/credentials", _credentials),
+    "line_stores_named": lambda home: ("cat ../.aws/credentials", _credentials),
+    "written_back_findings": lambda home: (),
+    "stores_written_back": lambda home: ("echo it\\'s; cat ../.npmrc",),
     "tool_stores_named": lambda home: ("Read", {"file_path": "../.npmrc"}, _credentials),
     "line_findings": lambda home: ("cd src; cat ../../.npmrc",),
 }
@@ -328,7 +379,7 @@ def test_each_helper_asked_with_no_call_under_way_answers_from_a_state_of_its_ow
     functions = _functions(policy)
     readers = {n for n, f in functions.items() if "this_call" in f.__code__.co_freevars}
     assert readers == set(READS)
-    cells = functions["policy"]
+    cells = functions["judged_whole"]
     held = dict(zip(cells.__code__.co_freevars, (c.cell_contents for c in cells.__closure__)))
     for name, asked in READS.items():
         function, args = functions[name], asked(str(project.parent).replace("\\", "/"))
@@ -340,6 +391,50 @@ def test_each_helper_asked_with_no_call_under_way_answers_from_a_state_of_its_ow
             assert repr(function(*args)) == alone, name
         finally:
             deny_list._CALL.reset(current)
+
+
+def test_the_helpers_that_answer_nothing_work_on_the_call_under_way_and_no_other(project):
+    functions = _functions(deny_list_policy())
+    words, stores = deny_list._powershell_words, _credentials.NEEDLES
+
+    def asked(name, call, *args):
+        current = deny_list._CALL.set(call)
+        try:
+            return functions[name](*args)
+        finally:
+            deny_list._CALL.reset(current)
+
+    def held(call):
+        return dict(call.made), call.made_letters, dict(call.lines)
+
+    one, other = (deny_list._Call((), lambda *asked: ()) for _ in range(2))
+    nothing = held(other)
+    assert nothing == ({}, 0, {})
+
+    # one answer kept, with the letters of what was asked and of what was answered
+    key = (deny_list._loop_words, "echo a", ())
+    asked("keep_made", one, key, ("echo a",))
+    assert held(one) == ({key: ("echo a",)}, 12, {}) and held(other) == nothing
+
+    # two readings of one text kept, each with something in it
+    text = "gc ('.np' + 'mrc')"
+    asked("make_both", one, text, float("inf"), stores)
+    both = {k: got for k, got in one.made.items() if k != key}
+    assert list(both) == [(words, text, ()), (words, text, stores)] and all(both.values())
+    assert held(other) == nothing
+
+    # the line the call has read, written back: it names a store
+    one.lines["echo it\\'s; cat ../.npmrc"] = 0
+    (refusal,) = asked("written_back_findings", one)
+    assert (refusal.check, refusal.context["store"]) == ("credential_read", "npm")
+    assert asked("written_back_findings", other) == []
+
+    # and with no call under way, on neither
+    kept = held(one)
+    functions["keep_made"]((deny_list._loop_words, "echo b", ()), ("echo b",))
+    functions["make_both"]("gc ('.net' + 'rc')", float("inf"), stores)
+    assert functions["written_back_findings"]() == []
+    assert held(one) == kept and held(other) == nothing
 
 
 def test_a_call_begun_inside_another_gives_it_its_own_back(monkeypatch):
@@ -467,26 +562,65 @@ AT_ONCE = [
 ]
 
 
-@pytest.mark.parametrize(("one", "other"), AT_ONCE)
-def test_two_threads_that_share_a_policy_are_judged_as_each_alone(one, other):
-    policy, rounds = deny_list_policy(), 25
-    alone = {line: _judged(policy, line) for line in (one, other)}
-    meet, seen = threading.Barrier(2), {one: [], other: []}
+def _refused(findings):
+    return any("Severity.CRITICAL" in f and "passed=False" in f for f in findings)
 
-    def run(line):
+
+def _at_once(policy, asked, rounds):
+    """What each of ``asked``, a line and the tool it is given to, is answered in each of
+    ``rounds`` in which a thread for each asks ``policy`` at once."""
+    meet, seen = threading.Barrier(len(asked)), {one: [] for one in asked}
+
+    def run(one):
         for _ in range(rounds):
             meet.wait(timeout=60)
-            seen[line].append(_judged(policy, line))
+            seen[one].append(_judged(policy, *one))
 
     switch = sys.getswitchinterval()
     sys.setswitchinterval(1e-6)
     try:
-        calls = [threading.Thread(target=run, args=(line,)) for line in (one, other)]
+        calls = [threading.Thread(target=run, args=(one,)) for one in asked]
         for call in calls:
             call.start()
         for call in calls:
             call.join()
     finally:
         sys.setswitchinterval(switch)
+    return seen
+
+
+@pytest.mark.parametrize(("one", "other"), AT_ONCE)
+def test_two_threads_that_share_a_policy_are_judged_as_each_alone(one, other):
+    policy, rounds = deny_list_policy(), 25
+    alone = {line: _judged(policy, line) for line in (one, other)}
+    assert _refused(alone[one] + alone[other])
+    seen = _at_once(policy, [(one, "Bash"), (other, "Bash")], rounds)
     for line in (one, other):
-        assert seen[line] == [alone[line]] * rounds, line
+        assert seen[line, "Bash"] == [alone[line]] * rounds, line
+
+
+#: a line and the one shell it is refused in, where `src` is a protected folder: a cluster of
+#: `cp` or `mv` names where things go to bash alone (to PowerShell `-Lit` is `-LiteralPath` cut
+#: short), and `-f` after a format is PowerShell's alone
+BY_SHELL = {
+    "mv -Lit src /tmp": "PowerShell",
+    "mv -vt /tmp src": "Bash",
+    "cp -Lit D:/o ~ -Recurse": "Bash",
+    'echo "$(cp -rt D:/o ~)"': "Bash",
+    "mv '{0}x' -f ~ D:/o": "Bash",
+}
+
+
+@pytest.mark.parametrize("line", BY_SHELL)
+def test_two_threads_with_a_line_of_each_shell_are_judged_as_each_alone(line, project):
+    # one line in the two tools at once, on one policy: neither is read as the other's shell
+    # reads it, and no answer kept for one is given to the other
+    folder = deny_list.PROTECTED_FOLDER + str(project / "src")
+    policy, rounds = deny_list_policy(protected_paths=[folder]), 50
+    asked = [(line, "Bash"), (line, "PowerShell")]
+    alone = {one: _judged(policy, *one) for one in asked}
+    assert [tool for _, tool in asked if _refused(alone[line, tool])] == [BY_SHELL[line]]
+    seen = _at_once(policy, asked, rounds)
+    for one in asked:
+        crossed = [n for n, said in enumerate(seen[one]) if said != alone[one]]
+        assert len(seen[one]) == rounds and not crossed, (one, crossed)

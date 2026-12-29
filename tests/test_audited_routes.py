@@ -96,6 +96,9 @@ PACKAGED = {
     ),
 }
 
+#: What the packages judge and record with, and no example defines for itself.
+OF_THE_PACKAGES = {"_refusal", "_unjudgeable", "_recording"}
+
 DOCUMENTS = ("docs/ARCHITECTURE.md", "docs/HOWTO.md")
 
 
@@ -200,7 +203,19 @@ def test_a_packaged_gate_has_no_second_copy_in_its_examples(gate):
             for node in ast.walk(tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
         }
-        assert not defined & {"_refusal", "_unjudgeable", "_recording"}, name
+        assert not defined & OF_THE_PACKAGES, name
+
+
+def test_the_names_no_example_defines_are_the_packages_own():
+    # one the packages give another name would be looked for above and found nowhere
+    defined = {
+        node.name
+        for decides, records, _ in PACKAGED.values()
+        for path in (decides, records)
+        for node in ast.walk(ast.parse((ROOT / path).read_text(encoding="utf-8")))
+        if isinstance(node, ast.FunctionDef)
+    }
+    assert OF_THE_PACKAGES <= defined
 
 
 @pytest.mark.parametrize("document", DOCUMENTS)

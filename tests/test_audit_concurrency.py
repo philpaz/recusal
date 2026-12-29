@@ -72,8 +72,10 @@ class _FakeWindowsLock:
 
     def __init__(self):
         self._lock = threading.Lock()
+        self.asked = False
 
     def locking(self, fd, mode, nbytes):
+        self.asked = True
         if mode == self.LK_UNLCK:
             self._lock.release()
             return
@@ -145,7 +147,8 @@ def test_concurrent_first_appends_to_a_fresh_lock_file_do_not_raise(tmp_path, mo
     from recusal.audit import _interprocess_lock
 
     monkeypatch.setattr(audit.sys, "platform", "win32")
-    monkeypatch.setattr(audit, "msvcrt", _FakeWindowsLock(), raising=False)
+    lock = _FakeWindowsLock()
+    monkeypatch.setattr(audit, "msvcrt", lock, raising=False)
 
     for round_number in range(5):
         lock_path = str(tmp_path / f"audit{round_number}.jsonl.lock")
@@ -180,6 +183,8 @@ def test_concurrent_first_appends_to_a_fresh_lock_file_do_not_raise(tmp_path, mo
         assert not errors, (
             f"round {round_number}: a concurrent first append raised instead of waiting: {errors!r}"
         )
+        # a stand-in the log no longer asks for would hold nothing
+        assert race._claimed and lock.asked, "the race was not run"
 
 
 # --- end-seek head recovery ----------------------------------------------------------------

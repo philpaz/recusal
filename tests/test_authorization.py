@@ -919,5 +919,12 @@ def test_module_is_stdlib_only_and_never_reads_a_clock():
         "default=str",
     ):
         assert forbidden not in source, forbidden
+    # nor by a method that reads one, whatever name its class is imported under
+    called = {
+        node.func.attr
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+    }
+    assert not called & {"now", "utcnow", "today"}
     assert "import hmac" not in source and "sign(" not in source  # digest-bound, not signed
     assert "allow_nan=False" in source

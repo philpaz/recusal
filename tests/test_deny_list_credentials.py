@@ -6,6 +6,7 @@ points the home folder and the variables that move a store into a temporary fold
 nothing is read from the real one.
 """
 
+import io
 import itertools
 import json
 import os
@@ -13,6 +14,7 @@ import os
 import pytest
 
 from recusal import _credentials as cr
+from recusal import codex
 from recusal.deny_list import analyze_command, deny_list_policy
 
 
@@ -305,8 +307,12 @@ def test_the_parts_of_a_path(home):
     assert cr.parts_of("/etc/passwd") == ["", "etc", "passwd"]
     assert cr.parts_of("../x") == ["..", "x"]
     assert cr.parts_of("~/..") == ["~", ".."]
-    for no_path in ("", "$x", "${x}", "$(cmd)", "a\nb", "x" * (cr.MAX_WORD + 1), "\x01"):
+    for no_path in ("", "$x", "${x}", "$(cmd)", "a\nb", "\x01"):
         assert cr.parts_of(no_path) == []
+    for _ in range(2):  # raised each time, never kept as an answer
+        with pytest.raises(cr.TooLongToRead):
+            cr.parts_of("x" * (cr.MAX_WORD + 1))
+    assert cr.parts_of("x" * cr.MAX_WORD) == ["x" * cr.MAX_WORD]
 
 
 def test_a_variable_that_moves_a_store_is_read_where_the_gate_runs(tmp_path, monkeypatch):
@@ -486,7 +492,6 @@ ORDINARY_LINES = [
 ORDINARY_POWERSHELL = [
     r"Get-Content ~\.ssh\config",
     r"gc (Join-Path $HOME '.ssh\known_hosts')",
-    r"gc ('{0}\.ssh\{1}' -f $HOME,'authorized_keys')",
     r"Set-Location (Join-Path $HOME '.ssh'); gc 'known_hosts'",
     r'$d = "$HOME\.ssh"; gc $d\known_hosts',
     r"$n = 'config'; gc ~\.ssh\$n",
@@ -507,6 +512,26 @@ ORDINARY_POWERSHELL = [
 def test_a_line_that_names_no_store_is_not_refused(line):
     assert bash(line) == []
     assert powershell(line) == []
+
+
+def test_a_format_that_names_no_store_passes_where_the_line_is_powershells(home, monkeypatch):
+    line = r"gc ('{0}\.ssh\{1}' -f $HOME,'authorized_keys')"
+    policy = deny_list_policy()
+    assert powershell(line) == []
+    # Codex on Windows calls its shell tool `Bash`: the line may be PowerShell's
+    monkeypatch.setattr(codex, "_WINDOWS", True)
+    event = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "cwd": os.getcwd(),
+        "tool_input": {"command": line},
+    }
+    stdin, out, err = io.StringIO(json.dumps(event)), io.StringIO(), io.StringIO()
+    assert codex.run_codex_hook(policy, stdin=stdin, stdout=out, stderr=err) == 0
+    # of `Bash` itself no host said the line is PowerShell's, and bash has no format
+    # operator: `-f` is the program's own option, given the home folder
+    refused = [f for f in policy("Bash", {"command": line}) if not f.passed]
+    assert [f.context.get("store") for f in refused] == ["home"]
 
 
 def test_a_line_is_read_from_the_folder_the_gate_runs_in(home, monkeypatch):
@@ -572,7 +597,9 @@ def test_a_variable_is_read_as_each_of_its_values_in_every_pairing():
     assert spell("$x$y", {"x": ["1", "2"], "y": ["a", "b"]}) == ["1a", "1b", "2a", "2b"]
     assert spell(r"a\b", {}) == [r"a\b", "ab"]
     assert spell("$x", {"x": ["$y"], "y": ["$x"]}) == ["$()"]
-    assert spell("$x", {"x": ["v" * cr.MAX_WORD + "v"]}) == []
+    assert spell("$x", {"x": ["v" * cr.MAX_WORD]}) == ["v" * cr.MAX_WORD]
+    with pytest.raises(cr.TooLongToRead):  # it was left out, and so was the store it may name
+        spell("$x", {"x": ["v" * cr.MAX_WORD + "v"]})
     # more pairings than are read: the word is read with its variables computed too
     values = {name: [name + str(n) for n in range(5)] for name in "abc"}
     assert len(spell("$a$b$c", values)) == cr.MAX_SPELLINGS + 1

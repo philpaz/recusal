@@ -335,6 +335,8 @@ def _family(name: str) -> Optional[str]:
 _SPECIAL = ";&|<>()\n#`$'\""
 _MASK = {c: chr(0xE000 + i) for i, c in enumerate(_SPECIAL)}
 _UNMASK = {v: k for k, v in _MASK.items()}
+#: A backslash that is one of a word's own characters, in the reading named ``words``.
+_BACKSLASH = chr(0xE000 + len(_SPECIAL))
 #: A word that is the end word of a heredoc: read up to a blank or an operator.
 _WORD_END = frozenset(" \t\n;&|<>()")
 #: The words of ``case`` that change how ``|`` and ``)`` are read.
@@ -436,7 +438,8 @@ def _lex(command: str, dialect: str = "sh") -> Tuple[str, List[str]]:
     ``pwsh`` (PowerShell: a backtick escapes, ``<# #>`` is a comment; a here-string's quotes
     are read as quotes, so ``@"$(python)"@`` runs ``python`` as PowerShell runs it);
     what one of them cannot parse runs nothing in it, so each reading may keep the other's
-    rules where they do not conflict."""
+    rules where they do not conflict. ``words`` is ``sh`` with each backslash that stays in a
+    word kept, for a caller that reads the words (``"R\\&D"``, ``R\\\\``)."""
     pwsh = dialect == "pwsh"
     escape = "`" if pwsh else "\\"
     out: List[str] = []
@@ -456,6 +459,13 @@ def _lex(command: str, dialect: str = "sh") -> Tuple[str, List[str]]:
         if c == escape and i + 1 < n:
             if command[i + 1] == "\n":
                 i += 2  # a line continued
+                continue
+            if dialect == "words" and (
+                command[i + 1] == "\\" or (quote and command[i + 1] not in '$`"')
+            ):
+                out.append(_BACKSLASH)
+                i += 2 if command[i + 1] == "\\" else 1
+                word_start = False
                 continue
             # each shell drops its escape character (a Windows path's backslashes are read by
             # the PowerShell reading, where they are plain text)
@@ -492,7 +502,8 @@ def _lex(command: str, dialect: str = "sh") -> Tuple[str, List[str]]:
             while j < n and command[j] != "'":
                 j += 2 if command[j] == "\\" else 1
             # the word it makes: `$'bash'` is bash (escapes read as the letter they escape)
-            out.append(_masked(ansi_c(command[i + 2 : j])))
+            made = _masked(ansi_c(command[i + 2 : j]))
+            out.append(made.replace("\\", _BACKSLASH) if dialect == "words" else made)
             i = j + 1
             word_start = False
             continue

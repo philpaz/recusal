@@ -115,5 +115,6 @@ def test_demo_module_stays_a_pure_stdout_narrative():
     source = open(DEMO_SOURCE, encoding="utf-8").read()
     for forbidden in ("import subprocess", "import socket", "import urllib", "import tempfile"):
         assert forbidden not in source, forbidden
+        assert forbidden.replace("import", "from") not in source, forbidden
     assert "open(" not in source
     assert "from examples" not in source  # ships in the wheel; examples/ does not

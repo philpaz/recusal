@@ -121,11 +121,12 @@ def test_a_loop_copy_past_the_limit_is_refused_quickly(project, dots):
 def test_every_command_value_of_a_call_shares_one_judging_time(project, monkeypatch):
     # a clock that moves only when a reading is judged: each value alone stays inside the
     # judging time, three of them together do not
-    now = [1000.0]
+    now, read = [1000.0], []
     judge = deny_list.analyze_command
 
     def slow_judge(*args, **kwargs):
         now[0] += 1.0
+        read.append(args[0])
         return judge(*args, **kwargs)
 
     monkeypatch.setattr(deny_list.time, "monotonic", lambda: now[0])
@@ -135,7 +136,10 @@ def test_every_command_value_of_a_call_shares_one_judging_time(project, monkeypa
     assert [f.check for f in _findings(None, tool="mcp__sh__run", payload=one)] == []
     three = {"jobs": [{"command": f"for f in a b; do echo $f{i}; done"} for i in range(3)]}
     checks = [f.check for f in _findings(None, tool="mcp__sh__run", payload=three)]
-    assert "too_many_names" in checks
+    assert checks == ["too_slow_to_judge"]
+    # stopped at a look while the second is judged: the third is never read, as it would be
+    # with a clock of its own for each value and the call's looked at only as judging ends
+    assert any("$f1" in line for line in read) and not any("$f2" in line for line in read)
 
 
 # --- 4: quotes the shell does not read as quotes ----------------------------------------
