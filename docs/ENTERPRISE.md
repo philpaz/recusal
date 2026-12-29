@@ -273,7 +273,7 @@ agent's own sandbox, for example to stop a destructive shell command before it e
 becomes a proposal. That code shares a machine with the agent, so it is defended, not
 isolated. What the repository does today for its own hook, verbatim from its sources:
 
-- The hook refuses edits and deletions of its own kill-switch, the settings and hook
+- It refuses known edits and deletions of its own kill-switch, the settings and hook
   scripts, the in-repo enforcement package it imports, the git hooks path, and the
   control directories themselves, via `Write` and `Edit`, via `Bash` including
   redirects and inline-script writes, and via any other non-read tool whose inputs

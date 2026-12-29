@@ -252,6 +252,9 @@ def test_the_adapter_takes_only_public_names_of_the_invocation_module(directory)
 def test_the_adapter_has_no_default_policy_and_no_demo_code(directory):
     """What to refuse is the adopter's decision. A library gate that fell back to a
     demonstration policy would allow everything that policy does not name."""
+    # the names looked for are the examples' own: under another name none would be found
+    demos = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "examples").glob("*_gate.py"))
+    assert " as sql_scope_policy " in demos and "\nEXECUTED: " in demos and "def main(" in demos
     for path in _sources(directory):
         text = path.read_text(encoding="utf-8")
         assert "sql_scope_policy" not in text, path.name

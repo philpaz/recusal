@@ -1,8 +1,8 @@
 # Recusal Gate (Claude Code plugin)
 
 **This plugin denies tool calls.** It registers a `PreToolUse` hook that checks every
-tool call Claude Code proposes, in every project, and refuses the dangerous ones before
-they run. A refusal holds even under `bypassPermissions`. No model makes the decision:
+tool call Claude Code proposes, in every project, and refuses the ones its list names. A
+refusal holds even under `bypassPermissions`. No model makes the decision:
 the shipped deny list does.
 
 ## What it refuses
@@ -10,7 +10,7 @@ the shipped deny list does.
 - Destructive shell commands, such as `rm -rf`.
 - Git commands that throw away work or history, such as `git reset --hard`,
   `git branch -D` or `git push --delete`.
-- Writes to secret files, such as `.env`.
+- Common writes to secret files (`.env`).
 - Writes to the controls that govern the session: `.claude/settings.json`, `.mcp.json`
   and the MCP manifest.
 - Reads of a credential store, such as `cat ~/.ssh/id_rsa`: SSH keys, cloud credentials,
@@ -73,8 +73,8 @@ writes no file: the `>&2` you may see sends its error message to the screen.
   named.
 - The launcher is POSIX: macOS, Linux, and Windows with Git Bash. On Windows without Git
   Bash, use `python -m recusal init`, which registers a PowerShell launcher.
-- Claude Code lets a hook that times out through (600 seconds by default); the shipped
-  policy decides in milliseconds.
+- Claude Code lets a hook that times out through (600 seconds by default); most calls take
+  milliseconds.
 
 To tailor the policy to one project, scaffold a project gate with `python -m recusal
 init` and edit it. Full documentation, the security model and how to verify a release:

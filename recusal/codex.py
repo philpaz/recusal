@@ -59,6 +59,7 @@ from ._adjudicate import (
     _reset_control_identity,
 )
 from ._control_cwd import _CONTROL_FOLDERS, _within, guard_finding, protected_cwd  # noqa: F401
+from ._credentials import bash_lines_for
 from ._sessions import _MAX_DEPTH as _MAX_COMMAND_DEPTH
 from ._sessions import TOO_DEEP, TOO_LONG, starts_interactive
 from .evidence import Finding, compute_verdict
@@ -69,6 +70,9 @@ if TYPE_CHECKING:
 #: The surface every Codex hook record carries. :func:`recusal.claude_code.decide` refuses
 #: it, so an entry with it always came from a Codex ``PreToolUse`` event.
 CODEX_SURFACE = "codex.pretooluse"
+
+#: Whether Codex runs here on Windows, where its own shell is PowerShell.
+_WINDOWS = os.name == "nt"
 
 #: Event fields recorded as what the Codex runtime reported about itself. Not authenticated
 #: identity, and never part of a decision.
@@ -578,14 +582,19 @@ def _run_codex_hook(
             )
             decided_by = f"gate:{guard.check}"
         else:
-            decision, reason, verdict = _adjudicate(
-                tool_name,
-                tool_input,
-                policy,
-                allow_on_pass=False,
-                fail_closed=fail_closed,
-                safe_errors=safe_errors,
-            )
+            # Codex calls its shell tool `Bash` whatever shell it is, and the event does not
+            # say which: on Windows PowerShell, unless the model named another for the command
+            # (`exec_command`'s `shell`), so a line there is read for either. Off Windows it is
+            # read as bash, a Codex whose shell is `pwsh` too: a limit.
+            with bash_lines_for("" if _WINDOWS else "bash"):
+                decision, reason, verdict = _adjudicate(
+                    tool_name,
+                    tool_input,
+                    policy,
+                    allow_on_pass=False,
+                    fail_closed=fail_closed,
+                    safe_errors=safe_errors,
+                )
             if any(f.check == "recusal_policy_error" for f in verdict.failures):
                 decided_by = "gate:policy_error"
     except BaseException as exc:  # noqa: BLE001 - nothing may end the gate with a pass
