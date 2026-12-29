@@ -132,7 +132,8 @@ Depends on the posture, and the docs refuse to blur the two:
   `my_gate.py` snippet refuses `rm -rf` but not edits to its own config. The hardened
   reference policy `recusal.deny_list.deny_list_policy()` (the engine behind the repo's own
   dogfood hook, [`.claude/hooks/recusal_gate.py`](../.claude/hooks/recusal_gate.py)) adds the
-  kill-switch guard that refuses edits to its config, hook, and enforcement package, use it
+  kill-switch guard that refuses known edits to its config, hook, and enforcement package,
+  use it
   as your baseline, or use allowlist mode, if you need that protection.
 - **Allowlist mode** (`recusal.claude_code.allowlist_policy`, default-deny): nothing runs
   unless affirmatively named; shell metacharacters, runtime-constructed names, and bare

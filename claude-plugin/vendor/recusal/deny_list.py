@@ -68,12 +68,13 @@ from typing import (
     Sequence,
     Set,
     Tuple,
+    Union,
 )
 
-from . import _credentials, _credentials_0230, _powershell
+from . import _credentials, _credentials_0230, _powershell, _sessions
 from ._sessions import ANSI_C_WORD, ansi_c
 from .codex import patch_files
-from .evidence import Finding
+from .evidence import Finding, compute_verdict
 
 # A policy maps a proposed tool call to evidence findings (matches recusal.claude_code.Policy).
 Policy = Callable[[str, dict], List[Any]]
@@ -269,6 +270,17 @@ _EXTRA_DESTRUCTIVE_NOT_CLEAN = re.compile(
     _EXTRA_DESTRUCTIVE.pattern.replace("|" + _GIT + _GIT_WORKTREE_LOSS[0], "", 1)
 )
 _MAX_CMD_LEN = 4096  # commands longer than this are refused, not adjudicated (DoS guard)
+#: what PowerShell reads as a quote (four single, three double), a dash (three) and a blank, by
+#: its own parser (5.1, asked of every character) and PowerShell 7's source: none ends a line
+_POWERSHELL_LETTERS = str.maketrans(
+    "\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u2013\u2014\u2015\x85\xa0\u1680\u2028\u2029"
+    "\u202f\u205f\u3000" + "".join(map(chr, range(0x2000, 0x200B))),
+    "''''\"\"\"---" + " " * 19,
+)
+#: a dash is turned only before a letter, `_` or `?` (5.1's parser, every character; 7's source)
+_POWERSHELL_TURNED = re.compile(  # and a run there (`--force`), a stated cost; each run tried once
+    "[^\x00-\x7f\u2013-\u2015]+|(?<![-\u2013-\u2015])[-\u2013-\u2015]+(?=[^\\W\\d]|\\?)"
+)
 # \S{0,256} (bounded), not \S*, so a long run of '>' can't make this O(n^2) (ReDoS guard).
 _REDIRECT_TO_SECRET = re.compile(
     r">>?\s*\S{0,256}(\.env(?:\.[^\s'\"/\\]{1,64})?|\.pem|\.key|\.p12|id_rsa|id_ed25519)"
@@ -1858,6 +1870,9 @@ _LOOP_ITEMS = 256
 #: the most letters of those copies, and of a line read as PowerShell, kept for the second
 #: reader of a line's stores (:data:`_STORE_READERS`): past it each makes its own
 _MADE_LETTERS = 8_000_000
+#: the most letters of the texts a line is read into as PowerShell, kept with what each was
+#: read as, for the next of the line's copies that holds the same text
+_READ_LETTERS = 2_000_000
 #: the most loops expanded on the way to those copies (sequential loops of one item each)
 _LOOP_STEPS = 4 * _LOOP_ITEMS
 #: cmd's `/r` and the folder it walks, when one is named (`for /r .. %f in ...`)
@@ -1965,8 +1980,8 @@ def _loop_copies(
     its place (one for each item), or None for a line with none left. Each copy is read
     for its next loop in turn. ``counts`` (copies made, loops expanded) may be shared
     between calls. Raises :class:`_TooManyNames` past ``most`` copies, ``_LOOP_STEPS``
-    loops, ``deadline``, or a copy longer than a line may be; ``[cmd]`` when it holds no
-    loop."""
+    loops or a copy longer than a line may be, and :class:`_TooLate`, one of them, past
+    ``deadline``; ``[cmd]`` when it holds no loop."""
     counts = counts if counts is not None else [0, 0]
     out: Dict[str, None] = {}
     todo = [cmd]
@@ -1981,15 +1996,364 @@ def _loop_copies(
             start, end, copies = loop
             counts[1] += 1
             todo += [s[:start] + reading + s[end:] for reading in copies]
-            if counts[1] > _LOOP_STEPS or len(todo) > most or time.monotonic() > deadline:
+            if counts[1] > _LOOP_STEPS or len(todo) > most:
                 raise _TooManyNames
             if any(len(t) > _MAX_CMD_LEN for t in todo):
                 # an item put in a body that names it many times: a copy past the length
                 # limit is refused, never read (its readings would grow with its length)
                 raise _TooManyNames
+            if time.monotonic() > deadline:
+                raise _TooLate
         if counts[0] > most:
             raise _TooManyNames
     return list(out)
+
+
+#: how deep commands are followed inside a line's texts, and how many letters are looked at
+#: for one line: past either the line is refused as more than the gate reads
+_TEXT_DEPTH = 24
+_TEXT_STEPS = 64 * _MAX_CMD_LEN
+#: the letters looked at between two looks at the call's clock
+_TEXT_LOOK = 4096
+#: what opens a here-document: ``<<EOF``, ``<<-EOF``, ``<<'EOF'``, ``<<"EOF"``, ``<<\EOF``
+_BODY_OPENS = re.compile(r"(?<!<)<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([\w.-]+))")
+#: a command that only writes out the here-document it is given, so the body is a text
+_WRITES_BODY = re.compile(r"\s*(?:sudo\s+)?(?:cat|tee)\b[^\n|(]*(?:\n|$)")
+#: where bash knows ``case`` and ``esac`` as its own words: where a command may begin
+_CASE_WORD = re.compile(r"(?:^|[;&|(){\n]|\b(?:in|do|then|else|elif|if|while|until))[ \t]*$")
+#: the words a command may stand after, and then the names it is given for itself
+_LEADS = re.compile(
+    r"\s*(?:(?:if|then|elif|else|while|until|do|!|time(?:\s+-p)?|coproc"
+    r"|(?:function\s+[\w.:-]+\s*)?\{)\s+)*"
+)
+_NAMES = re.compile(r"(?:[A-Za-z_]\w*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s'\"])*\s+)*")
+#: a line of the `Bash` tool that may be PowerShell's: it sets `$a = ` where a statement
+#: begins (`[ $a = x ]` only compares)
+_PS_SETS = re.compile(r"(?:^|[;&|({\n\]=>,])[ \t]*\$\{?\w[\w:]*\}?[ \t]*\+?=(?!=)")
+#: a text in double quotes, and the names in one
+_TEXT_IN_TWO = re.compile(r"\"((?:\\.|[^\"\\])*)\"", re.DOTALL)
+_NAME_IN_TEXT = re.compile(r"(\$(?:(?:\w+:)?\w+|\{[\w:]+\}))")
+#: letters that are the same to the shell in quotes and without
+_PLAIN = re.compile(r"[\w./:@%+,-]*")
+#: the end of a command
+_ENDS = re.compile(r"[ \t]*(?:[;&|)\n]|$)")
+#: the full stop of a sentence, after a command in backticks (``Set `a` = `b`.``), and in a
+#: text in double quotes (``"**Use `a`.**"``), where no wildcard is one
+_STOP = re.compile(r"\.+(?:[\s;&|)]|$)")
+_STOP_IN_TEXT = re.compile(r"\.+(?![\w./$`\\-])")
+
+
+class _InStep:
+    """A line written back so that :func:`recusal._credentials._lex` splits it where the
+    shell does, the same to the shell but for the letters named here. That reader knows no
+    escaped quote outside quotes (``it\'s``; written ``it_s``) or in ``$'...'``, no comment
+    after a command, no here-document and no here-string (left out, but for the body of a
+    here-document that a program is given, whose lines stand as commands), and it takes the
+    word after ``A= `` for its value (written ``A='' ``), so the file after it is the
+    program's name there: ``A= cat ~/.npmrc`` names the store without this and
+    ``A= cat ../.npmrc`` does not.
+
+    A command in backticks is written ``$( )`` in the places :meth:`ticks` names. A command in
+    double quotes that a name is given (``a="$(cat f)"``) is read in this line as in the line
+    as written: nothing is added for it.
+
+    ONE RULE: where this is not sure where a text or a command ends, it reads on and gives
+    what it finds; it never leaves it out. A reading too many refuses a line that spells a
+    store, a reading too few lets one through. So a quote that never closes is left out and
+    the rest is read; a command that never closes goes on to the end.
+
+    Each text inside another has its quotes escaped once more, so what is written doubles at
+    each: every part is held to the length a line may have (:meth:`within`).
+
+    ``shell``: read as bash's line, else as PowerShell's (a backtick escapes, a backslash
+    does not). ``differs``: the line holds what the reader would miscount."""
+
+    def __init__(self, line: str, shell: bool):
+        self.shell = shell
+        self.differs = False
+        self.steps = 0
+        self.written = self.read(line, 0, "", 0)[0]
+
+    def look(self, depth: int, letters: int = 1) -> None:
+        before, self.steps = self.steps, self.steps + letters
+        if depth > _TEXT_DEPTH or self.steps > _TEXT_STEPS:
+            raise _TooManyNames
+        if before // _TEXT_LOOK != self.steps // _TEXT_LOOK:
+            _judging_in_time()
+
+    @staticmethod
+    def within(parts: List[str]) -> str:
+        """``parts``, what is written back of a command or a text, as one: counted before it
+        is made and before the text around it writes it again. More than a line may be long is
+        more than the readers of stores read (:func:`_powershell_words`, and
+        :data:`recusal._credentials.MAX_WORD`): the line is refused as unread."""
+        if sum(map(len, parts)) > _MAX_CMD_LEN:
+            raise _TooManyNames
+        return "".join(parts)
+
+    def miscounts(self, text: str) -> None:
+        """A part of the line that is no text to the reader: it miscounts a quote in it, and
+        takes a ``${`` in it for open."""
+        self.differs = self.differs or any(mark in text for mark in ("'", '"', "${"))
+
+    def read(
+        self, s: str, start: int, close: str, depth: int, body: bool = False
+    ) -> Tuple[str, int]:
+        """The commands from ``start`` to the ``close`` that ends them (``)``), or to the end
+        of ``s``, written back; and the place after them. ``body``: a here-document's."""
+        inside = depth > 0 and not body  # in a command that another one holds
+        out: List[str] = []
+        i = begins = start  # ``begins``: the simple command being read
+        place = 0  # where that command begins in ``out``
+        opened = braces = cases = 0
+        value = -1  # what a name is given: how many brackets were open there, else -1
+        goes_on: Optional[bool] = None  # after an escape: whether a word begins there
+        bodies: List[Tuple[str, bool, bool]] = []
+        while i < len(s):
+            self.look(depth)
+            ch = s[i]
+            # a word begins here: not after an escaped blank, and after an escaped line end
+            # where one began before it
+            word = i == start or s[i - 1] in " \t\n;&|()" if goes_on is None else goes_on
+            goes_on = None
+            opens = _BODY_OPENS.match(s, i)
+            if ch == ("\\" if self.shell else "`"):
+                after = s[i + 1 : i + 2]
+                self.miscounts(after)
+                self.differs = self.differs or after == "\n"
+                goes_on = word and after == "\n"
+                # an escaped quote is a letter; an escaped line end goes on with the line
+                out.append({"'": "_", '"': "_", "\n": ""}.get(after, ch + after))
+                i += 2
+            elif ch == "'" or (self.shell and s.startswith("$'", i)):
+                piece, i = self.single(s, i)
+                out.append(piece)
+            elif ch == '"':
+                held, end = self.text(s, i + 1, depth)
+                if end < 0:
+                    self.differs = True
+                    i += 1
+                    continue
+                quote = '"'
+                if not self.shell and held.endswith("\\"):
+                    # `"src\"`: a folder's end to PowerShell, an escaped quote to the reader
+                    self.differs = True
+                    if any(mark in held for mark in "$`'"):
+                        held += "\\" * (len(held) - len(held.rstrip("\\")))
+                    else:
+                        quote = "'"
+                out.append(quote + held + quote)
+                i = end + 1
+            elif ch == "`":
+                ran, i = self.ticks(s, i, depth, False, value >= 0 or inside)
+                out.append(ran or "")
+            elif s.startswith("$(", i):
+                piece, i = self.read(s, i + 2, ")", depth + 1)
+                out.append(f"$({piece})")
+            elif ch == "#" and word and not braces and (not depth or s.find("\n", i) >= 0):
+                # a comment, not the `#` of `${a/ #/b}`. One in a text's command, with no
+                # line after it, would leave the text open: read on there
+                end = s.find("\n", i)
+                end = end if end >= 0 else len(s)
+                self.miscounts(s[i:end])
+                i = end
+            elif not self.shell and s.startswith("<#", i):
+                end = s.find("#>", i)
+                self.miscounts(s[i:end])
+                i = end + 2 if end >= 0 else i + 2
+            elif not self.shell and s[i : i + 2] in ("@'", '@"') and f"\n{s[i + 1]}@" in s[i:]:
+                end = s.index(f"\n{s[i + 1]}@", i)
+                self.miscounts(s[i + 2 : end])
+                out.append("''")
+                i = end + 3
+            elif opens:
+                name = opens.group(2) or opens.group(3) or opens.group(4)
+                bodies.append((name, bool(opens.group(1)), bool(_WRITES_BODY.match(s, begins))))
+                i = opens.end()
+            elif ch == "\n" and bodies:
+                i += 1
+                for name, dash, written in bodies:
+                    ends = re.compile(("^\t*" if dash else "^") + re.escape(name) + "$", re.M)
+                    last = ends.search(s, i)
+                    if last is None:
+                        break  # it never ends: the lines after it are read as commands
+                    text, i = s[i : last.start()], last.end()
+                    self.miscounts(text)
+                    if not written:
+                        out += ["\n", self.read(text, 0, "", depth + 1, True)[0]]
+                out.append("\n")
+                bodies, begins, place, value = [], i, len(out), -1
+            else:
+                if self.shell and word and s[i : i + 4] in ("case", "esac"):
+                    if not s[i + 4 : i + 5].isalnum() and _CASE_WORD.search(
+                        s[max(start, i - 12) : i]
+                    ):
+                        cases = cases + 1 if ch == "c" else max(cases - 1, 0)
+                if ch == "{" and (braces or s[i - 1 : i] == "$"):
+                    braces += 1
+                elif ch == "}" and braces:
+                    braces -= 1
+                elif ch == "(":
+                    opened += 1
+                elif ch == ")" and opened:
+                    opened -= 1
+                elif ch == ")" and close and not braces:
+                    if not cases:
+                        return self.within(out), i + 1
+                    ch = ";"  # a pattern's end: to the reader it would end the command
+                if ch in ";&|)\n" or (ch == "(" and (value < 0 or not self.shell)):
+                    begins, place = i + 1, len(out) + 1
+                if ch in (" \t\n;&|" if self.shell else "\n;&|") and opened <= value:
+                    value = -1
+                out.append(ch)
+                i += 1
+                if (
+                    ch == "="
+                    and s[i : i + 1] not in ("=", "~")
+                    and s[i - 2 : i - 1] not in ("!", "<", ">")
+                ):
+                    if self.shell and self.empty(out, place, s, i):
+                        self.differs = True
+                        out.append("''")  # the reader takes the next word for the value
+                        continue
+                    # what follows is a value to the reader, beside its name or after a
+                    # blank (`[ "$a" = "$(cat f)" ]`)
+                    value = opened
+                    while s[i : i + 1] in (" ", "\t"):
+                        out.append(s[i])
+                        i += 1
+        self.differs = self.differs or close == ")"
+        return self.within(out), i
+
+    def empty(self, out: List[str], place: int, s: str, i: int) -> bool:
+        """Whether the ``A=`` at the end of ``out`` gives a name nothing: for the command
+        after it (``LC_ALL= cat f``), or at the end of its own (``export A=``). Not an
+        argument with another after it (``chmod go= f``)."""
+        if s[i : i + 1] not in ("", *" \t\n;&|)"):
+            return False
+        _judging_in_time()  # what stands before it is read whole, for each such name
+        before = "".join(out[place:-1])
+        name = re.search(r"(?:^|[\s{,])([A-Za-z_]\w*)$", before)
+        if name is None:
+            return False
+        leads = _LEADS.match(before)
+        first = _NAMES.fullmatch(before, leads.end() if leads else 0, name.start(1))
+        return first is not None or _ENDS.match(s, i) is not None
+
+    def single(self, s: str, i: int) -> Tuple[str, int]:
+        """The text in single quotes at ``i``, or in bash's ``$'...'``: it runs nothing."""
+        escapes = s[i] == "$"
+        first = last = i + 1 + escapes
+        while last < len(s) and s[last] != "'":
+            last += 2 if escapes and s[last] == "\\" else 1
+        self.look(0, last - i)
+        if last >= len(s):
+            self.differs = True
+            return "", first
+        held = s[first:last]
+        if escapes:
+            self.miscounts(held)
+            held = held.replace("\\'", "_")
+        return s[i:first] + held + "'", last + 1
+
+    @staticmethod
+    def shut(s: str, i: int) -> int:
+        """The place of the backtick that ends the command the one at ``i`` begins, or -1."""
+        last = i + 1
+        while last < len(s) and s[last] != "`":
+            last += 2 if s[last] == "\\" else 1
+        return last if last < len(s) else -1
+
+    def ticks(
+        self, s: str, i: int, depth: int, quoted: bool, given: bool
+    ) -> Tuple[Optional[str], int]:
+        """The command in the backticks at ``i``, written back, and the place after it; none
+        where they never close (the backtick is left out, as a quote is). It is written
+        ``$( )`` in double quotes (``quoted``), in what a name is given or in another command
+        (``given``), and where it holds what the reader miscounts; anywhere else it stays as it
+        is. The reader reads it there but where letters stand straight after it
+        (``echo `cat f`.txt``), and a value that begins with ``~`` is not taken for one given:
+        ``SECURITY.md`` states both. The reader takes ``$(a).`` for a command that may print
+        nothing, so for the folder ``.``, but ``Use `a`.`` is a sentence: there a letter stands
+        before the full stop. So it does where one more backtick that never closes, left out
+        here, stands before the full stop: PowerShell's ``"`t``."``, a tab, a backtick and a
+        full stop. Bash runs no line with such a backtick."""
+        last = self.shut(s, i)
+        if last < 0:
+            self.differs = True
+            return None, i + 1
+        held = s[i + 1 : last]
+        run = re.sub(r'\\([`\\$"])' if quoted else r"\\([`\\$])", r"\1", held)
+        read = self.read(run, 0, "", depth + 1)[0]
+        if read == run and not given and not quoted:
+            return f"`{held}`", last + 1
+        self.differs = True
+        after = last + 1
+        if s.startswith("`", after) and self.shut(s, after) < 0:
+            after += 1
+        stop = "_" if (_STOP_IN_TEXT if quoted else _STOP).match(s, after) else ""
+        return f"$({_escaped(read) if quoted else read}){stop}", last + 1
+
+    def text(self, s: str, i: int, depth: int) -> Tuple[str, int]:
+        """The text in double quotes from ``i``, written back, and the place of the quote that
+        ends it, or -1."""
+        held: List[str] = []
+        while i < len(s) and s[i] != '"':
+            self.look(depth)
+            if s[i] == ("\\" if self.shell else "`"):
+                held.append(s[i : i + 2])
+                i += 2
+            elif s[i] == "`":
+                ran, i = self.ticks(s, i, depth, True, False)
+                held.append(ran or "")
+            elif s.startswith("$(", i):
+                run, i = self.read(s, i + 2, ")", depth + 1)
+                self.differs = self.differs or '"' in run  # to the reader it ends the text
+                held.append(f"$({_escaped(run)})")
+            else:
+                held.append(s[i])
+                i += 1
+        return self.within(held), i if i < len(s) else -1
+
+
+def _in_single(m: "re.Match[str]") -> str:
+    """A text in double quotes, its letters in single quotes and its names bare (``"it's $b"``
+    as ``'it_s '$b``; letters beside a name bare too where that is the same, ``$b/src``), or
+    as it stands where that is not the same."""
+    parts = _NAME_IN_TEXT.split(m.group(1).replace("'", "_"))
+    if any(re.search(r"[`$]|\\[$`\"\\\n]", letters) for letters in parts[::2]):
+        return m.group()
+    bare = len(parts) > 1
+    return (
+        "".join(
+            p if n % 2 or (bare and _PLAIN.fullmatch(p)) else f"'{p}'"
+            for n, p in enumerate(parts)
+            if p
+        )
+        or "''"
+    )
+
+
+def _escaped(run: str) -> str:
+    """A command as it is written in a text in double quotes, for a reader that ends the
+    text at the first quote that is not escaped, and reads an escaped one in a command of the
+    text as a letter (``"$(grep -r "x" src)"``)."""
+    run = _TEXT_IN_TWO.sub(_in_single, run)
+    # from the first backslash of a run alone: from each, a long run took its square in steps
+    return re.sub(r'(?<!\\)(\\*)"', lambda m: m.group(1) * 2 + '\\"', run)
+
+
+def _in_step(line: str, powershell: bool) -> List[str]:
+    """``line`` as :class:`_InStep` writes it back, as bash's line and, with
+    ``powershell``, as PowerShell's, where either differs to the reader. Raises
+    :class:`_TooManyNames` past :data:`_TEXT_DEPTH` or :data:`_TEXT_STEPS`, or where a part
+    written back is longer than a line may be (:meth:`_InStep.within`). Looks at the
+    call's clock before each, and in it at every :data:`_TEXT_LOOK` letters."""
+    steps = []
+    for shell in (True, False) if powershell else (True,):
+        _judging_in_time()
+        steps.append(_InStep(line, shell))
+    return [w for w in dict.fromkeys(s.written for s in steps if s.differs) if w != line]
 
 
 #: the most readings of a line its PowerShell loops and the scripts in its strings are
@@ -2076,11 +2440,32 @@ def _linked(text: str) -> Optional[str]:
     return out if out != text else None
 
 
+class _KeptReadings:
+    """What each text of a line was read as (:func:`recusal._powershell.read_line`), and in
+    how many steps, held by one call (:class:`_Call`): the readings of a line's copies hold
+    the same texts again and again. A text not read to its end is not kept."""
+
+    def __init__(self) -> None:
+        self.found: Dict[str, Tuple[Union[_powershell.Loop, _powershell.Reading], int]] = {}
+        self.letters = 0
+
+    def keep(
+        self, text: str, found: Union[_powershell.Loop, _powershell.Reading], steps: int
+    ) -> None:
+        made = found.copies if isinstance(found, _powershell.Loop) else [found.text]
+        letters = len(text) + sum(map(len, made))
+        if self.letters + letters <= _READ_LETTERS:
+            self.letters += letters
+            self.found[text] = found, steps
+
+
 def _powershell_words(
     cmd: str,
     deadline: float = float("inf"),
     needles: Tuple[str, ...] = (),
     listed: Optional[Callable[..., List[str]]] = None,
+    kept: Optional[_KeptReadings] = None,
+    bare: Optional[_powershell.Bare] = None,
 ) -> List[str]:
     """``cmd`` read again as PowerShell (:mod:`recusal._powershell`), in two ways, each
     reading judged whole beside the line as written and never in its place.
@@ -2098,13 +2483,19 @@ def _powershell_words(
     protected items of a folder ``Get-ChildItem`` lists.
 
     Every line is read: there is no form a line must hold first. Raises
-    :class:`_TooManyNames`, refusing the line, past ``_POWERSHELL_COPIES`` copies,
+    :class:`_TooManyNames`, refusing the line, past ``_MAX_CMD_LEN`` letters in it,
+    ``_POWERSHELL_COPIES`` copies,
     ``_POWERSHELL_READINGS`` readings in all, ``_POWERSHELL_CHARS`` letters in them, or a
     cap of the reader's own (the steps all the
     readings may take together, a value's length, the variables set, the depth of
-    brackets, how deep a script lies in strings, the names written)."""
+    brackets, how deep a script lies in strings, the names written). Looks at the call's
+    clock before each reading (:func:`_judging_in_time`).
+
+    ``kept``: what the call has read before; a text read again takes the steps it took, and
+    is read anew where they are more than are left. ``bare``: given the readings there are
+    for no ``needles``, or that they are not known (:class:`recusal._powershell.Bare`)."""
     if len(cmd) > _MAX_CMD_LEN:
-        return []
+        raise _TooManyNames  # never as no reading: a reading of the line grew past its limit
     line = _powershell.unbroken(cmd)
     # every reading is read from its start, and all of them from one budget of steps
     budget = [_powershell.MAX_STEPS]
@@ -2114,7 +2505,16 @@ def _powershell_words(
         read: Dict[str, str] = {}
 
         def first_loop(s: str) -> Optional[Tuple[int, int, List[str]]]:
-            found = _powershell.read_line(s, budget)
+            _judging_in_time()  # before each reading: past the call's time it is refused
+            known = kept.found.get(s) if kept is not None else None
+            if known is not None and known[1] <= budget[0]:
+                found = known[0]
+                budget[0] -= known[1]
+            else:
+                left = budget[0]
+                found = _powershell.read_line(s, budget)
+                if kept is not None:
+                    kept.keep(s, found, left - budget[0])
             if isinstance(found, _powershell.Loop):
                 return found.start, found.end, found.copies
             if found.worked or s != text:
@@ -2136,12 +2536,26 @@ def _powershell_words(
         bases = list(dict.fromkeys((line, _powershell.canonical(line))))
         texts = list(dict.fromkeys(t for base in bases for t in [base] + evaluated(base)))
         for text in texts + [made for made in map(_linked, texts) if made is not None]:
+            _judging_in_time()
             out.append(text)
-            spelled = _powershell.named(text, needles, listed, evaluated, budget, scripts)
+            spelled = _powershell.named(text, needles, listed, evaluated, budget, scripts, bare)
             if spelled is not None:
                 out.append(spelled)
+    except _powershell.TooDeep:
+        raise _TooDeep from None
     except _powershell.TooMuch:
         raise _TooManyNames from None
+    if bare is not None:
+        try:
+            bare.texts = _whole_readings(cmd, bare.texts, bare.scripts)
+        except _TooManyNames:
+            bare.refused = True
+        bare.refused = bare.refused or bare.steps > budget[0]
+    return _whole_readings(cmd, out, scripts)
+
+
+def _whole_readings(cmd: str, out: List[str], scripts: List[str]) -> List[str]:
+    """The readings of :func:`_powershell_words`, each once, and none past the caps."""
     # a string the line may run as a script is a line too: `iex 'cd .codex; sc hooks.json x'`
     out = list(dict.fromkeys(out + scripts))
     out += [made for made in map(_linked, out) if made is not None]
@@ -2241,7 +2655,7 @@ _NTFS_STREAM = re.compile(r":(?:\$i30)?:\$(?:index_allocation|data)\b", re.IGNOR
 def _forget_paths() -> None:
     """Empty the answers kept for one judgment (:func:`_norm_path`,
     :func:`recusal._credentials.store_of`, :func:`recusal._credentials.leads`): each call
-    starts as a hook's own process does, and no command's text is kept past its call. Each
+    starts as a hook's own process does, and none of these is kept past its call. Each
     depends on the text alone, so a call in another thread loses time by it and no answer;
     what depends on more is held by the call (:class:`_Call`)."""
     _NORM_PATH_CACHE.cache_clear()
@@ -3313,8 +3727,11 @@ _MAX_MATCHES = 1 << 20
 _MAX_RESOLVED = _MAX_ENTRIES
 #: Folders a `**` reads down: `venv/lib/python3.12/site-packages/x.pth` is four
 _GLOBSTAR_DEPTH = 5
-#: Seconds every reading of a line may take from disk in all: a line that needs longer is
-#: refused, whatever part of the reading is slow
+#: Seconds a call may spend reading from disk in all, every command value it carries
+#: together (``_Call.disk_seconds``: each pass that reads a line's wildcards, short names
+#: and links, and the protected folders' listings): a line read past them is refused,
+#: whatever part of the reading is slow. The copies a line's loops make and its parameters'
+#: values are made by as many seconds from the call's start
 _READ_SECONDS = 15.0
 #: Seconds reading and judging every reading of a line may take before the next is judged,
 #: well inside Codex's 60-second hook limit: past them the line is refused. Checked again
@@ -3324,6 +3741,14 @@ _JUDGE_SECONDS = 30.0
 
 class _TooManyNames(Exception):
     pass
+
+
+class _TooDeep(_TooManyNames):
+    """:class:`recusal._powershell.TooDeep`: refused, and another asker may have room."""
+
+
+class _TooLate(_TooManyNames):
+    """Copies not made by the time they were given: another asker may be given longer."""
 
 
 #: A network path (`\\host\share`, `//host/share`, `\\?\UNC\host\share`): the gate reads
@@ -3812,12 +4237,21 @@ class _Call:
     """What judging one call works out once and asks again. Made as the call begins and
     dropped as it ends (:func:`deny_list_policy`), so a call judged in another thread or
     task, or begun inside this one, has its own: none can empty a table this one reads from,
-    move its clock, or give it a path read from another folder, and no command's text is
+    move its clock, or give it a path read from another folder, and nothing it holds is
     kept past its call. ``protected`` and ``listed_now`` are the policy's."""
 
-    def __init__(self, protected: Sequence[str], listed_now: Callable[..., Iterable[str]]) -> None:
+    def __init__(
+        self,
+        protected: Sequence[str],
+        listed_now: Callable[..., Iterable[str]],
+        other: bool = False,
+    ) -> None:
         #: when the call began: one clock, shared by every command value it carries
         self.started = time.monotonic()
+        #: the seconds the call has spent reading from disk so far (:data:`_READ_SECONDS`):
+        #: each pass of :func:`_long_names` and each protected folder's listing, summed on
+        #: ``time.perf_counter()``. They never overlap, so the sum is the time
+        self.disk_seconds = 0.0
         #: the folder the gate runs in, taken once, as the call begins ("" where it cannot
         #: be read): the one a relative name is made whole from and a line is read to begin
         #: in. A wildcard, a listing and a link are read from disk, where the process is
@@ -3826,6 +4260,8 @@ class _Call:
             self.here = os.getcwd()
         except OSError:
             self.here = ""
+        #: whether a tool other than `Bash` is called, whose shell may be PowerShell
+        self.other = other
         #: whether a folder and a word, joined, name a protected path
         self.joined_names: Dict[Tuple[str, bool], bool] = {}
         #: whether a folder or a word holds a part of a protected name
@@ -3839,6 +4275,15 @@ class _Call:
         #: :data:`_STORE_READERS` was given them, for the next, and how many letters they hold
         self.made: Dict[Tuple[Any, ...], Tuple[str, ...]] = {}
         self.made_letters = 0
+        #: whether one of them was not kept for its letters, and which of them are refused
+        #: for their size (never for the clock or the depth of the stack)
+        self.made_full = False
+        self.refused: Set[Tuple[Any, ...]] = set()
+        #: what the texts of the line's copies were read as, as PowerShell
+        self.read = _KeptReadings()
+        #: each line the gate's own reader of stores has read, and the work that took: read
+        #: once more, written back, where nothing refuses the call
+        self.lines: Dict[str, int] = {}
 
 
 #: the call being judged, one for each thread or task that judges one: set as it begins and
@@ -3846,6 +4291,16 @@ class _Call:
 _CALL: "contextvars.ContextVar[Optional[_Call]]" = contextvars.ContextVar(
     "recusal_deny_list_call", default=None
 )
+
+
+def _judging_in_time() -> None:
+    """A look at the clock of the call being judged (:data:`_CALL`): past
+    :data:`_JUDGE_SECONDS` from its start the call stops with
+    :class:`recusal._credentials.TooSlowToJudge`, and is refused as too slow to judge
+    (:func:`deny_list_policy`), nothing it read kept. No look outside a call."""
+    call = _CALL.get()
+    if call is not None and time.monotonic() - call.started > _JUDGE_SECONDS:
+        raise _credentials.TooSlowToJudge
 
 
 _CD_WORDS = ("cd", "pushd", "chdir", "set-location", "sl", "push-location")
@@ -4079,7 +4534,15 @@ def _rooted(name: str) -> bool:
 
 def _moved_or_removed(words: List[str]) -> List[str]:
     """What a simple command moves or removes: every path a remove names, and every path a
-    move names but its destination (its last, or the value of ``-Destination`` or ``-t``)."""
+    move names but its destination (its last, or the value of ``-Destination`` or ``-t``,
+    also last of a cluster or glued: :func:`recusal._credentials.names_target`). Where the
+    line may be for either shell, what it moves in one of them."""
+    readings = [_moved_as(words, c) for c in _credentials.cluster_readings()]
+    return list(dict.fromkeys(path for named in readings for path in named))
+
+
+def _moved_as(words: List[str], cluster: bool) -> List[str]:
+    """:func:`_moved_or_removed`, with the clusters of a move read or not."""
     lowered = [os.path.basename(w.replace("\\", "/")).lower() for w in words]
     for i, word in enumerate(lowered):
         stem = word[:-4] if word.endswith(".exe") else word
@@ -4096,14 +4559,11 @@ def _moved_or_removed(words: List[str]) -> List[str]:
                 skip = False
                 continue
             low = arg.lower()
-            if stem in _MOVE_WORDS and (
-                low.startswith("-destination") or low in ("-t", "--target-directory")
-            ):
+            target = _credentials.names_target(arg, cluster)
+            if stem in _MOVE_WORDS and (low.startswith("-destination") or target is not None):
                 destination = True
-                skip = ":" not in low and "=" not in low  # its value is the next word
-                continue
-            if low.startswith("--target-directory="):
-                destination = True
+                # its value is the next word
+                skip = target is True or (target is None and ":" not in low and "=" not in low)
                 continue
             path = _path_word(arg)
             if path is not None:
@@ -4490,6 +4950,8 @@ def analyze_command(
             readings = _tool_readings(
                 spoken, variants if spoken == raw else _command_readings(spoken)
             )
+        except _credentials.TooSlowToJudge:
+            raise  # a call past its time is refused for that, never judged on
         except Exception as exc:  # noqa: BLE001 - refused below
             failed = exc
         for tool in ((gate_plugins,) if gate_plugins else ()) + tools:
@@ -4497,6 +4959,8 @@ def analyze_command(
                 if failed is not None:
                     raise failed
                 done = _tool_switched_off(tool, readings)
+            except _credentials.TooSlowToJudge:
+                raise
             except Exception as exc:  # noqa: BLE001 - refused, never let through
                 done = [f"could not be judged ({type(exc).__name__}) for what it does to part"]
             if done and tool is gate_plugins:
@@ -4530,6 +4994,8 @@ def analyze_command(
                 spoken_init, variants if spoken_init == raw else _command_readings(spoken_init)
             ).texts
         )
+    except _credentials.TooSlowToJudge:
+        raise
     except Exception:  # noqa: BLE001 - a line this cannot judge is refused
         grants = True
     if grants:
@@ -4566,6 +5032,203 @@ def analyze_command(
     return findings
 
 
+# -- a destructive command judged by its words ---------------------------------------------
+# Beside the patterns above, whose look ends at a long path, `'R&D'`, `find`'s `\;` or `2>&1`.
+# THE LAW: the words only add. They never conclude less than the patterns do on the same line,
+# and no word among them (an option, a value, a dry run) takes a refusal away. They do not copy
+# what the patterns read inside a name: `git clean -e 'R;-fdx'` cleans nothing by force.
+
+#: what these rules read for: a text that holds none of them is not split
+_WORDED_PROGRAM = re.compile(
+    r"(?<![\w-])(?:find|git|chmod|truncate|rd|rmdir|del|erase|ri|remove-item|nc|ncat|netcat"
+    r"|socat|(?:io\.)?directory)(?![\w-])|\$'"
+)
+#: the programs that run the one named after their own options, each with the options that take
+#: a value. The list is closed: behind any other (`doas`, `eval`, `docker exec`) nothing is read
+_GIVEN_A_PROGRAM: Dict[str, FrozenSet[str]] = {
+    name: _sessions._WRAPPERS[name][0] for name in ("sudo", "env", "time", "nice", "nohup")
+}
+_GIVEN_A_PROGRAM["xargs"] = frozenset({"-I", "-n", "-P", "-L", "-d", "-a", "-E", "-s"})
+_GIT_VALUES = frozenset(
+    "-C -c --git-dir --work-tree --namespace --config-env --attr-source --super-prefix".split()
+)
+_REVERSE, _UNREAD_NESTED, _NOT_SPLIT = "reverse_shell", "nested_too_deep", "words_not_read"
+_FORCED = r" (?:--force(?!-create)|-[a-z]*f)"
+#: each program (`git` with its command) with what it loses and the words that say so, in small
+#: letters, a blank before each word and none inside one. `=`: the name as written, since
+#: `x/del` is another program than `del`
+_WORDS_LOSE = [
+    (names.split("|"), told, re.compile(said))
+    for names, told, said in (
+        ("find", "destructive", r" -delete\b"),
+        # the group: the first of them once, not each in its turn
+        (
+            "find",
+            "destructive",
+            r"^(?=(.*? -(?:exec|ok)))\1.*(?<![\w.-])(?:rm|shred|unlink|truncate|dd|mv)(?:\.exe)?(?![\w.-])",
+        ),
+        ("truncate", "destructive", r" (?:-[a-z]*s ?|--size[= ])0\b"),
+        ("rd|rmdir", "destructive", r" /s\b"),
+        ("del|erase", "destructive", r" /[sq]\b"),
+        (
+            "=rd|=rmdir|=del|=erase|=ri|remove-item",
+            "destructive",
+            r" -r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?![\w-])",
+        ),
+        ("nc|ncat|netcat", _REVERSE, r" -[\w-]*e"),
+        ("socat", _REVERSE, r"[ !](?:exec|system):"),
+        (
+            "chmod",
+            "chmod -R 777",
+            r"^(?=.* (?:-[a-z]*r|--recursive\b)).*[ ,](?:[0-7]?777"
+            r"|(?=[ug]*[ao])[ugoa]*[+=](?=[rxst]*w)[rwxst]*)(?![^ ,])",
+        ),
+        ("git clean", "git clean", r" --?[a-z]{0,8}f"),
+        ("git push", "git push --force", _FORCED + r"| \+."),
+        ("git reset", "reset --hard", r" --hard\b"),
+        ("git checkout", "destructive", _FORCED + r"| --(?![^ ])| \.(?![^ /])"),
+        ("git switch", "destructive", _FORCED + r"| --discard-changes"),
+        ("git restore", "destructive", r""),
+        ("git worktree", "destructive", r"^ remove\b.*" + _FORCED),
+        ("git stash", "destructive", r"^ (?:drop|clear)(?![\w-])"),
+        ("git branch", "git history loss", r"^(?=.* (?:--delete|-[a-z]*d)).*" + _FORCED),
+        ("git tag", "git history loss", r" (?:-d|--delete)\b"),
+        ("git push", "git history loss", r" (?:-d|--delete|--mirror|--prune)\b| :[^ :]"),
+        ("git reflog", "git history loss", r"^ (?:expire|delete)(?![\w-])"),
+        ("git gc", "git history loss", r" --prune=(?:now|all)\b"),
+        ("git prune", "git history loss", r""),
+        ("git update-ref", "git history loss", r" -d\b"),
+    )
+]
+_BRANCH_FORCED = re.compile(rf" -(?=[{_GIT_BRANCH_SHORT}]*[DMC])[{_GIT_BRANCH_SHORT}]+(?![^ ])")
+#: PowerShell's: a quoted text or escaped letter; beside it a comment (`a<#` begins none), a
+#: redirection with its target, a quoted text's end with an option against it (`'x'-Recurse`),
+#: and a word that a sign may be in (`--size=0`, `+main`), which its reader would end there
+_PS_STRING, _PS_BARE = r"'[^']*'|\"(?:`.|[^\"`])*\"", r"`.|[^\s;|&(){}'\"`]"
+_PS_QUOTED = r"(?s:`.|@(?P<q>['\"])\n.*?(?:\n(?P=q)@|\Z)|" + _PS_STRING + ")"
+_PS_READ = re.compile(
+    rf"(?s)(?P<kept>{_PS_QUOTED})|(?:(?<![^\s;(){{}}|&,'\"@\]])|(?<=#>)|(?<=&\d))<#.*?(?:#>|\Z)"
+    r"|(?<![^\s;(){}|&'\"])#[^\n]*|(?:(?<![^\s;(){}|&])[1-6*])?>"
+    rf"(?:&\d|>?[ \t]*(?:{_PS_STRING}|(?:{_PS_BARE})(?:{_PS_BARE}|{_PS_STRING})*))"
+    r"|(?<=[^`]['\"])(?=-)|(?<=[@)\]])(?=(?i:-rec))|(?<![^\s;(){}|&,])"
+    rf"(?P<word>[\w+./\\~-](?:{_PS_STRING}|`.|[^\s;|&(){{}}'\"`,>])*)"
+)
+_PS_SIGNS = {ord("="): "\ue100", ord("+"): "\ue101"}
+#: .NET's removal is a call, not a command: read with each comment and quoted text empty
+_NET_FOLDER_REMOVAL = re.compile(
+    r"\bdirectory\]?\s*::\s*delete\s*\([^;\n]*?,(?!\s*" + _NO_RECURSION + r"\s*\))", re.IGNORECASE
+)
+#: where bash ends a word before a redirection with no blank between them (`-fdx>log`)
+_REDIRECTED = re.compile(r"(?:(?<=[^\s<>&\d])|(?<=[^\s<>&\d]\d))(?=&?[<>])")
+_SETS = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=")
+
+
+def _words_lose(words: List[str], depth: int) -> Set[str]:
+    """What one simple command loses, by its first word or the program that one runs."""
+    if depth > _sessions._MAX_DEPTH:
+        return {_UNREAD_NESTED}  # `find -exec find -exec ...`
+    name = _sessions._name(words[0].replace("\\", "/")) if words else ""
+    while name in _GIVEN_A_PROGRAM or (words and _SETS.match(words[0])):
+        words = _sessions._after_options(words[1:], _GIVEN_A_PROGRAM.get(name, frozenset()), 0)
+        words += ["{}"] * (name == "xargs")  # what it adds after them
+        name = _sessions._name(words[0].replace("\\", "/")) if words else ""
+    rest = [re.sub(r"\s", "\x1f", word) for word in words[1:]]
+    names, found = {name, *("=" + word.lower() for word in words[:1])}, set()
+    if name and _sessions._SHELL.fullmatch(name):
+        at = next((k for k, w in enumerate(rest) if re.match(r"-[A-Za-z]*c", w)), len(rest))
+        for script in words[at + 2 :]:  # any of them: `-c -o pipefail '...'`
+            found |= _lines_lose(script, depth + 1)
+    elif name == "find":
+        runs = [k for k, word in enumerate(rest) if re.match(r"-(?:exec|ok)", word)]
+        for k, end in zip(runs, runs[1:] + [len(rest)]):
+            found |= _words_lose(words[k + 2 : end + 1], depth + 1)
+    elif name == "git":
+        verb, *rest = _sessions._after_options(rest, _GIT_VALUES, 0) or [""]
+        names, low = {"git " + verb.lower()}, [word.lower() for word in rest]
+        if verb.lower() == "branch" and _BRANCH_FORCED.search(" " + " ".join(rest)):
+            found.add("git history loss")
+        # set or unset: behind an option of git's (`git -C x config`), where the pattern does
+        # not look, the setting's name with nothing after it is only read
+        reads = words[1:2] != [verb] and not any(re.match(r"--un|unset", word) for word in low)
+        if verb.lower() == "config" and "core.hookspath" in (low[:-1] if reads else low):
+            found.add("git hooksPath redirect")
+    line = "".join(" " + word.lower() for word in rest)
+    return found | {told for keys, told, rx in _WORDS_LOSE if names & {*keys} and rx.search(line)}
+
+
+def _lines_lose(text: str, depth: int = 0) -> Set[str]:
+    """What the commands of ``text`` lose, split as bash splits it, with what its ``$(...)``
+    run. Nested deeper than :data:`recusal._sessions._MAX_DEPTH`, a text that names one of
+    these programs is not read, and is refused for that."""
+    low = text.lower()
+    if not _WORDED_PROGRAM.search(low + " " + _deobfuscate(low)):
+        return set()
+    if depth > _sessions._MAX_DEPTH:
+        return {_UNREAD_NESTED}
+    line, bodies = _sessions._lex(re.sub(r"(?i)\$\{?ifs\}?", " ", text), "words")
+    found: Set[str] = set().union(*(_lines_lose(body, depth + 1) for body in bodies))
+    for part in _sessions._PARTS.split(re.sub(r"(?<!=)\(|\)", "\n", line)):
+        for stage in _sessions._STAGES.split(part):
+            try:
+                split = shlex.split(_REDIRECTED.sub(" ", stage))
+            except ValueError:  # a quote never closed: more words, never fewer
+                split = stage.split()
+            # an empty word is one (`core.hooksPath ''`), and the last is no `done` of a loop
+            split = [word.replace(_sessions._BACKSLASH, "\\") or "''" for word in split] + [""]
+            words, _ = _sessions._redirections(_sessions._ungroup(split))
+            found |= _words_lose([_sessions._unmask(word) for word in words], depth)
+    return found
+
+
+def _powershell_lines_lose(text: str) -> Set[str]:
+    """The same, split as PowerShell splits it. A string of the line that may be run as a script
+    is one of the line's readings (:func:`_powershell_words`), and is asked as a line."""
+    low = text.lower()
+    if not _WORDED_PROGRAM.search(low + " " + _deobfuscate(low)):
+        return set()
+    text = _PS_READ.sub(lambda m: m["kept"] or (m["word"] or " ").translate(_PS_SIGNS), text)
+    reader = _powershell._Names((), None, None, [_powershell.MAX_STEPS])
+    found: Set[str] = set()
+    marks, signs = {"-": "-{}", ":": "-{}:"}, {ord("\ue100"): "=", ord("\ue101"): "+"}
+    for command in reader.script(_powershell.unbroken(text), None, 0, None).commands:
+        words = [marks.get(kind, "{}").format(word) for kind, word in command.words]
+        found |= _words_lose([word.translate(signs) for word in words], 0)
+    if _NET_FOLDER_REMOVAL.search(re.sub(_PS_QUOTED, "''", text)):
+        found.add("destructive")
+    return found
+
+
+def _worded_findings(command: str) -> List[Finding]:
+    """What ``command`` is refused for by its words, in the shell the call's lines are for, or in
+    each where it may be either. A line that cannot be split into them is refused for that."""
+    _judging_in_time()
+    lost: Set[str] = set()
+    for shell, read in (("bash", _lines_lose), ("powershell", _powershell_lines_lose)):
+        if _credentials._SHELL.get() in (shell, "") and len(command) <= _MAX_CMD_LEN:
+            try:
+                lost |= read(command)
+            except _credentials.TooSlowToJudge:
+                raise  # a call past its time is refused for that, never judged on
+            except Exception:  # noqa: BLE001 - it names one of the programs, and is not read
+                lost.add(_NOT_SPLIT)
+    operations = sorted(lost - {_UNREAD_NESTED, _NOT_SPLIT, _REVERSE})
+    said = {
+        _UNREAD_NESTED: "refusing a command nested too deeply in others to be read",
+        _NOT_SPLIT: "refusing a command that could not be split into its words",
+        _REVERSE: "refusing a command that looks like a reverse/bind shell",
+        "destructive_command": f"refusing destructive command ({', '.join(operations)})",
+    }
+    lost |= {"destructive_command"} if operations else set()
+    kept = {"destructive_command": {"operations": operations}}
+    return [
+        Finding.fail(
+            check, severity="CRITICAL", message=message, command=command, **kept.get(check, {})
+        )
+        for check, message in said.items()
+        if check in lost
+    ]
+
+
 def deny_list_policy(
     *,
     protected_paths: Sequence[str] = DEFAULT_PROTECTED_PATHS,
@@ -4586,7 +5249,7 @@ def deny_list_policy(
     Coverage is tool-agnostic where it matters: the Bash command analysis also runs on any
     tool that carries a command under a command-like key (an MCP shell), and a generic
     kill-switch guard refuses any non-read tool (Write/Edit or an MCP filesystem tool) that
-    touches a protected control path, so the gate cannot be disabled through a side channel.
+    touches a protected control path, to close the side channels found so far.
 
     - ``protected_paths``: control-path substrings whose edit/removal is refused (default:
       the dogfood gate's ``.claude/settings``, ``.claude/hooks``, ``recusal/``, ``.git/hooks``,
@@ -4595,8 +5258,8 @@ def deny_list_policy(
     - ``protected_packages``: distribution names whose package-manager mutation is refused
       (default: ``recusal``, the package the gate imports; ``pip uninstall recusal`` or an
       install-time shadow changes the enforcement code without touching a protected path).
-      An install is refused through pip and uv; a removal through every Python package
-      manager: pip, uv, ``uv tool``, pipx, poetry, pdm, pipenv, conda, mamba, micromamba.
+      An install is refused through pip and uv; a removal by name through pip,
+      uv, ``uv tool``, pipx, poetry, pdm, pipenv, conda, mamba or micromamba.
       Names are compared canonically (PEP 503: case-insensitive, ``-``/``_``/``.`` runs
       are one separator) and substring-over-refusing, so a source argument that merely
       *contains* a protected name (``./fake-recusal``) is refused toward safety. An
@@ -4936,19 +5599,65 @@ def deny_list_policy(
         """What ``make`` (:func:`_loop_words`, :func:`_powershell_words`) gives for ``text``,
         made once in a call: both readers of a line's stores are given the same texts, and
         making them is much of the time a line of loops takes. ``deadline`` says only when
-        to stop, never what is made: what was made in time is given after it too, and what
-        was not (:class:`_TooManyNames`) is not kept. Past ``_MADE_LETTERS`` letters nothing
-        more is kept. Each is given a list of its own."""
+        to stop, never what is made: what was made in time is given after it too. What was
+        refused (:class:`_TooManyNames`) here is not kept; what :func:`make_both` was refused
+        is, by its size, and is refused again: never by the clock (:class:`_TooLate`), as a
+        line written back is given longer, nor by the depth of the stack (:class:`_TooDeep`).
+        Past ``_MADE_LETTERS`` letters nothing more is kept. Each is given a list of its
+        own."""
         call = this_call()
         key = (make, text, needles)
         kept = call.made.get(key)
         if kept is None:
+            if key in call.refused:
+                raise _TooManyNames
             kept = tuple(make(text, deadline, needles=needles) if needles else make(text, deadline))
-            letters = len(text) + sum(map(len, kept))
-            if call.made_letters + letters <= _MADE_LETTERS:
-                call.made_letters += letters
-                call.made[key] = kept
+            keep_made(key, kept)
         return list(kept)
+
+    def keep_made(key: Tuple[Any, str, Tuple[str, ...]], kept: Tuple[str, ...]) -> None:
+        """Keep one answer of :func:`made_once` for the call, where there is room for it."""
+        call = this_call()
+        letters = len(key[1]) + sum(map(len, kept))
+        if key in call.made:
+            return
+        if call.made_letters + letters > _MADE_LETTERS:
+            call.made_full = True
+            return
+        call.made_letters += letters
+        call.made[key] = kept
+
+    def make_both(text: str, deadline: float, needles: Tuple[str, ...]) -> None:
+        """What a reader of a line's stores asks :func:`made_once` for next: ``text`` read as
+        PowerShell with no name and with ``needles``, both made from one reading of it and
+        kept in that order. Where one is not known to be what it is when made alone
+        (:class:`recusal._powershell.Bare`), where making them raises, and where one was not
+        kept for its letters, nothing is kept here: each is made as it is asked for."""
+        call, bare = this_call(), _powershell.Bare()
+        key = (_powershell_words, text, needles)
+        if call.made_full or key in call.made or key in call.refused:
+            return
+        try:
+            named = _powershell_words(text, deadline, needles, None, call.read, bare)
+        except _TooDeep:
+            # a line nested nearly 64 deep, judged by a caller already some 530 frames deep,
+            # is refused for the depth of the stack; that is not kept, so the next asking is
+            # made afresh. The other way round, a text read with room and kept is given to a
+            # later asker of the same call that stands deeper in the stack, where a reading
+            # made afresh would have been refused for depth
+            return
+        except _TooLate:
+            return  # not made in the time it was given: not kept
+        except _TooManyNames:
+            call.refused.add(key)
+            return
+        except _credentials.TooSlowToJudge:
+            raise  # the call is past its time: refused for that, never read on
+        except Exception:  # noqa: BLE001 - raised again where the reading is asked for
+            return
+        if not bare.refused:
+            keep_made((_powershell_words, text, ()), tuple(bare.texts))
+            keep_made(key, tuple(named))
 
     def long_names(command: str) -> Optional[List[str]]:
         """The line with its other spellings read, then once more in each way a shell may
@@ -4961,12 +5670,29 @@ def deny_list_policy(
         None past a budget."""
         if len(command) > _MAX_CMD_LEN:
             return [command]  # refused as too long to judge; no reading is spent on it
-        line = _line_budget()  # one budget and one deadline for every reading of the line
-        # and the call's: a call carrying many command values reads them all in that time
-        started = this_call().started
-        line["budget"][3] = min(line["budget"][3], started + _READ_SECONDS)
+        line = _line_budget()  # one budget for every reading of the line
+        call = this_call()
+        started = call.started
+        # the copies the line's loops make and its parameters' values: by 15 seconds from
+        # the call's start, as each command value's are (:func:`credential_reading`)
+        copies_by = started + _READ_SECONDS
         judged_by = started + _JUDGE_SECONDS
-        longer = _long_names(command, matters, line)
+
+        def from_disk(text: str) -> Optional[str]:
+            """:func:`_long_names` of ``text``, in what is left of the call's
+            :data:`_READ_SECONDS` of reading from disk (:attr:`_Call.disk_seconds`), and
+            the pass's own seconds added to them."""
+            # the deadline the pass's looks read (`budget[3]`), set afresh at each pass: what
+            # is left of the call's reading from disk, and never past its 30 seconds
+            disk_by = min(time.monotonic() + (_READ_SECONDS - call.disk_seconds), judged_by)
+            line["budget"][3] = disk_by
+            began = time.perf_counter()
+            try:
+                return _long_names(text, matters, line)
+            finally:
+                call.disk_seconds += time.perf_counter() - began
+
+        longer = from_disk(command)
         if longer is None:
             return None
         readings = [longer]
@@ -4990,7 +5716,7 @@ def deny_list_policy(
         named: Dict[str, str] = {command: longer}  # each reading with its names, read once
         for other in dict.fromkeys(others):
             if other not in named:
-                other_longer = _long_names(other, matters, line)
+                other_longer = from_disk(other)
                 if other_longer is None:
                     return None
                 named[other] = other_longer
@@ -5008,7 +5734,7 @@ def deny_list_policy(
             sources += [named[s] for s in sources if named[s] != s]
             made: List[str] = []
             for source in dict.fromkeys(sources):
-                made += _loop_words(source, line["budget"][3])
+                made += _loop_words(source, copies_by)
             copies: Dict[str, None] = {}
             for c in dict.fromkeys(made):
                 if c in sources:
@@ -5026,7 +5752,7 @@ def deny_list_policy(
         for copy in copies:
             if time.monotonic() > judged_by:
                 return None
-            copy_longer = _long_names(copy, matters, line)
+            copy_longer = from_disk(copy)
             if copy_longer is None:
                 return None
             readings.append(copy_longer)
@@ -5139,6 +5865,21 @@ def deny_list_policy(
         # a secret file, or a name that a symlink lands on a protected path
         return write_findings(path, "delete" if operation == "delete" else "write to")
 
+    def path_named(
+        reader: Any,
+        path: str,
+        known: Sequence[Tuple[str, str]],
+        here: str,
+        contents: bool,
+        within: Sequence[str],
+    ) -> Any:
+        """What a path a tool or a patch is given names to ``reader``. One too long to read,
+        as it is written or as the whole path it is, is refused as that."""
+        try:
+            return reader.named_path(path, known, here, env_file_reads, contents, within, deep=True)
+        except _credentials.TooLongToRead:
+            return _credentials.TOO_LONG
+
     def patch_store_findings(path: str, written: str, action: str) -> List[Any]:
         """A patch path that lands on a credential store, judged as a write tool's file:
         the absolute path it lands on and the one a link resolves it to. A relative path
@@ -5165,7 +5906,7 @@ def deny_list_policy(
         for reader in _STORE_READERS:
             known = reader.places()
             for landed in paths:
-                found = reader.named_path(landed, known, here, env_file_reads, True, [], deep=True)
+                found = path_named(reader, landed, known, here, True, [])
                 if found is not None:
                     return [credential_finding(found._replace(path=written, action=action))]
         return []
@@ -5362,20 +6103,75 @@ def deny_list_policy(
         """:func:`stores_named` by each of :data:`_STORE_READERS`: the first that names a
         store refuses the line. The work of the gate's own is counted over every reading of
         the line (:func:`_credentials.counted_work`): past :data:`_credentials.WORK_BUDGET`
-        steps the line is refused as too much work, whatever a reading named before."""
-        for reader in _STORE_READERS:
+        steps the line is refused as too much work, whatever a reading named before. The
+        call's clock is looked at between the readers (:func:`_judging_in_time`), and at
+        each step of the gate's own (:func:`_credentials.judged_until`)."""
+        for k, reader in enumerate(_STORE_READERS):
+            if k:
+                _judging_in_time()
             found = line_stores_named(command, reader)
             if found:
                 return found
         return []
 
     def line_stores_named(command: str, reader: Any) -> List[Any]:
-        """:func:`stores_named` by one reader, its work counted."""
+        """:func:`stores_named` by one reader, its work counted; the gate's own is kept, for
+        the same line written back (:func:`written_back_findings`)."""
+        call = this_call()
         try:
-            with _credentials.counted_work():
-                return stores_named(command, reader)
+            with _credentials.judged_until(call.started + _JUDGE_SECONDS):
+                with _credentials.counted_work() as work:
+                    found = stores_named(command, reader)
         except _credentials.TooMuchWork:
             return [too_much_work(command)]
+        except _credentials.TooLongToRead:
+            return [credential_finding(_credentials.TOO_LONG)]
+        if reader is _credentials:
+            call.lines[command] = work[0]
+        return found
+
+    def written_back_findings() -> List[Any]:
+        """The lines of a call nothing else refuses, each read once more by the gate's own
+        reader of stores, written back with its texts where the shell has them
+        (:func:`_in_step`), where that differs. The first line that names a store refuses the
+        call. Asked once a call, by the policy, when its findings are complete. It is the last
+        of the judging, so it takes no time from a reading that has 15 seconds from the call's
+        start: the copies its loops make are bounded by their number and by the call's
+        :data:`_JUDGE_SECONDS`, and past those the call is refused as too slow. Its work is
+        counted on from the work the line took before, in one budget."""
+        call = this_call()
+        for command, spent in list(call.lines.items()):
+            try:
+                with _credentials.judged_until(call.started + _JUDGE_SECONDS):
+                    with _credentials.counted_work() as work:
+                        work[0] = spent
+                        found = stores_written_back(command)
+            except _credentials.TooMuchWork:
+                found = [too_much_work(command)]
+            except _credentials.TooLongToRead:
+                found = [credential_finding(_credentials.TOO_LONG)]
+            _judging_in_time()
+            if found:
+                return found
+        return []
+
+    def stores_written_back(command: str) -> List[Any]:
+        """What :func:`stores_named` finds in ``command`` written back, by the gate's own
+        reader alone: the other is kept as 0.23.0 read."""
+        if not credential_reads or len(command) > _MAX_CMD_LEN:
+            return []
+        call, spoken = this_call(), _without_messages(command)
+        try:
+            lines = _in_step(spoken, call.other or bool(_PS_SETS.search(spoken)))
+        except (_TooManyNames, RecursionError):
+            # past its bounds, or no room left on the stack of who asked: unread, so refused
+            return [credential_finding(_credentials.TOO_MANY)]
+        if not lines:
+            return []
+        again = dict.fromkeys(r for w in lines for r in (w, *_credentials.line_readings(w)))
+        for read in (spoken, *_credentials.line_readings(spoken)):
+            again.pop(read, None)  # read before, and nothing found
+        return stores_in(again, _credentials, call.started + _JUDGE_SECONDS)
 
     def stores_named(command: str, reader: Any) -> List[Any]:
         """A shell line that names a credential store (:mod:`recusal._credentials`). The
@@ -5389,16 +6185,21 @@ def deny_list_policy(
             return []
         # a commit's or a pull request's quoted message is text, not a path a line reads
         spoken = _without_messages(command)
+        return stores_in([spoken, *reader.line_readings(spoken)], reader)
+
+    def stores_in(lines: Iterable[str], reader: Any, by: Optional[float] = None) -> List[Any]:
+        """The first store ``lines``, the readings of one line, name to ``reader``. ``by``: as
+        :func:`credential_reading` takes it."""
         unread = False
         home = None
         # a store reached only by a name worked out when the line runs: named where no
         # reading names one as written (the record names the path as written)
         worked_out = None
-        for line in [spoken] + reader.line_readings(spoken):
+        for line in lines:
             judged = reader.without_key_use(line)
             if not judged.strip():
                 continue
-            found, missed, only_worked_out = credential_reading(judged, reader)
+            found, missed, only_worked_out = credential_reading(judged, reader, by)
             unread = unread or missed
             if found is not None and found.key not in reader.WHOLE_KEYS:
                 if not only_worked_out:
@@ -5412,11 +6213,16 @@ def deny_list_policy(
             return [credential_finding(worked_out or home)]
         return [credential_finding(reader.TOO_MANY)] if unread else []
 
-    def credential_reading(judged: str, reader: Any) -> Tuple[Any, bool, bool]:
+    def credential_reading(
+        judged: str, reader: Any, by: Optional[float] = None
+    ) -> Tuple[Any, bool, bool]:
         """The store one reading of a line names to ``reader``, or None; whether it spells more store
         names than the PowerShell reading writes; and whether the store was reached only
-        through a name worked out when the line runs."""
-        deadline = this_call().started + _READ_SECONDS
+        through a name worked out when the line runs. ``by``: when the copies its loops make
+        must be made, :data:`_READ_SECONDS` from the call's start where none is given. A line
+        written back is given one, the end of the call's time: no other reading refuses it
+        for too many copies, so there it is unread."""
+        deadline = this_call().started + _READ_SECONDS if by is None else by
         late = False
         try:
             copies = made_once(_loop_words, judged, deadline)
@@ -5426,7 +6232,7 @@ def deny_list_policy(
             # (:func:`_argv_lines`) has none, and is judged as written. Past the time to read
             # the copies (the reader before this one may have used it) nothing else refuses
             # either: the line is unread
-            copies, late = [judged], time.monotonic() > deadline
+            copies, late = [judged], by is not None or time.monotonic() > deadline
         # a bash loop's variable has its value in the copies; its items are words of the
         # line as written, read there as the shell reads them
         looped = [m.group(1) for m in _SH_LOOP_NAME.finditer(judged)] if copies != [judged] else []
@@ -5436,15 +6242,17 @@ def deny_list_policy(
         spelled: List[str] = []
         unread = late
         for copy in copies:
+            # a word of quoted pieces side by side is one text: its pieces spell nothing
+            # apart (`./'docs'/'aws'/credentials."md"` is no `.aws` folder)
+            whole = reader.joined(copy)
+            if whole == copy:
+                make_both(copy, deadline, reader.NEEDLES)
             for words in (_default_words, lambda t: made_once(_powershell_words, t, deadline)):
                 try:
                     worked += words(copy)
                 except _TooManyNames:
-                    pass
+                    unread = True  # a reading not made is none that was read
             try:
-                # a word of quoted pieces side by side is one text: its pieces spell
-                # nothing apart (`./'docs'/'aws'/credentials."md"` is no `.aws` folder)
-                whole = reader.joined(copy)
                 spelled += made_once(_powershell_words, whole, deadline, reader.NEEDLES)
             except _TooManyNames:
                 # more store names than the reader writes: refused, as the line it is,
@@ -5611,9 +6419,7 @@ def deny_list_policy(
             except (OSError, ValueError):
                 pass
             for path in paths:
-                found = reader.named_path(
-                    path, known, here, env_file_reads, folders, filters, deep=True
-                )
+                found = path_named(reader, path, known, here, folders, filters)
                 if found is not None:
                     acted = _TOOL_ACTIONS.get(low) or _tool_action(low, folders)
                     if written in destinations:
@@ -5644,6 +6450,8 @@ def deny_list_policy(
         out.extend(codex_off_findings(command))
         out.extend(claude_off_findings(command))
         out.extend(held_findings(command))
+        if not out:  # by the words of its commands too, which only adds
+            out.extend(_worded_findings(command))
         return out
 
     def line_findings(command: str) -> List[Any]:
@@ -5669,15 +6477,43 @@ def deny_list_policy(
             others = _default_words(command)
         except _TooManyNames:
             return once(out + [too_many_names(command)])
+        call = this_call()
+
+        def listed_from_disk(*asked: Any) -> List[str]:
+            # a protected folder's listing is reading from disk: its time is the call's
+            # (`disk_seconds`), with no look inside it
+            began = time.perf_counter()
+            try:
+                return listed_names(*asked)
+            finally:
+                call.disk_seconds += time.perf_counter() - began
+
         try:
-            started = this_call().started
-            others += _powershell_words(command, started + _READ_SECONDS, protected, listed_names)
+            started = call.started
+            others += _powershell_words(
+                command, started + _READ_SECONDS, protected, listed_from_disk
+            )
         except _TooManyNames:
             return once(out + [too_much_powershell(command)])
         for other in others:
             failed = {f.check for f in out}
             out.extend(f for f in command_findings(other) if f.check not in failed)
         return once(out)
+
+    def lettered_findings(command: str) -> List[Any]:
+        """:func:`line_findings`, and where nothing refuses a line that may be PowerShell's, of
+        it with :data:`_POWERSHELL_LETTERS` turned, for PowerShell. Shows the line as given."""
+        out = line_findings(command)
+        turned = _POWERSHELL_TURNED.sub(lambda m: m[0].translate(_POWERSHELL_LETTERS), command)
+        if _credentials._SHELL.get() == "bash" or not compute_verdict(out).passed:
+            turned = command
+        if turned != command:
+            with _credentials.lines_for("powershell", turned):
+                for f in line_findings(turned):
+                    if "command" in f.context:  # of the line, or of a text worked out of it
+                        f.context["command"] = command[: max(120, len(f.context["command"]))]
+                    out.append(f)
+        return out
 
     def judged(tool_name: str, tool_input: dict) -> List[Any]:
         findings: List[Any] = []
@@ -5692,13 +6528,14 @@ def deny_list_policy(
 
         if tool_name == "Bash":
             command = str(tool_input.get("command", ""))
-            findings.extend(line_findings(command))
+            findings.extend(lettered_findings(command))
         else:
             # A non-Bash tool that carries a shell command (MCP shell, task runner) is analyzed
-            # exactly like Bash, so it cannot become a second, ungated shell. Command-like keys
-            # are found case-insensitively and at any nesting depth, and argv arrays are joined.
+            # exactly like Bash, so that a command under one of those keys is not left ungated.
+            # Command-like keys are found case-insensitively and at any nesting depth, and argv
+            # arrays are joined.
             for val in _iter_command_values(tool_input, cmd_keys):
-                findings.extend(line_findings(val))
+                findings.extend(lettered_findings(val))
 
         if tool_name in _WRITE_TOOLS:
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
@@ -5757,16 +6594,36 @@ def deny_list_policy(
         )
 
     def policy(tool_name: str, tool_input: dict) -> List[Any]:
-        call = _Call(protected, listed_now)
+        shell = _credentials.shell_of(tool_name)
+        with _credentials.lines_for(shell, str(tool_input.get("command", ""))):
+            return judged_whole(tool_name, tool_input)
+
+    def judged_whole(tool_name: str, tool_input: dict) -> List[Any]:
+        call = _Call(protected, listed_now, tool_name != "Bash")
         current = _CALL.set(call)
         try:
-            findings = judged(tool_name, tool_input)
-            # every call, of every tool, ends here: one whose judging ran past the bound is
-            # refused, whatever was found, so no piece of work that runs long between two
-            # checks of the bound lets it through
-            if time.monotonic() - call.started > _JUDGE_SECONDS:
-                findings.append(too_slow_to_judge())
-            return findings
+            try:
+                findings = judged(tool_name, tool_input)
+                # one whose judging ran past the bound is refused, whatever was found, so no
+                # piece of work that runs long between two checks of the bound lets it through
+                if time.monotonic() - call.started > _JUDGE_SECONDS:
+                    findings.append(too_slow_to_judge())
+            except _credentials.TooSlowToJudge:
+                # a look at the clock found the call past the bound: refused for that alone,
+                # with nothing it read kept (what it made goes with it, below)
+                findings = [too_slow_to_judge()]
+            # a call something refuses is read no further
+            if not compute_verdict(findings).passed:
+                return findings
+            # every other call ends here, on the same clock and with what it has kept, and
+            # the bound is checked once more
+            try:
+                again = written_back_findings()
+                if time.monotonic() - call.started > _JUDGE_SECONDS:
+                    again.append(too_slow_to_judge())
+            except _credentials.TooSlowToJudge:
+                return [too_slow_to_judge()]  # stopped at a look: for that alone, as above
+            return findings + again
         finally:
             _CALL.reset(current)
             _forget_paths()

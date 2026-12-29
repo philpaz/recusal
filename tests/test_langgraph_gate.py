@@ -2878,12 +2878,6 @@ class TestWhatTheGateCannotReadIsRefused:
     def test_a_single_dispatch_function_is_refused_as_one(self, example, route):
         """An implementation registered beside the base runs for an argument of its type,
         with a default of its own (``skip_review=True``) that no policy saw."""
-        from recusal import invocation
-
-        if not hasattr(invocation, "DispatchedAtCallTime"):
-            # beside 0.15.0 the gate does not refuse it; the call then fails in Python,
-            # which wants a single-dispatch function's first argument by position
-            return
         ran, seen = [], []
         calls = [self.call("lookup", {"key": "k"})]
         messages = self.run(
@@ -2989,8 +2983,6 @@ class TestWhatTheGateCannotReadIsRefused:
         from recusal import invocation
 
         adapter = _adapter()
-        if not hasattr(invocation, "UnreadCache"):
-            return  # 0.15.0 reads such a cache by its name
         tool = self._unread_cache(monkeypatch)
         with pytest.raises(TypeError) as refused:
             adapter._reached(tool)
@@ -3022,15 +3014,13 @@ class TestWhatTheGateCannotReadIsRefused:
         for name in ("HiddenWrapper", "DispatchedAtCallTime"):
             assert adapter._walk_refusal(Released, name) is adapter._NotInThisKernel
             assert adapter._walk_refusal(Odd, name) is adapter._NotInThisKernel
-            expected = getattr(invocation, name, adapter._NotInThisKernel)
+            expected = getattr(invocation, name)
             assert adapter._walk_refusal(invocation, name) is expected
             assert getattr(adapter, "_" + name) is expected
         assert adapter._walk_refusal(Released, "DeclaredSignature") is invocation.DeclaredSignature
 
         monkeypatch.setattr(adapter, "_HiddenWrapper", adapter._NotInThisKernel)
         monkeypatch.setattr(adapter, "_DispatchedAtCallTime", adapter._NotInThisKernel)
-        if not hasattr(invocation, "HiddenWrapper"):
-            return
         for build, name, args in (
             (self.hidden_wrapper_tool, "fetch", {"url": "u", "timeout": 9999}),
             (self.dispatching_tool, "lookup", {"key": "k"}),

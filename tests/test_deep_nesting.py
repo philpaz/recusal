@@ -720,7 +720,7 @@ def test_no_reader_of_a_receipt_or_of_settings_raises_at_any_depth_a_walk_reache
 
 
 def test_the_walk_that_measures_settings_counts_levels_and_does_not_recurse():
-    assert SETTINGS_MAX_DEPTH == 1_000
+    assert cli.SETTINGS_MAX_DEPTH == 1_000  # the package's own, not the one given in its place
     for value in (None, 1, "text", {}, [], {"a": 1}, [1, 2, 3]):
         assert _nests_deeper_than(value, 1) is False, value
         assert _nests_deeper_than(value, 0) is isinstance(value, (dict, list)), value

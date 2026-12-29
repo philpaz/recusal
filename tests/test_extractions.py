@@ -311,6 +311,12 @@ def _private_recusal_imports(source):
         and (node.module == "recusal" or node.module.startswith("recusal."))
         for alias in node.names
         if _is_private(alias.name) or any(_is_private(part) for part in node.module.split("."))
+    ] + [
+        alias.name
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Import)
+        for alias in node.names
+        if alias.name.startswith("recusal.") and any(map(_is_private, alias.name.split(".")))
     ]
 
 
@@ -332,6 +338,9 @@ def test_negative_control_the_private_import_lock_sees_one():
     ]
     assert _private_recusal_imports("from recusal._adjudicate import decide") == [
         "recusal._adjudicate.decide"
+    ]
+    assert _private_recusal_imports("import recusal._adjudicate as a, recusal.mcp") == [
+        "recusal._adjudicate"
     ]
     assert _private_recusal_imports("from recusal import decide") == []
     # the CLI module is a dunder, not a private name

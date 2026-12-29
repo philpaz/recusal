@@ -1,8 +1,10 @@
 """The bound on reading and judging a call (SECURITY.md): 30 seconds
-(``_JUDGE_SECONDS``), checked between pieces of the work and once more as judging ends. A
+(``_JUDGE_SECONDS``), checked at each counted step of the reading, between other pieces of the
+work, and once more as judging ends. A
 call whose judging ran past it is refused as it ends (``too_slow_to_judge``), whatever was
-found, by the policy every gate builds and an application embeds (``deny_list_policy``),
-for every tool. Before this, a piece of work that ran long between two checks of the bound
+found, or, where a look inside the work finds it past, there and for that alone, by the
+policy every gate builds and an application embeds (``deny_list_policy``), for every
+tool. Before this, a piece of work that ran long between two checks of the bound
 (following a line's moves) let a call through after it: in an earlier build,
 the Claude Code plugin's gate allowed a line of brackets after 49 seconds. The docs name
 this refusal, and the work budget that stops a line's work early and its refusal
@@ -70,19 +72,38 @@ def _checks(policy, call):
     return [f.check for f in policy(tool, dict(tool_input)) if not f.passed]
 
 
-def _judged_for(monkeypatch, seconds):
+#: the policy's own return path: the function that judges a call and reads the clock as
+#: judging ends. Every clock below hangs on it
+RETURN_PATH = "judged_whole"
+
+
+def _return_path():
+    """The code of :data:`RETURN_PATH`, the same in every policy made. Where no function of
+    the policy has that name, or it reads no clock, each test that hangs on it fails here: it
+    would hold nothing."""
+    held = [cell.cell_contents for cell in deny_list_policy().__closure__ or ()]
+    named = [f.__code__ for f in held if getattr(f, "__name__", None) == RETURN_PATH]
+    assert len(named) == 1, f"the policy asks no function named {RETURN_PATH}"
+    assert "monotonic" in named[0].co_names, f"{RETURN_PATH} reads no clock"
+    return named[0]
+
+
+def _judged_for(monkeypatch, seconds, after=0):
     """A clock that stands still while a call is judged, and reads ``seconds`` later where
-    the policy's own return path reads it, as judging ends: a judging that took that long,
-    all of it after the last check of the bound between pieces of the work."""
+    the policy's own return path (:data:`RETURN_PATH`) reads it, as judging ends: a judging
+    that took that long, all of it after the last check of the bound between pieces of the
+    work. It reads so from the start of that path, or once the path has read it ``after``
+    times. Returns what the path read, so a test knows it was read at all."""
+    path, read = _return_path(), []
 
     def monotonic():
-        caller = sys._getframe(1)
-        ends = caller.f_code.co_name == "policy" and caller.f_globals.get("__name__") == (
-            deny_list.__name__
-        )
-        return 1000.0 + (seconds if ends else 0.0)
+        if sys._getframe(1).f_code is not path:
+            return 1000.0
+        read.append(seconds if len(read) >= after else 0.0)
+        return 1000.0 + read[-1]
 
     monkeypatch.setattr(deny_list.time, "monotonic", monotonic)
+    return read
 
 
 @pytest.mark.parametrize("seconds", [31.0, 3600.0])
@@ -93,8 +114,9 @@ def test_a_call_judged_past_the_bound_is_refused_as_judging_ends(
 ):
     policy = POLICIES[make](project)
     found = _checks(policy, call)
-    _judged_for(monkeypatch, seconds)
+    read = _judged_for(monkeypatch, seconds)
     assert _checks(policy, call) == found + ["too_slow_to_judge"]
+    assert read == [seconds]  # refused at the first check, and judged no further
 
 
 @pytest.mark.parametrize("seconds", [0.0, 29.0, 30.0])
@@ -105,8 +127,26 @@ def test_a_call_judged_inside_the_bound_keeps_its_verdict(
 ):
     policy = POLICIES[make](project)
     found = _checks(policy, call)
-    _judged_for(monkeypatch, seconds)
+    read = _judged_for(monkeypatch, seconds)
     assert _checks(policy, call) == found
+    # read as judging ends, and once more where nothing refused the call
+    assert read == [seconds] * (1 if found else 2)
+
+
+@pytest.mark.parametrize(("seconds", "late"), [(30.0, False), (31.0, True), (3600.0, True)])
+@pytest.mark.parametrize("call", sorted(CALLS))
+@pytest.mark.parametrize("make", sorted(POLICIES))
+def test_a_call_past_the_bound_only_after_its_findings_are_made_is_refused(
+    project, monkeypatch, make, call, seconds, late
+):
+    # a call nothing refused is read once more, written back, after the first check of the
+    # bound: the time that takes is judged by a check of its own. One refused is read no
+    # further, so it has no such time
+    policy = POLICIES[make](project)
+    found = _checks(policy, call)
+    read = _judged_for(monkeypatch, seconds, after=1)
+    assert _checks(policy, call) == (found or ["too_slow_to_judge"] * late)
+    assert read == ([0.0] if found else [0.0, seconds])
 
 
 @pytest.mark.parametrize(("seconds", "refused"), [(29.0, False), (31.0, True)])
@@ -123,9 +163,10 @@ def test_a_cleanup_the_settings_allow_is_refused_once_its_judging_ran_past_the_b
     )
     policy = settings_policy(str(project))
     assert [f.check for f in policy("Bash", {"command": "rm -rf build"}) if not f.passed] == []
-    _judged_for(monkeypatch, seconds)
+    read = _judged_for(monkeypatch, seconds)
     checks = [f.check for f in policy("Bash", {"command": "rm -rf build"}) if not f.passed]
     assert checks == (["destructive_command", "too_slow_to_judge"] if refused else [])
+    assert read == [seconds]  # the removal is found, and waived by the settings after it
 
 
 #: from a folder outside the home folder: each nested line reads the user's npmrc only where
@@ -186,10 +227,22 @@ def test_a_note_is_worked_out_for_each_nested_line_refused_and_is_no_work_of_the
 
 @pytest.mark.parametrize(("seconds", "late"), [(30.0, False), (31.0, True), (400.0, True)])
 def test_a_line_of_many_notes_is_ended_by_the_bound(project, monkeypatch, seconds, late):
-    # the notes have budgets of their own, and the one clock of the call holds them all
+    # the notes have budgets of their own, and the one clock of the call holds them all:
+    # the reading stops at its first step after the note that took it past the bound, no
+    # note after that one is worked out, and the call is refused for that alone
     steps = _noted(monkeypatch, seconds / NESTED)
-    assert _stores(MANY_NOTES) == ["npm"] + ["too_slow_to_judge"] * late
-    assert len(steps) == NESTED
+    past = next((n for n in range(1, NESTED + 1) if seconds / NESTED * n > 30.0), None)
+    assert _stores(MANY_NOTES) == (["too_slow_to_judge"] if late else ["npm"])
+    assert len(steps) == (NESTED if past is None else past)
+
+
+#: where each document says the 30 seconds are looked at. The changelog's is 0.23.1's entry,
+#: which says what that release did
+LOOKED_AT = {
+    "SECURITY.md": "checked at each counted step of the reading, between other pieces of the "
+    "work, and once more as judging ends",
+    "CHANGELOG.md": "checked between pieces of the work and once more as judging ends",
+}
 
 
 @pytest.mark.parametrize("doc", ["SECURITY.md", "CHANGELOG.md"])
@@ -199,7 +252,18 @@ def test_the_docs_name_the_work_budget_and_both_refusals_the_code_makes(doc):
         text = " ".join(f.read().split())
     assert f"{_credentials.WORK_BUDGET:,} steps" in text
     assert "`too_much_work`" in text and "`too_slow_to_judge`" in text
-    assert "checked between pieces of the work and once more as judging ends" in text
+    assert LOOKED_AT[doc] in text
+    # the page says it wherever it names the look, and nowhere what an earlier release did
+    assert doc != "SECURITY.md" or LOOKED_AT["CHANGELOG.md"] not in text
+    # the changelog says where 0.23.2 looks too
+    now = "Now they are looked at at each counted step of the reading as well"
+    assert doc != "CHANGELOG.md" or now in text
+    # and that the time the added reading costs is not known, with no time given
+    cost = (
+        "What this costs in time against 0.23.1 is not known: a timed comparison of the two "
+        "releases was begun and not finished, and no time from it is given here."
+    )
+    assert doc != "CHANGELOG.md" or cost in text
 
 
 def test_the_refusal_names_the_bound_under_its_own_check(project, monkeypatch):

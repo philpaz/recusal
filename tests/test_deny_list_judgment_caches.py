@@ -57,7 +57,9 @@ def test_the_credential_reader_s_caches_are_all_found():
     ],
 )
 def test_nothing_is_kept_past_a_judgment(tmp_path, monkeypatch, tool, tool_input):
-    # each call starts as a hook's own process does, and no command's text outlives it
+    # each call starts as a hook's own process does, and no command's text outlives it in the
+    # caches looked at: the credential reader's, and of deny_list's own one only, `_norm_path`.
+    # Its others are not looked at here, so this says nothing of what they keep
     monkeypatch.chdir(tmp_path)
     dl.deny_list_policy()(tool, tool_input)
     assert kept() == NOTHING

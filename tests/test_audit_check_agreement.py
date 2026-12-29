@@ -1075,6 +1075,18 @@ def test_the_renderer_imports_no_reader_and_names_nothing_that_judges():
     assert named & JUDGES == set()
 
 
+def test_the_names_that_judge_are_the_package_s_own():
+    # one the package gives another name would be looked for above and found nowhere. `open`
+    # is Python's, and `check_file` was taken out of the package and is not to come back
+    defined = {
+        node.name
+        for path in (ROOT / "recusal").glob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+    }
+    assert JUDGES - defined == {"open", "check_file"}
+
+
 def test_the_ast_check_sees_a_reader_import_and_a_judging_name():
     """Negative control: the check above turns red on the very things it forbids."""
     planted = ast.parse(
