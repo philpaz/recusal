@@ -10,7 +10,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 
 import installed_python
 import pytest
@@ -21,6 +20,9 @@ from recusal.__main__ import (
     LAUNCHER_COMMAND,
     LAUNCHER_COMMAND_POSIX,
     LAUNCHER_COMMAND_POWERSHELL,
+    NO_SITE,
+    NO_SITE_LAUNCHER_POSIX,
+    NO_SITE_LAUNCHER_POWERSHELL,
     _launcher_platform_findings,
     gate_source,
     init,
@@ -32,7 +34,18 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 #: What `launcher="auto"` (the default) registers on THIS host: PowerShell on Windows
 #: (present with or without Git Bash), the POSIX loop everywhere else.
-HOST_LAUNCHER = LAUNCHER_COMMAND_POWERSHELL if _WINDOWS else LAUNCHER_COMMAND_POSIX
+HOST_LAUNCHER = NO_SITE_LAUNCHER_POWERSHELL if _WINDOWS else NO_SITE_LAUNCHER_POSIX
+
+#: The launcher `init` registers, and the one for a gate file with no start of its own; a gate
+#: `init` writes runs under both.
+POSIX_LAUNCHERS = pytest.mark.parametrize(
+    "command", [NO_SITE_LAUNCHER_POSIX, LAUNCHER_COMMAND], ids=["no site", "with site"]
+)
+POWERSHELL_LAUNCHERS = pytest.mark.parametrize(
+    "command",
+    [NO_SITE_LAUNCHER_POWERSHELL, LAUNCHER_COMMAND_POWERSHELL],
+    ids=["no site", "with site"],
+)
 
 
 def _run_init(tmp_path, *argv):
@@ -52,16 +65,16 @@ def _settings_path(tmp_path):
 
 
 def _gate_env():
-    """The scaffolded gate assumes `pip install recusal`; PYTHONPATH reproduces that
-    importability deterministically whether or not the dev env has it installed."""
-    return {**os.environ, "PYTHONPATH": REPO_ROOT, "PATH": installed_python.PATH}
+    """The scaffolded gate assumes `pip install recusal`: the interpreters first on this PATH
+    have it, whether or not the dev env does."""
+    return {**os.environ, "PATH": installed_python.PATH}
 
 
 def _run_gate(gate_path, event):
     """Run the scaffolded gate exactly as the launcher would: script + stdin event."""
     stdin = event if isinstance(event, str) else json.dumps(event)
     return subprocess.run(
-        [sys.executable, gate_path],
+        [installed_python.EXE, *NO_SITE.split(), gate_path],
         input=stdin,
         capture_output=True,
         text=True,
@@ -74,12 +87,24 @@ def _run_gate(gate_path, event):
 
 
 def test_launcher_matches_dogfood_example():
-    """The scaffolder must emit the SAME fail-closed launcher this repo registers for
-    itself; if .claude/settings.json.example evolves, the scaffolder must move with it."""
+    """This repo registers its own hand-written gate with the launcher for a gate file that has
+    no start of its own; if .claude/settings.json.example evolves, that one must move with it."""
     with open(os.path.join(REPO_ROOT, ".claude", "settings.json.example"), encoding="utf-8") as f:
         example = json.load(f)
     example_cmd = example["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     assert LAUNCHER_COMMAND == example_cmd
+
+
+def test_init_registers_this_repository_s_launcher_beside_this_repository_s_gate(tmp_path):
+    """The example and what `init` registers for such a gate file move together."""
+    with open(os.path.join(REPO_ROOT, ".claude", "settings.json.example"), encoding="utf-8") as f:
+        example = json.load(f)
+    hooks = tmp_path / ".claude" / "hooks"
+    hooks.mkdir(parents=True)
+    shutil.copy(os.path.join(REPO_ROOT, ".claude", "hooks", GATE_FILENAME), str(hooks))
+    assert init(str(tmp_path), launcher="posix", stdout=io.StringIO()) == 0
+    registered = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert registered["hooks"]["PreToolUse"] == example["hooks"]["PreToolUse"]
 
 
 def test_gate_sources_compile_and_carry_no_model():
@@ -275,25 +300,30 @@ def test_merge_settings_statuses():
 def test_explicit_launcher_modes():
     posix = json.loads(merge_settings(None, launcher="posix")[0])["hooks"]["PreToolUse"]
     assert len(posix) == 1
-    assert posix[0]["hooks"][0]["command"] == LAUNCHER_COMMAND_POSIX
+    assert posix[0]["hooks"][0]["command"] == NO_SITE_LAUNCHER_POSIX
     assert "shell" not in posix[0]["hooks"][0]
 
     ps = json.loads(merge_settings(None, launcher="powershell")[0])["hooks"]["PreToolUse"]
     assert len(ps) == 1
-    assert ps[0]["hooks"][0]["command"] == LAUNCHER_COMMAND_POWERSHELL
+    assert ps[0]["hooks"][0]["command"] == NO_SITE_LAUNCHER_POWERSHELL
     # load-bearing: without the explicit shell, Git Bash (when installed) would try to
     # parse PowerShell and fail with a NON-blocking exit code.
     assert ps[0]["hooks"][0]["shell"] == "powershell"
 
     both = json.loads(merge_settings(None, launcher="both")[0])["hooks"]["PreToolUse"]
     assert [g["hooks"][0]["command"] for g in both] == [
-        LAUNCHER_COMMAND_POSIX,
-        LAUNCHER_COMMAND_POWERSHELL,
+        NO_SITE_LAUNCHER_POSIX,
+        NO_SITE_LAUNCHER_POWERSHELL,
     ]
 
 
 def test_both_launchers_coerce_every_failure_to_the_blocking_exit_code():
-    for launcher in (LAUNCHER_COMMAND_POSIX, LAUNCHER_COMMAND_POWERSHELL):
+    for launcher in (
+        NO_SITE_LAUNCHER_POSIX,
+        NO_SITE_LAUNCHER_POWERSHELL,
+        LAUNCHER_COMMAND_POSIX,
+        LAUNCHER_COMMAND_POWERSHELL,
+    ):
         # empty-project-dir path, gate-crash path AND no-interpreter path
         assert launcher.count("exit 2") == 3
         assert "recusal_gate.py" in launcher
@@ -389,11 +419,12 @@ _BASH = _find_bash()
 
 
 @pytest.mark.skipif(_BASH is None, reason="no usable POSIX shell for the launcher")
-def test_launcher_fails_closed_when_gate_missing(tmp_path):
+@POSIX_LAUNCHERS
+def test_launcher_fails_closed_when_gate_missing(tmp_path, command):
     """No gate file at all -> the launcher must exit 2 (block), never 0 (wave through)."""
     env = {**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path)}
     proc = subprocess.run(
-        [_BASH, "-c", LAUNCHER_COMMAND],
+        [_BASH, "-c", command],
         input='{"tool_name": "Bash", "tool_input": {"command": "rm -rf /"}}',
         capture_output=True,
         text=True,
@@ -405,12 +436,13 @@ def test_launcher_fails_closed_when_gate_missing(tmp_path):
 
 
 @pytest.mark.skipif(_BASH is None, reason="no usable POSIX shell for the launcher")
-def test_launcher_runs_scaffolded_gate_and_denies(tmp_path):
+@POSIX_LAUNCHERS
+def test_launcher_runs_scaffolded_gate_and_denies(tmp_path, command):
     """The full registered chain: launcher -> interpreter probe -> gate -> deny JSON."""
     _run_init(tmp_path)
     env = {**_gate_env(), "CLAUDE_PROJECT_DIR": str(tmp_path)}
     proc = subprocess.run(
-        [_BASH, "-c", LAUNCHER_COMMAND],
+        [_BASH, "-c", command],
         input='{"tool_name": "Bash", "tool_input": {"command": "rm -rf /tmp/x"}}',
         capture_output=True,
         text=True,
@@ -432,28 +464,25 @@ def _bash_path(path):
 
 
 def _shim_dir(tmp_path, without, with_, posix):
-    """A PATH directory where ``without`` names a real interpreter that CANNOT import
-    recusal (isolated mode, no site-packages) and ``with_`` names one that can."""
+    """A PATH directory where ``without`` names a real interpreter that has no recusal, as a
+    package or on its path, and ``with_`` names one that has it installed."""
     shims = tmp_path / "shims"
     shims.mkdir()
-    exe = sys.executable.replace("\\", "/") if posix else sys.executable
-    if posix:
-        for name, flags in ((without, "-I -S "), (with_, "")):
+    bare = installed_python.without_recusal(tmp_path / "bare")
+    for name, exe, flags in ((without, bare, "-I -S "), (with_, installed_python.EXE, "")):
+        if posix:
+            exe = exe.replace("\\", "/")
             shim = shims / name
-            shim.write_text(
-                f'#!/bin/sh\nPYTHONPATH="{REPO_ROOT}" exec "{exe}" {flags}"$@"\n', encoding="utf-8"
-            )
+            shim.write_text(f'#!/bin/sh\nexec "{exe}" {flags}"$@"\n', encoding="utf-8")
             shim.chmod(0o755)
-    else:
-        for name, flags in ((without, "-I -S "), (with_, "")):
-            (shims / f"{name}.cmd").write_text(
-                f'@set "PYTHONPATH={REPO_ROOT}"\r\n@"{exe}" {flags}%*\r\n', encoding="utf-8"
-            )
+        else:
+            (shims / f"{name}.cmd").write_text(f'@"{exe}" {flags}%*\r\n', encoding="utf-8")
     return str(shims)
 
 
 @pytest.mark.skipif(_BASH is None, reason="no usable POSIX shell for the launcher")
-def test_posix_launcher_skips_an_interpreter_that_cannot_import_recusal(tmp_path):
+@POSIX_LAUNCHERS
+def test_posix_launcher_skips_an_interpreter_that_cannot_import_recusal(tmp_path, command):
     """0.10.1: the first python>=3.9 on PATH no longer wins when recusal is not in it
     (a recusal installed in a venv behind a system python3 left a gate refusing every
     call). Here python3 cannot import recusal and python can: the gate must run."""
@@ -471,7 +500,7 @@ def test_posix_launcher_skips_an_interpreter_that_cannot_import_recusal(tmp_path
     )
     assert probe.returncode != 0 and "recusal" in probe.stderr, probe.stderr
     proc = subprocess.run(
-        [_BASH, "-c", f'PATH="{_bash_path(shims)}:$PATH"; {LAUNCHER_COMMAND}'],
+        [_BASH, "-c", f'PATH="{_bash_path(shims)}:$PATH"; {command}'],
         input='{"tool_name": "Bash", "tool_input": {"command": "rm -rf /tmp/x"}}',
         capture_output=True,
         text=True,
@@ -483,13 +512,14 @@ def test_posix_launcher_skips_an_interpreter_that_cannot_import_recusal(tmp_path
 
 
 @pytest.mark.skipif(os.name != "nt", reason="the PowerShell launcher is Windows-only")
-def test_powershell_launcher_skips_an_interpreter_that_cannot_import_recusal(tmp_path):
+@POWERSHELL_LAUNCHERS
+def test_powershell_launcher_skips_an_interpreter_that_cannot_import_recusal(tmp_path, command):
     _run_init(tmp_path)
     shims = _shim_dir(tmp_path, "py", "python", posix=False)
     env = {**_gate_env(), "CLAUDE_PROJECT_DIR": str(tmp_path)}
     env["PATH"] = shims + os.pathsep + env.get("PATH", "")
     proc = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", LAUNCHER_COMMAND_POWERSHELL],
+        ["powershell", "-NoProfile", "-Command", command],
         input='{"tool_name": "Bash", "tool_input": {"command": "rm -rf /tmp/x"}}',
         capture_output=True,
         text=True,
@@ -501,19 +531,20 @@ def test_powershell_launcher_skips_an_interpreter_that_cannot_import_recusal(tmp
 
 
 @pytest.mark.skipif(_BASH is None, reason="no usable POSIX shell for the launcher")
-def test_launcher_with_no_interpreter_that_can_import_recusal_fails_closed(tmp_path):
+@POSIX_LAUNCHERS
+def test_launcher_with_no_interpreter_that_can_import_recusal_fails_closed(tmp_path, command):
     _run_init(tmp_path)
     shims = _shim_dir(tmp_path, "python3", "python", posix=True)
     # both shims now point at an interpreter that cannot import recusal
     with open(os.path.join(shims, "python"), "w", encoding="utf-8") as fh:
-        exe = sys.executable.replace("\\", "/")
+        exe = installed_python.interpreter(tmp_path / "bare").as_posix()
         fh.write(f'#!/bin/sh\nexec "{exe}" -I -S "$@"\n')
     env = {**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path)}
     proc = subprocess.run(
         [
             _BASH,
             "-c",
-            f'PATH="{_bash_path(shims)}:/usr/bin:/bin"; {LAUNCHER_COMMAND}',
+            f'PATH="{_bash_path(shims)}:/usr/bin:/bin"; {command}',
         ],
         input='{"tool_name": "Bash", "tool_input": {"command": "ls"}}',
         capture_output=True,

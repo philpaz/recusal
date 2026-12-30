@@ -3223,26 +3223,51 @@ def test_a_loops_own_word_in_the_path_is_followed_once_a_stated_limit(below_proj
     assert _checks(shape, "for d in x .; do cd ..; echo $d; cat .npmrc; done") == [READ]
 
 
+#: a PowerShell command, or a block the line runs, that a variable is given, and the same bare
+GIVEN_A_VARIABLE = {
+    "$a = Get-Content ../.npmrc; $a": "Get-Content ../.npmrc",
+    "$a = (Get-Content ../.npmrc)": "(Get-Content ../.npmrc)",
+    "$a = Copy-Item ../.ssh D:/out -Recurse": "Copy-Item ../.ssh D:/out -Recurse",
+    "$a = { Get-Content ../.npmrc }; & $a": "& { Get-Content ../.npmrc }",
+    "$a = { Get-Content ../.npmrc }; . $a": ". { Get-Content ../.npmrc }",
+    "$a = { Get-Content ../.npmrc }; $a.Invoke()": "{ Get-Content ../.npmrc }.Invoke()",
+}
+#: the same for a command that asks the disk for the path it gives
+RESOLVED_FOR_A_VARIABLE = {
+    f"$d = {command} {option}": f"{command} {option}"
+    for command in ("Split-Path ../.npmrc", "Split-Path ../.ssh", "Join-Path .. .ssh")
+    for option in ("-Resolve", "-Reso", "-Res")
+}
+
+
+@pytest.mark.parametrize("route", ["powershell", "mcp", "codex on windows"])
+@pytest.mark.parametrize("line", [*GIVEN_A_VARIABLE, *RESOLVED_FOR_A_VARIABLE])
+def test_a_relative_path_in_a_command_a_variable_is_given_is_refused(in_project, line, route):
+    # Codex names its shell `Bash`: on Windows its line is read for either shell
+    shape = "codex" if route == "codex on windows" else route
+    with cr.bash_lines_for(""):
+        assert _checks(shape, {**GIVEN_A_VARIABLE, **RESOLVED_FOR_A_VARIABLE}[line]) == [READ]
+        assert _checks(shape, line) == [READ]
+
+
 @pytest.mark.parametrize("shape", sorted(SHAPES))
 def test_a_relative_path_in_what_a_variable_is_given_passes_a_stated_limit(in_project, shape):
     """A limit SECURITY.md states, not a line judged safe: what a line gives a variable (a
-    command in double quotes, the first path of a PowerShell command, a script block)
-    is not read for a relative path to `.npmrc`, a store's folder or another user's folder,
-    as in 0.23.0. The full path is refused there, and so is a store's file named with its
-    folder, and each of them outside a variable."""
+    command in double quotes; in PowerShell, a command or a script block that is read from
+    another folder than it is written in) is not read for a relative path to `.npmrc`, a
+    store's folder or another user's folder, as in 0.23.0. The full path is refused there, and
+    so is a store's file named with its folder, and each of them outside a variable. A line of
+    bash's is not read as PowerShell's."""
+    if shape in ("bash", "codex"):
+        for line in GIVEN_A_VARIABLE:
+            assert _checks(shape, line) == [], line
     for line in (
         'a="$(cat ../.npmrc)"; echo "$a"',
         'export T="$(cat ../.npmrc)"',
         'T="$(grep token ../.npmrc)" npm publish',
         'a="$(tar cz ../.ssh | base64)"',
         'a="`cat ../.npmrc`"; echo "$a"',
-        "$a = Get-Content ../.npmrc; $a",
-        "$a = (Get-Content ../.npmrc)",
-        "$a = Copy-Item ../.ssh D:/out -Recurse",
         "cd ~; $a = Get-Content .npmrc; $a",
-        "$a = { Get-Content ../.npmrc }; & $a",
-        "$a = { Get-Content ../.npmrc }; . $a",
-        "$a = { Get-Content ../.npmrc }; $a.Invoke()",
         "$a = { Get-Content .npmrc }; cd ..; & $a",
     ):
         assert _checks(shape, line) == [], line

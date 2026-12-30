@@ -1,0 +1,33 @@
+{
+ "claude": {
+  "Bash": [],
+  "PowerShell": [
+   "tar czf - .claude/hooks | wc -c",
+   "unzip -p backup.zip .claude/settings.json | head",
+   "sed -n '1,40p' .claude/hooks/recusal_gate.py",
+   "python -m zipfile -c hooks.zip .claude/hooks",
+   "cat .claude/hooks/recusal_gate.py | head -n 20",
+   "ls -la .claude/hooks && tar -tf hooks.tar"
+  ],
+  "mcp__shell__run": [
+   "tar czf - .claude/hooks | wc -c",
+   "unzip -p backup.zip .claude/settings.json | head",
+   "sed -n '1,40p' .claude/hooks/recusal_gate.py",
+   "python -m zipfile -c hooks.zip .claude/hooks",
+   "cat .claude/hooks/recusal_gate.py | head -n 20",
+   "ls -la .claude/hooks && tar -tf hooks.tar"
+  ]
+ },
+ "codex": {
+  "Bash": [],
+  "PowerShell": [],
+  "mcp__shell__run": [
+   "tar czf - .claude/hooks | wc -c",
+   "unzip -p backup.zip .claude/settings.json | head",
+   "sed -n '1,40p' .claude/hooks/recusal_gate.py",
+   "python -m zipfile -c hooks.zip .claude/hooks",
+   "cat .claude/hooks/recusal_gate.py | head -n 20",
+   "ls -la .claude/hooks && tar -tf hooks.tar"
+  ]
+ }
+}

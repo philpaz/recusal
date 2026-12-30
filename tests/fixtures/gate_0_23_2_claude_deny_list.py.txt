@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Recusal PreToolUse gate, scaffolded by ``python -m recusal init``.
+
+Every Claude Code tool call in this project is adjudicated here BEFORE it runs; a deny
+holds even under bypassPermissions. If ``recusal`` is not importable (not installed in
+the interpreter the launcher found), this script exits nonzero and the registered
+launcher fails CLOSED, refusing the tool call rather than skipping the gate.
+
+The policy below is a starting point, not a guarantee; edit it, it is yours.
+Recipes: https://github.com/philpaz/recusal/blob/main/docs/COOKBOOK.md
+Threat model and the deny-list ceiling: SECURITY.md in the same repo.
+"""
+
+import os
+
+from recusal.claude_code import run_pretooluse_hook
+from recusal.settings import settings_policy
+
+# Reference deny-list: refuse known-destructive commands (recursive deletes,
+# force-pushes, secret-file writes, edits to this gate's own configuration),
+# DEFER everything else to Claude Code's normal permission flow. A deny-list is
+# a baseline for broad channels, a literal matcher can be obfuscated past; for a
+# narrow high-stakes channel, re-run init with `--posture allowlist`.
+#
+# With the settings in .recusal.json applied: the one in your home folder, and the one
+# at this project's root, which is where this gate is installed
+# (<project>/.claude/hooks/recusal_gate.py), never a folder the call names.
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+policy = settings_policy(PROJECT_ROOT)
+
+if __name__ == "__main__":
+    # safe_errors: an unexpected exception reaches Claude and the audit record as a
+    # stable code and its class, never its text (which can carry a secret)
+    run_pretooluse_hook(policy, safe_errors=True)

@@ -12,6 +12,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from test_codex import PS_WRAP
 
 from recusal import _credentials, codex, deny_list
 from recusal.claude_code import run_pretooluse_hook
@@ -238,8 +239,7 @@ def test_the_started_gate_reads_the_line_for_its_system(tmp_path, home, work):
     hooks = json.loads((work / ".codex" / "hooks.json").read_text(encoding="utf-8"))
     handler = hooks["hooks"]["PreToolUse"][0]["hooks"][0]
     if windows:
-        ends = "\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit 0"
-        start = ["powershell", "-NoProfile", "-Command", handler["commandWindows"] + ends]
+        start = ["powershell", "-NoProfile", "-Command", handler["commandWindows"] + PS_WRAP]
     else:
         start = ["/bin/sh", "-c", handler["command"]]
 

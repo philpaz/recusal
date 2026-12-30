@@ -21,7 +21,7 @@ import installed_python
 import pytest
 
 from recusal import _control_cwd, claude_code, codex
-from recusal.__main__ import GATE_FILENAME, init
+from recusal.__main__ import GATE_FILENAME, NO_SITE, init
 from recusal.claude_code import allowlist_policy
 from recusal.deny_list import deny_list_policy
 
@@ -411,8 +411,7 @@ def codex_python(tmp_path_factory):
     """An interpreter with this checkout's recusal installed, importable under ``-I``."""
     top = tmp_path_factory.mktemp("guard python")
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(top / "v")], check=True)
-    site = next((top / "v").rglob("site-packages"))
-    (site / "recusal.pth").write_text(ROOT)
+    installed_python.install(top / "v")
     return str(top / "v" / ("Scripts/python.exe" if WINDOWS else "bin/python"))
 
 
@@ -433,11 +432,13 @@ def _installed(host, home, project, cwd, tool, tool_input, codex_python, started
     if cwd is not None:
         event["cwd"] = str(cwd)
     if host == "claude":
-        env.update(PYTHONPATH=ROOT, PATH=installed_python.PATH)
-        argv = [sys.executable, str(project / ".claude" / "hooks" / GATE_FILENAME)]
+        env.update(PATH=installed_python.PATH)
+        gate = project / ".claude" / "hooks" / GATE_FILENAME
+        argv = [installed_python.EXE, *NO_SITE.split(), str(gate)]
     else:
         event.update(session_id="s", turn_id="t", model="m", permission_mode="default")
-        argv = [codex_python, "-I", "-u", str(project / ".codex" / "hooks" / codex.GATE_FILENAME)]
+        gate = project / ".codex" / "hooks" / codex.GATE_FILENAME
+        argv = [codex_python, *codex.interpreter_flags(), str(gate)]
     ran = subprocess.run(
         argv,
         input=json.dumps(event),

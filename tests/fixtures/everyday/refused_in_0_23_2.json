@@ -1,0 +1,856 @@
+[
+  {
+    "list": "array_items",
+    "line": "$words = 'apple','apricot','avocado','banana','blackberry','blueberry','cherry','coconut','cranberry','currant','date','fig','grape','grapefruit','guava','kiwi','lemon','lime','lychee','mango','melon','nectarine','olive','orange','papaya','peach','pear','persimmon','pineapple','plum','pomegranate','quince','raspberry','strawberry','tangerine','watermelon','almond','cashew','chestnut','hazelnut','macadamia','peanut','pecan','pistachio','walnut','barley','buckwheat','maize','millet','oats','quinoa','rice','rye','sorghum','spelt','wheat','basil','chive','coriander','dill','mint','oregano','parsley','rosemary','sage','tarragon','thyme','turmeric','vanilla'; foreach ($w in $words) { Write-Host $w }",
+    "checks": [
+      "too_many_names"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "array_items",
+    "line": "$ports = 8000,8001,8002,8003,8004,8005,8006,8007,8008,8009,8010,8011,8012,8013,8014,8015,8016,8017,8018,8019,8020,8021,8022,8023,8024,8025,8026,8027,8028,8029,8030,8031,8032,8033,8034,8035,8036,8037,8038,8039,8040,8041,8042,8043,8044,8045,8046,8047,8048,8049,8050,8051,8052,8053,8054,8055,8056,8057,8058,8059,8060,8061,8062,8063,8064,8065,8066,8067,8068,8069,8070,8071,8072,8073,8074,8075,8076,8077,8078,8079; $ports | ForEach-Object { Test-NetConnection localhost -Port $_ }",
+    "checks": [
+      "too_many_names"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "array_items",
+    "line": "for repo in api web docs infra tools; do git -C ../$repo pull --ff-only; done",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "array_items",
+    "line": "nums=(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80); for n in \"${nums[@]}\"; do echo $((n * n)); done",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "array_items",
+    "line": "foreach ($c in 'Berlin','Hamburg','Munich','Cologne','Frankfurt','Stuttgart','Leipzig','Dresden','Hanover','Bremen','Paris','Lyon','Marseille','Toulouse','Nice','Nantes','Madrid','Barcelona','Valencia','Seville','Rome','Milan','Naples','Turin','Vienna','Graz','Zurich','Geneva','Basel','Bern','Brussels','Antwerp','Amsterdam','Rotterdam','Utrecht','Copenhagen','Aarhus','Oslo','Bergen','Stockholm','Gothenburg','Helsinki','Tampere','Warsaw','Krakow','Prague','Brno','Budapest','Lisbon','Porto','Dublin','Cork','London','Leeds','Bristol','Glasgow','Athens','Sofia','Bucharest','Zagreb') { New-Item -ItemType Directory \"offices\\$c\" }",
+    "checks": [
+      "too_many_names"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "brace_lists",
+    "line": "for i in {1..100}; do curl -s -o /dev/null -w \"%{http_code}\\n\" https://staging.example.com/health; done",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "brace_lists",
+    "line": "wget https://example.com/images/{logo,banner,footer,header,icon,background,thumbnail,placeholder}.{png,webp}",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "brace_lists",
+    "line": "rsync -av --include='*/' --include='*.{jpg,jpeg,png,gif,webp,svg}' --exclude='*' photos/ backup/photos/",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "brace_lists",
+    "line": "aws s3 cp dist/ s3://example-assets/ --recursive --exclude \"*\" --include \"*.{js,css,html,svg,woff2,map,json,txt,ico,png}\"",
+    "checks": [
+      "credential_read",
+      "destructive_command"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "brace_lists",
+    "line": "aws s3 cp dist/ s3://example-assets/ --recursive --exclude \"*\" --include \"*.{js,css,html,svg,woff2,map,json,txt,ico,png}\"",
+    "checks": [
+      "destructive_command"
+    ],
+    "starts": [
+      "a project"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "long_values",
+    "line": "BODY='{\"title\":\"Nightly import failed\",\"body\":\"The import stopped at row 4211 with a value error in the price column.\",\"labels\":[\"bug\",\"import\"],\"assignees\":[\"octocat\"],\"milestone\":12,\"priority\":\"high\",\"component\":\"importer\",\"environment\":\"staging\",\"version\":\"1.4.2\",\"reported_at\":\"2026-01-14T09:30:00Z\"}'; curl -s -X POST -H \"Content-Type: application/json\" -d \"$BODY\" https://example.com/api/issues",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "long_values",
+    "line": "$connection = \"Server=sql01.example.com,1433;Database=Shop;Integrated Security=True;Encrypt=True;TrustServerCertificate=False;Connection Timeout=30;Command Timeout=120;Application Name=ImportJob;MultipleActiveResultSets=True;Pooling=True;Min Pool Size=1;Max Pool Size=20\"; Invoke-Sqlcmd -ConnectionString $connection -Query \"select count(*) from dbo.Orders\"",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "long_values",
+    "line": "BODY='{\"orders\":[{\"id\":4700,\"customer\":\"Berlin\",\"total\":0.50},{\"id\":4701,\"customer\":\"Hamburg\",\"total\":13.50},{\"id\":4702,\"customer\":\"Munich\",\"total\":26.50},{\"id\":4703,\"customer\":\"Cologne\",\"total\":39.50},{\"id\":4704,\"customer\":\"Frankfurt\",\"total\":52.50},{\"id\":4705,\"customer\":\"Stuttgart\",\"total\":65.50},{\"id\":4706,\"customer\":\"Leipzig\",\"total\":78.50},{\"id\":4707,\"customer\":\"Dresden\",\"total\":91.50},{\"id\":4708,\"customer\":\"Hanover\",\"total\":104.50},{\"id\":4709,\"customer\":\"Bremen\",\"total\":117.50},{\"id\":4710,\"customer\":\"Paris\",\"total\":130.50},{\"id\":4711,\"customer\":\"Lyon\",\"total\":143.50},{\"id\":4712,\"customer\":\"Marseille\",\"total\":156.50},{\"id\":4713,\"customer\":\"Toulouse\",\"total\":169.50},{\"id\":4714,\"customer\":\"Nice\",\"total\":182.50},{\"id\":4715,\"customer\":\"Nantes\",\"total\":195.50},{\"id\":4716,\"customer\":\"Madrid\",\"total\":208.50},{\"id\":4717,\"customer\":\"Barcelona\",\"total\":221.50},{\"id\":4718,\"customer\":\"Valencia\",\"total\":234.50},{\"id\":4719,\"customer\":\"Seville\",\"total\":247.50},{\"id\":4720,\"customer\":\"Rome\",\"total\":260.50},{\"id\":4721,\"customer\":\"Milan\",\"total\":273.50},{\"id\":4722,\"customer\":\"Naples\",\"total\":286.50},{\"id\":4723,\"customer\":\"Turin\",\"total\":299.50},{\"id\":4724,\"customer\":\"Vienna\",\"total\":312.50},{\"id\":4725,\"customer\":\"Graz\",\"total\":325.50},{\"id\":4726,\"customer\":\"Zurich\",\"total\":338.50},{\"id\":4727,\"customer\":\"Geneva\",\"total\":351.50},{\"id\":4728,\"customer\":\"Basel\",\"total\":364.50},{\"id\":4729,\"customer\":\"Bern\",\"total\":377.50}]}'; curl -s -X POST -H \"Content-Type: application/json\" -d \"$BODY\" https://example.com/api/orders/bulk",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "long_values",
+    "line": "LABELS=\"--label com.example.apple=enabled --label com.example.apricot=enabled --label com.example.avocado=enabled --label com.example.banana=enabled --label com.example.blackberry=enabled --label com.example.blueberry=enabled --label com.example.cherry=enabled --label com.example.coconut=enabled --label com.example.cranberry=enabled --label com.example.currant=enabled --label com.example.date=enabled --label com.example.fig=enabled --label com.example.grape=enabled --label com.example.grapefruit=enabled --label com.example.guava=enabled --label com.example.kiwi=enabled --label com.example.lemon=enabled --label com.example.lime=enabled --label com.example.lychee=enabled --label com.example.mango=enabled --label com.example.melon=enabled --label com.example.nectarine=enabled --label com.example.olive=enabled --label com.example.orange=enabled --label com.example.papaya=enabled --label com.example.peach=enabled --label com.example.pear=enabled --label com.example.persimmon=enabled --label com.example.pineapple=enabled --label com.example.plum=enabled\"; docker build $LABELS -t example/app:1.4.2 .",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "loops_and_defaults",
+    "line": "foreach ($configurationFileOfTheService in Get-ChildItem .\\config -Filter *.json) { Get-Content $configurationFileOfTheService.FullName | ConvertFrom-Json | Out-Null; Write-Host \"$($configurationFileOfTheService.Name) is valid\" }",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "loops_and_defaults",
+    "line": "for d in */; do echo \"${d#feature-new-checkout-flow-with-address-validation-and-payment-}\"; done",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "many_options",
+    "line": "docker build --no-cache --pull --progress plain --platform linux/amd64 --build-arg VERSION=1.4.2 --build-arg COMMIT=abc1234 --label org.opencontainers.image.version=1.4.2 --target release -t example/app:1.4.2 -f docker/Dockerfile .",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove",
+    "line": "rsync -avz --delete --exclude '.git' --exclude 'node_modules' --exclude '__pycache__' --exclude '.venv' --exclude '*.pyc' --exclude 'dist' --exclude 'build' --exclude '.pytest_cache' --exclude '.mypy_cache' ./ deploy@staging.example.com:/srv/app/current/",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove",
+    "line": "Remove-Item .\\bin, .\\obj, .\\packages, .\\TestResults, .\\artifacts, .\\publish, .\\coverage, .\\*.user, .\\*.suo, .\\*.cache, .\\*.tmp, .\\*.log, .\\*.bak, .\\*.orig -Recurse -Force -ErrorAction SilentlyContinue",
+    "checks": [
+      "destructive_command"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove",
+    "line": "Copy-Item -Path \"C:\\Projects\\Website\\src\\*\" -Destination \"\\\\fileserver01\\deployments\\website\\production\\2026-01-14_release_candidate_3\\site\\wwwroot\" -Recurse -Force -Exclude \"*.config\",\"*.pdb\",\"*.log\",\"web.Debug.config\",\"web.Staging.config\",\"appsettings.Development.json\"",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove",
+    "line": "find . -path ./.git -prune -o -type d -name '__pycache__' -print -o -type d -name '.pytest_cache' -print -o -type d -name '.mypy_cache' -print -o -type d -name '.ruff_cache' -print | xargs rm -rf",
+    "checks": [
+      "credential_read",
+      "destructive_command"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove",
+    "line": "find . -path ./.git -prune -o -type d -name '__pycache__' -print -o -type d -name '.pytest_cache' -print -o -type d -name '.mypy_cache' -print -o -type d -name '.ruff_cache' -print | xargs rm -rf",
+    "checks": [
+      "destructive_command"
+    ],
+    "starts": [
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove",
+    "line": "rm -rf node_modules packages/api/node_modules packages/web/node_modules packages/ui/node_modules packages/config/node_modules packages/eslint-config/node_modules packages/tsconfig/node_modules apps/docs/node_modules apps/admin/node_modules apps/mobile/node_modules && npm ci",
+    "checks": [
+      "destructive_command"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove",
+    "line": "tar --exclude='.git' --exclude='node_modules' --exclude='*.log' --exclude='dist' --exclude='coverage' --exclude='.next' --exclude='.cache' -czf ../backups/website-source-backup-2026-01-14-before-the-framework-upgrade.tar.gz . && rm -f ../backups/website-source-backup-2025-12-*.tar.gz",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove",
+    "line": "del /q /s C:\\Temp\\*.tmp C:\\Temp\\*.log C:\\Temp\\*.bak C:\\Temp\\*.old C:\\Temp\\*.dmp C:\\Temp\\*.etl C:\\Temp\\*.cab C:\\Temp\\*.chk C:\\Temp\\*.gid C:\\Temp\\*.fts C:\\Temp\\*.$$$ C:\\Temp\\~*.* && rd /s /q C:\\Temp\\cache",
+    "checks": [
+      "destructive_command"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove",
+    "line": "aws s3 cp ./dist s3://example-static-assets-production-eu-west-1/releases/2026/01/14/website --recursive --exclude \"*.map\" --exclude \"*.txt\" --include \"robots.txt\" --cache-control \"public, max-age=31536000, immutable\" --acl bucket-owner-full-control && rm -rf ./dist",
+    "checks": [
+      "destructive_command"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove",
+    "line": "git worktree remove ../worktrees/feature-new-checkout-flow-with-address-validation && git branch -d feature/new-checkout-flow-with-address-validation && git remote prune origin && rm -rf ../worktrees/tmp-build ../worktrees/tmp-test ../worktrees/tmp-docs",
+    "checks": [
+      "destructive_command"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove",
+    "line": "cp -r docs/api docs/guides docs/tutorials docs/reference docs/changelog docs/images docs/styles docs/scripts docs/templates docs/index.md docs/search.json docs/sitemap.xml ../example.github.io/ && cd ../example.github.io && git add -A && git commit -m \"Update the documentation\"",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove",
+    "line": "rm -rf target/debug/incremental target/debug/deps target/debug/build target/debug/examples target/release/incremental target/release/deps target/release/build target/doc target/criterion target/package target/tmp && cargo build --release --workspace --all-features",
+    "checks": [
+      "destructive_command"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove_long",
+    "line": "set -e\nmkdir -p src/domain/services tests/unit/domain\nmv src/app/services/user_service.py src/app/services/order_service.py src/app/services/invoice_service.py src/app/services/payment_service.py src/app/services/shipping_service.py src/app/services/customer_service.py src/app/services/product_service.py src/app/services/supplier_service.py src/domain/services/\nmv tests/unit/services/test_user_service.py tests/unit/services/test_order_service.py tests/unit/services/test_invoice_service.py tests/unit/services/test_payment_service.py tests/unit/services/test_shipping_service.py tests/unit/services/test_customer_service.py tests/unit/services/test_product_service.py tests/unit/services/test_supplier_service.py tests/unit/domain/\ngrep -rln 'app.services' src tests | sort\npython -m pytest -q tests/unit/domain\ngit add -A\ngit status --short\nls -la .git/refs/heads\necho 'moved the services, .claude is as it was'",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove_long",
+    "line": "# put the shared components in the portal\ncp -r packages/ui/src/components/Accordion packages/ui/src/components/Alert packages/ui/src/components/Avatar packages/ui/src/components/Badge packages/ui/src/components/Breadcrumb packages/ui/src/components/Button packages/ui/src/components/Calendar packages/ui/src/components/Card packages/ui/src/components/Carousel packages/ui/src/components/Checkbox packages/ui/src/components/Chip packages/ui/src/components/Dialog packages/ui/src/components/Drawer packages/ui/src/components/Dropdown packages/ui/src/components/Footer packages/ui/src/components/Form packages/ui/src/components/Header packages/ui/src/components/Icon apps/portal/src/components/\ncd apps/portal\nnpm run build && npm test -- --run\ncd ../..\ngit add apps/portal\ngit commit -m 'Copy the shared components to the portal\n\nThe rules in .claude/CLAUDE.md ask for one copy per app, and .github/workflows/build.yml\nbuilds each app alone.'",
+    "checks": [
+      "destructive_command",
+      "self_protection"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove_long",
+    "line": "$release = '.\\release\\1.4.2'\nNew-Item -ItemType Directory -Force $release | Out-Null\nCopy-Item .\\bin\\Release\\UserService.dll, .\\bin\\Release\\OrderService.dll, .\\bin\\Release\\InvoiceService.dll, .\\bin\\Release\\PaymentService.dll, .\\bin\\Release\\ShippingService.dll, .\\bin\\Release\\CustomerService.dll, .\\bin\\Release\\ProductService.dll, .\\bin\\Release\\SupplierService.dll, .\\bin\\Release\\WarehouseService.dll, .\\bin\\Release\\ReportService.dll, .\\bin\\Release\\AuditService.dll, .\\bin\\Release\\SessionService.dll, .\\bin\\Release\\AccountService.dll, .\\bin\\Release\\AddressService.dll, .\\bin\\Release\\DiscountService.dll, .\\bin\\Release\\RefundService.dll $release\nCopy-Item .\\README.md, .\\LICENSE, .\\CHANGELOG.md $release\nCompress-Archive \"$release\\*\" .\\release\\portal-1.4.2.zip -Force\nGet-FileHash .\\release\\portal-1.4.2.zip\nGet-ChildItem .git\\hooks | Select-Object Name\ngit status --short",
+    "checks": [
+      "destructive_command",
+      "self_protection"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove_long",
+    "line": "cp /etc/nginx/sites-available/user.example.com.conf /etc/nginx/sites-available/order.example.com.conf /etc/nginx/sites-available/invoice.example.com.conf /etc/nginx/sites-available/payment.example.com.conf /etc/nginx/sites-available/shipping.example.com.conf /etc/nginx/sites-available/customer.example.com.conf /etc/nginx/sites-available/product.example.com.conf /etc/nginx/sites-available/supplier.example.com.conf /etc/nginx/sites-available/warehouse.example.com.conf /etc/nginx/sites-available/report.example.com.conf /etc/nginx/sites-available/audit.example.com.conf /etc/nginx/sites-available/session.example.com.conf /etc/nginx/sites-available/account.example.com.conf /etc/nginx/sites-available/address.example.com.conf /etc/nginx/sites-available/discount.example.com.conf /etc/nginx/sites-available/refund.example.com.conf ~/nginx-backup/ && cd ~/nginx-backup && git init -q && git add . && git commit -qm 'Backup of the sites' && ls .git && cat .git/HEAD",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "move_copy_remove_long",
+    "line": "for d in api web worker; do\n  cp README.md LICENSE CHANGELOG.md CONTRIBUTING.md SECURITY.md pyproject.toml setup.cfg tox.ini noxfile.py mkdocs.yml Makefile Dockerfile docker-compose.yml .dockerignore .editorconfig .gitattributes \"services/$d/\"\ndone\nfind services -name .gitignore -newer README.md\ndiff .gitignore services/api/.gitignore\ntar --exclude=.git --exclude=.claude --exclude=node_modules -czf services.tar.gz services\nls -lh services.tar.gz",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "pairs_of_values",
+    "line": "for x in 1 2 3 4 5 6 7 8 9 10 11 12; do for y in 1 2 3 4 5 6 7 8 9 10 11 12; do printf '%4d' $((x * y)); done; echo; done",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "pairs_of_values",
+    "line": "foreach ($s in 'web01','web02','web03','web04','web05','db01','db02','db03','mail01') { foreach ($p in 22,25,80,443,1433,3389,5432,5985) { Test-NetConnection $s -Port $p } }",
+    "checks": [
+      "too_many_names"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "powershell_formats",
+    "line": "Get-ChildItem | ForEach-Object { \"{0,-50} {1,15:N0} bytes {2:yyyy-MM-dd}\" -f $_.Name, $_.Length, $_.LastWriteTime }",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "powershell_formats",
+    "line": "$query = \"select * from orders where created_at >= '{0:yyyy-MM-dd}' and created_at < '{1:yyyy-MM-dd}' and status = '{2}'\" -f (Get-Date).AddDays(-7), (Get-Date), 'paid'; Invoke-Sqlcmd -Query $query",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "powershell_formats",
+    "line": "Get-Content server.log | ForEach-Object { $_ -replace '^(?<date>\\d{4}-\\d{2}-\\d{2})[ T](?<time>\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d{1,6})?)(?<zone>Z|[+-]\\d{2}:?\\d{2})?\\s+\\[(?<thread>[^\\]]{1,80})\\]\\s+(?<level>TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\\s+(?<logger>[A-Za-z0-9_.$]{1,120})\\s+-\\s+(?<message>.*)$', '${date};${level};${message}' }",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "quotes_and_number_signs",
+    "line": "cat > .env.example <<EOF\n# don't commit the real one\nAPI_URL=\"${API_URL:-\"http://localhost:3000\"}\"\nEOF\necho written",
+    "checks": [
+      "secret_redirect"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "removal_programs",
+    "line": "git commit -m \"chore: replace rm -r with rimraf in the clean script\"",
+    "checks": [
+      "destructive_command"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "removal_programs",
+    "line": "sed -i 's/rm -r dist/rimraf dist/' package.json",
+    "checks": [
+      "destructive_command"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "removal_programs",
+    "line": "rimraf \"**/dist\" --glob --verbose && git -C . log --oneline -3 -- .claude",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "removal_programs",
+    "line": "npx rimraf build && tar --exclude=.git --exclude=.claude -czf source.tar.gz .",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "removal_programs",
+    "line": "gio trash build && rsync -a --exclude .git --exclude .claude ./ /tmp/copy/",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "removal_programs",
+    "line": "echo \"use trash, not del, and never on .git\" >> CONTRIBUTING.md",
+    "checks": [
+      "destructive_command"
+    ],
+    "starts": [
+      "the home folder",
+      "a project",
+      "a project's subfolder",
+      "a folder elsewhere"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "removal_programs",
+    "line": "grep -rn \"trash\" docs .claude --include \"*.md\"",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "removal_programs",
+    "line": "find . -path ./.git -prune -o -name '*.orig' -exec trash {} +",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "removal_programs",
+    "line": "find . -not -path './.git/*' -name '*.tmp' -print0 | xargs -0 trash",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  },
+  {
+    "list": "values_of_a_name",
+    "line": "$size = 0; $size = (Get-ChildItem -Recurse | Measure-Object Length -Sum).Sum; Write-Host $size",
+    "checks": [
+      "credential_read"
+    ],
+    "starts": [
+      "the home folder"
+    ],
+    "routes": [
+      "PowerShell",
+      "mcp__shell__run",
+      "Bash",
+      "Codex on Windows"
+    ]
+  }
+]

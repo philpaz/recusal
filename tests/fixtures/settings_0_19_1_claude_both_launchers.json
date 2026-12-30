@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$CLAUDE_PROJECT_DIR\" ] || { echo 'recusal gate: CLAUDE_PROJECT_DIR is empty, so the gate script cannot be found; failing closed' >&2; exit 2; }; for p in python3 python py; do \"$p\" -c 'import sys; sys.version_info >= (3, 9) or sys.exit(1); import recusal' 2>/dev/null && { \"$p\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py\"; rc=$?; [ \"$rc\" = 0 ] || { echo 'recusal gate: hook did not run cleanly; failing closed' >&2; exit 2; }; exit 0; }; done; echo 'recusal gate: no python>=3.9 interpreter that can import recusal; failing closed' >&2; exit 2",
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if (-not $env:CLAUDE_PROJECT_DIR) { [Console]::Error.WriteLine('recusal gate: CLAUDE_PROJECT_DIR is empty, so the gate script cannot be found; failing closed'); exit 2 }; $ErrorActionPreference = 'Continue'; foreach ($p in @('py', 'python', 'python3')) { if (-not (Get-Command $p -ErrorAction SilentlyContinue)) { continue }; & $p -c 'import sys; sys.version_info >= (3, 9) or sys.exit(1); import recusal' *> $null; if ($LASTEXITCODE -ne 0) { continue }; & $p \"$env:CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py\"; if ($LASTEXITCODE -eq 0) { exit 0 }; [Console]::Error.WriteLine('recusal gate: hook did not run cleanly; failing closed'); exit 2 }; [Console]::Error.WriteLine('recusal gate: no python>=3.9 interpreter that can import recusal; failing closed'); exit 2",
+            "shell": "powershell",
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}

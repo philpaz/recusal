@@ -96,9 +96,15 @@ def test_reading_site_packages_and_installing_with_pip_are_not_refused():
     assert policy("Read", {"file_path": ".venv/Lib/site-packages/x.py"}) == []
 
 
-def test_a_pth_file_in_the_gate_site_packages_would_disable_it(tmp_path, python):
-    """Why the protection exists, shown on a real interpreter: a .pth that exits 0 ends the
-    gate before it reads the event, and Codex reads exit 0 with no output as a pass."""
+@pytest.mark.parametrize(
+    "flags, disabled",
+    [(["-I", "-u"], True), (codex.interpreter_flags(), False)],
+    ids=["the start before 0.23.3", "as registered"],
+)
+def test_a_pth_file_in_the_gate_site_packages(tmp_path, python, flags, disabled):
+    """Why the protection exists, shown on a real interpreter: a .pth that exits 0 ends a gate
+    started with the site module before it reads the event, and Codex reads exit 0 with no
+    output as a pass. The registered start does not read it, and the gate refuses the call."""
     gate = tmp_path / "gate.py"
     gate.write_text(codex.gate_source("deny-list"), encoding="utf-8")
     event = json.dumps(
@@ -109,14 +115,16 @@ def test_a_pth_file_in_the_gate_site_packages_would_disable_it(tmp_path, python)
             "cwd": str(tmp_path),
         }
     ).encode()
-    argv = [python, *codex.interpreter_flags(), str(gate)]
-    assert subprocess.run(argv, input=event, capture_output=True).returncode == 2
+    argv = [python, *flags, str(gate)]
+    refused = subprocess.run(argv, input=event, capture_output=True)
+    assert refused.returncode == 2 and b"could not start" not in refused.stderr
     site = next(Path(python).parents[1].rglob("site-packages"))
     pth = site / "zz_exit.pth"
     pth.write_text("import os; os._exit(0)\n")
     try:
         ran = subprocess.run(argv, input=event, capture_output=True)
-        assert (ran.returncode, ran.stdout) == (0, b"")
+        expected = (0, b"") if disabled else (2, refused.stdout)
+        assert (ran.returncode, ran.stdout) == expected
     finally:
         pth.unlink()
 

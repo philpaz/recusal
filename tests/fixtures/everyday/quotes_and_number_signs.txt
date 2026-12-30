@@ -1,0 +1,41 @@
+# 40 lines: quotes and number signs in names, texts, comments and here-documents, in bash and in PowerShell
+for f in photos/*.jpeg; do cp "$f" "thumbs/${f##*/}"; done
+branch=${GITHUB_REF#refs/heads/}; echo "building $branch"
+for f in *.wav; do ffmpeg -i "$f" "${f%.*}.mp3"; done
+if [ ${#PASSPHRASE} -lt 12 ]; then echo "too short, it's only ${#PASSPHRASE} letters"; fi
+title=${TITLE:-"My new site"}; hugo new site "$title"
+name=${name//\"/}; echo "$name" >> names.txt
+label=${label//\'/}; echo "label is $label"
+echo ${message:-"nothing to do"}; npm test
+version=${version#\"}; version=${version%\"}; echo "v$version"
+echo 'done'# not a comment, it's one word
+npm run lint # don't stop on warnings
+pip install -r requirements.txt  # it's pinned<newline>pytest -q
+# the 24" monitor profile<newline>cp profiles/wide.json config/display.json
+awk -F'"' '{print $4}' package.json | head -5
+awk 'BEGIN { FS="," } $3 > 100 { print $1 " costs " $3 " # high" }' prices.csv
+sed -e "s/it's/it is/g" -e 's/"//g' notes.txt > notes-clean.txt
+sed 's/#.*$//; /^$/d' config/app.conf | sort
+jq -r '.items[] | select(.name == "web") | "\(.name) # \(.id)"' services.json
+jq --arg v "${VERSION#v}" '.version = $v' package.json > package.new.json
+cat <<'EOF' > README.md<newline># My project<newline>It's a small tool, 5" wide at most.<newline>Run "npm start" to begin.<newline>EOF
+cat > .env.example <<EOF<newline># don't commit the real one<newline>API_URL="${API_URL:-"http://localhost:3000"}"<newline>EOF<newline>echo written
+python3 - <<'PY'<newline># it's a quick check<newline>print("rows:", len(open('data.csv').readlines()))<newline>PY
+Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio" -Directory
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" setup.iss # don't sign it here
+$dir = ${env:ProgramFiles(x86)}; Test-Path "$dir\Git\bin\git.exe"
+Write-Host "Built $(Get-Date -Format "yyyy-MM-dd") by $($env:USERNAME)"
+Write-Host "Found $((Get-ChildItem "src" -Filter "*.cs").Count) files in $("src".ToUpper())"
+"Users: $($users | ForEach-Object { "'$($_.Name)'" })" | Out-File users.txt
+Write-Host "Size: $("{0:N2}" -f ($size / 1MB)) MB"; Write-Host "it's done"
+$text -replace '"', '' -replace "'", '' | Set-Content clean.txt
+$name = [regex]::Match($line, 'name="([^"]+)"').Groups[1].Value; Write-Host $name
+Select-String -Path src\*.ps1 -Pattern "['""]password['""]" | Select-Object Path, LineNumber
+(Get-Content app.csproj) -replace '<Version>.*?</Version>', "<Version>$($v.Trim('"'))</Version>" | Set-Content app.csproj
+$body = @"<newline>Hello $($user.Name),<newline>It's ready: "$($build.Name)" # $($build.Id)<newline>"@<newline>Set-Content mail.txt $body
+$sql = @'<newline>SELECT "name" FROM users -- don't join here<newline>WHERE city = 'Paris'<newline>'@<newline>Invoke-Sqlcmd -Query $sql
+$html = @"<newline><ul><newline>$($items | ForEach-Object { "<li class='item'>$_</li>" })<newline></ul><newline>"@; $html | Out-File list.html
+$report = @"<newline>$(if ($failed) { @"<newline>Failed: it's $failed<newline>"@ } else { 'All good' })<newline>"@<newline>Write-Host $report
+Get-ChildItem 'src'# it's the only folder
+$sizes = @('13"', '15"', '17"')# in inches<newline>$sizes | ForEach-Object { Write-Host "Screen: $_" }
+$n = $list[0]# the first one isn't a header<newline>Write-Host "First: $n"

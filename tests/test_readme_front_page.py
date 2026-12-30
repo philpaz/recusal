@@ -63,20 +63,23 @@ def test_the_opening_counts_the_adapters_that_exist():
     assert f"[{WORDS[len(adapters)].lower()} adapter packages]" in opening
 
 
-#: the sha256 of each file under ``recusal/`` that the note names as changed since 0.23.1,
-#: as ``git show v0.23.1:recusal/<name>`` gives it
-_NAMED_AS_IN_0_23_1 = {
-    "__main__.py": "eec664155a8cc8f9027a6966d870501c354110a4fb1b67e77eac5c4c4878628c",
-    "_credentials.py": "c0ca0e4da38c4e3d6101e758a900de92cbe54fdf8a6fc167583c5d28074ed122",
-    "_powershell.py": "6e85e3e9455453fbbb0520f8bc3110ca69d3c1b10d18ac0d9d4c5f4544291770",
-    "_sessions.py": "5af511bfe5608690560632c64a38f91b681573da11204e91c147f947449301dc",
-    "codex.py": "fcadc235166fc74c37b79418d88a21a65c0b64076d38725d41c1d54acc0923b2",
-    "deny_list.py": "8fa71fd919c957dfe4d77cb6085c5b459cf0e478cb321ebe86513091ec698614",
-    "settings.py": "05ca7585ced2c2c3cfaec5c3fdc16224353ed9d37a9d64d0d22f50096430dd21",
+#: the sha256 of each file under ``recusal/`` that the note names as changed since 0.23.2,
+#: as ``git show v0.23.2:recusal/<name>`` gives it
+_NAMED_AS_IN_0_23_2 = {
+    "__main__.py": "699eb0c46d09a315e46c3acefadcfb27f014dfb634edc91ecbfae6537ec2800b",
+    "_control_cwd.py": "332675a532fafee239fae30962c958a57699f208028acef98a54c425a902d945",
+    "_credentials.py": "efd25953b40686e81e32f6eeabe898afc14225d9cfb5fcd665b424d29e2900c6",
+    "_powershell.py": "787e33afa9cead4abbd37cd827e7b83b17e92e264bd5b6ea9dd49bb9bc58d96d",
+    "claude_code.py": "86173052e7e88ffe522f1f26adbb49af8d8d910b4485fc89812eaca42eedbffe",
+    "codex.py": "7655a11a27a6dab4c37ea6d8b724e8f669aa3499fff582c3620cd3e0785c2607",
+    "deny_list.py": "ed57be9ff060772b51c34ee2abef2e56b50fc2696cc6c7c9d209e47d470c8333",
+    "settings.py": "dc6c5ffb8fd919b9e5c20775a9cc172274e7b388050d1ee56d1c9b338103789f",
 }
-#: the sha256 of every other file under ``recusal/`` in v0.23.1, one line each of its name
+#: the files under ``recusal/`` that the note names as new: 0.23.2 has none of them
+_NEW_IN_0_23_3 = {"_environment.py", "_gate_recusal.py", "_gate_start.py"}
+#: the sha256 of every other file under ``recusal/`` in v0.23.2, one line each of its name
 #: and its sha256 in name order (:func:`_the_rest`)
-_THE_REST_AS_IN_0_23_1 = "7a8d19434677bcbb8d2500c0513379a00fe68f555e2eb0944308ba3aef6177de"
+_THE_REST_AS_IN_0_23_2 = "e690ccb967f99b2a9ffb253e369258148874b0a2216d85f70b97cbfaa620b7f9"
 
 
 def _the_rest(package, named):
@@ -94,23 +97,24 @@ def _the_rest(package, named):
 def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatch):
     flat = " ".join(line.lstrip("> ") for line in _callout().splitlines())
     for claim in (
-        # what 0.23.2 refuses that 0.23.1 let through, and what the changelog and
+        # what 0.23.3 refuses that 0.23.2 let through, and what the changelog and
         # SECURITY.md say of it
-        "A dangerous option is found after a long list of names, and after a `;`, `|` or `&` "
-        "that ends no command (`git clean 2>&1 -fdx`)",
-        "A copy of a whole home folder is refused with its options written apart too "
-        "(`cp -r -f ~ /o`)",
-        "A quote the shell takes for a letter hides less of what follows it "
-        "(`echo it\\'s; cat ~/.npmrc` is refused)",
-        "PowerShell's curly quotes and long dashes are read as PowerShell reads them",
-        "says what this costs in ordinary lines newly refused",
-        "what a line can still hide",
-        "**Existing projects:** nothing to repair",
+        "ones that remove its files or write over them (`trash .claude`, or an archive unpacked "
+        "into `.claude/hooks`), and ones that move or clear the Python environment it runs from "
+        "(`mv .venv old`)",
+        "is refused with or without `-f`; `git clean -n`, which lists them, passes",
+        "is read further than before, or refused as not read whole",
+        "a new gate starts in a way that lets no start-up file of your project run before it",
+        "says what this costs in ordinary commands newly refused",
+        "what a command can still hide",
+        "**Existing projects:** your gate keeps working. `recusal init --repair-launcher` gives "
+        "it the new start and keeps your policy, and `recusal doctor` says whether it has it",
         # the packages
         "Each adapter is on PyPI under its own name and version",
-        "Under `recusal/`, 0.23.2 differs from 0.23.1 in `deny_list`, `_credentials`, "
-        "`_powershell`, `codex` and `_sessions`, in the words of `settings` and "
-        "`__main__`, and in `__init__` for the version",
+        "Under `recusal/`, 0.23.3 differs from 0.23.2 in `deny_list`, `_credentials`, "
+        "`_powershell`, `_control_cwd`, `claude_code`, `codex`, `settings` and `__main__`, in "
+        "the new `_environment`, `_gate_start` and `_gate_recusal`, and in `__init__` for the "
+        "version",
     ):
         assert claim in flat, claim
 
@@ -277,18 +281,41 @@ def test_each_thing_the_note_calls_new_is_in_the_repository(tmp_path, monkeypatc
             re.M,
         ), pyproject
 
-    # under recusal/, the files that differ from 0.23.1's are those the note names: each of
-    # them differs, and every other file is 0.23.1's, `__init__.py` but for its version
+    # under recusal/, the files that differ from 0.23.2's are those the note names: each of
+    # them differs or is new, and every other file is 0.23.2's, `__init__.py` but for its version
     package = {
         path.relative_to(ROOT / "recusal").as_posix(): path.read_bytes()
         for path in (ROOT / "recusal").rglob("*")
         if path.is_file() and "__pycache__" not in path.parts
     }
-    for name, was in _NAMED_AS_IN_0_23_1.items():
+    for name, was in _NAMED_AS_IN_0_23_2.items():
         assert hashlib.sha256(package[name]).hexdigest() != was, name
-    assert _the_rest(package, _NAMED_AS_IN_0_23_1) == _THE_REST_AS_IN_0_23_1
+    assert set(package) >= _NEW_IN_0_23_3
+    assert _the_rest(package, {*_NAMED_AS_IN_0_23_2, *_NEW_IN_0_23_3}) == _THE_REST_AS_IN_0_23_2
 
-    # the note's own examples, each beside the plain line that was refused before it
+    # the note's own examples, each beside the plain line that was refused before it; the
+    # environment is one made here
+    (project / ".venv").mkdir()
+    (project / ".venv" / "pyvenv.cfg").write_text("", encoding="utf-8")
+    with monkeypatch.context() as there:
+        there.setattr("sys.prefix", str(project / ".venv"))
+        own = deny_list_policy()
+        for line, plain, check in (
+            ("trash .claude", "rm -r .claude", "destructive_command"),
+            ("tar xzf a.tgz -C .claude/hooks", "cp -r a .claude/hooks", "self_protection"),
+            ("mv .venv old", "rm -rf .venv", None),
+            ("git clean", "git clean -f", "destructive_command"),
+        ):
+            for said in (line, plain):
+                found = [f.check for f in own("Bash", {"command": said}) if not f.passed]
+                assert (check in found) if check else found, said
+        assert own("Bash", {"command": "git clean -n"}) == []
+        deep = "cat ~/.npmrc"
+        for shells in range(1, 10):
+            deep = 'bash -c "' + deep.replace("\\", "\\\\").replace('"', '\\"') + '"'
+            assert own("Bash", {"command": deep}), shells
+
+    # what 0.23.2's note named, each beside the plain line that was refused before it
     for tool, line, plain, check in (
         ("Bash", "git clean 2>&1 -fdx", "git clean -fdx", "destructive_command"),
         (

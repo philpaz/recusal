@@ -47,17 +47,24 @@ def test_the_launcher_runs_no_file_of_the_project_that_pythonpath_names(tmp_path
     for module in ("sitecustomize", "json", "dataclasses"):
         (tmp_path / f"{module}.py").write_text("open('ran', 'w').close()\n")
     if os.name == "nt":
-        command = ["powershell", "-NoProfile", "-Command", cli.LAUNCHER_COMMAND_POWERSHELL]
+        shell = ["powershell", "-NoProfile", "-Command"]
+        launchers = [cli.NO_SITE_LAUNCHER_POWERSHELL, cli.LAUNCHER_COMMAND_POWERSHELL]
     else:
-        command = ["sh", "-c", cli.LAUNCHER_COMMAND_POSIX]
+        shell = ["sh", "-c"]
+        launchers = [cli.NO_SITE_LAUNCHER_POSIX, cli.LAUNCHER_COMMAND_POSIX]
     env = {**os.environ, "PATH": installed_python.PATH, "CLAUDE_PROJECT_DIR": str(tmp_path)}
     env["PYTHONPATH"] = entry.replace("PROJECT", str(tmp_path)) + os.pathsep + str(tmp_path / "x")
     event = {"tool_name": "Bash", "tool_input": {"command": "rm -rf /tmp/x"}}
-    ran = subprocess.run(
-        command, cwd=tmp_path, env=env, input=json.dumps(event).encode(), capture_output=True
-    )
-    assert not (tmp_path / "ran").exists()
-    assert b'"deny"' in ran.stdout, ran
+    for launcher in launchers:
+        ran = subprocess.run(
+            [*shell, launcher],
+            cwd=tmp_path,
+            env=env,
+            input=json.dumps(event).encode(),
+            capture_output=True,
+        )
+        assert not (tmp_path / "ran").exists()
+        assert b'"deny"' in ran.stdout, ran
 
 
 def test_the_action_runs_recusal_and_not_a_file_of_the_checkout(tmp_path):

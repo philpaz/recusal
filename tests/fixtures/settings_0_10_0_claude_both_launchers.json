@@ -1,0 +1,25 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "for p in python3 python py; do \"$p\" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null && { \"$p\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py\"; rc=$?; [ \"$rc\" = 0 ] || { echo 'recusal gate: hook did not run cleanly; failing closed' >&2; exit 2; }; exit 0; }; done; echo 'recusal gate: no working python>=3.9 interpreter; failing closed' >&2; exit 2"
+          }
+        ]
+      },
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$ErrorActionPreference = 'Continue'; foreach ($p in @('py', 'python', 'python3')) { if (-not (Get-Command $p -ErrorAction SilentlyContinue)) { continue }; & $p -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' *> $null; if ($LASTEXITCODE -ne 0) { continue }; & $p \"$env:CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py\"; if ($LASTEXITCODE -eq 0) { exit 0 }; [Console]::Error.WriteLine('recusal gate: hook did not run cleanly; failing closed'); exit 2 }; [Console]::Error.WriteLine('recusal gate: no working python>=3.9 interpreter; failing closed'); exit 2",
+            "shell": "powershell"
+          }
+        ]
+      }
+    ]
+  }
+}

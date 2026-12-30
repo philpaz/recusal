@@ -22,6 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import installed_python
 import installed_recusal
 import pytest
 
@@ -30,7 +31,6 @@ from recusal import codex
 from recusal.deny_list import deny_list_policy
 from recusal.settings import SETTINGS_NAME, load_settings, settings_policy
 
-REPO_ROOT = str(Path(__file__).resolve().parents[1])
 CLEANUP = {"version": 1, "allow": [{"rule": "destructive_command", "remove": ["build"]}]}
 
 REFUSED = [
@@ -484,12 +484,11 @@ def home(tmp_path, monkeypatch):
 
 @pytest.fixture(scope="module")
 def python(tmp_path_factory):
-    """An interpreter with this checkout's recusal installed, as the Codex gate's -I needs."""
+    """An interpreter with this checkout's recusal installed as a package, as both gates need."""
     top = tmp_path_factory.mktemp("consent python")
-    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(top / "v")], check=True)
-    site = next((top / "v").rglob("site-packages"))
-    (site / "recusal.pth").write_text(REPO_ROOT)
-    return str(top / "v" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+    exe = installed_python.without_recusal(top / "v")
+    installed_python.install(top / "v")
+    return exe
 
 
 @pytest.fixture
@@ -507,11 +506,11 @@ def gates(home, tmp_path, python):
         tool_input = command if isinstance(command, dict) else {"command": command}
         if host == "claude":
             gate = project / ".claude" / "hooks" / cli.GATE_FILENAME
-            argv = [python, str(gate)]
+            argv = [python, *cli.NO_SITE.split(), str(gate)]
             event = {"tool_name": tool_name, "tool_input": tool_input}
         else:
             gate = project / ".codex" / "hooks" / codex.GATE_FILENAME
-            argv = [python, "-I", str(gate)]
+            argv = [python, *codex.interpreter_flags(), str(gate)]
             event = {
                 "session_id": "s",
                 "turn_id": "t",

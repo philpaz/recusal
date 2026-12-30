@@ -1,16 +1,38 @@
 """``python3``, ``python`` and ``py`` on a PATH, each with recusal installed, as a launcher needs.
 
-A launcher clears ``PYTHONPATH``, so that variable cannot stand in for an install. These set it
-for the one interpreter they start, before whatever the launcher left in it."""
+They start ``EXE``, the interpreter of an environment made here that has this checkout's recusal
+as an installed package. No variable stands in for the install: a gate is started isolated, and
+a launcher clears ``PYTHONPATH``."""
 
 import atexit
+import compileall
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = str(Path(__file__).resolve().parents[1])
+
+
+def install(environment):
+    """This checkout's recusal as a package in ``environment``; returns its site-packages."""
+    site = next(Path(environment).rglob("site-packages"))
+    ignore = shutil.ignore_patterns("__pycache__")
+    shutil.copytree(os.path.join(ROOT, "recusal"), str(site / "recusal"), ignore=ignore)
+    compileall.compile_dir(str(site / "recusal"), quiet=2)
+    return site
+
+
+def interpreter(environment):
+    return Path(environment) / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def without_recusal(folder):
+    """The interpreter of a new environment in ``folder`` with nothing installed."""
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(folder)], check=True)
+    return str(interpreter(folder))
 
 
 def _write(directory, suffix, text):
@@ -24,18 +46,14 @@ def _write(directory, suffix, text):
 def _build():
     top = Path(tempfile.mkdtemp(prefix="recusal-python-"))
     atexit.register(shutil.rmtree, str(top), ignore_errors=True)
-    exe = sys.executable.replace("\\", "/")
-    _write(
-        top / "sh",
-        "",
-        f'#!/bin/sh\nPYTHONPATH="{ROOT}${{PYTHONPATH+{os.pathsep}$PYTHONPATH}}" exec "{exe}" "$@"\n',
-    )
+    exe = Path(without_recusal(top / "env"))
+    install(top / "env")
+    _write(top / "sh", "", f'#!/bin/sh\nexec "{exe.as_posix()}" "$@"\n')
     if os.name != "nt":
-        return str(top / "sh")
-    keep = f'@if defined PYTHONPATH set "PYTHONPATH={ROOT};%PYTHONPATH%"\r\n'
-    alone = f'@if not defined PYTHONPATH set "PYTHONPATH={ROOT}"\r\n'
-    _write(top / "cmd", ".cmd", f'{keep}{alone}@"{sys.executable}" %*\r\n')
-    return os.pathsep.join([str(top / "cmd"), str(top / "sh")])
+        return str(exe), str(top / "sh")
+    _write(top / "cmd", ".cmd", f'@"{exe}" %*\r\n')
+    return str(exe), os.pathsep.join([str(top / "cmd"), str(top / "sh")])
 
 
-PATH = _build() + os.pathsep + os.environ.get("PATH", "")
+EXE, _SHIMS = _build()
+PATH = _SHIMS + os.pathsep + os.environ.get("PATH", "")

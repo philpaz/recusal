@@ -528,11 +528,30 @@ def test_an_option_after_a_sign_that_ends_the_command_passes(asked, line, tool):
 
 
 @pytest.mark.parametrize(
-    "line", [r"Remove-Item a\;b -Recurse -Force", r"git clean a\;b -fdx", r"git clean a\|b -fdx"]
+    "line", [r"Remove-Item a\;b -Recurse -Force", r"git branch a\;b -D x", r"git branch a\|b -D x"]
 )
 def test_a_backslash_before_a_sign_keeps_no_command_open_in_powershell(asked, line):
     # `b` is the next command there, and the options are its own
     assert asked(line, POWERSHELL) == []
+    # a backtick does keep it open
+    assert [check for check, _names in asked(line.replace("\\", "`"), POWERSHELL)] == [
+        "destructive_command"
+    ]
+
+
+@pytest.mark.parametrize(
+    "line, tools",
+    [
+        # to PowerShell `git clean a\` ends at the sign, and it removes the folder `a`
+        (r"git clean a\;b -fdx", (POWERSHELL,)),
+        (r"git clean a\|b -fdx", (POWERSHELL,)),
+        # the option is a part of a name to leave out, and all else goes
+        ("git clean -e 'R;-fdx'", (BASH, POWERSHELL, MCP)),
+    ],
+)
+def test_a_clean_that_is_no_dry_run_is_refused_without_the_option(asked, line, tools):
+    for tool in tools:
+        assert asked(line, tool) == [("destructive_command", ("git clean",))], tool
 
 
 # --- must pass: the words as text ---------------------------------------------------------------
@@ -652,7 +671,8 @@ def test_a_command_without_the_dangerous_option_passes(asked, line, tool):
         ("git clean -n 2>&1\nls -fdx", (BASH, MCP)),
         ("Remove-Item 'R&D'\nGet-ChildItem -Recurse -Force", (POWERSHELL, MCP)),
         # the option is a part of a name
-        ("git clean -e 'R;-fdx'", (BASH, POWERSHELL, MCP)),
+        ("git push -o 'R;-f'", (BASH, POWERSHELL, MCP)),
+        ("git push -o 'R; -f'", (BASH, POWERSHELL, MCP)),
         ("Remove-Item 'R;-Recurse'", (POWERSHELL, MCP)),
         ("nc -zv 'a;b' my-server 443", (BASH, POWERSHELL, MCP)),
     ],
