@@ -1976,7 +1976,7 @@ adapter is a separate distribution on PyPI under its own version and tag.
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
 
-## [0.23.3] - <date>
+## [0.23.3] - 2027-01-09
 
 For 0.23.3 of the kernel, a PATCH release. The deny-list guards the gate's own files against
 more commands, reads a long or deep line further or refuses it, and refuses `git clean` with

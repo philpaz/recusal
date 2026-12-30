@@ -97,7 +97,7 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 > no copy of, and is refused with or without `-f`; `git clean -n`, which lists them, passes. A
 > very long or deeply nested command is read further than before, or refused as not read whole.
 > And a new gate starts in a way that lets no start-up file of your project run before it. The
-> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0233---date)
+> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0233---2027-01-09)
 > says what this costs in ordinary commands newly refused, and
 > [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md) what a command can still hide.
 > **Existing projects:** your gate keeps working. `recusal init --repair-launcher` gives it the new
@@ -1580,7 +1580,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.23.2   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.23.3   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl
