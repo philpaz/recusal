@@ -2,9 +2,9 @@
 
 Recusal uses a functional core with adapters at the edges. Checks and policies emit
 `Finding` objects, `compute_verdict` folds them into a `Verdict`, and adapters translate
-that verdict into a Claude hook decision, a CLI exit status, an audit record, or a release
-decision. The evidence kernel must remain deterministic and free of filesystem, process,
-network, and framework dependencies.
+that verdict into a Claude or Codex CLI hook decision, a CLI exit status, an audit record,
+or a release decision. The evidence kernel must remain deterministic and free of
+filesystem, process, network, and framework dependencies.
 
 ## Dependency direction
 

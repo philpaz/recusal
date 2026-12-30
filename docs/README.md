@@ -33,7 +33,8 @@ certify a tool call *before* it runs. Start with whichever door fits you:
 
 - **[HOWTO](HOWTO.md)**: the three integration paths (Claude Code hook, in deny-list or
   default-deny allowlist posture, Messages API manual loop, Managed Agents) plus direct
-  adjudication, audit, and failure routing.
+  adjudication, audit, and failure routing, and the same gate as a Codex CLI hook
+  (`recusal init --host codex`).
 - **[MCP](MCP.md)**: MCP governance in full: the call-time gate, discovery-integrity
   pinning (`recusal mcp pin` / `verify` / `manifest_policy`), the three tool-call
   boundaries, and every named residual and scope statement.
