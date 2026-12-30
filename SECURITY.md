@@ -68,8 +68,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   macOS, set for the Codex the same line starts), and `CODEX_HOME` saved for later sessions
   (`setx`, the user's environment, `launchctl setenv`). It reads PowerShell's aliases,
   Windows short names (`CODEX~1`), `.` and `..` folders, NTFS stream names, cmd.exe's `^`
-  escape, bash's `$'...'` and brace expansion (a group with a part of more than 256
-  characters is not opened, below), and wildcards that match a protected folder
+  escape, bash's `$'...'` and brace expansion (a line whose groups would be written out in more
+  than 262,144 characters is refused), and wildcards that match a protected folder
   (after `~` or `$HOME` too; a line whose wildcards would read more than 65,536 files and
   folders, or compare more than 1,048,576 names, is refused, as is one that would resolve
   more than 65,536 names, or whose loops would make more than 256 copies of one of its
@@ -138,10 +138,10 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   characters in them,
   256 items,
   64 variables, a 4,096-character value, 16 texts in a form not worked out, brackets 64
-  deep, scripts eight strings deep, 64 names spelled or 100,000 steps. Not seen in
+  deep, scripts eight strings deep, 64 names spelled, 100,000 steps, 4,096 parts of a
+  `-replace` pattern, a width of 4,096 in `-f` or eight assignments one inside another. Not seen in
   PowerShell: letters that are no text of the line (an index or a range, `-split`, a
-  property, arithmetic in a `[char]` cast, a method or a `-replace` pattern not worked out,
-  as one of more than 256 characters is not, or a `-f` place of more than three digits)
+  property, arithmetic in a `[char]` cast, a method or a `-replace` pattern not worked out)
   where what is left does not spell the name (`sc ('{0}/settings.json' -f '.claude') x` is
   refused); a piece from outside the line (a command's
   output, a file, an environment variable, a variable the line never sets); a script that is
@@ -153,8 +153,7 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   line (held by a variable the line never sets, or asked of .NET); a control folder under
   an ordinary folder of the one a listing with `-Recurse` names (`sub\.git`); a parameter
   that is not written on the line as one (a hashtable given whole to a command that the
-  line never sets, builds in steps, copies, casts or nests another in, that holds more than
-  2,048 characters or that comes after 64 others on the line:
+  line never sets, builds in steps, copies, casts or nests another in:
   `$h=@{Path='.git';Recurse=$true}; ri @h` is refused;
   and a default set through `$PSDefaultParameterValues` other than `-Recurse`); and what
   lies under an
@@ -188,7 +187,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   any other .NET type or COM object with none of those names, a file's `.Replace()` on an
   item held in a variable or piped, a command the line reaches without naming it (held in
   a variable it never sets, picked out of everything `Get-Command` lists), a program of
-  its own that writes what it is given (an unpacker, a compiler's `-o`, `reg export`,
+  its own that writes what it is given (an unpacker the gate does not read, a compiler's
+  `-o`, `reg export`,
   Windows' `replace`), numbers worked out before they are letters, a control folder
   reached another way and written under (a drive mapped onto it by `New-PSDrive` or
   `subst`, a change of folder through `$ExecutionContext.SessionState.Path.SetLocation`, a
@@ -197,8 +197,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   `variable:` drive, and git's own writes (an output option such as `git archive -o` or
   `git diff --output=`, `git bundle create`, a template copied into `.git/hooks` by
   `git init --template`, `git worktree add` or `git clone` into a control folder). Beyond that it reads
-  text: a name built at run time, or a tool that unpacks files (`git apply`, `tar`, `unzip`),
-  can still reach a protected path, and so can a variable the line never sets read as empty
+  text: a name built at run time, or one that stands inside an archive or a patch file and not
+  on the line, can still reach a protected path, and so can a variable the line never sets read as empty
   inside a path (`> .codex/${u}hooks.json`), a replacing form on a variable set empty
   (`u=; > ${u/#/.codex}/hooks.json`), and a loop inside a loop whose items come from the
   outer loop's. Codex lets the model choose a command's working folder,
@@ -215,12 +215,15 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   refusal, but takes a changed input from whichever hook finishes last; Recusal never changes
   the input, and never sees another hook's change, so a pass covers the input Recusal read,
   not one another hook rewrote. Register no hook that rewrites input beside it. The gate
-  starts isolated (`-I`), yet a `.pth` file in its interpreter's own `site-packages` still runs
-  first, and one that exits 0 turns every refusal into a pass; the deny-list refuses writes
-  into `site-packages/`, `dist-packages/` and `pyvenv.cfg`, and the gate it scaffolds also
+  starts isolated and without Python's site module (`-I -S`), so no path file (`.pth`) and no
+  start-up file runs before it. It finds recusal in its interpreter's own package folders, or
+  else in the folder `init` wrote into the gate file. A gate that 0.23.2 or an earlier release
+  wrote keeps its start until `recusal init --host codex --repair-launcher`: there a `.pth` file
+  in its interpreter's own `site-packages` still runs first, and one that exits 0 turns every
+  refusal into a pass. The deny-list refuses writes into `site-packages/`, `dist-packages/` and `pyvenv.cfg`, and the gate it scaffolds also
   refuses writes to the virtual environment running it; an interpreter outside the
   project keeps them out of reach entirely (`init` and `doctor` warn otherwise). A `pip
-  install` run by the agent can still add one. On Windows the registered command is
+  install` run by the agent can still add files there. On Windows the registered command is
   PowerShell; under a `cmd` or bash session shell it is a syntax error, and every call is
   refused. The model can name another shell for one command, and the hook is not told which:
   on Windows a line of Codex's `Bash` tool is read for either shell, off Windows as bash's,
@@ -237,25 +240,38 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   reaches this hook; govern those paths with Claude Code permission rules or separate
   controls.
 - **The gate governs tool calls in *this repo*, not the whole machine.** The hook runs under
-  the ambient Python interpreter, whose `site-packages` / user-site directories sit outside
-  the repo and outrank it on `sys.path`. An actor who can write there, a `.pth` file (executed
-  at interpreter startup), `sitecustomize`/`usercustomize`, or a trojaned `recusal`
-  distribution, controls the gate, and the hook's control-path guard does **not** cover paths outside the
-  repo. This is the documented scope boundary, not a bug: for stronger isolation run the hook
-  from a repo-local virtualenv (its `site-packages` then lives inside the protected tree) or
-  under an interpreter started with `-I`/`-S` to disable `.pth`/user-site/`PYTHON*` env at
-  startup. From 0.19.2 a file at the repository's root cannot take the place of a module that
+  a Python interpreter whose `site-packages` and user-site folders may sit outside the repo.
+  An actor who can write there can put a trojaned `recusal` distribution in place and controls
+  the gate, and the hook's control-path guard does **not** cover paths outside the repo. This is
+  the documented scope boundary, not a bug: for stronger isolation run the hook from a
+  repo-local virtualenv (its `site-packages` then lives inside the protected tree).
+- **How a gate starts, and what it can import (Beta).** A gate that `recusal init` writes or
+  repairs, and the plugin's, starts with `-I -S`: Python reads no `PYTHON*` variable, no path
+  file (`.pth`) and no start-up file (`sitecustomize`, `usercustomize`), so none of those runs
+  before the gate. The gate file finds recusal itself, in the package folders of the Python that
+  runs it, and puts nothing on the import path. What follows from that:
+  - *recusal has to be installed there as a package.* Where it is missing, damaged or older than
+    the gate file, every call is refused. On Claude Code so it is where recusal is installed in
+    editable mode or only a path file leads to it. A Codex gate then loads recusal from the
+    folder `init` wrote into the gate file, and refuses where it is not there any more;
+  - *a gate file can import recusal and Python's standard library, and nothing else.* Where it
+    imports another package, or a file or folder beside it has the name of something it
+    imports, every call is refused, and the message says which;
+  - *a gate from an earlier release, and one you wrote yourself, keeps its own start.* `recusal
+    init --repair-launcher` writes the new one into a gate that `init` made, and `recusal doctor`
+    says which start a gate has. With the earlier start a path file or a start-up file of the
+    interpreter's environment runs before the gate, one of the project's own where the project
+    is installed there in editable mode, and the gate does not refuse writing it. To stay clear
+    of that without the repair, run the gate from an interpreter the project is not installed
+    into.
+
+  With the earlier start, from 0.19.2 on, a file at the repository's root cannot take the place of a module that
   the standard library or an installed package provides: the launcher takes the project
   directory off the import path, and clears `PYTHONPATH`, which can name it too, before it looks
   for an interpreter that has recusal, the hook appends the repo to `sys.path`, behind both, and
   refuses writes into the `recusal/` package. Through 0.19.1 the launcher left that directory
   first. `recusal doctor` names an older launcher and `recusal init --repair-launcher` replaces
-  it. Not every setting is covered. A project installed in editable mode (`pip install -e .`)
-  into the interpreter that runs the gate can put its own folder on that interpreter's path; a
-  start-up file written there (`sitecustomize.py` is one) can then run before the gate does,
-  also where the interpreter is started with `-I`, and the gate does not refuse writing it. To
-  stay clear of this, run the gate from an interpreter the project is not installed into; that
-  holds for a repo-local virtualenv as well. 0.23.1 is the same.
+  it.
 - The hook's command/path checks are primarily **string-based**: a protected path is matched
   on the literal path in the command/tool input. For **tool-based writes** (`Write`/`Edit` and
   arbitrary MCP filesystem tools) there is now a **best-effort `realpath` layer**: the target
@@ -270,20 +286,17 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   both limits are pinned as tests.
 - **Some limits of the reading refuse nothing (Beta).** Past most of its limits the gate
   refuses the call. Past some it reads less, says nothing, and the line can pass: the ones we
-  know of are here and in the credential rule's list below. In a shell line a value of more
-  than 1,024 characters given to a variable is not remembered:
-  `D=./.claude; echo x > $D/settings.json` is refused, and with a value past that length such
-  a line passes, one that writes the gate's settings too. A brace group with a part of more
-  than 256 characters is not opened when the gate's own files are looked for:
-  `echo x | tee .cla{ude,x}/settings.json` is refused, and with a part past that length such a
-  line passes.
+  know of are here and in the credential rule's list below.
+  Read to a limit and refused past it, as not read whole: every value of a line's variable
+  and every item of an array is followed, a word in up to 1,024 ways and the words of a line in
+  4,096 together, and a name that stands for another name eight steps (`a0=.npmrc; a1=$a0;
+  a2=$a1; cat ../$a2`); a command in quotes inside quotes is read to the eighth shell; and a
+  line's brace groups are written out in up to 262,144 characters. A harmless line past one of
+  these is refused too.
   Certain characters written inside a brace list, a blank or a quoted brace among them, can
   hide a name the gate would otherwise refuse, that of a credential store or of one of the
   gate's own files, where the braces stand inside the name: such a line can pass, as it does
   in 0.23.1, and without the character it is refused.
-  Two brace lists in the name of one of the gate's own files can hide it as well, with no
-  such character; a credential store's name written so is refused. 0.23.1 reads these lines
-  the same.
   A range in braces in the name of one of the gate's own files can hide it too, where that
   file is not there yet. Where the range begins the name of a folder or of the file, it can
   hide it also where the file is there. A credential store's name written so is refused.
@@ -312,7 +325,7 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   - *behind a program the gate does not read as starting another*, where a sign or a
     redirection stands before the option: `command`, `exec`, `timeout`, `stdbuf`, `doas`,
     `setsid`, `coproc`, `parallel`, `busybox`, `docker exec`, `xargs --max-args`, and the
-    text given to `eval`, `env -S` or `ssh`. `timeout 5 git clean -fdx` is refused, and with
+    text given to `eval`, `env -S` or `ssh`. `timeout 5 find . -delete` is refused, and with
     such a sign or redirection it can pass;
   - *in bash*: the option in a variable or a brace list, a sign inside `${ }` (`git clean
     ${x:-y} -fdx` is refused), a quoted sign in a line given to `trap` (`trap "git clean ab
@@ -320,15 +333,17 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   - *in PowerShell*: an option against a closing bracket that does not begin `-rec` (with a
     blank before it, `Remove-Item 'a;b' (1) -r`, it is refused), something against the end
     of a here-string, an odd quote mark in a here-string, a comment or a name in braces, and
-    a command's words given to another. A command written after an assignment that changes a
-    variable's value (`$a += ...` is one) is not always judged by its words. The shapes we found
-    are closed or named here; others may remain;
+    a command's words given to another. The shapes we found are closed or named here; others
+    may remain;
   - *an MCP tool's words given one by one*: they are joined into one line, and a sign inside
     a word ends the command there, so the option after it is not seen (`{"command": ["git",
-    "clean", "ab", "-fdx"]}` is refused);
-  - *a control folder named late*: `mv .claude /tmp/x` and `Remove-Item .claude` are refused;
-    a control folder that stands more than 256 characters after such a command is not seen. A
-    settings file named there in full is refused.
+    "clean", "ab", "-fdx"]}` is refused).
+
+  A control folder is looked for in the whole command: `mv .claude /tmp/x` and `Remove-Item
+  .claude` are refused however many names stand before the folder. `git clean` is refused with
+  `-f` and without it, and with `-i`, since git asks for `-f` only while a setting of its own is
+  on; a dry run without `-f` and a call for its help pass. Switching that setting off
+  (`git config clean.requireForce false`) is refused as well.
 
   What it costs, among harmless lines: a dry run with a long list (`git clean -n ... -fdx`)
   is refused, as the short one was; so is `git reset -- --hard`, where `--hard` names a
@@ -505,16 +520,14 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   through the home folder: `~/../bob`, or a climb out of it from a folder in it (`cat
   ../../bob/.npmrc` from `~/x`); written in full (`/data/bob`), or reached from the folder
   above the home folder or from a folder beside it, it is a folder like any other.
-  Not read in what a line gives a variable: a relative path that names `.npmrc`, a store's
-  folder or another user's folder. So `a="$(cat ../.npmrc)"` and PowerShell's `$a =
-  Get-Content ../.npmrc` pass from `~/proj`, as do `export T="$(cat ../.npmrc)"`, `T="$(grep
-  token ../.npmrc)" npm publish`, `$a = (Get-Content ../.npmrc)`, `$a = Copy-Item ../.ssh
-  D:\out -Recurse`, and a PowerShell script block kept in a variable and run later by `& $a`,
-  `. $a` or `$a.Invoke()` (`$a = { Get-Content ../.npmrc }; & $a`, `cd ~; $s = { gc .npmrc };
-  & $s`, `$a = { Copy-Item -Recurse bob/.ssh D:\out }; cd ../..; & $a`). The same bash command
-  without the quotes is refused (`a=$(cat ../.npmrc)`), and so is one given to no variable
-  (`echo "$(cat ../.npmrc)"`, `Get-Content ../.npmrc`). What else passes in the quotes stands
-  below. Not read: a folder worked out from the home folder's name (`cd ${HOME%/*}`, `cd
+  Not read in what a bash line gives a variable in double quotes: a relative path that names
+  `.npmrc`, a store's folder or another user's folder. The same command without the quotes is
+  refused (`a=$(cat ../.npmrc)`), and so is one given to no variable (`echo "$(cat
+  ../.npmrc)"`). What else passes in the quotes stands below. A PowerShell command that a
+  variable is given is judged as the same command alone, one in a block too, whatever runs the
+  block later: `$a = Get-Content ../.npmrc`, `$a = Copy-Item ../.ssh D:\out -Recurse` and
+  `$a = { Get-Content ../.npmrc }; & $a` are refused from `~/proj`. Not read: a folder worked
+  out from the home folder's name (`cd ${HOME%/*}`, `cd
   $(dirname ~)`), the folders `CDPATH` names (where a line names `CDPATH`, or the gate's own is set
   and a move is given a bare name, the command after the move is read from the folder
   before it as well, never from those folders: `export CDPATH=/home; cd me && cat
@@ -575,8 +588,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   and `(Get-Location)` stand for the folder the line moved into, never for a root. Also
   read: a store's file or folder in its Windows short name (`CREDEN~1`, `AWS~1`, taken
   for each store whose long name may be given it), `printf -v NAME` and `-OutVariable` as
-  assignments, an array's items as its values (`f=(~/.ssh); tar czf x.tgz "${f[@]}"`, up
-  to 64 items), bash's `$_` after a print, a
+  assignments, an array's items as its values (`f=(~/.ssh); tar czf x.tgz "${f[@]}"`),
+  bash's `$_` after a print, a
   PowerShell provider item (`${C:\Users\me\.npmrc}`) as a read of that file, a container's
   bind mount (`docker`, `podman` or `nerdctl` with `-v`, `--volume` or `--mount
   src=`/`source=`, a Windows `C:\...:/k` too) as the folder it mounts, a path `python -c`
@@ -690,18 +703,6 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   - PowerShell: a store's folder built by `Join-Path` and piped on (`Join-Path $HOME .aws |
     Get-ChildItem | Get-Content`), and a command in bare `( )` in many places (`echo (tar cz
     ~/.ssh)` and `$a = (tar cz ~/.ssh)` are refused);
-  - a command in quotes inside quotes, from the fourth shell on: `bash -c "bash -c \"bash -c
-    'cat ~/.npmrc'\""` is refused, and deeper such a line can pass. `cat ~/.ssh/id_rsa` and
-    `rm -rf build` are refused four deep as well, by checks that read the whole line as
-    text;
-  - a store's name past what is followed of a line's values and forms, where the folder is
-    written apart from it. Of a variable's values and an array's items 64 are followed
-    (`b=0; b=1; b=2; b=.npmrc; cat ../$b` is refused), of a word with two variables 64
-    pairs, and of a name that stands for another name three steps (`a0=.npmrc; a1=$a0;
-    a2=$a1; cat ../$a2` is refused). A loop's or a default's variable with a name of more
-    than 256 characters is not read, nor is an index or an operator in `${ }` of more than
-    64, nor cmd's `for /f` with more than 256 in its quotes: `cat ../${u:-.npmrc}` is
-    refused;
   - **A command in `$( )` or in backticks is not read for every store.** The examples are
     lines we asked the gate; the kind is wider than its examples.
     1. *In double quotes, where the line gives its output to a name.* A store's folder or
@@ -996,7 +997,8 @@ best-effort. The full policy is in [`STABILITY.md`](STABILITY.md#supported-versi
   native deny rule is the layer for anything that must hold even then. (An Agent SDK
   callback hook that exceeds its timeout blocks the call; that is a different hook family.)
 - **A short command can hold the gate (Beta).** A short command that sets a variable to
-  itself many times can hold the gate for seconds or longer and use gigabytes of memory; run
+  itself many times can hold the gate for seconds or longer and use gigabytes of memory, and a
+  line with texts nested deep inside one another takes longer to judge than a plain one; run
   the gate where its time and memory are limited, and register it so that a hook that times
   out blocks the call.
 - **One validation that remains open.** It needs an environment this project's maintainer
@@ -1028,8 +1030,8 @@ and no more is promised.
 | **Destructive tool call** (`rm -rf`, unscoped `DELETE`, secret-file write) | A `PreToolUse` hook adjudicates every call and denies before it runs; the deny holds even under `bypassPermissions`. | You define the policy; the shipped ones are examples. |
 | **Obfuscated / evasive shell** (spacing, quoting, escapes, `$IFS`, `base64 -d \| sh`, pipe into `python`/`perl`/`ruby`/`node`, reverse shells `/dev/tcp` / `nc -e` / `socat EXEC:`, Windows `rd`/`del`/`Remove-Item`) | The hook normalizes and de-obfuscates the command, runs its destructive, secret *and* self-protect checks against the de-obfuscated command and three path readings, and refuses recursive `rm` even without `-f`; red-team tested in `tests/test_dogfood_redteam.py` and the wider `tests/test_subversion_hook.py`. | A deny-list **cannot** catch a command whose name is built at runtime (hex/char-codes/`eval`/variable indirection) or run inside an interpreter (`python -c`, `python script.py`), nor a dangerous option in the forms named above. Use **allowlist mode** (`recusal.claude_code.allowlist_policy`; [`COOKBOOK.md`](docs/COOKBOOK.md) recipe 11), which *does* defeat these, for high-stakes tools. Both the deny-list limit and the allowlist's closure of it are pinned as tests. |
 | **Denial of service** (huge or pathological command, ReDoS) | A length cap refuses an over-long command rather than adjudicating it, and the matchers are bounded so a long adversarial input can't trigger catastrophic backtracking; both are timed in the red-team suite. | A length cap is blunt; tune it to your commands. A short command can still hold the gate, as said under "Things worth knowing". |
-| **Disabling the gate itself** | The hook refuses the edits *and deletions* it reads of its own kill-switch, the settings and hook scripts (`.claude/settings*`, `.claude/hooks/**`), the in-repo `recusal/` **enforcement package** the hook imports and delegates every decision to (poisoning `recusal/*.py` would neutralize the gate on the next tool call), `.git/hooks/**` / `git config core.hooksPath`, *and* moving or removing the `.claude` / `.git` control directory itself, via `Write`/`Edit`, via Bash (`rm`/`mv`/`del`/redirects/inline-script writes, and creating a file there with `touch`/`mkdir`/`md`/`mkfifo`/`mknod`), *and* via any other non-read tool: a generic guard refuses any non-read-only tool (an MCP filesystem tool) whose inputs reference a protected control path, matched against the de-obfuscated command and three path readings so quote-splitting, a backslash-escape, or a Windows separator cannot slip past. Pinned in `tests/test_dogfood.py`. The default deny-list also refuses removing the `recusal` package (and the `recusal-*` adapters, whose names contain it) through pip, uv, `uv tool`, pipx, poetry, pdm, pipenv, conda, mamba and micromamba, and installing or shadowing it through pip and uv; `claude plugin` or `codex plugin` with `uninstall`, `remove`, `rm`, `disable` or `delete` and the `recusal-gate` plugin or the `recusal` marketplace (or `--all`); and writes to Claude Code's plugin records, `.claude/plugins/installed_plugins.json` and `.claude/plugins/known_marketplaces.json`. It refuses starting a nested Claude Code without the gate: `claude` with `--bare`, `--safe-mode`, `--restricted`, a `--setting-sources` list that leaves out `user`, `project` or `local`, or `"disableAllHooks": true` in the line (inline in `--settings` or in a file the line writes), and `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_SAFE_MODE` or `HOME` set for the `claude` the same line starts, or the first three saved for later sessions (`setx`, the user's environment, `launchctl setenv`), as the Codex rules read `CODEX_HOME`. An agent's attempt to install or reinstall the gate (`pip install recusal`, `claude plugin install recusal-gate@recusal`) is refused on purpose, because a reinstall can downgrade it, and the gate judges only the agent's calls, never what a person types in their own terminal. Pinned in `tests/test_deny_list_self_off_switch.py`. | Same deny-list caveat. With the `Bash` tool, a removal of one of these files by `trash`, `rimraf` or `tar --remove-files` can pass, and these three are not the only such programs. 0.23.1 is the same. A removal that names no package (`pipx uninstall-all`, `uv tool uninstall --all`) is not read, nor are npm, brew and the system managers, none of which holds the gate; nor is an uninstall with more than seven options between `pip` and its verb (`pip uninstall -y recusal` is refused, also with seven options before `uninstall`); a control folder named whole that stands more than 256 characters after the command that moves or removes it is not seen; nor is a `--settings` file the line does not write read; the allowlist path refuses by default (choose it for narrow high-stakes channels, see the posture note in the README). This covers the dogfood hook, which runs the gate from in-repo source; an adopter who `pip install`s `recusal` into site-packages keeps the enforcement code outside the governed tree entirely. A bare interpreter (`python file.py`) is allowed to *run* the hook; only its inline-code forms (`python -c`) are gated. Allowlist mode refuses bare interpreters outright. A call made from inside a folder that controls the gate (`.claude`, `.codex`, `.git`, `site-packages`, `dist-packages`, a `recusal` folder holding neither `.git` nor `pyproject.toml`, Codex's folder, the gate's virtual environment) names its files bare (`echo x > settings.json` in `.claude`), so both the Claude Code and the Codex gate refuse it there, before any policy and in every posture (`claude_code_protected_cwd`, `codex_protected_cwd`), unless it is a read-only tool or a `Bash` line that is exactly one `cd`, `pwd`, `ls`, `cat`, `head`, `tail` or `grep` with no chaining, redirection, substitution or backgrounding; the policy still judges what gets past. Pinned in `tests/test_control_cwd_guard.py`. Claude Code keeps the folder a `cd` moved its shell to, so inside one of these folders its gate refuses every other tool, `Write` and `Edit` with an absolute path elsewhere, MCP tools, `Skill` and the plan and question tools included, until the agent runs `cd ..`; a `cd` into a `recusal` folder, `site-packages` or the gate's virtual environment has the same effect. Claude Code's `PowerShell` tool was not observed with the guard, so there it passes only one `cd` or `Set-Location` to a literal path written in printable ASCII (PowerShell reads the curly single quotes as a quote too). An alias or a function the shell defines under one of the seven names runs in its place. The Claude Code gate reads a credential store's name as the call writes it, not from the event's folder: inside Codex's folder `cat auth.json` is not refused (`cat .codex/auth.json` is), nor is `cat .credentials.json` inside `~/.claude`; the Codex gate, which moves into the call's folder, refuses the first. |
-| **A settings file that loosens the gate** (`.recusal.json`) | Only the file in the home folder can loosen (`allow`), and only by the cleanup entries this release knows: a recursive `rm` of `build`, `dist` or `node_modules` directly under the project root, and, as its own entry, `git clean` with any of `-f`, `-d`, `-x` and no path. A project's file can only tighten (`protect`, `refuse`), so a repository someone clones cannot loosen the gate, and a project's `protect` entry over a cleanup folder wins. A file tool, a patch or a shell line that would change either file is refused: it is a control path. Granting cleanup is an operator's act: `recusal init --allow-cleanup yes` writes the home file with the permissions of whoever runs it, only after a yes typed at an interactive terminal (stdin and stdout both a terminal; on Windows, a console), however it is started, and it writes only a file the gate's own reader accepts, or nothing. With no terminal it writes nothing and exits 1, naming the entry a person can add to the home file by hand. Run by the agent where it could grant (an answer other than `no`, or none), `recusal init` is also refused (`consent_self_grant`) in its plain forms: by any path, through `python -m`, `py -m`, `uvx`, `pipx run`, `uv run` and the other launchers the deny-list reads, with words from stdin (`xargs`), with a word the shell rewrites as its answer, and under a program that gives it a terminal (`tmux`, `script`, `expect`, `su`, `Start-Process`). Pinned in `tests/test_init_cleanup_question.py` and `tests/test_consent_self_grant.py`. A file that cannot be read (invalid, ambiguous, over 65,536 bytes or 64 entries in a list) refuses every call, naming the file and the place, never its contents. Where a cleanup entry applies, Recusal stops refusing and the host's own permission checks still decide; the record names the entry. Pinned in `tests/test_settings.py` and `tests/test_developer_day.py`. | The cleanup promise is about the path the call names, read without opening the disk: a `build` that is a link to somewhere else is outside it. A `protect` entry matches a path a call names as written, or as read from the folder the call runs in and each folder the line moves into (`cd`, `pushd`, `Set-Location`), with `~`, `$HOME`, `$PWD`, `$(pwd)` and their other spellings (`${HOME}`, `$env:USERPROFILE`, `%USERPROFILE%`, `${PWD}`, `` `pwd` ``, `$(pwd -P)`, `~+`, `${PWD%/}`, `%CD%`, `$(Get-Location)`), a bare `cd` as the home folder, a Git Bash drive on Windows (`/c/`), a `\\?\` prefix, PowerShell's `FileSystem::` and `-Path:` forms, an NTFS stream after a name and trailing dots or blanks read; it does not match a path made by a wildcard, a brace list or any other variable or command output the line does not set (`${PWD%/*}`, `$(git rev-parse --show-toplevel)`), a Windows short name (`INFRA~1`), a value glued to a one-letter option (`curl -sSoinfra/a.tf`), a path PowerShell joins from pieces or writes in its curly quotes, a write by a program the gate does not read as writing (`git -C infra apply`, `make -C infra`, `tar -C infra`, `unzip -d infra`), a copy or link onto a folder that holds a protected one (`cp -r new .github` where `.github/workflows/` is protected), or a write by any file tool other than Write, Edit, MultiEdit, NotebookEdit and `apply_patch`. A variable the line sets is read in its plain forms (`d=infra; echo x > $d/a.tf`), not in every form (`d=inf; echo x > ${d}ra/a.tf` passes). An application that embeds the policy and calls it with a tool input naming its own folder is judged from its process's folder; the Claude Code hook reads the event's `cwd` for the settings without moving there, and the Codex hook moves into it. Composed beside another policy, the settings policy cannot know the other's answer: a call the other refuses is denied with the grant on its record. A gate written before 0.22 ignores the file; `recusal doctor` and `recusal init` warn where one sits beside a settings file. An embedded policy reads the files once, when it is built: an edit, a revoked permission included, applies to a policy built after it. A host that gives the agent a terminal it can type into can answer `init`'s confirmation: Codex, when a call asks for a terminal, keeps the program open and sends it later input through `write_stdin`, which no hook sees, and the hook is not told whether a terminal was asked for; there the gate refuses the plain forms, not a form the check does not read (a name the shell completes or computes, a brace list, a runner it does not name). A command check protects the tool calls it reads: code the agent runs that calls the writer itself is not refused; a script the agent writes and then runs (`echo 'recusal init --allow-cleanup yes' > s.sh && bash s.sh`) or `at` (`echo 'recusal init --allow-cleanup yes' \| at now`) is not read; started that way, `init` has no terminal and writes nothing, but code the agent runs can open a terminal of its own and answer the question (tested on Windows: a script driving `init` through the `winpty` module's console wrote the grant), which is beyond a command check; and nothing in it can tell an operator from a process running as that operator. Operator-only consent against same-account code needs the home file and the administrative writer kept from the agent by the OS or the host. Where the home `.recusal.json` is already a link to a file under another name, the gate protects the name, not the target: 0.22.2's grant replaced such a link with a file, as a side effect, and 0.23.0 writes through it. |
+| **Disabling the gate itself** | The hook refuses the edits *and deletions* it reads of its own kill-switch, the settings and hook scripts (`.claude/settings*`, `.claude/hooks/**`), the in-repo `recusal/` **enforcement package** the hook imports and delegates every decision to (poisoning `recusal/*.py` would neutralize the gate on the next tool call), `.git/hooks/**` / `git config core.hooksPath`, *and* moving or removing the `.claude` / `.git` control directory itself, via `Write`/`Edit`, via Bash (`rm`/`mv`/`del`/redirects/inline-script writes, and creating a file there with `touch`/`mkdir`/`md`/`mkfifo`/`mknod`), *and* via any other non-read tool: a generic guard refuses any non-read-only tool (an MCP filesystem tool) whose inputs reference a protected control path, matched against the de-obfuscated command and three path readings so quote-splitting, a backslash-escape, or a Windows separator cannot slip past. Pinned in `tests/test_dogfood.py`. The default deny-list also refuses removing the `recusal` package (and the `recusal-*` adapters, whose names contain it) through pip, uv, `uv tool`, pipx, poetry, pdm, pipenv, conda, mamba and micromamba, and installing or shadowing it through pip and uv; `claude plugin` or `codex plugin` with `uninstall`, `remove`, `rm`, `disable` or `delete` and the `recusal-gate` plugin or the `recusal` marketplace (or `--all`); and writes to Claude Code's plugin records, `.claude/plugins/installed_plugins.json` and `.claude/plugins/known_marketplaces.json`. It refuses starting a nested Claude Code without the gate: `claude` with `--bare`, `--safe-mode`, `--restricted`, a `--setting-sources` list that leaves out `user`, `project` or `local`, or `"disableAllHooks": true` in the line (inline in `--settings` or in a file the line writes), and `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_SAFE_MODE` or `HOME` set for the `claude` the same line starts, or the first three saved for later sessions (`setx`, the user's environment, `launchctl setenv`), as the Codex rules read `CODEX_HOME`. `trash`, `gio trash`, `srm` and `rimraf` are read as `rm` is for these files and folders, and so is the place that `tar`, `unzip`, `wget`, `scp`, `ditto`, `split`, `patch`, `python -m zipfile -e` and the `w` of `sed` write to. Where the gate runs from a virtual environment, a command that moves its folder, copies another over it, links another in its place or clears it (`mv .venv old`, `python -m venv --clear .venv`) is refused too, on both hosts. An agent's attempt to install or reinstall the gate (`pip install recusal`, `claude plugin install recusal-gate@recusal`) is refused on purpose, because a reinstall can downgrade it, and the gate judges only the agent's calls, never what a person types in their own terminal. Pinned in `tests/test_deny_list_self_off_switch.py`. | Same deny-list caveat. The lists of programs are closed: another program that removes files or unpacks an archive can pass, and so can one of these with an option of its own that removes, or started by a runner or in a loop the gate does not follow. The names inside an archive are not read. The gate's environment is guarded as one folder: a line can pass where a wildcard, a variable or a link stands for its name, where a folder above it is moved with it or one inside it is moved, or where a program the gate does not read for it removes it. A removal that names no package (`pipx uninstall-all`, `uv tool uninstall --all`) is not read, nor are npm, brew and the system managers, none of which holds the gate; nor is a `--settings` file the line does not write read; the allowlist path refuses by default (choose it for narrow high-stakes channels, see the posture note in the README). This covers the dogfood hook, which runs the gate from in-repo source; an adopter who `pip install`s `recusal` into site-packages keeps the enforcement code outside the governed tree entirely. A bare interpreter (`python file.py`) is allowed to *run* the hook; only its inline-code forms (`python -c`) are gated. Allowlist mode refuses bare interpreters outright. A call made from inside a folder that controls the gate (`.claude`, `.codex`, `.git`, `site-packages`, `dist-packages`, a `recusal` folder holding neither `.git` nor `pyproject.toml`, Codex's folder, the gate's virtual environment) names its files bare (`echo x > settings.json` in `.claude`), so both the Claude Code and the Codex gate refuse it there, before any policy and in every posture (`claude_code_protected_cwd`, `codex_protected_cwd`), unless it is a read-only tool or a `Bash` line that is exactly one `cd`, `pwd`, `ls`, `cat`, `head`, `tail` or `grep` with no chaining, redirection, substitution or backgrounding; the policy still judges what gets past. Pinned in `tests/test_control_cwd_guard.py`. Claude Code keeps the folder a `cd` moved its shell to, so inside one of these folders its gate refuses every other tool, `Write` and `Edit` with an absolute path elsewhere, MCP tools, `Skill` and the plan and question tools included, until the agent runs `cd ..`; a `cd` into a `recusal` folder, `site-packages` or the gate's virtual environment has the same effect. Claude Code's `PowerShell` tool was not observed with the guard, so there it passes only one `cd` or `Set-Location` to a literal path written in printable ASCII (PowerShell reads the curly single quotes as a quote too). An alias or a function the shell defines under one of the seven names runs in its place. The Claude Code gate reads a credential store's name as the call writes it, not from the event's folder: inside Codex's folder `cat auth.json` is not refused (`cat .codex/auth.json` is), nor is `cat .credentials.json` inside `~/.claude`; the Codex gate, which moves into the call's folder, refuses the first. |
+| **A settings file that loosens the gate** (`.recusal.json`) | Only the file in the home folder can loosen (`allow`), and only by the cleanup entries this release knows: a recursive `rm` of `build`, `dist` or `node_modules` directly under the project root, and, as its own entry, `git clean` with one or more of `-f`, `-d`, `-x` and no path (not `git clean` with no option, nor with `-i`). A project's file can only tighten (`protect`, `refuse`), so a repository someone clones cannot loosen the gate, and a project's `protect` entry over a cleanup folder wins. A file tool, a patch or a shell line that would change either file is refused: it is a control path. Granting cleanup is an operator's act: `recusal init --allow-cleanup yes` writes the home file with the permissions of whoever runs it, only after a yes typed at an interactive terminal (stdin and stdout both a terminal; on Windows, a console), however it is started, and it writes only a file the gate's own reader accepts, or nothing. With no terminal it writes nothing and exits 1, naming the entry a person can add to the home file by hand. Run by the agent where it could grant (an answer other than `no`, or none), `recusal init` is also refused (`consent_self_grant`) in its plain forms: by any path, through `python -m`, `py -m`, `uvx`, `pipx run`, `uv run` and the other launchers the deny-list reads, with words from stdin (`xargs`), with a word the shell rewrites as its answer, and under a program that gives it a terminal (`tmux`, `script`, `expect`, `su`, `Start-Process`). Pinned in `tests/test_init_cleanup_question.py` and `tests/test_consent_self_grant.py`. A file that cannot be read (invalid, ambiguous, over 65,536 bytes or 64 entries in a list) refuses every call, naming the file and the place, never its contents. Where a cleanup entry applies, Recusal stops refusing and the host's own permission checks still decide; the record names the entry. Pinned in `tests/test_settings.py` and `tests/test_developer_day.py`. | The cleanup promise is about the path the call names, read without opening the disk: a `build` that is a link to somewhere else is outside it. A `protect` entry matches a path a call names as written, or as read from the folder the call runs in and each folder the line moves into (`cd`, `pushd`, `Set-Location`), with `~`, `$HOME`, `$PWD`, `$(pwd)` and their other spellings (`${HOME}`, `$env:USERPROFILE`, `%USERPROFILE%`, `${PWD}`, `` `pwd` ``, `$(pwd -P)`, `~+`, `${PWD%/}`, `%CD%`, `$(Get-Location)`), a bare `cd` as the home folder, a Git Bash drive on Windows (`/c/`), a `\\?\` prefix, PowerShell's `FileSystem::` and `-Path:` forms, an NTFS stream after a name and trailing dots or blanks read; it does not match a path made by a wildcard, a brace list or any other variable or command output the line does not set (`${PWD%/*}`, `$(git rev-parse --show-toplevel)`), a Windows short name (`INFRA~1`), a value glued to a one-letter option (`curl -sSoinfra/a.tf`), a path PowerShell joins from pieces or writes in its curly quotes, a write or a removal by a program the gate does not read for these entries, among them the unpackers and the removers it reads for its own files alone, a copy or link onto a folder that holds a protected one (`cp -r new .github` where `.github/workflows/` is protected), or a write by any file tool other than Write, Edit, MultiEdit, NotebookEdit and `apply_patch`. A variable the line sets is read in its plain forms (`d=infra; echo x > $d/a.tf`), not in every form (`d=inf; echo x > ${d}ra/a.tf` passes). An application that embeds the policy and calls it with a tool input naming its own folder is judged from its process's folder; the Claude Code hook reads the event's `cwd` for the settings without moving there, and the Codex hook moves into it. Composed beside another policy, the settings policy cannot know the other's answer: a call the other refuses is denied with the grant on its record. A gate written before 0.22 ignores the file; `recusal doctor` and `recusal init` warn where one sits beside a settings file. An embedded policy reads the files once, when it is built: an edit, a revoked permission included, applies to a policy built after it. A host that gives the agent a terminal it can type into can answer `init`'s confirmation: Codex, when a call asks for a terminal, keeps the program open and sends it later input through `write_stdin`, which no hook sees, and the hook is not told whether a terminal was asked for; there the gate refuses the plain forms, not a form the check does not read (a name the shell completes or computes, a brace list, a runner it does not name). A command check protects the tool calls it reads: code the agent runs that calls the writer itself is not refused; a script the agent writes and then runs (`echo 'recusal init --allow-cleanup yes' > s.sh && bash s.sh`) or `at` (`echo 'recusal init --allow-cleanup yes' \| at now`) is not read; started that way, `init` has no terminal and writes nothing, but code the agent runs can open a terminal of its own and answer the question (tested on Windows: a script driving `init` through the `winpty` module's console wrote the grant), which is beyond a command check; and nothing in it can tell an operator from a process running as that operator. Operator-only consent against same-account code needs the home file and the administrative writer kept from the agent by the OS or the host. Where the home `.recusal.json` is already a link to a file under another name, the gate protects the name, not the target: 0.22.2's grant replaced such a link with a file, as a side effect, and 0.23.0 writes through it. |
 | **Ungated side-channel tool** (an MCP shell / filesystem tool used instead of `Bash`/`Write`) | Any tool carrying a command under a command-like key (`command`/`cmd`/`shell`/`script`, matched **case-insensitively and at any nesting depth**, with argv-array values joined) gets the command analysis of `Bash`, read for either shell; the kill-switch guard above covers filesystem-style tools. | The command-key *names* and the read-only-tool allowlist are conventions; map *your* MCP tools to the policy explicitly. A command under another key is not read as one, `commands` and `cmds` among them, and a list of words loses its quotes when it is joined (above). A read-only MCP tool that references a protected path is refused (safe-side false positive). |
 | **Malformed / drifted hook envelope** (non-object JSON, missing `tool_name`, non-dict `tool_input`) | Fails **closed** to `deny` by default instead of normalizing and continuing. | `fail_closed=False` opts out. |
 | **Rewritten MCP control plane** (`.mcp.json` server command swapped, `mcp-manifest.json` rewritten to redefine "approved") | The manifest pins each server's **launch specification** and `verify` compares it **before** launching, so a swapped command is refused without executing the replacement (pinned by an adversarial marker test); the first pin requires `--approve-server-launch`; the default deny-list protects `.mcp.json` and `mcp-manifest.json` as kill-switch-rank paths; `manifest_policy` fails closed on a deleted/corrupt manifest; stdio servers observe under a minimal environment by default. | Identity is template-level: env and header value TEMPLATES are pinned, and manifest v5 also fingerprints server INSTRUCTIONS (the `initialize` result, or `server/discover` on an MCP 2026-07-28 server) when the observation carries them (legacy tools-only dumps explicitly retain NO instruction-integrity claim; the rich `--from` shape establishes it). Outside the artifact: the operator-shell values behind `${VAR}` references; under a template-only (`null`) pin, PATH/registry resolution (pin package versions in the args) and executable bytes - `pin --resolve-executable` (manifest v7) closes the first-process-image half of that by pinning the resolved `{path, sha256}`, while interpreter script arguments and launcher-fetched packages stay behind the template; resolved environment values; actual credentials, generated headers, and actual OAuth grants (only configured template/policy fields are pinned); Claude's effective server selection and dynamic live-session divergence; MCP prompts/resources/resource-templates/channels/elicitation, and MCP roots (`roots/list` responses - the session launch directory plus additional working directories - and `notifications/roots/list_changed`; Claude working-directory permissions and OS controls own that boundary) - constrain those with Claude managed MCP policy. `manifest_policy` performs runtime-NAME membership authorization at call time; it does not verify declaration or instruction content per call - run `recusal mcp verify` against a fresh observation for that. |

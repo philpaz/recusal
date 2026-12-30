@@ -1976,6 +1976,148 @@ adapter is a separate distribution on PyPI under its own version and tag.
     the source no longer has (the floor, the import check, a reason the gate passes on);
     each now names the new text. The number of mutations is the same.
 
+## [0.23.3] - <date>
+
+For 0.23.3 of the kernel, a PATCH release. The deny-list guards the gate's own files against
+more commands, reads a long or deep line further or refuses it, and refuses `git clean` with
+or without `-f`. A new gate starts without Python's site module, so a start-up file of the
+project cannot run before it. **Existing projects:** a gate that is there keeps working, with
+the start it has. `recusal init --repair-launcher` gives it the new one and keeps your policy;
+"Existing projects" below says how. The plugin's vendored copy is regenerated. Each adapter
+stays on its own version.
+
+### Added
+
+- **A gate that starts without Python's site module.** Python reads path files and start-up
+  files of its environment before it runs a program, and where a project was installed in
+  editable mode, a file of the project could run there before the gate. The gates that
+  `recusal init` writes, for Claude Code and for Codex, and the plugin's now start with `-I
+  -S`: no `PYTHON*` variable, no path file and no start-up file is read. The gate file finds
+  recusal itself, in the package folders of the Python that runs it, in a part that `init`
+  writes above your policy. It refuses every call, and says why, where recusal is missing
+  there, damaged or older than the gate file. A Claude Code gate refuses an editable install
+  too, or one that only a path file leads to. A Codex gate then loads recusal from the folder
+  `init` wrote into the gate file. Codex's command also refuses where the Python it names is
+  gone.
+- **`recusal init --repair-launcher` repairs a Codex gate too** (with `--host codex`, and with
+  `--scope user` for the gate of every project), and writes the start into the gate file.
+- **`recusal doctor` says how the gate starts and which recusal it runs with**: the lines
+  `gate_start`, `gate_python` and `gate_recusal`. It says that settings files are in force only
+  where it knows that the gate reads them. [`docs/CLI.md`](docs/CLI.md#doctor) lists them.
+
+### Changed
+
+- **Refused now, let through by 0.23.2.** Some of these passed on the `Bash` tool alone, and
+  were refused already on the `PowerShell` tool or for an MCP tool.
+  - **Removing the gate's files with `trash`, `gio trash`, `srm` or `rimraf`.** Each is read as
+    `rm` is: `trash .claude`, `npx rimraf .git`.
+  - **Unpacking, fetching, splitting or patching into a folder the gate rests on**, with `tar`,
+    `unzip`, `wget`, `scp`, `ditto`, `split`, `patch`, `python -m zipfile -e` or the `w` of
+    `sed`: `tar xzf a.tgz -C .claude/hooks`, `unzip a.zip -d .git/hooks`. Such a line names the
+    folder and not the files that come out of the archive.
+  - **`git clean` without `-f`, and with `-i`.** git asks for `-f` only while its setting
+    `clean.requireForce` is on, and the answers `-i` asks for can be written on the line.
+    Switching that setting off is refused too. A dry run (`git clean -n`, `git clean -nd`) and
+    a call for its help pass.
+  - **Clearing or moving the environment the gate runs from.** Where the gate runs from a
+    virtual environment, a command that moves its folder, copies another over it, links
+    another in its place or clears it is refused: `mv .venv old`, `python -m venv --clear
+    .venv`, `uv venv --clear`. Installing into it and running from it pass.
+  - **A folder the gate rests on, named late in a line or in more than one brace group.** `mv`,
+    `cp`, `rm`, `Move-Item` and `Remove-Item` are refused for such a folder also where more
+    than 256 characters stand before it, and `mv .cl{a,b}{u,v}de x` is refused as `mv .claude
+    x` is.
+  - **The gate's own package, removed at the end of a long list** or after more than seven
+    options: `pip uninstall` with 70 packages and `recusal` as the last.
+  - **A PowerShell command whose output a variable is given** is judged as the same command
+    alone. From a project that stands in your home folder, `$a = Get-Content ../.npmrc` and
+    `$a = Copy-Item ../.ssh D:\out -Recurse` are refused. So is one in a block that a variable
+    is given. And a line with a block comment is judged without the comment as well.
+- **A long or deep line is read further, or refused as not read whole.** 0.23.2 stopped at some
+  lengths and said nothing. Now every value of a line's variable, every item of an array, a
+  value or a brace group of any length and any number of options are read, and a command in
+  quotes inside quotes is read to the eighth shell. The line is refused past that shell, past
+  1,024 readings of one word or 4,096 of a line's words together, where a name stands for
+  another name over more than eight steps, where its brace groups would be written out in more
+  than 262,144 characters, and, in PowerShell, past 4,096 parts of a `-replace` pattern, a
+  width of 4,096 in `-f`, or eight assignments one inside another.
+- **Refused no longer: nothing that we found.** We asked [TO FILL] lines of both releases, and
+  each one that 0.23.2 refuses is refused by this one.
+- **A wildcard is compared with a folder's names once in a call**, not once for each reading of
+  the line, so a long script beside a folder of many files uses less of the 15 seconds a call
+  has to read from disk.
+- **The Cookbook's gate recipes add to your policy.** Each of the sixteen carries its own code
+  and ends with a line that puts its rule on top of the policy there is, so the deny-list that
+  `init` wrote stays. Some took its place before, and nine imported a module that a gate file
+  does not have beside it.
+- **`SECURITY.md`, `README.md`, `docs/CLI.md` and `docs/HOWTO.md` say what the gate now does.**
+
+### Costs
+
+What is refused now that you may want to run:
+
+- **A loop that takes a folder away with `rimraf` or `trash`, on Windows beside `.git`.** There
+  `*/` is read as PowerShell reads it, so it may stand for `.git`: `for d in */; do rimraf
+  $d/node_modules; done` is refused, as the same line with `rm -rf` was. `for d in packages/*/;
+  do rimraf $d/node_modules; done`, `rimraf */node_modules` and `rimraf dist` pass.
+- **`git clean`, with no option, with `-d` or `-x` alone, and with `-i`**, also where git
+  itself would have asked for `-f`. The `git clean` entry of the home settings file lets
+  through `-f`, `-d` and `-x` in any mix and no path; it does not cover `git clean` with no
+  option, nor `-i`.
+- **A move of another folder that has the name of the gate's environment, after a `cd` and a
+  `;`.** `cd ../other; mv .venv old` is refused where the gate runs from `.venv`, since a `cd`
+  that fails leaves the next command where the line began. `cd ../other && mv .venv old`
+  passes. Windows PowerShell 5.1 has no `&&`: name the folder in the move there (`mv
+  ../other/.venv ../other/old`), which passes.
+- **Asking the agent to clear or replace the environment the gate runs from.** Do that in your
+  own terminal.
+- **A gate that imports a package other than recusal and Python's standard library.** With the
+  new start every call is refused, and the message names the import: put that code into the
+  gate file. The same where a file or folder beside the gate has the name of something the gate
+  imports.
+- **On Claude Code, a new gate whose recusal is an editable install**, or one that only a path
+  file leads to: every call. Install recusal there as a package, without `-e`.
+- **Unpacking into a folder named `recusal`** (`unzip a.zip -d recusal`), which the gate guards
+  by its name.
+- **A harmless line past one of the limits above.** It is refused for its size and not for what
+  it does, and the message says that it was not read whole.
+- **Time.** More of a line is read, so a line can take longer to judge, most of all one with
+  texts nested deep inside one another.
+
+### Existing projects
+
+- **The upgrade changes no file of a project**, and `recusal init` never writes over a gate file
+  that is there. A gate from an earlier release keeps its start and its command. The deny-list
+  it asks is the new one, so what stands above under "Refused now" and in the costs of single
+  commands holds for it too. `init` prints a note, and `doctor` a warning, that names the
+  repair.
+- **The repair** is `recusal init --repair-launcher` for Claude Code, `recusal init --host codex
+  --repair-launcher` for Codex, and the latter with `--scope user` for the Codex gate of every
+  project. It writes the start above your policy and the command that goes with it. Your
+  policy, its line ends, an audit log and hooks of your own stay as they are, and run again it
+  changes nothing. Claude Code and Codex may ask you to approve the changed hook, and Codex
+  does not run it until you have.
+- **A gate it cannot change** is left as it is, with the reason and what to do: one that imports
+  another package, for example. It goes on working with the start it has.
+- **`recusal doctor` says one of three things of the recusal the gate runs with**: that it is
+  like its own; that it is older than the gate file, so that every call is refused (exit 2); or
+  that it could not be established, which is no failure. On Windows, where `py` chooses the
+  Python, it is the last.
+
+### Tested
+
+On commit [TO FILL], the tree of this release before this section was filled in.
+
+| System | Python | Passed | Failed | Skipped |
+|---|---|---|---|---|
+| [TO FILL] | [TO FILL] | [TO FILL] | [TO FILL] | [TO FILL] |
+
+- **Lines asked of 0.23.2 and of this release, as text, none run:** [TO FILL].
+- **Recorded commands newly refused, and which of them for good reason:** [TO FILL].
+- **The framework environments CI builds:** [TO FILL].
+- `ruff check`, `ruff format --check` and mypy: [TO FILL].
+- Not run on that tree: [TO FILL].
+
 ## [0.23.2] - 2026-12-29
 
 For 0.23.2 of the kernel, a PATCH release. The deny-list reads more of a line. A dangerous
