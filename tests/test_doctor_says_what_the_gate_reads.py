@@ -55,7 +55,7 @@ from started_gates import (
 )
 
 import recusal
-from recusal import _gate_recusal, codex
+from recusal import _gate_recusal, _gate_start, codex
 from recusal.__main__ import doctor_command
 from recusal.settings import SETTINGS_NAME
 
@@ -698,6 +698,76 @@ def test_doctor_agrees_with_the_gate_on_such_a_python(tmp_path, kind):
                 assert (answer.kind == "pass") == right, ("the set-up", kind, how, answer)
                 holds(doctor(world, how, project, [python.exe.parent]), answer)
         world.empty(python.site)
+
+
+@pytest.mark.parametrize("style", machine.STYLES)
+def test_doctor_agrees_with_the_gate_on_a_homebrew(tmp_path, style):
+    """One made here: for the Python itself, by its own name and by the one Homebrew gives it,
+    and for an environment that shares its packages, doctor says which recusal the gate finds."""
+    brew = machine.a_homebrew(tmp_path / "brew", style)
+    world = machine.Theirs(tmp_path / "world", str(brew.exe))
+    world.shares("true")
+    _write_settings(world.home, HOME_FILE)
+    named = Python(brew.opt / "bin" / "python3", brew.site, brew.opt)
+    for number, exe in enumerate((brew.exe, named.exe, world.env.exe)):
+        python = Python(exe, brew.site, brew.site)
+        put(world, brew.site, True)
+        project = world.project(f"project {number}")
+        world.init(project, python)
+        for right in (True, False):
+            world.empty(brew.site)
+            put(world, brew.site, right)
+            for how in HOSTS:
+                answer = world.ask(how, project, path=[exe.parent])
+                assert (answer.kind == "pass") == right, ("the set-up", style, exe, how, answer)
+                found = holds(doctor(world, how, project, [exe.parent]), answer)
+                assert found == ("sure" if right else "refuses"), (style, exe, how)
+        world.empty(brew.site)
+
+
+@pytest.mark.skipif(WINDOWS, reason="Homebrew is for macOS and Linux")
+@pytest.mark.parametrize("how", HOSTS)
+@pytest.mark.parametrize("minor", [9, 11, 12, 15])
+def test_doctor_reads_the_framework_homebrew_installs_on_macos(tmp_path, minor, how):
+    """Its files alone, for every system that has links: the program that the usual names lead to
+    is in a framework in the release's folder, and none of its library is beside those names."""
+    top = Path(os.path.realpath(str(tmp_path))) / "homebrew"
+    version = f"3.{minor}"
+    if os.path.exists(f"/lib/python{version}/os.py"):
+        pytest.skip(f"this system's own {version} stands above every folder made here")
+    keg = top / "Cellar" / f"python@{version}" / f"{version}.1"
+    framework = keg / "Frameworks" / "Python.framework" / "Versions" / version
+    library, one = (at / "lib" / f"python{version}" for at in (framework, top))
+    for folder in (framework / "bin", library, one / "site-packages", keg / "bin", top / "opt"):
+        folder.mkdir(parents=True)
+    (library / "os.py").write_text("", encoding="utf-8")
+    program = framework / "bin" / f"python{version}"
+    program.write_bytes(_gate_recusal._PROGRAM[0])
+    (keg / "bin" / f"python{version}").symlink_to(program)
+    opt = top / "opt" / f"python@{version}"
+    opt.symlink_to(keg)
+    if minor < 12:
+        (library / "site-packages").symlink_to(one / "site-packages")
+    else:
+        (library / "site-packages").mkdir()
+    named = f"sys.path = [p.replace('a', '{one / 'site-packages'}') for p in sys.path]\n"
+    (library / "sitecustomize.py").write_text(named, encoding="utf-8")
+    env = tmp_path / "env"
+    (env / "bin").mkdir(parents=True)
+    (env / "lib" / f"python{version}" / "site-packages").mkdir(parents=True)
+    (env / "bin" / "python3").symlink_to(opt / "bin" / f"python{version}")
+    lines = f"home = {opt / 'bin'}\ninclude-system-site-packages = true\nversion = {version}.1\n"
+    (env / "pyvenv.cfg").write_text(lines, encoding="utf-8")
+    start = _gate_start.start_text(_gate_start.CODEX if how == CODEX else _gate_start.CLAUDE)
+    for exe in (opt / "bin" / f"python{version}", env / "bin" / "python3"):
+        place, why, _ = _gate_recusal._look(start, str(exe))
+        assert place is None, (exe, why)
+        package = one / "site-packages" / "recusal"
+        package.mkdir()
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        place, why, _ = _gate_recusal._look(start, str(exe))
+        assert place and os.path.realpath(place) == str(one / "site-packages"), (exe, why)
+        shutil.rmtree(str(package))
 
 
 # --- a gate from before the start ------------------------------------------------------------------

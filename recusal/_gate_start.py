@@ -72,6 +72,20 @@ def _recusal_start(user, written, claude_code, way_back):
             named.insert(0, os.path.join(prefix, "lib", version, "site-packages"))
         return named
 
+    def shared_by_releases(prefix):
+        # Homebrew's Python has one folder for every release of a version, outside its own, and
+        # an ordinary start is sent there by a start-up file of Homebrew's, which only is read here
+        brew, cellar, _ = os.path.realpath(prefix).partition("/Cellar/")
+        named = packages(prefix)
+        for folder in named if cellar else []:
+            start_up = os.path.join(os.path.dirname(folder), "sitecustomize.py")
+            one = os.path.join(brew, os.path.relpath(folder, prefix))
+            if os.path.isfile(start_up):
+                with open(start_up, encoding="utf-8", errors="replace") as fh:
+                    if f"'{one}'" in fh.read():
+                        return [one]
+        return named
+
     def folders():
         if not whole(sys.executable):
             raise RuntimeError("this Python does not say where it stands")
@@ -93,7 +107,7 @@ def _recusal_start(user, written, claude_code, way_back):
         if shared == "true":
             if user and not os.environ.get("PYTHONNOUSERSITE"):
                 found.append(site.getusersitepackages())
-            found += packages(sys.base_prefix if config else sys.prefix)
+            found += shared_by_releases(sys.base_prefix if config else sys.prefix)
         return [folder for folder in found if whole(folder)]
 
     def package(folder):

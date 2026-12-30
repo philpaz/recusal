@@ -95,8 +95,8 @@ def test_every_gate_init_writes_has_the_one_start():
 #: file keeps the text it was written with, and doctor reports every other one as changed: a new
 #: hash here is a decision that every project has to be repaired.
 START_TEXT = {
-    CLAUDE: "0ce18d322ea4988929f04945194c136964ddf3ef177f453d3ac651e72fd291f0",
-    CODEX: "222eaa0962515dcec61eaedea338346e4f32ac8a6fec1dd276d8dffb4f1e323f",
+    CLAUDE: "5ce2a205b05b787c389db658abe39ec32283fceac86be38c575a376060cb7405",
+    CODEX: "6769abc193a11ad5f4ef60b2c7f016196e1b56792648fd7a37e1d55d4f99a4d1",
 }
 
 

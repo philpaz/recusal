@@ -22,7 +22,17 @@ from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import pytest
-from started_gates import BIN, CODEX, EXE, HOSTS, WINDOWS, Python, World, imports
+from started_gates import (
+    BIN,
+    CODEX,
+    EXE,
+    HOSTS,
+    WINDOWS,
+    Python,
+    World,
+    _made_base,
+    imports,
+)
 
 from recusal import _gate_start
 
@@ -326,6 +336,126 @@ def test_the_look_comes_to_the_folders_an_ordinary_start_imports_from(tmp_path, 
                 # an isolated start of a Python whose own folders are not there has none
                 assert ordinary or (who, how) == ("itself", CODEX), ("the set-up", kind, found, who)
                 assert _looked(world, exe, how) == ordinary, (kind, found, who, how)
+
+
+# --- a Homebrew made here ------------------------------------------------------------------------
+
+#: What Homebrew's own start-up file does with the folders for packages, from Python 3.12 on and
+#: before. It runs in an ordinary start, and in no gate's.
+_START_UP = """
+import os, site, sys
+if os.path.realpath(sys.executable).startswith({cellar!r}):
+    sys.path = [p.replace({own!r}, {shared!r}) for p in sys.path]
+"""
+_ALSO = """
+if sys.base_prefix in site.PREFIXES:
+    site.PREFIXES.insert(site.PREFIXES.index(sys.base_prefix), {top!r})
+    site.addsitedir({shared!r})
+"""
+FROM_3_12 = "from 3.12 on, with a folder of its own"
+BEFORE_3_12 = "before 3.12, with a link"
+STYLES = [FROM_3_12, BEFORE_3_12]
+
+
+class Brew(NamedTuple):
+    exe: Path
+    #: the name Homebrew gives the Python's folder, a link that stays when it is upgraded
+    opt: Path
+    #: the one folder for packages of every release of this version, which pip installs into
+    site: Path
+    #: the one in the Python's own folder: a link to it, or a folder for its own pip
+    own: Path
+    #: the file that an ordinary start runs
+    start_up: Path
+
+
+def a_homebrew(top: Path, style: str) -> Brew:
+    """This Python laid out as Homebrew lays one out. Skipped where a copy of it does not run."""
+    if WINDOWS:
+        pytest.skip("Homebrew is for macOS and Linux")
+    top.mkdir()
+    top = Path(os.path.realpath(str(top)))
+    version = "%d.%d" % sys.version_info[:2]
+    formula = f"python@{version}"
+    release = "%d.%d.%d" % sys.version_info[:3]
+    made = _made_base(top / "Cellar" / formula / release)
+    if made is None:
+        pytest.skip("a copy of this Python does not run from another folder")
+    library = made.site.parent
+    site = top / library.relative_to(made.top) / "site-packages"
+    site.mkdir(parents=True)
+    if style == BEFORE_3_12:
+        made.site.rmdir()
+        made.site.symlink_to(site)
+    opt = top / "opt" / formula
+    opt.parent.mkdir()
+    opt.symlink_to(made.top)
+    start_up = library / "sitecustomize.py"
+    if start_up.is_symlink():  # the system's Python has one, which is only linked here
+        start_up.unlink()
+    text = _START_UP + (_ALSO if style == FROM_3_12 else "")
+    named = {"cellar": str(made.top.parent), "own": str(made.site)}
+    text = text.format(shared=str(site), top=str(top), **named)
+    start_up.write_text(text, encoding="utf-8")
+    return Brew(made.exe, opt, site, made.site, start_up)
+
+
+def _real(folder: Path) -> str:
+    return os.path.realpath(str(folder))
+
+
+@pytest.mark.parametrize("style", STYLES)
+def test_the_look_comes_to_the_folder_homebrew_keeps_for_every_release(tmp_path, style):
+    brew = a_homebrew(tmp_path / "brew", style)
+    world = Theirs(tmp_path / "world", str(brew.exe))
+    of_env, of_brew = _real(world.env.site), _real(brew.site)
+    for who, exe, shared, wanted in (
+        ("itself", brew.exe, None, [of_brew]),
+        ("itself, by its other name", brew.opt / "bin" / "python3", None, [of_brew]),
+        ("an environment", world.env.exe, "false", [of_env]),
+        ("an environment that shares", world.env.exe, "true", [of_env, of_brew]),
+    ):
+        if shared:
+            world.shares(shared)
+        if who == "itself, by its other name" and (style == FROM_3_12) != (
+            sys.version_info >= (3, 12)
+        ):
+            continue  # earlier ones find their folder in another way, and Homebrew's have the link
+        for how in HOSTS:
+            ordinary = _ordinary(world, exe, how)
+            if who == "itself, by its other name" and style == FROM_3_12:
+                # up to Python 3.13 its own folder may come last, under that name: for its pip
+                ordinary = [ordinary[0], *(p for p in ordinary[1:] if p != _real(brew.own))]
+            assert ordinary == wanted, ("the set-up", who, how)
+            assert _looked(world, exe, how) == wanted, (who, how)
+
+
+def test_the_folder_is_not_looked_in_where_no_start_up_file_names_it(tmp_path):
+    """An ordinary start then keeps to the Python's own folder, and so does the look."""
+    brew = a_homebrew(tmp_path / "brew", FROM_3_12)
+    world = Theirs(tmp_path / "world", str(brew.exe))
+    elsewhere = str(tmp_path / "elsewhere" / "site-packages")
+    text = brew.start_up.read_text(encoding="utf-8")
+    for change in (
+        None,
+        text.replace(str(brew.site), elsewhere).replace(str(brew.own), "/no/such"),
+    ):
+        brew.start_up.unlink(missing_ok=True)
+        if change is not None:
+            brew.start_up.write_text(change, encoding="utf-8")
+        for how in HOSTS:
+            assert _ordinary(world, brew.exe, how) == [_real(brew.own)], ("the set-up", how)
+            assert _looked(world, brew.exe, how) == [_real(brew.own)], how
+
+
+@pytest.mark.parametrize("style", STYLES)
+def test_a_gate_finds_a_recusal_installed_for_a_homebrew(tmp_path, style):
+    """In its one folder: for the Python itself and for an environment that shares it."""
+    brew = a_homebrew(tmp_path / "brew", style)
+    world = Theirs(tmp_path / "world", str(brew.exe))
+    _asks(world, "itself", brew.exe, brew.site, HOSTS)
+    world.shares("true")
+    _asks(world, "shared", world.env.exe, brew.site, HOSTS)
 
 
 # --- what a registered gate finds there --------------------------------------------------------------

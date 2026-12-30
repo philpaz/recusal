@@ -113,10 +113,7 @@ def _values(exe: str) -> _Values:
         minor = int(told.group(1))
         if not _WINDOWS and not os.path.isdir(os.path.join(above, "lib", f"python3.{minor}")):
             raise _Unread(f"{above} has no folder for the Python {config} names")
-        try:
-            base, _, library = _base(said.get("home", ""), minor)
-        except _Unread:
-            base, library = None, sys.platlibdir
+        base, library = _base_of(said.get("home", ""), minor)
     else:
         base, minor, library = _base(os.path.dirname(real), minor)
         if not _WINDOWS and beside != os.path.dirname(real):
@@ -124,7 +121,7 @@ def _values(exe: str) -> _Values:
                 other: Optional[str] = _base(beside, minor)[0]
             except _Unread:
                 other = None
-            if other not in (None, base):
+            if other is not None and os.path.realpath(other) != os.path.realpath(base):
                 raise _Unread(f"{exe} could belong to more than one Python")
     # from 3.14 on the environment is the folder the file stands in, the one above first
     top = beside if config and minor >= 14 and not os.path.isfile(configs[1]) else above
@@ -197,6 +194,25 @@ def _base(folder: str, minor: Optional[int]) -> Tuple[str, int, str]:
         if prefix == os.path.dirname(prefix):
             raise unread
         prefix = os.path.dirname(prefix)
+
+
+def _base_of(home: str, minor: int) -> Tuple[Optional[str], str]:
+    """The prefix of the Python an environment was made of, by the folder its file names, and the
+    name of that one's library folder; None where neither says."""
+    try:
+        base, _, library = _base(home, minor)
+        return base, library
+    except _Unread:
+        pass
+    # a macOS framework's program may be a link in that folder, as Homebrew has it
+    real = os.path.realpath(os.path.join(home, f"python3.{minor}"))
+    if os.path.isabs(home) and "/Python.framework/" in real:
+        try:
+            base, _, library = _base(os.path.dirname(real), minor)
+            return base, library
+        except _Unread:
+            pass
+    return None, sys.platlibdir
 
 
 def _names(folder: str) -> List[str]:
