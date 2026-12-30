@@ -66,6 +66,7 @@ in its module docstring before running it; the Recusal core itself has no SDK de
 |---|---|---|
 | [`langgraph_gate.py`](langgraph_gate.py) | `langgraph==1.2.20`, `langchain-core==1.7.7` | A LangGraph `ToolNode` gate refuses unsafe sync and async tool calls before execution. |
 | [`langgraph_audit.py`](langgraph_audit.py) | `langgraph==1.2.20`, `langchain-core==1.7.7` | The same gate writes an audit record for allowed and refused calls, and denies a call if recording fails. |
+| [`langgraph_receipts.py`](langgraph_receipts.py) | `langgraph==1.2.20`, `langchain-core==1.7.7` | Two tool errors, one refund. Compare the gate decision with the row in SQLite. |
 | [`langchain_agent_gate.py`](langchain_agent_gate.py) | `langchain==1.4.10`, `langgraph==1.2.20`, `langchain-core==1.7.7` | A LangChain `create_agent` middleware gates calls from a scripted model without a provider connection. |
 | [`langchain_agent_audit.py`](langchain_agent_audit.py) | `langchain==1.4.10`, `langgraph==1.2.20`, `langchain-core==1.7.7` | The same middleware writes an audit record for allowed and refused calls, and denies a call if recording fails. |
 | [`openai_agents_gate.py`](openai_agents_gate.py) | `openai-agents==0.24.0`, `openai==3.49.0` | An Agents SDK input guardrail refuses unsafe function tools and unsupported tool surfaces. |
