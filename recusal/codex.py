@@ -38,6 +38,7 @@ A hook Codex has not been told to trust does not run. ``recusal init --host code
 and the first interactive ``codex`` session in the project asks to review the new hook.
 """
 
+import ast
 import json
 import os
 import re
@@ -58,8 +59,31 @@ from ._adjudicate import (
     _record,
     _reset_control_identity,
 )
-from ._control_cwd import _CONTROL_FOLDERS, _within, guard_finding, protected_cwd  # noqa: F401
+from ._control_cwd import (  # noqa: F401
+    _CONTROL_FOLDERS,
+    _within,
+    gate_environments,
+    guard_finding,
+    protected_cwd,
+)
 from ._credentials import bash_lines_for
+from ._gate_start import (
+    CODEX,
+    NOT_UTF8,
+    REPAIR,
+    has_start,
+    own_folder,
+    read_code,
+    read_gate,
+    repair_command,
+    start_findings,
+    start_note,
+    start_text,
+    unchanged_note,
+    with_start,
+    without_start,
+    written_note,
+)
 from ._sessions import _MAX_DEPTH as _MAX_COMMAND_DEPTH
 from ._sessions import TOO_DEEP, TOO_LONG, starts_interactive
 from .evidence import Finding, compute_verdict
@@ -664,11 +688,46 @@ def interpreter_flags(version: Tuple[int, int] = sys.version_info[:2]) -> List[s
     """The options the gate runs with, the same on every supported version. ``-I``, isolated
     mode: no ``PYTHON*`` variable reaches it (no ``PYTHONPATH``, no ``PYTHONSTARTUP``), the
     user's own site folder and its ``.pth`` files are not loaded, and the gate's folder is not
-    put on the import path. ``-u``: unbuffered, so a refusal is written before the process
-    ends. ``.pth`` files in the interpreter's own ``site-packages`` still run at startup, which
-    is why the deny-list refuses writes into ``site-packages``."""
+    put on the import path. ``-S``: no site module, so no ``.pth`` file and no
+    ``sitecustomize`` of the interpreter's own ``site-packages`` runs either; the gate file
+    finds recusal itself (:mod:`recusal._gate_start`). ``-u``: unbuffered, so a refusal is
+    written before the process ends."""
     del version  # kept for callers; -I has meant this since Python 3.4
-    return ["-I", "-u"]
+    return ["-I", "-S", "-u"]
+
+
+#: What ends each command: any end of the interpreter but 0 is the refusal, exit 2, and one
+#: that is not the gate's own refusal says so. An interpreter that is gone is refused by this.
+_DID_NOT_RUN = (
+    "recusal gate: the Python this hook starts did not run the gate to its end; refusing. "
+    f"{REPAIR[CODEX]} writes its start again, recusal doctor --host codex checks it"
+)
+#: On a POSIX system the shell that reads the command may be the person's login shell, which
+#: need not read sh. So the command is one plain call, and what needs sh is a word of it.
+_POSIX_START = [
+    "/bin/sh",
+    "-c",
+    f'"$@" || {{ [ $? = 2 ] || echo "{_DID_NOT_RUN}" >&2; exit 2; }}',
+    "recusal",
+]
+_WINDOWS_END = (
+    "; if ($? -and ($LASTEXITCODE -eq 0)) { exit 0 }; if ($LASTEXITCODE -ne 2) "
+    f"{{ [Console]::Error.WriteLine('{_DID_NOT_RUN}') }}; exit 2"
+)
+
+
+def _posix(words: List[str]) -> str:
+    return " ".join(shlex.quote(word) for word in words)
+
+
+def _commands(python: str, flags: List[str], gate: str) -> Dict[str, str]:
+    posix = _posix([python, *flags, gate])
+
+    def ps(part: str) -> str:
+        return "'" + part.replace("'", "''") + "'"
+
+    windows = "& " + " ".join([ps(python), *flags, ps(gate)])
+    return {"command": posix, "commandWindows": windows}
 
 
 def hook_commands(
@@ -676,14 +735,16 @@ def hook_commands(
 ) -> Dict[str, str]:
     """The ``command`` (POSIX shells) and ``commandWindows`` (PowerShell) that start ``gate``
     with ``python``, both by absolute path."""
-    flags = interpreter_flags(version)
-    posix = " ".join(shlex.quote(part) for part in [python, *flags, gate])
+    lines = _commands(python, interpreter_flags(version), gate)
+    return {
+        "command": f"{_posix(_POSIX_START)} {lines['command']}",
+        "commandWindows": lines["commandWindows"] + _WINDOWS_END,
+    }
 
-    def ps(part: str) -> str:
-        return "'" + part.replace("'", "''") + "'"
 
-    windows = "& " + " ".join([ps(python), *flags, ps(gate)])
-    return {"command": posix, "commandWindows": windows}
+def _old_hook_commands(python: str, gate: str) -> Dict[str, str]:
+    """The same two as every release before 0.23.3 registered them."""
+    return _commands(python, ["-I", "-u"], gate)
 
 
 def hook_entry(python: str, gate: str, version: Tuple[int, int] = sys.version_info[:2]) -> dict:
@@ -712,7 +773,7 @@ The policy below is a starting point, not a guarantee; edit it, it is yours.
 Recipes: https://github.com/philpaz/recusal/blob/main/docs/COOKBOOK.md
 Threat model and the deny-list ceiling: SECURITY.md in the same repo.
 """
-import sys
+{start}import sys
 {audit_header}
 try:
 {imports}
@@ -738,9 +799,12 @@ def gate_source(
     writable_root: Optional[str] = None,
     audit_log: Optional[str] = None,
     scope: str = "project",
+    folder: Optional[str] = None,
 ) -> str:
-    """The Codex gate script for ``posture``. The allowlist needs ``writable_root`` as an
-    absolute path: Codex runs each call in its own directory, and the gate moves there.
+    """The Codex gate script for ``posture``, with the start that finds recusal; ``folder``
+    is the last place it looks, the folder recusal stands in (by default, where this one does).
+    The allowlist needs ``writable_root`` as an absolute path: Codex runs each call in its own
+    directory, and the gate moves there.
     ``audit_log``, an absolute path, makes an audited gate: its decisions are recorded to that
     :class:`recusal.audit.AuditLog`, and a call whose decision cannot be is refused (stderr
     says when that refusal is not on record either: see :class:`_Watchdog`).
@@ -751,6 +815,7 @@ def gate_source(
     no project root: no project file is read and no project-relative exception applies."""
     if scope not in ("project", "user"):
         raise ValueError(f"unknown scope: {scope!r}")
+    start = start_text(CODEX, own_folder() if folder is None else folder)
     audited = audit_log is not None
     audit_import = "    from recusal.audit import AuditLog\n" if audited else ""
     # an audited gate's own log is a protected path in either posture
@@ -787,7 +852,7 @@ def gate_source(
             "    )"
         )
         return _GATE_TEMPLATE.format(
-            imports=imports.rstrip("\n"), policy=policy, **_audit_parts(audit_log)
+            start=start, imports=imports.rstrip("\n"), policy=policy, **_audit_parts(audit_log)
         )
     if posture == "allowlist":
         if not writable_root or not os.path.isabs(writable_root):
@@ -799,6 +864,7 @@ def gate_source(
         )
         protect = "        protected_paths=audit_protected_paths(AUDIT_LOG, __file__),\n"
         return _GATE_TEMPLATE.format(
+            start=start,
             imports=imports.rstrip("\n"),
             policy=(
                 f"allowlist_policy(\n        writable_root={writable_root!r},\n"
@@ -838,8 +904,6 @@ def gate_audit_log(source: str) -> Optional[str]:
     """The audit log a gate's source names on its ``AUDIT_LOG = ...`` line, or None for a gate
     without one. Read as text, never run. Raises ``ValueError`` for a line whose value is not
     a plain string."""
-    import ast
-
     found = _AUDIT_LINE.search(source)
     if found is None:
         return None
@@ -886,8 +950,7 @@ def _audit_finding(gate: str) -> Finding:
     """Whether the installed gate keeps an audit record, where, and whether the log can be
     written. Reads the gate as text and the log's folder; creates nothing."""
     try:
-        with open(gate, encoding="utf-8") as fh:
-            source = fh.read()
+        source = read_code(gate)
         log = gate_audit_log(source)
     except (OSError, ValueError) as exc:
         return Finding.fail(
@@ -927,21 +990,18 @@ def gate_protected_paths(gate_file: str) -> Tuple[str, ...]:
     """The virtual environment running the gate, as a deny-list protected path: absolute,
     and also relative to the project when it lies inside it (``.venv/``), since a command
     names it that way. It holds the interpreter, ``pyvenv.cfg`` and the ``site-packages``
-    the gate imports from. The project is the folder above ``.codex``, where ``init`` puts
-    the gate. An interpreter that is not a virtual environment adds nothing: its folder is
-    a system one (``/usr``), where a path like ``/usr/bin/env`` is ordinary work, and its
-    ``site-packages`` is protected by name already. A filesystem root is never added."""
+    the gate imports from. :func:`recusal._control_cwd.gate_environments` finds it, by
+    ``sys.prefix`` and by where the interpreter stands. The project is the folder above
+    ``.codex``, where ``init`` puts the gate. An interpreter that is not a virtual
+    environment adds nothing: its folder is a system one (``/usr``), where a path like
+    ``/usr/bin/env`` is ordinary work, and its ``site-packages`` is protected by name
+    already. A filesystem root is never added."""
     from .deny_list import _one_folder
 
     gate_dir = os.path.dirname(os.path.abspath(gate_file))
     project = os.path.dirname(os.path.dirname(gate_dir))
     found: List[str] = []
-    for folder in (sys.prefix,):
-        full = os.path.abspath(folder)
-        if not folder or os.path.dirname(full) == full:
-            continue
-        if not os.path.isfile(os.path.join(full, "pyvenv.cfg")):
-            continue
+    for full in gate_environments():
         found.append(_one_folder(full))
         try:
             rel = os.path.relpath(full, project)
@@ -1064,6 +1124,28 @@ def linked_worktree_hooks_folder(project_dir: str) -> Optional[str]:
         return None  # a bare repository: no root checkout to read
     root = os.path.dirname(common)
     return os.path.join(root, os.path.relpath(project, folder), ".codex")
+
+
+def _recusal_folder(python: str) -> Optional[str]:
+    """The folder that holds the recusal ``python`` imports in an isolated start with its site
+    module, an editable install's own folder too; None where it imports none."""
+    import subprocess
+    import tempfile
+
+    ask = "import json, os, recusal; print(json.dumps(os.path.dirname(recusal.__path__[0])))"
+    with tempfile.TemporaryDirectory() as empty:
+        try:
+            ran = subprocess.run(
+                [python, "-I", "-c", ask],
+                cwd=empty,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=60,
+            )
+            folder = json.loads(ran.stdout.splitlines()[-1]) if ran.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            return None
+    return folder if isinstance(folder, str) and os.path.isabs(folder) else None
 
 
 def _interpreter_ok(python: str, source: str) -> bool:
@@ -1463,18 +1545,23 @@ def _same_file(a: str, b: str) -> bool:
 
 
 def _command_words(handler: dict, *, windows: bool) -> Optional[List[str]]:
-    """The words of the command Codex runs for ``handler`` on this system: on Windows
-    Use the Windows override when present. Read PowerShell words on Windows and POSIX
-    shell words elsewhere. None when the text cannot be read as plain words."""
+    """The words that start the gate in the command Codex runs for ``handler`` on this system,
+    without what ``init`` puts around them. Use the Windows override when present. Read
+    PowerShell words on Windows and POSIX shell words elsewhere. None when the text cannot be
+    read as plain words."""
     command = _host_command(handler, windows=windows)
     if not isinstance(command, str):
         return None
     if windows:
+        if command.endswith(_WINDOWS_END):
+            command = command[: -len(_WINDOWS_END)]
         return _powershell_words(command)
     try:
-        return shlex.split(command)
+        words = shlex.split(command)
     except ValueError:
         return None
+    around = len(_POSIX_START)
+    return words[around:] if words[:around] == _POSIX_START else words
 
 
 def _host_command(handler: dict, *, windows: bool) -> Any:
@@ -1520,6 +1607,156 @@ def _powershell_words(text: str) -> Optional[List[str]]:
         words.append(text[i:j])
         i = j
     return words
+
+
+def _starts_without_site(handler: dict) -> bool:
+    return "-S" in (_command_words(handler, windows=os.name == "nt") or [])[1:-1]
+
+
+def _registered(
+    hooks_path: str, gate: str, out: Any
+) -> Optional[Tuple[str, dict, List[Tuple[Any, dict]]]]:
+    """``hooks.json`` as text and as read, with every handler that starts ``gate``; None, and
+    why in ``out``, for a file or a registration that is not one to add to or change."""
+    hooks_file: Any
+    try:
+        try:
+            with open(hooks_path, encoding="utf-8") as fh:
+                existing = fh.read()
+        except FileNotFoundError:
+            existing, hooks_file = "", {}
+        else:
+            hooks_file = load_hooks_file(existing)
+        problems = hooks_file_errors(hooks_file)
+    except (ValueError, RecursionError) as exc:
+        hooks_file, problems = None, [str(exc)]
+    if problems:
+        # Codex would not load this file, the gate with it: adding to it would look installed
+        out.write(
+            f"REFUSING to edit {hooks_path}: Codex would not load it ({'; '.join(problems[:3])}). "
+            "Fix it by hand, then run this again.\n"
+        )
+        return None
+    if not _plain_form(hooks_file):
+        out.write(
+            f"REFUSING to edit {hooks_path}: it is written in serde's array form, which Codex "
+            "reads but this command does not rewrite. Write it with objects, then run this again.\n"
+        )
+        return None
+    assert isinstance(hooks_file, dict)
+    hooks_file.setdefault("hooks", {}).setdefault("PreToolUse", [])
+    pairs = _gate_handlers(hooks_file, gate)
+    problems = [f.message for f in _registration_problems(pairs, gate)]
+    if problems:
+        out.write(
+            f"REFUSING: fix the existing gate registration in {hooks_path}: "
+            + "; ".join(problems)
+            + "\n"
+        )
+        return None
+    return existing, hooks_file, pairs
+
+
+def _init_command(scope: str) -> str:
+    return "recusal init --host codex" + (" --scope user" if scope == "user" else "")
+
+
+def _no_gate(gate: str, scope: str) -> str:
+    return f"there is no gate file at {gate}: run `{_init_command(scope)}` to write one"
+
+
+def _is_this_python(python: str) -> bool:
+    """Whether ``python`` is the interpreter that is running, by the same name or another in
+    the same folder (``python`` and ``python3`` of one environment)."""
+    try:
+        return os.path.samefile(python, sys.executable) and os.path.samefile(
+            os.path.dirname(python), os.path.dirname(sys.executable)
+        )
+    except OSError:
+        return False
+
+
+def repair_launcher(project_dir: str = ".", *, scope: str = "project", stdout: Any = None) -> int:
+    """Bring a Codex gate to the start ``init`` writes now: the start part of the gate file and
+    the command in ``hooks.json``. Returns an exit code.
+
+    The policy, every other line and the line ends of the gate file stay, and so do the
+    interpreter and the audit log. A second run changes nothing. Only a command ``init`` wrote
+    is changed, and a gate file it did not write is left as it is and named, exit 1. The
+    interpreter the project's file names is never started from here: it has to be the one that
+    runs this."""
+    from ._atomic import atomic_write as _atomic_write
+
+    out = stdout if stdout is not None else sys.stdout
+    folder = config_folder(project_dir, scope)
+    gate = os.path.join(folder, "hooks", GATE_FILENAME)
+    hooks_path = os.path.join(folder, "hooks.json")
+    user = scope == "user"
+    read = _registered(hooks_path, gate, out)
+    if read is None:
+        return 1
+    existing, hooks_file, pairs = read
+    if not pairs:
+        out.write(f"{hooks_path} does not register {gate}; run `recusal init --host codex`\n")
+        return 1
+    pythons = [str(_python_of(handler, windows=os.name == "nt")) for _, handler in pairs]
+    for python in pythons:
+        if not _is_this_python(python):
+            out.write(
+                f"REFUSING: the hook starts another Python, {python!r}; this one is "
+                f"{sys.executable!r}. That path stands in a file of the project: check that it is "
+                "one you set up, activate its environment, and there give "
+                f"`{repair_command(CODEX, user)}` again. If it is not, move {hooks_path} aside and "
+                "set the gate up new.\n"
+            )
+            return 1
+    reads_site = not all(_starts_without_site(handler) for _, handler in pairs)
+    try:
+        gate_text = read_gate(gate)
+    except FileNotFoundError:
+        out.write(f"{_no_gate(gate, scope)}\n")
+        return 1
+    except ValueError:
+        out.write(unchanged_note(gate, NOT_UTF8, reads_site))
+        return 1
+    stands = _recusal_folder(sys.executable)
+    # the start is tried in a generated gate; the project's own is never run from here
+    if stands is None or not _interpreter_ok(sys.executable, gate_source(folder=stands)):
+        out.write(
+            f"REFUSING: {sys.executable} cannot import recusal (-I: no PYTHONPATH, no user site "
+            "folder). Install recusal into that interpreter, then run this again.\n"
+        )
+        return 1
+    new_gate, unknown = with_start(gate_text, CODEX, stands, user, gate)
+    if new_gate is None:
+        out.write(unchanged_note(gate, unknown or "", reads_site))
+        return 1
+    changed = 0
+    for _, handler in pairs:
+        words = _command_words(handler, windows=os.name == "nt") or []
+        old = _old_hook_commands(words[0], words[-1])
+        new = hook_commands(words[0], words[-1])
+        for name in ("command", "commandWindows", "command_windows"):
+            field = "command" if name == "command" else "commandWindows"
+            if name in handler and handler[name] == old[field]:
+                handler[name] = new[field]
+                changed += 1
+            elif name in handler and handler[name] not in (None, new[field]):
+                out.write(f"left a customized {name!r} in {hooks_path} untouched; review it\n")
+    if new_gate == gate_text and not changed:
+        out.write("the gate already has the new start; no change\n")
+        return 0
+    # the gate file first: with its start in it, it runs under either command
+    if new_gate != gate_text:
+        _atomic_write(gate, new_gate.encode("utf-8"), expected=gate_text.encode("utf-8"))
+        out.write(written_note(gate, gate_text))
+    if changed:
+        _atomic_write(hooks_path, json.dumps(hooks_file, indent=2) + "\n", expected=existing)
+        out.write(
+            f"registered the new start in {hooks_path}. Codex asks you to review a hook that "
+            "changed: start `codex` here and approve it; until then it does not run\n"
+        )
+    return 0
 
 
 def init(
@@ -1601,8 +1838,9 @@ def init(
             )
             return 1
 
-    source = gate_source(posture, writable_root, audit_log, scope=scope)
-    if not _interpreter_ok(python, source):
+    stands = _recusal_folder(python)
+    source = gate_source(posture, writable_root, audit_log, scope=scope, folder=stands)
+    if stands is None or not _interpreter_ok(python, source):
         out.write(
             f"REFUSING: {python} cannot import recusal or initialize the {posture} gate (-I: no "
             "PYTHONPATH, no user site folder). Install recusal into that interpreter, or pass "
@@ -1610,41 +1848,11 @@ def init(
         )
         return 1
 
-    try:
-        try:
-            with open(hooks_path, encoding="utf-8") as fh:
-                existing = fh.read()
-        except FileNotFoundError:
-            existing, hooks_file = "", {}
-        else:
-            hooks_file = load_hooks_file(existing)
-        problems = hooks_file_errors(hooks_file)
-    except (ValueError, RecursionError) as exc:
-        hooks_file, problems = None, [str(exc)]
-    if problems:
-        # Codex would not load this file, the gate with it: adding to it would look installed
-        out.write(
-            f"REFUSING to edit {hooks_path}: Codex would not load it ({'; '.join(problems[:3])}). "
-            "Fix it by hand, then run this again.\n"
-        )
+    read = _registered(hooks_path, gate, out)
+    if read is None:
         return 1
-    if not _plain_form(hooks_file):
-        out.write(
-            f"REFUSING to edit {hooks_path}: it is written in serde's array form, which Codex "
-            "reads but this command does not rewrite. Write it with objects, then run this again.\n"
-        )
-        return 1
-    assert isinstance(hooks_file, dict)
-    groups = hooks_file.setdefault("hooks", {}).setdefault("PreToolUse", [])
-    pairs = _gate_handlers(hooks_file, gate)
-    problems = [f.message for f in _registration_problems(pairs, gate)]
-    if problems:
-        out.write(
-            f"REFUSING: fix the existing gate registration in {hooks_path}: "
-            + "; ".join(problems)
-            + "\n"
-        )
-        return 1
+    existing, hooks_file, pairs = read
+    groups = hooks_file["hooks"]["PreToolUse"]
 
     if audit_log is not None:
         os.makedirs(os.path.dirname(audit_log), exist_ok=True)
@@ -1671,13 +1879,23 @@ def init(
             "be recorded is refused, and stderr says when that refusal is not on record\n"
         )
 
-    assert isinstance(hooks_file, dict)
+    entries = [handler for _, handler in pairs]
     if pairs:
         out.write(f"{hooks_path} already registers the gate, no change\n")
     else:
-        groups.append({"matcher": "*", "hooks": [hook_entry(python, gate)]})
+        entry = hook_entry(python, gate)
+        entries = [entry]
+        try:
+            no_site = has_start(read_gate(gate))
+        except (OSError, ValueError):
+            no_site = False
+        if not no_site:  # a gate file from before the start, which the new command cannot run
+            entry.update(_old_hook_commands(python, gate))
+        groups.append({"matcher": "*", "hooks": [entry]})
         _atomic_write(hooks_path, json.dumps(hooks_file, indent=2) + "\n", expected=existing)
         out.write(f"registered the gate in {hooks_path}\n")
+    without_site = [_starts_without_site(entry) for entry in entries]
+    out.write(start_note(gate, CODEX, without_site, scope == "user"))
 
     if _inside(python, project_dir):
         out.write(f"\nWARNING: {_INSIDE_PROJECT}\n")
@@ -1717,29 +1935,50 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
                 f"{os.path.normpath(elsewhere)} in the root checkout, not {folder}",
             )
         )
+    gate_text = ""
     if not os.path.isfile(gate):
         findings.append(
-            Finding.fail("codex_gate", severity="CRITICAL", message=f"no gate at {gate}")
+            Finding.fail("codex_gate", severity="CRITICAL", message=_no_gate(gate, scope))
         )
     else:
         findings.append(Finding.ok("codex_gate", message=gate))
         findings.append(_audit_finding(gate))
         try:
-            with open(gate, encoding="utf-8") as fh:
-                gate_text = fh.read()
-        except (OSError, ValueError):
-            gate_text = ""
+            gate_text = read_code(gate)
+            # read, never run
+            code = ast.walk(ast.parse(without_start(gate_text)))
+            if not any(isinstance(node, ast.Call) for node in code):
+                findings.append(
+                    Finding.fail(
+                        "codex_gate_decides",
+                        severity="CRITICAL",
+                        message=f"{gate} has no code that could refuse a call, so every call goes "
+                        f"ahead - move it aside and run `{_init_command(scope)}`",
+                    )
+                )
+        except (OSError, SyntaxError, ValueError, RecursionError) as exc:
+            findings.append(
+                Finding.fail(
+                    "codex_gate_decides",
+                    severity="ERROR",
+                    message=f"{gate} cannot be read as Python: {exc}",
+                )
+            )
         if gate_text:
-            from .settings import doctor_settings_findings
+            from ._gate_recusal import for_pythons, with_recusal
+            from .settings import doctor_settings_findings, gate_has_root
 
-            # the root the gate itself uses: where a project gate is installed, none for a
-            # user gate, which serves every project
+            # the root the gate itself uses, by its text: where a project gate is installed,
+            # none for a user gate, which serves every project
             root = (
                 os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(gate))))
-                if scope == "project"
+                if scope == "project" or gate_has_root(gate_text)
                 else None
             )
-            findings.extend(doctor_settings_findings(gate_text, root))
+            reading = for_pythons(gate_text, _gate_pythons(hooks_path, gate))
+            sure = reading.state == "sure"
+            settings = doctor_settings_findings(gate_text, root, in_force=sure)
+            findings.extend(with_recusal(reading, settings, from_path=False))
     try:
         with open(hooks_path, encoding="utf-8") as fh:
             hooks_file = load_hooks_file(fh.read())
@@ -1774,6 +2013,11 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
             Finding.ok("codex_registration", message=f"{len(pairs)} handler(s) in {hooks_path}")
         )
 
+    if gate_text:
+        without_site = [_starts_without_site(handler) for _, handler in pairs]
+        own = any(problem.check == "codex_launcher" for problem in registration_problems)
+        findings.extend(start_findings(gate_text, CODEX, without_site, scope == "user", own, gate))
+
     # Only inspect the interpreter path. The project's configuration supplies it.
     for _, handler in pairs:
         python = _python_of(handler, windows=os.name == "nt")
@@ -1793,6 +2037,23 @@ def doctor_findings(project_dir: str = ".", *, scope: str = "project") -> List[F
     return findings
 
 
+def _gate_pythons(hooks_path: str, gate: str) -> List[str]:
+    """The interpreter of each registered command that starts ``gate``, as this system runs it;
+    none where the file cannot be read or a command is not one ``init`` writes."""
+    try:
+        with open(hooks_path, encoding="utf-8") as fh:
+            hooks_file = load_hooks_file(fh.read())
+        if hooks_file_errors(hooks_file):
+            return []
+    except (OSError, ValueError, RecursionError):
+        return []
+    pairs = _gate_handlers(hooks_file, gate)
+    if any(problem.check == "codex_launcher" for problem in _registration_problems(pairs, gate)):
+        return []
+    pythons = [_python_of(handler, windows=os.name == "nt") for _, handler in pairs]
+    return [] if None in pythons else [str(python) for python in pythons]
+
+
 def _same_launcher(found: Any, expected: str, windows: bool) -> bool:
     """Whether a registered command is the launcher ``init`` writes. On Windows the
     interpreter and the gate are the same files in any case of their path (`c:\\` for
@@ -1802,6 +2063,10 @@ def _same_launcher(found: Any, expected: str, windows: bool) -> bool:
         return False
     if found == expected or not windows:
         return found == expected
+    if expected.endswith(_WINDOWS_END):
+        if not found.endswith(_WINDOWS_END):
+            return False
+        found, expected = found[: -len(_WINDOWS_END)], expected[: -len(_WINDOWS_END)]
     a, b = _powershell_words(found), _powershell_words(expected)
     if not a or not b or len(a) != len(b) or len(b) < 2:
         return False
@@ -1834,8 +2099,11 @@ def _registration_problems(pairs: List[Tuple[Any, dict]], gate: str) -> List[Fin
                 )
             )
         else:
-            expected = hook_commands(python, gate)["commandWindows" if windows else "command"]
-            if not _same_launcher(_host_command(handler, windows=windows), expected, windows):
+            field = "commandWindows" if windows else "command"
+            found = _host_command(handler, windows=windows)
+            # the old command is one init wrote; start_findings says what it lacks
+            known = (hook_commands(python, gate)[field], _old_hook_commands(python, gate)[field])
+            if not any(_same_launcher(found, expected, windows) for expected in known):
                 findings.append(
                     Finding.fail(
                         "codex_launcher",

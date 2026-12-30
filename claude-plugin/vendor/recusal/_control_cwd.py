@@ -23,7 +23,7 @@ Everything else is refused, and the agent leaves the folder with ``cd ..``.
 import os
 import re
 import sys
-from typing import Optional
+from typing import Optional, Tuple
 
 from .evidence import Finding
 
@@ -106,11 +106,32 @@ def protected_cwd(cwd: str) -> Optional[str]:
         if parent == folder:
             break
         folder = parent
-    venv = sys.prefix if os.path.isfile(os.path.join(sys.prefix, "pyvenv.cfg")) else None
-    for name, root in (("Codex's own folder", home), ("the gate's Python", venv)):
-        if root and _within(real, os.path.realpath(root)):
-            return f"it runs inside {name}"
+    if home and _within(real, home):
+        return "it runs inside Codex's own folder"
+    if any(_within(real, os.path.realpath(root)) for root in gate_environments()):
+        return "it runs inside the gate's Python"
     return None
+
+
+def gate_environments() -> Tuple[str, ...]:
+    """The virtual environments the running gate stands in, as absolute paths: the folder
+    ``sys.prefix`` names and the folder two above ``sys.executable``, each only where a
+    ``pyvenv.cfg`` stands in it. Started with no site module (``-S``), Python before 3.14
+    leaves ``sys.prefix`` at the base Python, and only the interpreter's own path still names
+    the environment. That path is never resolved: an environment's interpreter may be a link
+    to the base Python, and the environment is the folder the link is in. A filesystem root
+    is never one."""
+    named = [sys.prefix]
+    if sys.executable:
+        named.append(os.path.dirname(os.path.dirname(os.path.abspath(sys.executable))))
+    found = []
+    for folder in named:
+        full = os.path.abspath(folder) if folder else ""
+        if not full or os.path.dirname(full) == full:
+            continue
+        if os.path.isfile(os.path.join(full, "pyvenv.cfg")):
+            found.append(full)
+    return tuple(dict.fromkeys(found))
 
 
 def _within(path: str, root: str) -> bool:

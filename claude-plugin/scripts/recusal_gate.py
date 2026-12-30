@@ -8,11 +8,12 @@ same thin shim the recusal repository dogfoods and ``python -m recusal init`` sc
 **Vendored runtime**: the plugin ships the exact recusal implementation it executes
 (``vendor/recusal``, byte-identical to the released package source, drift-locked in the
 repository), so installing the plugin needs no ``pip install`` and the installed plugin
-identity IS the implementation that decides. The shim refuses to adjudicate with
-anything else: an import that resolves outside the plugin's own vendor tree (an
-ambient site-packages recusal, a PYTHONPATH copy) fails CLOSED naming the
-substitution, and a missing or unimportable vendor tree fails CLOSED too - every tool
-call refused, never a silently absent or silently swapped gate.
+identity IS the implementation that decides. The runtime is loaded by its place in the
+plugin's own folder and nothing is put on the import path, so no other recusal (an ambient
+site-packages one, a PYTHONPATH copy) can stand in for it. The launcher starts Python with
+``-I -S``: no path file and no start-up file runs before the gate. A missing or unimportable
+vendor tree fails CLOSED - every tool call refused, never a silently absent or silently
+swapped gate.
 
 **Declared-version binding**: the vendored runtime's ``__version__`` must equal
 ``EXPECTED_RECUSAL_VERSION`` below; a mismatch means a partially updated or hand-edited
@@ -28,6 +29,7 @@ init``) and edit ``.claude/hooks/recusal_gate.py``; a project-local deny wins al
 this plugin (hooks compose, deny-wins).
 """
 
+import importlib.util
 import os
 import sys
 
@@ -35,38 +37,29 @@ import sys
 #: this equal to the plugin manifest version and the package version.
 EXPECTED_RECUSAL_VERSION = "0.23.2"
 
-#: The plugin's own runtime. CLAUDE_PLUGIN_ROOT is how Claude Code addresses the
-#: installed plugin; the __file__-relative fallback serves direct invocation (tests,
-#: a repository checkout). Inserted at position 0 so the vendored copy, when present,
-#: always wins the import - and the provenance check below refuses anything else.
-_PLUGIN_ROOT = os.environ.get("CLAUDE_PLUGIN_ROOT") or os.path.dirname(
-    os.path.dirname(os.path.abspath(__file__))
+#: The plugin's own runtime, beside this file.
+_VENDORED = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "vendor", "recusal"
 )
-_VENDOR = os.path.join(_PLUGIN_ROOT, "vendor")
-sys.path.insert(0, _VENDOR)
 
 try:
-    import recusal
+    _spec = importlib.util.spec_from_file_location(
+        "recusal",
+        os.path.join(_VENDORED, "__init__.py"),
+        submodule_search_locations=[_VENDORED],
+    )
+    recusal = sys.modules["recusal"] = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(recusal)
     from recusal.claude_code import run_pretooluse_hook
     from recusal.settings import settings_policy
-except ImportError:
+except BaseException as exc:  # noqa: BLE001 - whatever it raises, the call is refused
     sys.stderr.write(
         "recusal gate (plugin): the plugin's vendored recusal runtime is missing or "
-        "unimportable; failing closed. Fix: reinstall or update the recusal-gate "
+        f"unimportable ({type(exc).__name__}), and a recusal that is not the plugin's vendored "
+        "runtime is never used; failing closed. Fix: reinstall or update the recusal-gate "
         "plugin.\n"
     )
     sys.exit(3)  # any nonzero exit -> the registered launcher coerces to blocking exit 2
-
-_vendor_prefix = os.path.normcase(os.path.realpath(_VENDOR)) + os.sep
-_loaded_from = os.path.normcase(os.path.realpath(getattr(recusal, "__file__", "") or ""))
-if not _loaded_from.startswith(_vendor_prefix):
-    sys.stderr.write(
-        f"recusal gate (plugin): import resolved to {getattr(recusal, '__file__', None)!r}, "
-        "not the plugin's vendored runtime; refusing to adjudicate with substituted "
-        "code (the plugin identity must name the implementation that decides). Fix: "
-        "reinstall or update the recusal-gate plugin.\n"
-    )
-    sys.exit(3)  # coerced to blocking exit 2 by the launcher: fail closed, named
 
 if getattr(recusal, "__version__", None) != EXPECTED_RECUSAL_VERSION:
     sys.stderr.write(

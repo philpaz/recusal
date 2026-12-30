@@ -88,6 +88,7 @@ from ._adjudicate import (  # noqa: F401, re-exported: the public path is this m
 )
 from ._adjudicate import decide as _decide_impl
 from ._control_cwd import guard_finding
+from ._credentials import bash_lines_for
 from .codex import patch_files
 from .evidence import Finding, compute_verdict
 from .settings import call_folder
@@ -313,7 +314,7 @@ def run_pretooluse_hook(
                 f"{verdict.reasons()}"
             )
         else:
-            with call_folder(here):
+            with call_folder(here), bash_lines_for("bash"):
                 decision, reason, verdict = _adjudicate(
                     event["tool_name"],
                     tool_input,
@@ -380,10 +381,16 @@ def run_pretooluse_hook(
     if decision == "defer":
         return None
 
+    return write_answer(decision, reason, stdout)
+
+
+def write_answer(decision: str, reason: str, stdout: Any) -> dict:
+    """Write what Claude Code reads as the answer to a call, ``allow`` or ``deny``, and return
+    it. The start of a gate file refuses with it too."""
     output = {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
-            "permissionDecision": decision,  # "allow" | "deny"
+            "permissionDecision": decision,
             "permissionDecisionReason": reason,
         }
     }
