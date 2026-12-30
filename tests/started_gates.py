@@ -192,6 +192,11 @@ class World:
         self.base = _made_base(top / "base") if base else None
         self.env = self.environment("env")
 
+    def beside(self) -> Path:
+        """Where the environment's packages are for an interpreter that takes the folder its
+        ``pyvenv.cfg`` stands in for the environment's, with that file beside the interpreter."""
+        return self.env.exe.parent / self.env.site.relative_to(self.env.top)
+
     # --- interpreters ----------------------------------------------------------------------
 
     def environment(self, name: str) -> Python:
@@ -502,6 +507,7 @@ def look_world(top: Path) -> World:
 def cleared(world: World) -> None:
     pythons = [p for p in (world.env, world.base) if p]
     world.empty(*[p.site for p in pythons], *[world.user_site(p) for p in pythons])
+    world.empty(world.beside())
     world.shares("false")
 
 

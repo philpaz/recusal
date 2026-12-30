@@ -238,19 +238,22 @@ def test_doctor_agrees_with_the_gate_on_every_layout(world, name, how, right):
     """``right``: the recusal the gate comes to is this release's and every other is an old one;
     else the other way round, so an answer from the wrong folder is a wrong answer."""
     row = where.ROWS[name]
-    wanted = where._wanted(row, how)
+    wanted = where._judges(row, how)
     python, extra = where._set_up(world, row, how)
     for place in row.holds.split():
         site = {
             "env": world.env.site,
             "base": world.base.site if world.base else None,
             "user": world.user_site(python),
+            "beside": world.beside(),
         }[place]
         world.empty(site)
         put(world, site, right == (where.PLACES[place] == wanted))
     project = world.top / f"{row.python} project"
     path = [python.exe.parent]
-    assert look(world, how, project, python, **extra) == (1 if wanted is None else 0)
+    # the look says nothing of the folder that a Codex gate has in writing
+    found = where._wanted(row, how)
+    assert look(world, how, project, python, **extra) == (1 if found is None else 0)
     answer = world.ask(how, project, path=path, **extra)
     assert (answer.kind == "refused") == (wanted is None or not right), ("the set-up", answer)
     holds(doctor(world, how, project, path, **extra), answer)

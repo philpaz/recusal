@@ -86,7 +86,10 @@ def _recusal_start(user, written, claude_code, way_back):
                     key, equals, value = line.partition("=")
                     if equals and key.strip().lower() == "include-system-site-packages":
                         shared = value.strip().lower()
-        found = packages(above, environment=True) if config else []
+        # from 3.14 on an environment is the folder its file stands in, as Python found it;
+        # before, always the one above
+        top = sys.prefix if sys.version_info >= (3, 14) else above
+        found = packages(top, environment=True) if config else []
         if shared == "true":
             if user and not os.environ.get("PYTHONNOUSERSITE"):
                 found.append(site.getusersitepackages())

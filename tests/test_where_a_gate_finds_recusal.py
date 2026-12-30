@@ -12,6 +12,7 @@ the mark each copy leaves says which. Every row also asks today's ordinary start
 it imports, so a row whose set-up is not what it says fails by its own words."""
 
 import shutil
+import sys
 from typing import NamedTuple, Optional
 
 import pytest
@@ -29,7 +30,13 @@ from started_gates import (
     look_world,
 )
 
-PLACES = {"env": ENV, "user": USER, "base": BASE}
+BESIDE = "0.0.55555"
+PLACES = {"env": ENV, "user": USER, "base": BASE, "beside": BESIDE}
+#: From Python 3.14 on, the folder of ``pyvenv.cfg`` is the environment's, also where the file
+#: stands beside the interpreter; before, it is the one above the interpreter's.
+FROM_3_14 = sys.version_info >= (3, 14)
+#: The recusal of an environment with one in both of those folders, and with one in the second.
+OF_BOTH, OF_ABOVE = (BESIDE, None) if FROM_3_14 else (ENV, ENV)
 
 
 @pytest.fixture(scope="module")
@@ -60,7 +67,15 @@ ROWS = {
     "only the environment": Row("env", "env", "false", ENV, ENV),
     "all three, not shared": Row("env", "env user base", "false", ENV, ENV),
     "all three, shared": Row("env", "env user base", "true", ENV, ENV),
-    "the file beside the interpreter": Row("env", "env base", "false", ENV, ENV, beside=True),
+    "the file beside the interpreter": Row(
+        "env", "env base", "false", OF_ABOVE, OF_ABOVE, beside=True
+    ),
+    "beside, and a folder there": Row(
+        "env", "env beside base", "false", OF_BOTH, OF_BOTH, beside=True
+    ),
+    "beside, shared, and both": Row(
+        "env", "env beside base", "true", OF_BOTH, OF_BOTH, beside=True
+    ),
     "beside, shared": Row("env", "base", "true", BASE, BASE, beside=True),
     "user and base, not shared": Row("env", "user base", "false", None, None),
     "base, shared": Row("env", "base", "true", BASE, BASE),
@@ -83,6 +98,13 @@ def _wanted(row, how):
     return row.codex if how == CODEX else row.claude
 
 
+def _judges(row, how):
+    """The one a started gate loads. A Codex gate also has in writing the folder ``init`` found,
+    the environment's here, and comes to it last: also where the environment changed since."""
+    kept = ENV if how == CODEX and "env" in row.holds.split() else None
+    return _wanted(row, how) or kept
+
+
 def _set_up(world, row, how):
     python = world.env if row.python == "env" else world.the_base()
     if row.python == "env" and row.shares != "false" and _wanted(row, how) is None:
@@ -93,7 +115,9 @@ def _set_up(world, row, how):
             site = world.user_site(python)
             site.mkdir(parents=True, exist_ok=True)
         else:
-            site = world.env.site if place == "env" else world.the_base().site
+            site = {"env": world.env.site, "beside": world.beside()}.get(place)
+            site = site or world.the_base().site
+            site.mkdir(parents=True, exist_ok=True)
         world.put(site, PLACES[place])
     world.shares(row.shares, beside=row.beside)
     return python, {} if row.no_user is None else {"PYTHONNOUSERSITE": row.no_user}
@@ -105,8 +129,9 @@ def test_the_recusal_that_judges_is_the_one_the_host_s_start_imports(world, name
     row = ROWS[name]
     python, extra = _set_up(world, row, how)
     project = world.top / f"{row.python} project"
-    wanted = _wanted(row, how)
-    assert imports(world, how, python, project, **extra) == wanted, "the set-up"
+    ordinary = imports(world, how, python, project, **extra)
+    assert ordinary == _wanted(row, how), "the set-up"
+    wanted = _judges(row, how)
     answer = asked(world, how, row.python, **extra)
     if wanted is None:
         assert (answer.kind, answer.loaded) == ("refused", set())

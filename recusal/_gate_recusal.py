@@ -126,10 +126,12 @@ def _values(exe: str) -> _Values:
                 other = None
             if other not in (None, base):
                 raise _Unread(f"{exe} could belong to more than one Python")
+    # from 3.14 on the environment is the folder the file stands in, the one above first
+    top = beside if config and minor >= 14 and not os.path.isfile(configs[1]) else above
     system = _Sys(
         executable=exe,
         version_info=_Version(3, minor),
-        prefix=base if config is None else above,
+        prefix=base if config is None else top,
         base_prefix=base or "",  # no whole path: the look passes it over
         platlibdir=library,
     )
