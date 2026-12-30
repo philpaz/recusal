@@ -9,9 +9,11 @@ No line is run: each is text the public policy is asked about, from a made-up pr
 lines beside these are in `fixtures/everyday/package_lists_long.txt`.
 """
 
+import itertools
+
 import pytest
 
-from recusal import _credentials
+from recusal import _credentials, deny_list
 from recusal.deny_list import ProtectedTool, deny_list_policy
 
 POWERSHELL, MCP, BASH = TOOLS = ("PowerShell", "mcp__shell__run", "Bash")
@@ -175,3 +177,21 @@ def test_a_later_line_that_removes_it_is_refused(refused, tool):
 @pytest.mark.parametrize("line", ["pip show @recusal", "pip download @recusal", "echo @recusal"])
 def test_a_command_that_takes_nothing_away_passes_with_as_many_names(refused, line, tool):
     assert refused(line.replace("@", names(70)), tool) == []
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+@pytest.mark.parametrize("removal", REMOVALS)
+@pytest.mark.parametrize("first", [".exe ", ".cmd ", ".bat ", ".exe .exe ", "echo x; .exe "])
+def test_a_word_that_is_a_suffix_alone_moves_no_name(refused, first, removal, tool):
+    """`.exe` is read without its suffix, so nothing is left of it; it is a word all the same."""
+    for others in ("", names(70)):
+        assert CHECK in refused(first + removal.replace("@", others), tool), others
+
+
+def test_the_places_of_the_names_are_those_of_the_words():
+    """The words are read together: each must stand where it stood, the empty ones too."""
+    words = ["", "recusal", "x", "My.Recusal", "-", "_._", "RECUSAL-x", "\u03a3", "\u0130"]
+    for one, two, three in itertools.product(words, repeat=3):
+        line = [one, two, three]
+        alone = [k for k, word in enumerate(line) if "recusal" in deny_list._canon_pkg(word)]
+        assert deny_list._naming_protected(line, ("recusal",)) == alone, line

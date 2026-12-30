@@ -698,7 +698,12 @@ _PIP_SPELLINGS = (
 def _canon_pkg(name: str) -> str:
     """Canonicalize a distribution name (PEP 503): lowercase, with runs of `-`/`_`/`.`
     collapsed to one `-`, so `My.Gate`, `my_gate`, and `MY--GATE` are one identity."""
-    return re.sub(r"[-_.]+", "-", name.strip().lower())
+    return _canon_words(name.strip())
+
+
+def _canon_words(text: str) -> str:
+    """The words of a text, each in that form, with every blank where it was."""
+    return re.sub(r"[-_.]+", "-", text.lower())
 
 
 @lru_cache(maxsize=32)
@@ -887,7 +892,10 @@ def _naming_protected(toks: List[str], canon_names: Tuple[str, ...]) -> List[int
     """The places of the tokens that name a protected distribution, in order.
     Substring-over-refusing on canonicalized text, deliberately: `./fake-recusal` and
     `recusal-replacement.tar.gz` are refused as plausible shadows of the gate."""
-    return [k for k, t in enumerate(map(_canon_pkg, toks)) if any(n in t for n in canon_names)]
+    # the words together, since no word holds a space: a long line has thousands of them.
+    # An empty one, first or last, keeps its place: the places are the tokens' own
+    canon = _canon_words(" ".join(toks)).split(" ")
+    return [k for k, t in enumerate(canon) if any(n in t for n in canon_names)]
 
 
 def _mutating_subcommand(toks: List[str], i: int, verbs: Dict[str, FrozenSet[str]]) -> int:
