@@ -79,8 +79,15 @@ ROWS = {
 }
 
 
-def _set_up(world, row):
+def _wanted(row, how):
+    return row.codex if how == CODEX else row.claude
+
+
+def _set_up(world, row, how):
     python = world.env if row.python == "env" else world.the_base()
+    if row.python == "env" and row.shares != "false" and _wanted(row, how) is None:
+        # the base's packages are read as well, and only a base made here is sure to have none
+        world.the_base()
     for place in row.holds.split():
         if place == "user":
             site = world.user_site(python)
@@ -96,9 +103,9 @@ def _set_up(world, row):
 @pytest.mark.parametrize("name", ROWS)
 def test_the_recusal_that_judges_is_the_one_the_host_s_start_imports(world, name, how):
     row = ROWS[name]
-    wanted = row.codex if how == CODEX else row.claude
-    python, extra = _set_up(world, row)
+    python, extra = _set_up(world, row, how)
     project = world.top / f"{row.python} project"
+    wanted = _wanted(row, how)
     assert imports(world, how, python, project, **extra) == wanted, "the set-up"
     answer = asked(world, how, row.python, **extra)
     if wanted is None:
@@ -111,7 +118,7 @@ def test_the_recusal_that_judges_is_the_one_the_host_s_start_imports(world, name
 @pytest.mark.parametrize("name", ["all three, shared", "user and base, shared", "no file: user"])
 def test_the_posix_launcher_finds_the_same_on_windows(world, name):
     row = ROWS[name]
-    _, extra = _set_up(world, row)
+    _, extra = _set_up(world, row, POSIX)
     answer = asked(world, POSIX, row.python, **extra)
     assert (answer.kind, answer.loaded) == ("pass", {row.claude}), answer.words
 

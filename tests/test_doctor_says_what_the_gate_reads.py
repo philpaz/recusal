@@ -238,8 +238,8 @@ def test_doctor_agrees_with_the_gate_on_every_layout(world, name, how, right):
     """``right``: the recusal the gate comes to is this release's and every other is an old one;
     else the other way round, so an answer from the wrong folder is a wrong answer."""
     row = where.ROWS[name]
-    wanted = row.codex if how == CODEX else row.claude
-    python, extra = where._set_up(world, row)
+    wanted = where._wanted(row, how)
+    python, extra = where._set_up(world, row, how)
     for place in row.holds.split():
         site = {
             "env": world.env.site,
