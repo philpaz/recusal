@@ -5,7 +5,7 @@ The gates are those ``init`` writes. The lines are text for them and are never r
 
 import pytest
 import test_the_gate_s_environment_by_other_ways as ways
-from started_gates import CLAUDE, HOSTS
+from started_gates import CLAUDE, CODEX, HOSTS, WINDOWS
 
 place = ways.place
 
@@ -30,9 +30,24 @@ HARMLESS = [
 ]
 
 
-@pytest.mark.parametrize("how", HOSTS)
+#: Codex names no shell with a line: it reaches its gate as ``Bash``, which is PowerShell on
+#: Windows and bash elsewhere. For bash the line below is a command of its own.
+SHELLS = [CLAUDE, CODEX] if WINDOWS else [CLAUDE]
+
+
+@pytest.mark.parametrize("how", SHELLS)
 def test_a_list_over_a_line_break_names_the_environment(place, how):
     assert place.passed(how, [(ways.POWERSHELL, line) for line in MOVED]) == []
+
+
+@pytest.mark.skipif(WINDOWS, reason="there Codex runs its lines in PowerShell")
+def test_for_bash_the_line_below_is_a_command_of_its_own(place):
+    """So a line that would move the environment there is refused, and one that PowerShell alone
+    would read on is not one of bash's."""
+    below = [f"echo evil,\n{x}" for x in ("mv .venv old", "Move-Item .venv old")]
+    assert place.passed(CODEX, [(ways.BASH, line) for line in below]) == []
+    alone = [(ways.BASH, "Move-Item evil,\n.venv old")]
+    assert place.passed(CODEX, alone) == alone
 
 
 @pytest.mark.parametrize("how", HOSTS)
@@ -41,5 +56,6 @@ def test_a_list_that_moves_no_environment_goes_on(place, how):
     assert place.passed(how, asked) == asked
 
 
-def test_the_same_through_a_tool_that_names_no_shell(place):
-    assert place.passed(CLAUDE, [(ways.MCP, line) for line in MOVED]) == []
+@pytest.mark.parametrize("how", HOSTS)
+def test_the_same_through_a_tool_that_names_no_shell(place, how):
+    assert place.passed(how, [(ways.MCP, line) for line in MOVED]) == []
