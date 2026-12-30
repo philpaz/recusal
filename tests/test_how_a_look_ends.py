@@ -5,8 +5,11 @@ the person's own does not know the look and may end it in any way. Whatever it d
 launcher ends with 0 only where the run that was given the event did."""
 
 import json
+import subprocess
+import sys
 
 import pytest
+import started_gates
 from started_gates import PASSES, POSIX, POWERSHELL, REFUSED, WINDOWS, World
 from test_gate_start_kept import (  # noqa: F401 - the fixture is used by the tests on the files
     HOSTS,
@@ -84,6 +87,46 @@ def test_a_launcher_ends_0_only_where_the_run_with_the_event_did(world, how, loo
         assert (passes.kind, given) == ("pass", ["none", "an event"]), (passes, given)
     else:
         assert passes.kind == "refused" and set(given) == {"none"}, (passes, given)
+
+
+#: Starts a program in a console of its own that has the code page given.
+_IN_A_CONSOLE = """
+import ctypes, subprocess, sys
+page, console = int(sys.argv[1]), ctypes.windll.kernel32
+if not (console.SetConsoleCP(page) and console.SetConsoleOutputCP(page)):
+    sys.exit("the console did not take the code page")
+sys.exit(subprocess.run(sys.argv[2:]).returncode)
+"""
+
+
+@pytest.mark.skipif(not WINDOWS, reason="a console's code page is Windows'")
+@pytest.mark.parametrize("shimmed", [False, True], ids=["python itself", "a script before it"])
+@pytest.mark.parametrize("page", [437, 1252, 65001])
+def test_the_look_is_given_nothing_whatever_the_console_s_code_page(
+    world, monkeypatch, page, shimmed
+):
+    """65001 is UTF-8, as Windows' own setting for it and hosted runners have it. Windows
+    PowerShell begins what it pipes to a program with a byte order mark there."""
+    run = started_gates._run
+
+    def in_a_console(argv, **kwargs):
+        if str(argv[0]) != "powershell":
+            return run(argv, **kwargs)
+        flags = subprocess.CREATE_NO_WINDOW
+        return run(
+            [sys.executable, "-c", _IN_A_CONSOLE, page, *argv], creationflags=flags, **kwargs
+        )
+
+    path = None
+    if shimmed:
+        path = [world.shims(f"page {page}", POWERSHELL, python3=world.env.exe)]
+    monkeypatch.setattr(started_gates, "_run", in_a_console)
+    for look, wanted in (("ends 0", ["none", "an event"]), ("ends 1", ["none"])):
+        for what, kind in ((PASSES, "pass"), (REFUSED, "refused")):
+            answer, given = _judged(world, POWERSHELL, LOOKS[look], what, path)
+            # one start for each name the launcher asks that is there
+            assert list(dict.fromkeys(given)) == wanted, (page, look, given)
+            assert answer.kind == (kind if look == "ends 0" else "refused"), (page, look, answer)
 
 
 @pytest.mark.parametrize("how", LAUNCHERS)

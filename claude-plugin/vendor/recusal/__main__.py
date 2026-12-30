@@ -293,11 +293,19 @@ _POWERSHELL_GUARD = (
     "if (-not $env:CLAUDE_PROJECT_DIR) { [Console]::Error.WriteLine("
     f"'{_empty_root_message('CLAUDE_PROJECT_DIR')}'); exit 2 }}; "
 )
+#: Where the console's code page is UTF-8, Windows PowerShell writes a byte order mark to every
+#: program it pipes to, before anything else: the look, which is to be given nothing, would be
+#: given that. The same encoding without its mark ends it, and leaves the code page as it is.
+_POWERSHELL_NO_MARK = (
+    "try { if ([Console]::InputEncoding.CodePage -eq 65001)"
+    " { [Console]::InputEncoding = New-Object Text.UTF8Encoding $false } } catch {}; "
+)
 #: The PowerShell twins of ``LAUNCHER_COMMAND_POSIX`` and ``NO_SITE_LAUNCHER_POSIX``.
 LAUNCHER_COMMAND_POWERSHELL = _POWERSHELL_GUARD + "$env:PYTHONPATH = $null; " + _POWERSHELL_LOOP
 NO_SITE_LAUNCHER_POWERSHELL = (
     # a program that does not start leaves the last exit code as it was, the look's 0
     LAUNCHER_COMMAND_POWERSHELL.replace(" & $p -u ", " $global:LASTEXITCODE = 1; & $p -u ")
+    .replace("$env:PYTHONPATH = $null; ", "$env:PYTHONPATH = $null; " + _POWERSHELL_NO_MARK)
     .replace(
         f"& $p -c '{_PROBE_RECUSAL}'",
         f'$null | & $p -u "$env:CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py" {ASK}',
