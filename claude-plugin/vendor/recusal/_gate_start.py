@@ -57,6 +57,7 @@ _LOOK = """\
 def _recusal_start(user, written, claude_code, way_back):
     import importlib.util
     import os
+    import re
     import site
     import sys
 
@@ -74,7 +75,9 @@ def _recusal_start(user, written, claude_code, way_back):
 
     def shared_by_releases(prefix):
         # Homebrew's Python has one folder for every release of a version, outside its own, and
-        # an ordinary start is sent there by a start-up file of Homebrew's, which only is read here
+        # an ordinary start is sent there by a start-up file of Homebrew's, which only is read here.
+        # It puts that folder in the place of the Python's own where this has the name the file
+        # gives it, and behind it otherwise, as where Python was started by its name in opt
         brew, cellar, _ = os.path.realpath(prefix).partition("/Cellar/")
         named = packages(prefix)
         for folder in named if cellar else []:
@@ -82,8 +85,13 @@ def _recusal_start(user, written, claude_code, way_back):
             one = os.path.join(brew, os.path.relpath(folder, prefix))
             if os.path.isfile(start_up):
                 with open(start_up, encoding="utf-8", errors="replace") as fh:
-                    if f"'{one}'" in fh.read():
+                    text = fh.read()
+                if f"'{one}'" in text:
+                    own = os.path.abspath(folder)
+                    names = re.findall(r"re\\.compile\\(r'(.+/site-packages)'\\)", text)
+                    if f"'{own}'" in text or any(re.fullmatch(name, own) for name in names):
                         return [one]
+                    return [folder, one]
         return named
 
     def folders():

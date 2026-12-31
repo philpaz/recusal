@@ -340,21 +340,55 @@ def test_the_look_comes_to_the_folders_an_ordinary_start_imports_from(tmp_path, 
 
 # --- a Homebrew made here ------------------------------------------------------------------------
 
-#: What Homebrew's own start-up file does with the folders for packages, from Python 3.12 on and
-#: before. It runs in an ordinary start, and in no gate's.
+#: What Homebrew's own start-up file does with the folders for packages. It runs in an ordinary
+#: start, and in no gate's. The Python's own folder is replaced only where it has the name written
+#: there: that of the release's folder in the Cellar, not the one through the link in opt.
 _START_UP = """
-import os, site, sys
-if os.path.realpath(sys.executable).startswith({cellar!r}):
-    sys.path = [p.replace({own!r}, {shared!r}) for p in sys.path]
+import os, re, site, sys
+if os.path.realpath(sys.executable).startswith({rack!r}):
+    {replaced}
+    if sys.prefix == sys.base_prefix:
+        sys.executable = sys._base_executable = {program!r}
+for name in ("prefix", "exec_prefix"):
+    old = getattr(sys, "base_" + name)
+    if os.path.realpath(old).startswith({rack!r}):
+        new = old.replace({release!r}, {opt!r})
+        site.PREFIXES[:] = [new if x == old else x for x in site.PREFIXES]
+        if getattr(sys, name) == old:
+            setattr(sys, name, new)
+        setattr(sys, "base_" + name, new)
 """
+_BY_NAME = "sys.path = [p.replace({own!r}, {shared!r}) for p in sys.path]"
+_BY_PATTERN = """long_prefix = re.compile(r'{rack}/[0-9\\._abrc]+/{inside}')
+    sys.path = [long_prefix.sub({shared!r}, p) for p in sys.path]"""
+#: From 3.12 on: the one folder is added, at the end where it is not on the path yet.
 _ALSO = """
 if sys.base_prefix in site.PREFIXES:
     site.PREFIXES.insert(site.PREFIXES.index(sys.base_prefix), {top!r})
     site.addsitedir({shared!r})
 """
 FROM_3_12 = "from 3.12 on, with a folder of its own"
+FREE_THREADED = "as the free-threaded one, with a folder of its own"
 BEFORE_3_12 = "before 3.12, with a link"
-STYLES = [FROM_3_12, BEFORE_3_12]
+STYLES = [FROM_3_12, FREE_THREADED, BEFORE_3_12]
+
+
+def start_up_text(style: str, top: str, formula: str, release: str, library: str) -> str:
+    """That file for a Homebrew in ``top``; ``library``: the folder's name in the release's."""
+    keg, inside = f"{top}/Cellar/{formula}/{release}", f"{library}/site-packages"
+    named = {
+        "rack": f"{top}/Cellar/{formula}",
+        "release": keg,
+        "opt": f"{top}/opt/{formula}",
+        "program": f"{top}/opt/{formula}/bin/python3",
+        "own": f"{keg}/{inside}",
+        "shared": f"{top}/{inside}",
+        "inside": inside,
+        "top": top,
+    }
+    replaced = (_BY_NAME if style == FROM_3_12 else _BY_PATTERN).format(**named)
+    text = _START_UP + ("" if style == BEFORE_3_12 else _ALSO)
+    return text.format(replaced=replaced, **named)
 
 
 class Brew(NamedTuple):
@@ -367,6 +401,12 @@ class Brew(NamedTuple):
     own: Path
     #: the file that an ordinary start runs
     start_up: Path
+
+    def folders(self, prefix: str) -> List[str]:
+        """Those an ordinary start has where Python named its prefix so, in their order."""
+        named = {str(self.exe.parent.parent): [self.site], str(self.opt): [self.own, self.site]}
+        assert os.path.abspath(prefix) in named, (prefix, list(named))
+        return list(dict.fromkeys(_real(place) for place in named[os.path.abspath(prefix)]))
 
 
 def a_homebrew(top: Path, style: str) -> Brew:
@@ -393,9 +433,8 @@ def a_homebrew(top: Path, style: str) -> Brew:
     start_up = library / "sitecustomize.py"
     if start_up.is_symlink():  # the system's Python has one, which is only linked here
         start_up.unlink()
-    text = _START_UP + (_ALSO if style == FROM_3_12 else "")
-    named = {"cellar": str(made.top.parent), "own": str(made.site)}
-    text = text.format(shared=str(site), top=str(top), **named)
+    inside = library.relative_to(made.top).as_posix()
+    text = start_up_text(style, str(top), formula, release, inside)
     start_up.write_text(text, encoding="utf-8")
     return Brew(made.exe, opt, site, made.site, start_up)
 
@@ -404,30 +443,71 @@ def _real(folder: Path) -> str:
     return os.path.realpath(str(folder))
 
 
+def _prefixes(world: World, exe) -> Tuple[str, str]:
+    """What Python found for its prefixes, before any start-up file; an environment's base's."""
+    ask = "import json, sys; print(json.dumps([sys.base_prefix, sys.base_exec_prefix]))"
+    said = _run([exe, "-B", "-I", "-S", "-c", ask], env=world.variables(), cwd=str(world.top))
+    prefix, other = json.loads(said)
+    return prefix, other
+
+
+def _started(world: World, brew: Brew):
+    """Each way to start the Python of ``brew``, and whether the packages it has are shared."""
+    return (
+        ("itself", brew.exe, None),
+        ("itself, by its other name", brew.opt / "bin" / "python3", None),
+        ("an environment", world.env.exe, "false"),
+        ("an environment that shares", world.env.exe, "true"),
+    )
+
+
 @pytest.mark.parametrize("style", STYLES)
 def test_the_look_comes_to_the_folder_homebrew_keeps_for_every_release(tmp_path, style):
+    """And to the Python's own before it, where an ordinary start does: that depends on the name
+    Python gives its prefix, which is the one it was started by."""
     brew = a_homebrew(tmp_path / "brew", style)
     world = Theirs(tmp_path / "world", str(brew.exe))
-    of_env, of_brew = _real(world.env.site), _real(brew.site)
-    for who, exe, shared, wanted in (
-        ("itself", brew.exe, None, [of_brew]),
-        ("itself, by its other name", brew.opt / "bin" / "python3", None, [of_brew]),
-        ("an environment", world.env.exe, "false", [of_env]),
-        ("an environment that shares", world.env.exe, "true", [of_env, of_brew]),
-    ):
+    for who, exe, shared in _started(world, brew):
         if shared:
             world.shares(shared)
-        if who == "itself, by its other name" and (style == FROM_3_12) != (
-            sys.version_info >= (3, 12)
-        ):
-            continue  # earlier ones find their folder in another way, and Homebrew's have the link
+        prefix, other = _prefixes(world, exe)
+        wanted = brew.folders(prefix) if shared != "false" else []
+        if shared:
+            wanted.insert(0, _real(world.env.site))
+        print("met:", style, who, exe, "prefix", prefix, "exec_prefix", other)
         for how in HOSTS:
-            ordinary = _ordinary(world, exe, how)
-            if who == "itself, by its other name" and style == FROM_3_12:
-                # up to Python 3.13 its own folder may come last, under that name: for its pip
-                ordinary = [ordinary[0], *(p for p in ordinary[1:] if p != _real(brew.own))]
-            assert ordinary == wanted, ("the set-up", who, how)
-            assert _looked(world, exe, how) == wanted, (who, how)
+            ordinary, looked = _ordinary(world, exe, how), _looked(world, exe, how)
+            print(how, "ordinary", ordinary, "looked", looked, "wanted", wanted)
+            if other != prefix and _real(brew.own) not in wanted:
+                # a Python that names its two prefixes apart, as none of Homebrew's does
+                ordinary = [place for place in ordinary if place != _real(brew.own)]
+            assert ordinary == wanted, ("the set-up", who, how, prefix, other)
+            assert looked == wanted, (who, how, prefix, other)
+
+
+@pytest.mark.parametrize("style", [FROM_3_12, FREE_THREADED])
+def test_of_two_a_gate_judges_with_the_one_an_ordinary_start_of_homebrews_imports(tmp_path, style):
+    """One in the Python's own folder and one in the folder of every release."""
+    brew = a_homebrew(tmp_path / "brew", style)
+    world = Theirs(tmp_path / "world", str(brew.exe))
+    world.put(brew.own, OTHER_VERSION)
+    world.put(brew.site, VERSION)
+    for number, (who, exe, shared) in enumerate(_started(world, brew)):
+        if shared == "false":
+            continue
+        if shared:
+            world.shares(shared)
+        prefix, other = _prefixes(world, exe)
+        own = brew.folders(prefix)[0] == _real(brew.own)
+        python = Python(exe, brew.site, brew.site)
+        project = _project(world, f"two {number}", python, HOSTS)
+        for how in HOSTS:
+            imported = imports(world, how, python, project)
+            path = [world.shims(f"{number} for {how[:6]}", how, python3=exe)]
+            answer = world.ask(how, project, path=path)
+            print("met:", style, who, how, exe, "prefix", prefix, other, imported, answer)
+            assert imported == (OTHER_VERSION if own else VERSION), ("the set-up", who, how, prefix)
+            assert (answer.kind, answer.loaded) == ("pass", {imported}), (who, how, answer)
 
 
 def test_the_folder_is_not_looked_in_where_no_start_up_file_names_it(tmp_path):
@@ -460,7 +540,7 @@ def test_a_gate_finds_a_recusal_installed_for_a_homebrew(tmp_path, style):
 
 # --- what a registered gate finds there --------------------------------------------------------------
 
-VERSION = "0.0.7"
+VERSION, OTHER_VERSION = "0.0.7", "0.0.8"
 _LEFT_OUT = shutil.ignore_patterns(
     *("site-packages", "dist-packages", "__pycache__", "test", "idlelib", "tkinter", "config-3*"),
     *("ensurepip", "lib2to3", "turtledemo", "pydoc_data"),
@@ -506,6 +586,20 @@ def _copy(found: Found, top: Path) -> Optional[str]:
     return str(exe)
 
 
+def _project(world: World, name: str, python: Python, hosts) -> Path:
+    """One with a gate of each host. The folder a Codex gate has in writing would hide a look that
+    fails, so it is taken out."""
+    project = world.project(name)
+    world.init(project, python if CODEX in hosts else None)
+    if CODEX in hosts:
+        gate = project / ".codex" / "hooks" / "recusal_gate.py"
+        text = gate.read_text(encoding="utf-8")
+        text, times = re.subn(r"(?m)^_RECUSAL_FOLDER = .+$", "_RECUSAL_FOLDER = None", text)
+        assert times == 1
+        gate.write_text(text, encoding="utf-8")
+    return project
+
+
 def _asks(world: World, name: str, exe: Path, site: Path, hosts) -> None:
     """A recusal in ``site``, and a gate of each host registered for ``exe``: it judges with the
     recusal that an ordinary start imports, found by its own look."""
@@ -513,14 +607,7 @@ def _asks(world: World, name: str, exe: Path, site: Path, hosts) -> None:
     planted = [site / "recusal", site / f"recusal-{VERSION}.dist-info"]
     try:
         world.put(site, VERSION)
-        project = world.project(name)
-        world.init(project, python if CODEX in hosts else None)
-        if CODEX in hosts:  # the folder a Codex gate has in writing would hide a look that fails
-            gate = project / ".codex" / "hooks" / "recusal_gate.py"
-            text = gate.read_text(encoding="utf-8")
-            text, times = re.subn(r"(?m)^_RECUSAL_FOLDER = .+$", "_RECUSAL_FOLDER = None", text)
-            assert times == 1
-            gate.write_text(text, encoding="utf-8")
+        project = _project(world, name, python, hosts)
         for how in hosts:
             assert imports(world, how, python, project) == VERSION, ("the set-up", str(site))
             path = [world.shims(f"{name} for {how[:6]}", how, python3=exe)]

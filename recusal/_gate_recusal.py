@@ -94,6 +94,8 @@ def _values(exe: str) -> _Values:
     except OSError:
         raise _Unread(f"{exe} is not there or cannot be read") from None
     real = exe if _WINDOWS else os.path.realpath(exe)
+    if "/Cellar/" in real and "/Python.framework/" not in real:
+        real = _followed(exe)  # Homebrew's look depends on the name it was started by
     named = _PYTHON.fullmatch(os.path.basename(real).lower())
     if named is None or not begins.startswith(_PROGRAM):
         raise _Unread(f"{exe} is not itself a Python, and only running it would say what it starts")
@@ -142,6 +144,17 @@ def _values(exe: str) -> _Values:
     system.winver = f"3.{minor}"
     system._framework = "Python" if base and "/Python.framework/" in base else ""
     return _Values(system, bool(base))
+
+
+def _followed(exe: str) -> str:
+    """The file a program's name leads to, the folders above it as they are named: so Python
+    finds its prefix, which through a link to its folder keeps the name of that link."""
+    for _ in range(40):  # as many as Python follows
+        try:
+            exe = os.path.normpath(os.path.join(os.path.dirname(exe), os.readlink(exe)))
+        except OSError:
+            break
+    return exe
 
 
 def _store_link(path: str) -> bool:

@@ -708,21 +708,36 @@ def test_doctor_agrees_with_the_gate_on_a_homebrew(tmp_path, style):
     world = machine.Theirs(tmp_path / "world", str(brew.exe))
     world.shares("true")
     _write_settings(world.home, HOME_FILE)
-    named = Python(brew.opt / "bin" / "python3", brew.site, brew.opt)
-    for number, exe in enumerate((brew.exe, named.exe, world.env.exe)):
+    by_name = brew.opt / "bin" / "python3"
+    # what is in the folder of every release, and what in the Python's own
+    placed = [(True, None), (False, None)]
+    if not brew.own.is_symlink():
+        placed += [(True, False), (False, True)]
+    # Homebrew's Python takes its prefix from the name it is started by; one made here of a
+    # Python that follows every link does not, and doctor reads files only
+    as_homebrews = os.path.abspath(machine._prefixes(world, by_name)[0]) == str(brew.opt)
+    for number, exe in enumerate((brew.exe, by_name, world.env.exe)):
         python = Python(exe, brew.site, brew.site)
         put(world, brew.site, True)
         project = world.project(f"project {number}")
         world.init(project, python)
-        for right in (True, False):
-            world.empty(brew.site)
-            put(world, brew.site, right)
+        for shared, own in placed:
+            world.empty(brew.site, brew.own)
+            put(world, brew.site, shared)
+            if own is not None:
+                if exe != brew.exe and not as_homebrews:
+                    continue
+                put(world, brew.own, own)
+            prefix, _ = machine._prefixes(world, exe)
+            before = own is not None and brew.folders(prefix)[0] == os.path.realpath(str(brew.own))
+            right = own if before else shared
             for how in HOSTS:
                 answer = world.ask(how, project, path=[exe.parent])
-                assert (answer.kind == "pass") == right, ("the set-up", style, exe, how, answer)
+                met = (style, exe, how, "prefix", prefix, "shared", shared, "own", own)
+                assert (answer.kind == "pass") == right, ("the set-up", *met, answer)
                 found = holds(doctor(world, how, project, [exe.parent]), answer)
-                assert found == ("sure" if right else "refuses"), (style, exe, how)
-        world.empty(brew.site)
+                assert found == ("sure" if right else "refuses"), met
+        world.empty(brew.site, brew.own)
 
 
 @pytest.mark.skipif(WINDOWS, reason="Homebrew is for macOS and Linux")
@@ -750,7 +765,8 @@ def test_doctor_reads_the_framework_homebrew_installs_on_macos(tmp_path, minor, 
         (library / "site-packages").symlink_to(one / "site-packages")
     else:
         (library / "site-packages").mkdir()
-    named = f"sys.path = [p.replace('a', '{one / 'site-packages'}') for p in sys.path]\n"
+    own = library / "site-packages"
+    named = f"sys.path = [p.replace('{own}', '{one / 'site-packages'}') for p in sys.path]\n"
     (library / "sitecustomize.py").write_text(named, encoding="utf-8")
     env = tmp_path / "env"
     (env / "bin").mkdir(parents=True)
@@ -765,9 +781,13 @@ def test_doctor_reads_the_framework_homebrew_installs_on_macos(tmp_path, minor, 
         package = one / "site-packages" / "recusal"
         package.mkdir()
         (package / "__init__.py").write_text("", encoding="utf-8")
-        place, why, _ = _gate_recusal._look(start, str(exe))
-        assert place and os.path.realpath(place) == str(one / "site-packages"), (exe, why)
+        for left_over in (False, True):  # in the framework's own folder, which is not read then
+            if left_over and minor >= 12:
+                shutil.copytree(str(package), str(own / "recusal"))
+            place, why, _ = _gate_recusal._look(start, str(exe))
+            assert place and os.path.realpath(place) == str(one / "site-packages"), (exe, why)
         shutil.rmtree(str(package))
+        shutil.rmtree(str(own / "recusal"), ignore_errors=True)
 
 
 # --- a gate from before the start ------------------------------------------------------------------
