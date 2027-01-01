@@ -170,3 +170,98 @@ def test_date_range_grammar_is_exact_ascii_with_no_trailing_characters():
         assert not f.passed and f.context["violation_count"] == 1, repr(value)
     boundary = date_range([{"d": "2026-01-15"}], "d", "2026-01-01\n", "2026-01-31")
     assert not boundary.passed and "invalid date_range window" in boundary.message
+
+
+def test_date_range_utc_z_values_inside_and_outside_window():
+    window = ("2026-01-14T00:00:00Z", "2026-01-14T23:59:59Z")
+    inside = date_range([{"d": "2026-01-14T12:00:00Z"}], "d", *window)
+    assert inside.passed is True
+    assert inside.message == f"d: all values within [{window[0]}, {window[1]}]."
+    assert inside.context == {"column": "d"}
+
+    outside = date_range([{"d": "2026-01-15T00:00:00Z"}], "d", *window)
+    assert outside.passed is False
+    assert outside.message == f"d: 1 value(s) outside [{window[0]}, {window[1]}]."
+    assert outside.context == {"column": "d", "violation_count": 1}
+
+
+def test_date_range_positive_timezone_offset_compares_in_utc():
+    window = ("2026-01-14T00:00:00Z", "2026-01-14T23:59:59Z")
+    inside = date_range([{"d": "2026-01-15T00:30:00+05:30"}], "d", *window)
+    assert inside.passed is True
+    assert inside.message == f"d: all values within [{window[0]}, {window[1]}]."
+    assert inside.context == {"column": "d"}
+
+    outside = date_range([{"d": "2026-01-15T06:00:00+05:30"}], "d", *window)
+    assert outside.passed is False
+    assert outside.message == f"d: 1 value(s) outside [{window[0]}, {window[1]}]."
+    assert outside.context == {"column": "d", "violation_count": 1}
+
+
+def test_date_range_negative_timezone_offset_compares_in_utc():
+    window = ("2026-01-14T00:00:00Z", "2026-01-14T23:59:59Z")
+    inside = date_range([{"d": "2026-01-13T20:00:00-05:00"}], "d", *window)
+    assert inside.passed is True
+    assert inside.message == f"d: all values within [{window[0]}, {window[1]}]."
+    assert inside.context == {"column": "d"}
+
+    outside = date_range([{"d": "2026-01-13T18:00:00-05:00"}], "d", *window)
+    assert outside.passed is False
+    assert outside.message == f"d: 1 value(s) outside [{window[0]}, {window[1]}]."
+    assert outside.context == {"column": "d", "violation_count": 1}
+
+
+def test_date_range_invalid_timezone_offset_is_a_violation():
+    window = ("2026-01-14T00:00:00Z", "2026-01-14T23:59:59Z")
+    finding = date_range([{"d": "2026-01-14T12:00:00+24:00"}], "d", *window)
+    assert finding.passed is False
+    assert finding.message == f"d: 1 value(s) outside [{window[0]}, {window[1]}]."
+    assert finding.context == {"column": "d", "violation_count": 1}
+
+
+def test_date_range_mixed_timezone_awareness_in_boundaries_is_invalid_window():
+    min_date = "2026-01-14T00:00:00Z"
+    max_date = "2026-01-14T23:59:59"
+    finding = date_range([{"d": "2026-01-14T12:00:00Z"}], "d", min_date, max_date)
+    assert finding.passed is False
+    assert finding.message == (
+        "d: invalid date_range window: mixed timezone-awareness between boundaries."
+    )
+    assert finding.context == {"column": "d", "min_date": min_date, "max_date": max_date}
+
+
+def test_date_range_plain_date_passes_naive_datetime_window():
+    min_date = "2026-01-14T00:00:00"
+    max_date = "2026-01-14T23:59:59"
+    finding = date_range([{"d": date(2026, 1, 14)}], "d", min_date, max_date)
+    assert finding.passed is True
+    assert finding.message == f"d: all values within [{min_date}, {max_date}]."
+    assert finding.context == {"column": "d"}
+
+
+def test_date_range_plain_date_is_midnight_against_naive_datetime_window():
+    min_date = "2026-01-14T00:00:01"
+    max_date = "2026-01-14T23:59:59"
+    finding = date_range([{"d": date(2026, 1, 14)}], "d", min_date, max_date)
+    assert finding.passed is False
+    assert finding.message == f"d: 1 value(s) outside [{min_date}, {max_date}]."
+    assert finding.context == {"column": "d", "violation_count": 1}
+
+
+def test_date_range_plain_date_violates_aware_datetime_window():
+    min_date = "2026-01-14T00:00:00Z"
+    max_date = "2026-01-14T23:59:59Z"
+    finding = date_range([{"d": date(2026, 1, 14)}], "d", min_date, max_date)
+    assert finding.passed is False
+    assert finding.message == f"d: 1 value(s) outside [{min_date}, {max_date}]."
+    assert finding.context == {"column": "d", "violation_count": 1}
+
+
+def test_required_keys_valid_dictionary_rows_passes_with_exact_finding():
+    finding = required_keys(
+        [{"id": 1, "email": "a@example.com"}, {"id": 2, "email": "b@example.com"}],
+        keys=["id", "email"],
+    )
+    assert finding.passed is True
+    assert finding.message == "all rows have required keys: id, email."
+    assert finding.context == {}
