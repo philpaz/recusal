@@ -11,9 +11,9 @@ The deny-list splits a line into its commands and gives each here by its words
 (:func:`recusal.deny_list._words_lose`). A relative name is read from the folder the call runs in,
 or the one a ``cd`` before it names. Only what ``&&`` joins to a ``cd`` is sure to run in the new
 folder. Anywhere else, after ``;`` or a new line too, the ``cd`` may have failed, or been made in
-brackets, in a pipeline or in the background, and the name counts from both folders. Not read: a
-folder named by a wildcard, a variable or a link, and a folder above the environment that is moved
-with it."""
+brackets, in a pipeline or in the background, and the name counts from both folders. So it does
+after ``! cd x &&``, which goes on where the ``cd`` failed. Not read: a folder named by a wildcard,
+a variable or a link, and a folder above the environment that is moved with it."""
 
 import os
 import re
@@ -22,6 +22,8 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tup
 
 from ._control_cwd import gate_environments
 
+#: an empty word of a line of bash's, told apart from one that is two quotes
+EMPTY = "''\ue105"
 #: more folders than this that a line's commands may run in are not kept
 _MAX_FOLDERS = 16
 #: ``(folder, word)`` to the whole path of the word read from there, or None
@@ -194,6 +196,8 @@ class Reading:
         """The folder a ``cd`` made in ``at`` goes to. Where that is not said in plain letters,
         the folder the call runs in."""
         to = [w for w in given if w.lower() != "/d" and (not w.startswith("-") or w == "-")]
+        if to == [EMPTY]:
+            return at  # `cd ""` stays where it is, and succeeds
         if len(to) != 1 or to[0] == "-" or re.search(r"[`*?]|(?<!^)[$%]", to[0]):
             return ""
         return self.whole_path(at, to[0]) or ""

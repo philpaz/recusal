@@ -12,7 +12,7 @@ from pathlib import Path
 
 import many_calls
 import pytest
-from started_gates import CODEX, HOSTS, World
+from started_gates import CLAUDE, CODEX, HOSTS, World
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 BASH, POWERSHELL, MCP = "Bash", "PowerShell", "mcp__shell__run"
@@ -78,6 +78,51 @@ COMMANDS = ["mv .venv old", "cp -r evil .venv", "uv venv --clear .venv"]
 def test_a_cd_that_may_not_take_effect_hides_nothing(place, how, goes):
     asked = [(tool, goes.replace("{x}", x)) for x in COMMANDS for tool in GOES[goes]]
     assert place.passed(how, asked) == []
+
+
+#: After a `cd` with `!` before it, `&&` goes on where the `cd` failed.
+TURNED_ROUND = [
+    "! cd nosuch && {x}",
+    "! cd ../other && {x}",
+    "! cd nosuch 2>/dev/null && {x}",
+    "! cd nosuch && true && {x}",
+    "! cd nosuch || {x}",
+    "! pushd nosuch && {x}",
+    "! chdir nosuch && {x}",
+    "! command cd nosuch && {x}",
+    "! builtin cd nosuch && {x}",
+    "! { cd nosuch; } && {x}",
+    "! (cd nosuch) && {x}",
+    "{ ! cd nosuch && {x}; }",
+    "if ! cd nosuch && {x}; then :; fi",
+    "true && ! cd nosuch && {x}",
+    "function f { ! cd nosuch && {x}; }; f",
+    "bash -c '! cd nosuch && {x}'",
+]
+#: `cd ""` succeeds and stays where it is.
+TO_NO_NAME = [
+    'cd "" && {x}',
+    "cd '' && {x}",
+    'cd -- "" && {x}',
+    'cd -P "" && {x}',
+    'pushd "" && {x}',
+    'cd src && cd "" && cd .. && {x}',
+    "bash -c 'cd \"\" && {x}'",
+]
+
+
+@pytest.mark.parametrize("goes", TURNED_ROUND + TO_NO_NAME)
+@pytest.mark.parametrize("how", HOSTS)
+def test_a_cd_that_failed_or_named_no_folder_hides_nothing(place, how, goes):
+    asked = [(tool, goes.replace("{x}", x)) for x in COMMANDS for tool in (BASH, MCP)]
+    assert place.passed(how, asked) == []
+
+
+@pytest.mark.parametrize("how", HOSTS)
+def test_an_empty_name_is_the_folder_an_earlier_cd_went_to(place, how):
+    """And a folder whose name is two quotes is that folder."""
+    lines = ['cd src && cd "" && mv ../.venv old', "cd \"''\" && mv ../.venv old"]
+    assert place.passed(how, [(tool, line) for line in lines for tool in (BASH, MCP)]) == []
 
 
 @pytest.mark.parametrize("how", HOSTS)
@@ -166,6 +211,19 @@ PASSES = [
     "uv venv",
     "cd nosuch; mv notes old",
     "(cd src); mv notes old",
+    "! cd nosuch && mv notes old",
+    'cd "" && mv notes old',
+    'cd "" && ls',
+    "! grep -q x f && echo no",
+]
+#: `!` before another command of the line, or twice: the `cd` is sure to have been made. PowerShell
+#: has no such `!`, and a tool that may run either shell is read as both.
+PASSES_ON_BASH = [
+    "! true && cd ../other && mv .venv old",
+    "cd ../other && ! mv .venv old",
+    "! grep -q x f && cd ../other && mv .venv old",
+    "! ! cd ../other && mv .venv old",
+    'cd ../other && cd "" && mv .venv old',
 ]
 #: What the gate for Codex refuses for another reason, before and after: these are not held there.
 NOT_HELD_ON_CODEX = {
@@ -181,6 +239,12 @@ NOT_HELD_ON_CODEX = {
 
 def held(how, lines):
     return [line for line in lines if how != CODEX or line not in NOT_HELD_ON_CODEX]
+
+
+def test_a_cd_that_is_sure_to_be_made_is_followed_on_bash(place):
+    """On Claude Code, whose Bash tool is bash on every system."""
+    asked = [(BASH, line) for line in PASSES_ON_BASH]
+    assert place.passed(CLAUDE, asked) == asked
 
 
 @pytest.mark.parametrize("how", HOSTS)

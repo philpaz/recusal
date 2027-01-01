@@ -5433,7 +5433,7 @@ _LEFT_ALONE = {
     "git clean": re.compile(r" (?:-e|--exclude)(?:[ =][^ ]*)?"),
 }
 _EXCLUDED = re.compile(r" -exc[a-z]*:?\ue103(?: [^ ]*[,\ue102])* [^ ]*")
-_MARKS = re.compile("[\ue102\ue103]")
+_MARKS = re.compile("[\ue102\ue103\ue105]")
 #: what writes, moves or removes by a call or a parameter, not by a program's name
 _WRITER_CALLED = re.compile(
     "|".join((_NET_WRITER, _ITEM_METHOD, _MEMBER_NAMED, _OTHER_WRITERS)), re.IGNORECASE
@@ -5605,6 +5605,19 @@ def _words_lose(words: List[str], depth: int) -> Set[str]:
 _CLOSED = "\ue104"
 
 
+def _turned_round(words: List[str]) -> bool:
+    """Whether `!` stands before the program: `! cd x && y` runs y where the `cd` failed."""
+    turned = False
+    for before, word in zip(["", *words], words):
+        if word == "!":
+            turned = not turned
+        elif word in _sessions._GRAMMAR or "function" in (before, word):
+            turned = False
+        else:
+            break
+    return turned
+
+
 def _lines_lose(text: str, depth: int = 0) -> Set[str]:
     """What the commands of ``text`` lose, split as bash splits it, with what its ``$(...)``
     run. Nested deeper than :data:`recusal._sessions._MAX_DEPTH`, a text that names one of
@@ -5623,13 +5636,15 @@ def _lines_lose(text: str, depth: int = 0) -> Set[str]:
             continue
         stages = _sessions._STAGES.split(part)
         for stage in stages:
-            _environment.follows(depth, sign, len(stages) == 1)
             try:
                 split = shlex.split(_REDIRECTED.sub(" ", stage))
             except ValueError:  # a quote never closed: more words, never fewer
                 split = stage.split()
+            _environment.follows(depth, sign, len(stages) == 1 and not _turned_round(split))
             # an empty word is one (`core.hooksPath ''`), and the last is no `done` of a loop
-            split = [word.replace(_sessions._BACKSLASH, "\\") or "''" for word in split] + [""]
+            split = [
+                word.replace(_sessions._BACKSLASH, "\\") or _environment.EMPTY for word in split
+            ] + [""]
             words, _ = _sessions._redirections(_sessions._ungroup(split))
             found |= _words_lose([_sessions._unmask(word) for word in words], depth)
     return found
@@ -5980,20 +5995,64 @@ def _options(name: str, words: List[str]) -> Tuple[Dict[str, List[str]], List[st
     return given, plain
 
 
-def _packs_elsewhere(file: str) -> bool:
+#: what each name was given so far in a line, the latest last
+_Given = Dict[str, List[str]]
+#: a name in a word (`$D/x`, `${D}x`, `${D%/}`)
+_NAME_READ = re.compile(r"\$(?:\{(\w+)[^}]*\}|(\w+))")
+#: a value longer than this is not kept: it may be a control folder
+_LONGEST_PATH = 1024
+#: the commands that give names their values among their words
+_GIVES_NAMES = frozenset("export declare local typeset readonly".split())
+
+
+def _with_given(word: str, given: _Given) -> List[str]:
+    """``word`` with the names the line gave a value read as it: each name's first value, then
+    each one's second. A name it gave none stays as it is."""
+    given_here = [given.get(m[1] or m[2], []) for m in _NAME_READ.finditer(word)]
+
+    def read(k: int) -> str:
+        def value(m: "re.Match[str]") -> str:
+            values = given.get(m[1] or m[2])
+            return values[min(k, len(values) - 1)] if values else m[0]
+
+        return _NAME_READ.sub(value, word)
+
+    return [read(k) for k in range(max([1, *map(len, given_here)]))]
+
+
+def _gives_names(words: List[str], given: _Given) -> None:
+    """Adds what a command of the line gives to names: `D=x`, `export D=x`, `for D in x y`, a
+    value with a wildcard aside. All a name was given are kept, since an earlier one may hold
+    in a branch not taken; past :data:`_ASSIGNED_READ` of them it may be a control folder."""
+    pairs: List[Tuple[str, str]] = []
+    if words[:1] == ["for"] and words[2:3] == ["in"]:
+        pairs = [(words[1], word) for word in words[3:]]
+    elif words and (words[0] in _GIVES_NAMES or all(map(_SETS.match, words))):
+        pairs = [(w.partition("=")[0], w.partition("=")[2]) for w in words if _SETS.match(w)]
+    for name, value in pairs:
+        if not re.search(r"[*?\[]", value):
+            new = [v if len(v) <= _LONGEST_PATH else ".claude" for v in _with_given(value, given)]
+            kept = [*dict.fromkeys([*given.get(name, []), *new])]
+            given[name] = kept if len(kept) <= _ASSIGNED_READ else [".claude"]
+
+
+def _packs_elsewhere(file: str, given: Optional[_Given] = None) -> bool:
     """Whether the archive ``file`` that `tar` writes stands outside the folder the line is in:
     the output, another machine, or a path from elsewhere that names no control folder. One that
-    PowerShell works out (`$OUT/x`) is an empty word here."""
-    if file in ("", "-") or re.match(r"[^/\\]{2,}:", file):
-        return True
-    return bool(re.match(r"[/\\~$]|\.\.|[A-Za-z]:", file)) and not _CONTROL_DIR_WORDS.search(
-        file.lower()
-    )
+    PowerShell works out (`$OUT/x`) is an empty word here. ``given``: a name the line gave a
+    value is read as that."""
+    named = file in ("", "-") or re.match(r"[^/\\]{2,}:", file)
+    if not named and (
+        not re.match(r"[/\\~$]|\.\.|[A-Za-z]:", file) or _CONTROL_DIR_WORDS.search(file.lower())
+    ):
+        return False
+    return not given or all(map(_packs_elsewhere, _with_given(file, given)))
 
 
-def _places(name: str, words: List[str]) -> List[str]:
+def _places(name: str, words: List[str], names: Optional[_Given] = None) -> List[str]:
     """Where a program of :data:`_WRITERS` writes: files and folders, `./x` for a file of the
-    folder the line stands in. None where it writes nothing, or where the line does not say."""
+    folder the line stands in. None where it writes nothing, or where the line does not say.
+    ``names``: what the line gave its names so far."""
     here = ["./x"]
     if re.fullmatch(r"py|(?:python|pypy)[\d.]*", name):
         at = next((k for k, word in enumerate(words) if word == "zipfile"), 0)
@@ -6004,7 +6063,7 @@ def _places(name: str, words: List[str]) -> List[str]:
     given, plain = _options(name, words)
     if name == "tar":
         if {"c", "r", "u", "create", "append", "update"} & given.keys():
-            return [file for file in given.get("f", []) if not _packs_elsewhere(file)]
+            return [file for file in given.get("f", []) if not _packs_elsewhere(file, names)]
         packs = not {"x", "extract", "get"} & given.keys() or {"O", "to-stdout"} & given.keys()
         into = given.get("C", [""])[-1]
         tops = [posixpath.join(into, top) for top in given.get("one-top-level", []) if top]
@@ -6031,7 +6090,9 @@ def _places(name: str, words: List[str]) -> List[str]:
     return [] if name == "scp" and re.match(r"[^/\\]{2,}:", "".join(plain[-1:])) else plain[-1:]
 
 
-def _as_rm(words: List[str], depth: int, writers: bool) -> Optional[List[str]]:
+def _as_rm(
+    words: List[str], depth: int, writers: bool, names: Optional[_Given] = None
+) -> Optional[List[str]]:
     """One command's words with `rm` in the place of a program of :data:`_REMOVERS`, where one
     stands as the program or is run by it, or `rm` of the places a program of :data:`_WRITERS`
     writes to (``writers``), behind `xargs` where it is given them; None where neither runs."""
@@ -6053,18 +6114,18 @@ def _as_rm(words: List[str], depth: int, writers: bool) -> Optional[List[str]]:
             return [*words[:at], "rm", *rest[many - 1 :]]
     fed = "xargs" in map(_sessions._name, words[:at])
     ends = len(rest) - (rest[-1:] in ([";"], ["+"]))  # of `find -exec`
-    places = _places(name, rest[:ends] + ["{}"] * (fed and "{}" not in rest))
+    places = _places(name, rest[:ends] + ["{}"] * (fed and "{}" not in rest), names)
     if places and writers:
         into = ["xargs", "rm"] if fed and "{}" in places else ["rm", *places]
         return [*words[:lead], *into]
     if _sessions._SHELL.fullmatch(name):
         k = next((k for k, word in enumerate(rest) if re.match(r"-[A-Za-z]*c", word)), len(rest))
-        scripts = [_removals(script, writers, depth + 1) for script in rest[k + 1 :]]
+        scripts = [_removals(script, writers, depth + 1, names) for script in rest[k + 1 :]]
         return [";\n".join(filter(None, scripts))] if any(scripts) else None
     if name == "find":
         runs = [k for k, word in enumerate(rest) if re.match(r"-(?:exec|ok)", word)]
         for k, end in zip(runs, runs[1:] + [len(rest)]):
-            run = _as_rm(rest[k + 1 : end], depth, writers)
+            run = _as_rm(rest[k + 1 : end], depth, writers, names)
             if run and _WRITER_NAMED.search(" ".join(rest[k + 1 : end])):
                 return run
             if run:  # what it looks through is what goes, but for what it leaves out
@@ -6073,10 +6134,12 @@ def _as_rm(words: List[str], depth: int, writers: bool) -> Optional[List[str]]:
     return None
 
 
-def _removal(words: List[str], depth: int, writers: bool) -> Optional[List[str]]:
+def _removal(
+    words: List[str], depth: int, writers: bool, names: Optional[_Given] = None
+) -> Optional[List[str]]:
     """:func:`_as_rm`, with `:` in the place of a writer that is not asked for: the word before it
     stays (`do tar x; trash y` is `do :; rm y`), without which its loop is none."""
-    run = _as_rm(words, depth, writers)
+    run = _as_rm(words, depth, writers, names)
     if run is not None or writers or _as_rm(words, depth, True) is None:
         return run
     lead = next((k for k, word in enumerate(words) if word not in _sessions._GRAMMAR), len(words))
@@ -6114,12 +6177,12 @@ def _read_up(text: str) -> str:
     return re.sub(r"(?<![./\\])\.\.[/\\][^\s;|&()<>'\"]*", read, text) if moves else text
 
 
-def _removals(text: str, writers: bool, depth: int = 0) -> str:
+def _removals(text: str, writers: bool, depth: int = 0, names: Optional[_Given] = None) -> str:
     """The commands of ``text`` that run a program of :data:`_REMOVERS`, or with ``writers`` one
     of :data:`_WRITERS` too, each on a line of its
     own with `rm` in the program's place and `;` at its end, and the commands that say where it
     runs and on what (:data:`_SAY_WHERE`). Empty where it runs none. ``text`` is split as bash
-    splits it."""
+    splits it. ``names``: what the line it stands in gave its names before it."""
     if not _runs_one(text, writers):
         return ""
     if depth > _sessions._MAX_DEPTH:
@@ -6127,8 +6190,8 @@ def _removals(text: str, writers: bool, depth: int = 0) -> str:
         removed = _REMOVER_NAMED.sub("rm", text)
         return _WRITER_NAMED.sub("rm", removed) if writers else removed
     line, bodies = _sessions._lex(re.sub(r"(?i)\$\{?ifs\}?", " ", _read_up(text)), "words")
-    out = [_removals(body, writers, depth + 1) for body in bodies]
-    run = any(out)
+    out: List[str] = []
+    run, names = False, dict(names or {})
     for part in _sessions._PARTS.split(re.sub(r"(?<!=)\(|\)", "\n", line)):
         stages: List[str] = []
         here = False
@@ -6139,7 +6202,9 @@ def _removals(text: str, writers: bool, depth: int = 0) -> str:
                 split = stage.split()
             split = [word.replace(_sessions._BACKSLASH, "\\") for word in split]
             words = [_sessions._unmask(word) for word in _sessions._redirections(split)[0]]
-            removal = _removal(words, depth, writers)
+            removal = _removal(words, depth, writers, names)
+            if writers:
+                _gives_names(words, names)
             here |= removal is not None
             stages.append(_written(removal or words))
             if removal:  # what a command before it says counts only where `xargs` hands it on
@@ -6149,7 +6214,8 @@ def _removals(text: str, writers: bool, depth: int = 0) -> str:
         run |= here
         if stages and (first in _SAY_WHERE or all(map(_SETS.match, words))):
             out.append(" | ".join(stages))
-    return ";\n".join(filter(None, out)) if run else ""
+    inside = [_removals(body, writers, depth + 1, names) for body in bodies]
+    return ";\n".join(filter(None, inside + out)) if run or any(inside) else ""
 
 
 def _powershell_removals(text: str, writers: bool) -> str:

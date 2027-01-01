@@ -54,6 +54,36 @@ FILES = {
 }
 
 
+#: the file by a name the line gives a value; ``{up}`` and ``{in}`` as above
+BY_A_NAME = [
+    'D={f}; tar cf "$D" x',
+    "D={f}; tar -czf $D x",
+    "D={up}; tar cf $D/{in} x",
+    "D={up}; tar cf ${D}/{in} x",
+    "D={up}; tar cf ${D%/}/{in} x",
+    "D='{up}'; tar cf \"$D/{in}\" x",
+    "D={up} && tar -cf $D/{in} x",
+    "export D={up}; tar --create --file=$D/{in} x",
+    "for D in {up}; do tar cf $D/{in} x; done",
+    "D={up}; tar -rf $D/{in} x",
+    "D={up}; tar uf $D/{in} x",
+    "D=dist; D={up}; tar cf $D/{in} x",
+    "D={up}; D=dist; tar cf $D/{in} x",  # the second may stand in a branch not taken
+    "D={up}; F=$D/{in}; tar cf $F x",
+    "D={up} F={in}; tar cf $D/$F x",
+    "D=$PWD/{up}; tar cf $D/{in} x",
+    "D={up}; tar cf $PWD/$D/{in} x",
+    "D={in}; cd {up} && tar cf $D ../x",
+    "D={up}; cat l | tar cf $D/{in} -T -",
+    "D={up}; echo $(tar cf $D/{in} x)",
+    'D={up}; bash -c "tar cf $D/{in} x"',
+    "export D={up}; bash -c 'tar cf $D/{in} x'",
+    # more values than are kept, and one that is long
+    "for D in {up} " + " ".join(f"/out/{k}" for k in range(20)) + "; do tar cf $D/{in} x; done",
+    f"D={'./' * 600}{{up}}; tar cf $D/{{in}} x",
+]
+
+
 @pytest.fixture
 def refused(tmp_path, monkeypatch):
     """The checks a line is refused for."""
@@ -95,9 +125,42 @@ def test_no_archive_is_written_onto_such_a_file(refused, line, file, tool):
 
 
 @pytest.mark.parametrize("tool", TOOLS)
+@pytest.mark.parametrize("file", FILES)
+@pytest.mark.parametrize("line", BY_A_NAME)
+def test_nor_where_a_name_of_the_line_says_which(refused, line, file, tool):
+    assert refused(_named(line, file, FILES[file]), tool)
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+@pytest.mark.parametrize("name", ["$D", "${D}", "$env:D"])
+def test_nor_where_a_name_of_powershell_says_which(refused, name, tool):
+    gives = name.replace("{", "").replace("}", "")
+    assert refused(f"{gives} = '.claude'; tar cf {name}/settings.json x", tool)
+
+
+@pytest.mark.parametrize("tool", TOOLS)
 @pytest.mark.parametrize(
     "line",
     [
+        # by a name: one the line does not give, one of another place, one of a command's output
+        "tar cf $OUT/a.tar x",
+        "D=dist; tar cf $D/a.tar x",
+        'D=dist; tar cf "${D}/a.tar" x',
+        "D=dist; tar czf $D.tgz $D",
+        "$D='dist'; tar cf $D/a.tar x",
+        "D=/tmp; tar cf $D/a.tar x",
+        "D=$HOME/backup; mkdir -p $D; tar czf $D/a.tgz src",
+        "D=..; tar cf $D/a.tar x",
+        "D=-; tar cf $D x",
+        "D=$(mktemp -d); tar cf $D/a.tar x",
+        'B="b-$(date +%F).tgz"; tar czf "$B" .',
+        "V=1.2; tar czf app-$V.tgz src",
+        "for d in a b; do tar czf $d.tgz $d; done",
+        f"for d in {' '.join(map(str, range(40)))}; do tar czf $d.tgz $d; done",
+        f"for d in {' '.join(map(str, range(40)))}; do tar czf /out/$d.tgz $d; done",
+        "for d in */; do tar czf ${d%/}.tgz $d; done",
+        "D=.claude; tar cf $OUT/a.tar $D",
+        "D=.claude; tar tf $D/a.tar",
         # elsewhere
         "tar -xf a.tar --one-top-level=build",
         "tar -xf a.tar --one-top-level=.claude-old/hooks",
