@@ -239,6 +239,15 @@ def test_date_range_plain_date_passes_naive_datetime_window():
     assert finding.context == {"column": "d"}
 
 
+def test_date_range_plain_date_is_midnight_against_naive_datetime_window():
+    min_date = "2026-01-14T00:00:01"
+    max_date = "2026-01-14T23:59:59"
+    finding = date_range([{"d": date(2026, 1, 14)}], "d", min_date, max_date)
+    assert finding.passed is False
+    assert finding.message == f"d: 1 value(s) outside [{min_date}, {max_date}]."
+    assert finding.context == {"column": "d", "violation_count": 1}
+
+
 def test_date_range_plain_date_violates_aware_datetime_window():
     min_date = "2026-01-14T00:00:00Z"
     max_date = "2026-01-14T23:59:59Z"
