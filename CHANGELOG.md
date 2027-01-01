@@ -2040,7 +2040,9 @@ stays on its own version.
   1,024 readings of one word or 4,096 of a line's words together, where a name stands for
   another name over more than eight steps, where its brace groups would be written out in more
   than 262,144 characters, and, in PowerShell, past 4,096 parts of a `-replace` pattern, a
-  width of 4,096 in `-f`, or eight assignments one inside another.
+  width of 4,096 in `-f`, or eight assignments one inside another. As in 0.23.2, a line is also
+  refused past 64 PowerShell readings of it or 16,384 characters in them. Some lines reach that
+  sooner now, since a text that the line may run is read without its comments as well.
 - **Refused no longer: nothing that we found.** We asked [TO FILL] lines of both releases, and
   each one that 0.23.2 refuses is refused by this one.
 - **A wildcard is compared with a folder's names once in a call**, not once for each reading of
@@ -2081,6 +2083,10 @@ What is refused now that you may want to run:
   by its name.
 - **A harmless line past one of the limits above.** It is refused for its size and not for what
   it does, and the message says that it was not read whole.
+- **A harmless long Bash here-document**, most of all one that names `powershell`, `iex` or
+  another program that runs a text. It is read as PowerShell too, and can pass the 64 readings or
+  16,384 characters above. It happens sooner where the gate is not told which shell runs the
+  line: with Codex on Windows, with an MCP tool, or where the policy is called directly.
 - **Time.** More of a line is read, so a line can take longer to judge, most of all one with
   texts nested deep inside one another.
 
