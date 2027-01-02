@@ -2081,6 +2081,9 @@ What is refused now that you may want to run:
   file leads to: every call. Install recusal there as a package, without `-e`.
 - **Unpacking into a folder named `recusal`** (`unzip a.zip -d recusal`), which the gate guards
   by its name.
+- **Packing or unpacking on a line that gives a name the value `.claude`, `.git` or `recusal`.**
+  `D=.claude; tar czf backup.tgz $D` is refused, since the name may say where the archive is
+  written. Write the folder in the command: `tar czf backup.tgz .claude` passes.
 - **A harmless line past one of the limits above.** It is refused for its size and not for what
   it does, and the message says that it was not read whole.
 - **A harmless long Bash here-document**, most of all one that names `powershell`, `iex` or
