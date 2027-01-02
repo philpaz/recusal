@@ -11,6 +11,7 @@ from typing import NamedTuple
 import pytest
 
 from recusal import compute_verdict
+from recusal.deny_list import deny_list_policy
 
 ROOT = Path(__file__).resolve().parents[1]
 COOKBOOK = ROOT / "docs" / "COOKBOOK.md"
@@ -115,7 +116,8 @@ def _remote_mcp(monkeypatch):
 
 
 def _execute(block, tmp_path, monkeypatch):
-    namespace = {}
+    # A recipe adds its rule to the policy a gate has: here the ready-made one.
+    namespace = {"policy": deny_list_policy()}
     if (
         block.heading == "Wiring (do this once)"
         and "compute_verdict(policy(tool_name, tool_input))" in block.code
@@ -126,7 +128,7 @@ def _execute(block, tmp_path, monkeypatch):
         _remote_mcp(monkeypatch)
     exec(compile("\n" * block.line + block.code, str(COOKBOOK), "exec"), namespace)
     if block.heading.startswith("7. ") and "COUNT_FILE" in namespace:
-        # The printed /tmp path is illustrative; any call in this test stays portable.
+        # No call in this test reads or writes the count of this machine.
         namespace["COUNT_FILE"] = str(tmp_path / "recusal_action_count.json")
     return namespace
 
@@ -182,7 +184,7 @@ def test_policy_recipe_verdicts(recipe, tmp_path, monkeypatch):
                 ("send_email", {"to": "ops@acme.com"}),
             ),
             9: (("", {}), ("Read", {})),
-            # Recipe 11 binds WORKSPACE to ./workspace under the fixture's cwd (tmp_path).
+            # Recipe 11 binds ./workspace under the fixture's cwd (tmp_path).
             11: (
                 ("Write", {"file_path": str(tmp_path / "outside" / "notes.md")}),
                 ("Write", {"file_path": str(tmp_path / "workspace" / "notes.md")}),

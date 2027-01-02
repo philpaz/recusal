@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from installed_python import EXE
 
 from recusal import __main__ as cli
 from recusal import codex
@@ -50,10 +51,10 @@ def python(tmp_path_factory):
 
 def _claude_project_with_a_0_21_gate(tmp_path):
     project = tmp_path / "project"
-    project.mkdir()
-    assert cli.init(str(project), stdout=io.StringIO()) == 0
     gate = project / ".claude" / "hooks" / cli.GATE_FILENAME
-    gate.write_text(GATE_021, encoding="utf-8")
+    gate.parent.mkdir(parents=True)
+    gate.write_text(GATE_021, encoding="utf-8")  # first, so that it is registered as it was
+    assert cli.init(str(project), stdout=io.StringIO()) == 0
     return project, gate
 
 
@@ -74,6 +75,22 @@ def test_rerunning_init_over_a_0_21_gate_says_its_settings_are_inactive(home, tm
     assert gate.read_text(encoding="utf-8") == GATE_021  # still kept, byte for byte
 
 
+def test_a_0_21_gate_put_over_a_new_one_is_kept_and_both_things_are_said(home, tmp_path, capsys):
+    """Its settings are inactive, and the command that is registered cannot run it."""
+    project = tmp_path / "project"
+    project.mkdir()
+    assert cli.init(str(project), stdout=io.StringIO()) == 0
+    gate = project / ".claude" / "hooks" / cli.GATE_FILENAME
+    gate.write_text(GATE_021, encoding="utf-8")
+    (home / SETTINGS_NAME).write_text(json.dumps(CLEANUP), encoding="utf-8")
+    code, out = _main(["init", "--dir", str(project), "--allow-cleanup", "no"], capsys)
+    assert code == 0 and "gate exists, left untouched" in out
+    assert f"WARNING: {INACTIVE}" in out and "--repair-launcher" in out
+    assert gate.read_text(encoding="utf-8") == GATE_021
+    code, out = _main(["doctor", "--dir", str(project)], capsys)
+    assert code != 0 and f"[WARN] {INACTIVE}" in out and "[FAIL] gate_start" in out
+
+
 def test_doctor_marks_inactive_settings_as_a_warning_never_a_failure(home, tmp_path, capsys):
     project, _gate = _claude_project_with_a_0_21_gate(tmp_path)
     (project / SETTINGS_NAME).write_text(json.dumps({"version": 1, "protect": ["infra/"]}))
@@ -82,7 +99,11 @@ def test_doctor_marks_inactive_settings_as_a_warning_never_a_failure(home, tmp_p
     assert code == 0 and "PASS" in out.splitlines()[-1]
 
 
-def test_a_broken_settings_file_beside_a_0_22_gate_is_still_a_failure(home, tmp_path, capsys):
+def test_a_broken_settings_file_beside_a_0_22_gate_is_still_a_failure(
+    home, tmp_path, capsys, monkeypatch
+):
+    # a Python with recusal installed: doctor warns of the one that runs it where it has none
+    monkeypatch.setattr(sys, "executable", EXE)
     project = tmp_path / "project"
     project.mkdir()
     assert cli.init(str(project), stdout=io.StringIO()) == 0

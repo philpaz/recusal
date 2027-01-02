@@ -60,9 +60,9 @@ when a launcher that `recusal init` registers is not the one for this system; it
 launcher and does not run it. An EXISTING install with an
 older launcher (POSIX-only, or one from 0.12.0 or earlier without the empty-directory
 check) migrates with `recusal init --repair-launcher`, which replaces
-exactly the canonical launcher and touches nothing else (plain `init` sees the existing
-gate and deliberately changes nothing). Verify your install end-to-end before trusting
-it:
+exactly the canonical launcher and writes the start part of a gate file that `init` made, and
+touches nothing else (plain `init` sees the existing gate and deliberately changes nothing).
+Verify your install end-to-end before trusting it:
 
 ```bash
 echo '{"tool_name":"Bash","tool_input":{"command":"rm -rf /"}}' | python .claude/hooks/my_gate.py

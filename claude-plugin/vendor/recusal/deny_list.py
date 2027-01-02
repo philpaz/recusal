@@ -71,7 +71,7 @@ from typing import (
     Union,
 )
 
-from . import _credentials, _credentials_0230, _powershell, _sessions
+from . import _credentials, _credentials_0230, _environment, _powershell, _sessions
 from ._sessions import ANSI_C_WORD, ansi_c
 from .codex import patch_files
 from .evidence import Finding, compute_verdict
@@ -477,13 +477,68 @@ _SELF_PROTECT_VERB = re.compile(
 #: Windows' short name of a file (`CODEX~1` for `.codex`), in a listing's pattern
 _SHORT_NAME = re.compile(r"~\d")
 
-#: One level of bash's brace expansion in a word: `pre{a,b}post`.
-_BRACES = re.compile(r"([^\s{},;&|<>]*)\{([^\s{}]{0,256},[^\s{}]{0,256})\}([^\s{},;&|<>]*)")
+#: One level of bash's brace expansion in a word: `pre{a,b}post`. Read once from the left: a
+#: word is tried from its first letter only, and a group up to its first comma once.
+_BRACES = re.compile(r"((?<![^\s{},;&|<>])[^\s{},;&|<>]+|)\{([^\s{},]*,[^\s{}]*)\}([^\s{},;&|<>]*)")
+#: the most letters a line's brace groups are written out in: a longer one is refused, never
+#: read in part (64 times the longest line, so 64 words of the longest there can be)
+_BRACE_LETTERS = 64 * _MAX_CMD_LEN
 
 
-def _brace_words(m: "re.Match[str]") -> str:
-    """The words a brace expansion makes: `x{a,b}y` is `xay xby`."""
-    return " ".join(m.group(1) + part + m.group(3) for part in m.group(2).split(",")[:64])
+def _braced(text: str) -> str:
+    """``text`` with each brace group (:data:`_BRACES`) written as the words it makes: `x{a,b}y`
+    is `xay xby`. Raises :class:`_TooManyNames` past :data:`_BRACE_LETTERS`, counted before
+    the words are made."""
+    made = 0
+
+    def words(m: "re.Match[str]") -> str:
+        nonlocal made
+        parts = m.group(2).split(",")
+        made += len(m.group(2)) + len(parts) * (len(m.group(1)) + len(m.group(3)) + 1)
+        if made > _BRACE_LETTERS:
+            raise _TooManyNames
+        return " ".join(m.group(1) + part + m.group(3) for part in parts)
+
+    return _BRACES.sub(words, text)
+
+
+_GROUP = r"\{([^\s{},]*,[^\s{}]*)\}"
+#: two groups of one word, and what stands between them: `{a,b}x{c,d}`
+_GROUPS_BESIDE = re.compile(_GROUP + r"([^\s{},;&|<>]*)" + _GROUP)
+#: a group inside another, with the rest of its choice: `x{b,c}y` in `{a,x{b,c}y}`
+_GROUP_INSIDE = re.compile(r"(?<=[{,])([^\s{},]*)" + _GROUP + r"([^\s{},]*)(?=[,}])")
+
+
+def _one_group(text: str) -> str:
+    """``text`` with the brace groups of a word, beside or inside one another, as the one group
+    that makes the same words, for :func:`_braced`: `{a,b}{c,d}` is `{ac,ad,bc,bd}`, and
+    `{a,x{b,c}}` is `{a,xb,xc}`. Raises :class:`_TooManyNames` past :data:`_BRACE_LETTERS`,
+    counted before the words are made. Each pass leaves fewer groups."""
+    made = 0
+
+    def count(letters: int) -> None:
+        nonlocal made
+        made += letters
+        if made > _BRACE_LETTERS:
+            raise _TooManyNames
+
+    def beside(m: "re.Match[str]") -> str:
+        left, right = m.group(1).split(","), m.group(3).split(",")
+        each = len(m.group(2)) + 1
+        count(len(m.group(1)) * len(right) + (len(m.group(3)) + each * len(right)) * len(left))
+        return "{" + ",".join(a + m.group(2) + b for a in left for b in right) + "}"
+
+    def inside(m: "re.Match[str]") -> str:
+        parts = m.group(2).split(",")
+        count(len(m.group(2)) + len(parts) * (len(m.group(1)) + len(m.group(3)) + 1))
+        return ",".join(m.group(1) + part + m.group(3) for part in parts)
+
+    while True:
+        made = 0
+        joined = _GROUPS_BESIDE.sub(beside, _GROUP_INSIDE.sub(inside, text))
+        if joined == text:
+            return text
+        text = joined
 
 
 # `git config core.hooksPath <dir>` redirects git's hooks to an attacker-controlled
@@ -643,7 +698,12 @@ _PIP_SPELLINGS = (
 def _canon_pkg(name: str) -> str:
     """Canonicalize a distribution name (PEP 503): lowercase, with runs of `-`/`_`/`.`
     collapsed to one `-`, so `My.Gate`, `my_gate`, and `MY--GATE` are one identity."""
-    return re.sub(r"[-_.]+", "-", name.strip().lower())
+    return _canon_words(name.strip())
+
+
+def _canon_words(text: str) -> str:
+    """The words of a text, each in that form, with every blank where it was."""
+    return re.sub(r"[-_.]+", "-", text.lower())
 
 
 @lru_cache(maxsize=32)
@@ -735,7 +795,10 @@ _PACKAGE_SCOPE_NAMED = frozenset({"workspace"})
 _GATE_FAMILIES: Tuple[str, ...] = ("pip", "uv")
 #: The families whose removal of the gate's own package is refused: every Python one.
 _GATE_REMOVAL_FAMILIES: Tuple[str, ...] = ("pip", "uv", "uv tool", "pipx", "python env")
-_FLAG_GAP = r"(?:\s+-[^\s|&;]{1,64}){0,6}"
+_FLAG_GAP = r"(?:\s+-[^\s|&;]+)*"  # as many options, and as long, as the line holds
+#: how many words of a command the walk looks among for a package's name, the options before
+#: its verb not counted, in a reading that joins the lines (:func:`_walk_package_mutation`)
+_PACKAGE_WORDS = 64
 _NO_VERBS: FrozenSet[str] = frozenset()
 
 
@@ -809,10 +872,9 @@ def _strip_launcher(tok: str) -> str:
 def _skip_options(toks: List[str], i: int, stop: FrozenSet[str]) -> int:
     """Walk past global options, each optionally carrying one separate value token,
     until a token in ``stop``. Returns the stop token's index, or -1 when the tokens
-    are not that command shape (which sends the caller back to the regex). Bounded."""
-    for _ in range(8):
-        if i >= len(toks):
-            return -1
+    are not that command shape (which sends the caller back to the regex). Each token is
+    looked at once."""
+    while i < len(toks):
         t = toks[i]
         if t in stop:
             return i
@@ -826,15 +888,14 @@ def _skip_options(toks: List[str], i: int, stop: FrozenSet[str]) -> int:
     return -1
 
 
-def _args_name_protected(toks: List[str], i: int, canon_names: Tuple[str, ...]) -> bool:
-    """True when any argument token from ``i`` on names a protected distribution.
+def _naming_protected(toks: List[str], canon_names: Tuple[str, ...]) -> List[int]:
+    """The places of the tokens that name a protected distribution, in order.
     Substring-over-refusing on canonicalized text, deliberately: `./fake-recusal` and
     `recusal-replacement.tar.gz` are refused as plausible shadows of the gate."""
-    for t in toks[i:]:
-        c = _canon_pkg(t)
-        if any(n in c for n in canon_names):
-            return True
-    return False
+    # the words together, since no word holds a space: a long line has thousands of them.
+    # An empty one, first or last, keeps its place: the places are the tokens' own
+    canon = _canon_words(" ".join(toks)).split(" ")
+    return [k for k, t in enumerate(canon) if any(n in t for n in canon_names)]
 
 
 def _mutating_subcommand(toks: List[str], i: int, verbs: Dict[str, FrozenSet[str]]) -> int:
@@ -875,29 +936,55 @@ def _mutating_subcommand(toks: List[str], i: int, verbs: Dict[str, FrozenSet[str
     return -1
 
 
-def _walk_package_mutation(variant: str, rule: _PackageRule) -> bool:
+def _walk_package_mutation(variant: str, rule: _PackageRule, lines: bool = False) -> bool:
     """Bounded token walk over the rule's families. Split on shell separators,
     whitespace-tokenize each segment, identify the package manager (launcher suffixes
     stripped), walk past global options and their values, find the mutating
     subcommand, and test the remaining arguments against the protected names. Any
     shape it does not recognize returns False and falls back to the regex, so this
-    walker only ever adds coverage."""
+    walker only ever adds coverage. ``lines``: the reading ends a command where its line
+    ends, so a name counts wherever it stands in the command."""
     verbs, canon_names = _rule_verbs(rule), _canonical_protected(rule.names)
     for seg in re.split(r"[|&;\n]+", variant):
-        toks = [_strip_launcher(t) for t in seg.split()][:64]
-        for i in range(len(toks)):
+        toks = [_strip_launcher(t) for t in seg.split()]
+        named = _naming_protected(toks, canon_names)
+        for i in range(named[-1] if named else 0):
             sub = _mutating_subcommand(toks, i, verbs)
-            if sub != -1 and _args_name_protected(toks, sub + 1, canon_names):
+            if sub == -1 or sub >= named[-1]:
+                continue
+            # the words before the verb count for nothing; where lines were joined the names
+            # are looked for no further than this, since the next ones stand after them
+            first = named[bisect.bisect_right(named, sub)]
+            if lines or first < _PACKAGE_WORDS + sub - i - 1:
                 return True
     return False
 
 
-def _mutates_package(variants: Iterable[str], rule: _PackageRule) -> bool:
+#: the end of a line that its last character does not carry on into the next: a backslash
+#: in bash, a backtick in PowerShell, a caret in cmd
+_CARRIED_ON = re.compile(r"[\\`^]\r?\n")
+
+
+def _lines_apart(raw: str) -> Tuple[str, ...]:
+    """The readings of a command (:func:`_command_readings`) with a separator where a line
+    ends, for :func:`_mutates_package`. None for one so short that the others reach all of
+    it."""
+    if len(raw.split()) <= _PACKAGE_WORDS:
+        return ()
+    return _command_readings(re.sub(r"[\r\n]+", " ; ", _CARRIED_ON.sub(" ", raw)))
+
+
+def _mutates_package(
+    variants: Iterable[str], rule: _PackageRule, apart: Iterable[str] = ()
+) -> bool:
     """Whether any reading of a line runs a package-manager command the rule refuses. The
-    two matchers run in union: adding one can never take a refusal from the other."""
+    two matchers run in union: adding one can never take a refusal from the other. ``apart``:
+    the readings of :func:`_lines_apart`."""
     readings = tuple(variants)
-    return _search_any(_package_mutation_rx(rule), readings) or any(
-        _walk_package_mutation(v, rule) for v in readings
+    return (
+        _search_any(_package_mutation_rx(rule), readings)
+        or any(_walk_package_mutation(v, rule) for v in readings)
+        or any(_walk_package_mutation(v, rule, lines=True) for v in apart)
     )
 
 
@@ -1246,30 +1333,33 @@ _COMPUTED_IN_WORD = re.compile(
 @lru_cache(maxsize=64)
 def _wide_words(cmd: str) -> str:
     """``cmd`` with its braces expanded (`.c{o,q}d?x`) and each thing a shell computes inside
-    a word read as ``*``: a wider pattern, so it can only add the names it matches."""
+    a word read as ``*``: a wider pattern, so it can only add the names it matches. Raises
+    :class:`_TooManyNames` as :func:`_braced` does."""
     s = cmd
-    for _ in range(4 if "{" in s else 0):  # `_BRACES` scans each start: only with a `{`
-        expanded = _BRACES.sub(_brace_words, s)
+    for _ in range(4 if "{" in s else 0):
+        expanded = _braced(s)
         if expanded == s:
             break
         s = expanded
     return _COMPUTED_IN_WORD.sub("*", s)
 
 
-#: cmd's `for [/d] %x in (set) do body` and bash's `for x in set; do body; done`
+#: cmd's `for [/d] %x in (set) do body` and bash's `for x in set; do body; done`. An option's
+#: value never looks like an option, so a run of options is read in one way only
 _CMD_FOR = re.compile(
-    r"(?i)\bfor\s+(?:/\w{1,8}\s+(?:\"[^\"\n]{0,256}\"\s+|(?!%%?\w\s+in\b)[^\s\"]{1,256}\s+)?){0,4}"
+    r"(?i)\bfor\s+"
+    r"(?:/\w{1,8}\s+(?:\"[^\"\n]*\"\s+|(?!%%?\w\s+in\b|/\w{1,8}\s)[^\s\"]+\s+)?)*"
     r"(%%?\w)\s+in\s*\(([^()\n]{0,4096})\)"
     r"\s*do\s+([^\n]{0,4096})"
 )
 _SH_FOR = re.compile(
-    r"\b(?:for|select)\s+(\w{1,256})\s+in\s+([^;\n]{0,4096});\s*do\s+([^\n]{0,4096}?)"
+    r"\b(?:for|select)\s+(\w+)\s+in\s+([^;\n]{0,4096});\s*do\s+([^\n]{0,4096}?)"
     r"(?:[;&]\s*done\b|$)"
 )
 #: bash's loop over lines or with a `{ ...; }` body: `for x in set` then `;` or a newline,
 #: then `do ... done` or `{ ... }` across lines (`select` too)
 _SH_FOR_LINES = re.compile(
-    r"\b(?:for|select)\s+(\w{1,256})\s+in\s+([^;\n]{0,4096})(?:;|\n)\s*"
+    r"\b(?:for|select)\s+(\w+)\s+in\s+([^;\n]{0,4096})(?:;|\n)\s*"
     r"(?:do\b(.{0,4096}?)(?:[;&]|\n)\s*done\b|\{(.{0,4096}?)\})",
     re.DOTALL,
 )
@@ -1659,7 +1749,7 @@ def _bash_replacement(rep: str, matched: str) -> str:
 _DEFAULT_OP = r"(:?)([-=?+])"
 #: a default form up to its word, on any name: a variable (`${u:-`, `${a[0]:-`, `${!u:-`),
 #: a positional parameter (`${1:-`) or a special one (`${@:-`, `${!:-`)
-_DEFAULT_FORM = re.compile(r"\$\{!?(\w{1,256}(?:\[[^\]\[{}\s]{0,64}\])?|[@*#?$!-])" + _DEFAULT_OP)
+_DEFAULT_FORM = re.compile(r"\$\{!?(\w+(?:\[[^\]\[{}\s]*\])?|[@*#?$!-])" + _DEFAULT_OP)
 
 #: a bash pattern part only `extglob` reads (`+(x)`, `@(a|b)`, `!(x)`)
 _EXTGLOB_PART = re.compile(r"[?*+@!]\(")
@@ -1876,7 +1966,7 @@ _READ_LETTERS = 2_000_000
 #: the most loops expanded on the way to those copies (sequential loops of one item each)
 _LOOP_STEPS = 4 * _LOOP_ITEMS
 #: cmd's `/r` and the folder it walks, when one is named (`for /r .. %f in ...`)
-_CMD_FOR_ROOT = re.compile(r"(?i)\bfor\s+(?:/\w{1,8}\s+)*?/r\s+(?!%%?\w\s+in\b)(\S{1,256})\s")
+_CMD_FOR_ROOT = re.compile(r"(?i)\bfor\s+(?:/\w{1,8}\s+)*?/r\s+(?!%%?\w\s+in\b)(\S+)\s")
 
 
 def _loop_words(
@@ -1910,8 +2000,11 @@ def _loop_words(
                     named = "."
                 under = named.rstrip("\\/") + "/" if named else ""
                 items = [i if re.match(r"[\\/]|\w:", i) else under + "**/" + i for i in items]
+            # the forms cmd has are 16 letters at most; more are read where those find no name
             spelled = re.compile(
-                re.escape(var[:-1]) + r"(?:~[a-zA-Z$:]{0,16})?" + re.escape(var[-1])
+                re.escape(var[:-1])
+                + r"(?:~(?:[a-zA-Z$:]{0,16}|[a-zA-Z$:]{17,}))?"
+                + re.escape(var[-1])
             )
             found.append((m.start(), m.end(), items, spelled, body))
         blank = _blank(_SH_QUOTED, s)
@@ -1921,7 +2014,7 @@ def _loop_words(
                 var = m.group(1)
                 at = 3 if m.group(3) is not None else 4
                 body = s[m.start(at) : m.end(at)] if m.group(at) is not None else ""
-                spelled = re.compile(r"\$\{" + var + r"([^{}]{0,64})\}|\$" + var + r"\b")
+                spelled = re.compile(r"\$\{" + var + r"([^{}]*)\}|\$" + var + r"\b")
                 items = _shell_split(s[m.start(2) : m.end(2)])
                 found.append((m.start(), m.end(), items, spelled, body))
         return min(found, key=lambda f: f[0]) if found else None
@@ -2466,6 +2559,8 @@ def _powershell_words(
     listed: Optional[Callable[..., List[str]]] = None,
     kept: Optional[_KeptReadings] = None,
     bare: Optional[_powershell.Bare] = None,
+    runs: Optional[List[str]] = None,
+    commentless: bool = True,
 ) -> List[str]:
     """``cmd`` read again as PowerShell (:mod:`recusal._powershell`), in two ways, each
     reading judged whole beside the line as written and never in its place.
@@ -2493,7 +2588,9 @@ def _powershell_words(
 
     ``kept``: what the call has read before; a text read again takes the steps it took, and
     is read anew where they are more than are left. ``bare``: given the readings there are
-    for no ``needles``, or that they are not known (:class:`recusal._powershell.Bare`)."""
+    for no ``needles``, or that they are not known (:class:`recusal._powershell.Bare`).
+    ``runs``: given each string of the line read as a script it may run. ``commentless``: such a
+    string is read in its plainer copies too (:func:`_plainer`)."""
     if len(cmd) > _MAX_CMD_LEN:
         raise _TooManyNames  # never as no reading: a reading of the line grew past its limit
     line = _powershell.unbroken(cmd)
@@ -2528,6 +2625,10 @@ def _powershell_words(
             raise _TooManyNames
         return out
 
+    def of_a_script(text: str) -> List[str]:
+        plain = _plainer(text) if commentless else []
+        return evaluated(text) + [t for s in plain for t in [s] + evaluated(s)]
+
     out: List[str] = []
     scripts: List[str] = []
     try:
@@ -2538,7 +2639,7 @@ def _powershell_words(
         for text in texts + [made for made in map(_linked, texts) if made is not None]:
             _judging_in_time()
             out.append(text)
-            spelled = _powershell.named(text, needles, listed, evaluated, budget, scripts, bare)
+            spelled = _powershell.named(text, needles, listed, of_a_script, budget, scripts, bare)
             if spelled is not None:
                 out.append(spelled)
     except _powershell.TooDeep:
@@ -2551,6 +2652,8 @@ def _powershell_words(
         except _TooManyNames:
             bare.refused = True
         bare.refused = bare.refused or bare.steps > budget[0]
+    if runs is not None:
+        runs += scripts
     return _whole_readings(cmd, out, scripts)
 
 
@@ -3082,18 +3185,21 @@ _AT_START, _AFTER_RUNNER, _AFTER_OPTION = 1, 2, 4
 
 
 @lru_cache(maxsize=256)
-def _command_words(text: str) -> Tuple[Tuple[int, Tuple[_Word, ...], int], ...]:
+def _command_words(
+    text: str, readings: Tuple[bool, ...] = (False, True)
+) -> Tuple[Tuple[int, Tuple[_Word, ...], int], ...]:
     """Every word of ``text`` that is a command word: where a simple command starts, past
     `NAME=value` words, redirections and `!`, and past the words that run another command
     (``_RUNNER_WORDS``) with their options and an option's value. Each as its offset, the
     words of its simple command and its index there. Read with blanks alone and again with
     quoted spans kept whole; a word that either reading makes a command word is one.
+    ``readings``: which of the two.
 
     One pass over the words, linear in the line: a set of states, never a pattern that can
     read a runner word in more than one way and try each (a runner can be another's
     option's value, `timeout 5 timeout 5`, and both are followed)."""
     found: List[Tuple[int, Tuple[_Word, ...], int]] = []
-    for quoted in (False, True):
+    for quoted in readings:
         for words in _simple_commands(text, quoted):
             command = tuple(words)
             state, target = _AT_START, False
@@ -3125,6 +3231,121 @@ def _command_words(text: str) -> Tuple[Tuple[int, Tuple[_Word, ...], int], ...]:
                     after |= _AFTER_RUNNER  # the option's value
                 state = after
     return tuple(found)
+
+
+#: git's options before the subcommand that take the next word for their value (`-C` too)
+_GIT_TAKES_VALUE = frozenset(
+    {"-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"}
+    | {"--super-prefix"}
+)
+#: the options with which `git clean` deletes nothing, by their letter. `-i` is none: it deletes
+#: what the answers it reads name, and a line can give those
+_CLEAN_KEEPS = {"n": "--dry-run", "h": "--help"}
+#: git's setting for which `git clean` asks for `-f`, lowercased, and git's words for off
+_CLEAN_SETTING = "clean.requireforce"
+_GIT_OFF = r"(?:false|no|off|0+|)"
+#: a heredoc's body, and the line that opens it up to there; the body is data unless that line
+#: runs a shell
+_HEREDOC = re.compile(
+    r"(?ms)^([^\n]*(?<!<)<<(?!<)-?[ \t]*['\"]?(\w+)\b['\"]?[^\n]*\n).*?^[ \t]*\2[ \t\r]*$"
+)
+_RUNS_A_SHELL = re.compile(r"(?<![\w.-])(?:ba|da|k|z|fi)?sh(?![\w.-])")
+
+
+def _git_subcommand(words: List[str]) -> Tuple[str, List[str]]:
+    """The subcommand among the words after `git`, and the words after it."""
+    i = 0
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in _GIT_TAKES_VALUE else 1
+    return (words[i], words[i + 1 :]) if i < len(words) else ("", [])
+
+
+def _clean_deletes(args: List[str]) -> bool:
+    """Whether `git clean` with ``args`` deletes: it is no dry run and no call for its help. A
+    word after `--` is a path, and what `-e` takes is a pattern."""
+    keeps: Set[str] = set()
+    i = 0
+    while i < len(args) and args[i] != "--" and not args[i].startswith("#"):
+        word = args[i]
+        i += 1
+        if word.startswith("--"):
+            name = word.partition("=")[0]
+            if len(name) > 2 and "--exclude".startswith(name) and "=" not in word:
+                i += 1
+            taken_back = name.startswith("--no-")
+            name = "--" + name[5:] if taken_back else name
+            for option in _CLEAN_KEEPS.values():
+                if len(name) > 2 and option.startswith(name):
+                    (keeps.discard if taken_back else keeps.add)(option)
+        elif word.startswith("-"):
+            letters, takes, pattern = word[1:].partition("e")
+            keeps.update(_CLEAN_KEEPS[c] for c in letters if c in _CLEAN_KEEPS)
+            i += 1 if takes and not pattern else 0
+    return not keeps
+
+
+def _switches_force_off(args: List[str]) -> bool:
+    """Whether `git config` with ``args`` switches :data:`_CLEAN_SETTING` off."""
+    if any(a.startswith(("--get", "--unset")) for a in args) or args[:1] in (["get"], ["unset"]):
+        return False
+    return any(
+        a == _CLEAN_SETTING and re.fullmatch(_GIT_OFF, value) for a, value in zip(args, args[1:])
+    )
+
+
+def _has_no_file(words: List[str]) -> bool:
+    """Whether a redirection among bash's ``words`` has a comment where its file should stand
+    (`git clean <# x`): bash cannot parse that, and runs nothing of it."""
+    end = next((k for k, word in enumerate(words) if word.startswith("#")), len(words))
+    beside = any(re.match(r"\d*&?[<>]+[&|]?#", word) for word in words[:end])
+    return beside or bool(end and re.fullmatch(r"\d*&?[<>]+[&|]?", words[end - 1]))
+
+
+def _git_clean_unforced(raw: str) -> Set[str]:
+    """What a line does with `git clean`, beside `-f` (:data:`_GIT_CLEAN_LOSS`): "git clean"
+    where it runs one that deletes, and "git clean.requireForce off" where it switches off the
+    setting for which git asks for `-f`. Only a command counts: a quoted word is one where a
+    shell is given it to run, and is otherwise text (a search, a message)."""
+    low = raw.lower()
+    if "clean" not in low or "git" not in low:
+        return set()
+    low = _HEREDOC.sub(
+        lambda m: m.group(0) if _RUNS_A_SHELL.search(m.group(1)) else m.group(1), low
+    )
+    done: Set[str] = set()
+    texts = [_CARRIED_ON.sub(" ", low)]
+    for text in texts:
+        ran = set()  # the commands that run git: a variable before one is that call's alone
+        for _, command, k in _command_words(text, (True,)):
+            word = command[k][1]
+            if word[0] in "'\"" and " " in word:
+                if len(texts) < _MAX_MOVES:
+                    texts.append(word[1:-1])
+                continue
+            if _bare_word(_deobfuscate(word)) not in ("git", "git.exe"):
+                continue
+            ran.add(command[0][0])
+            if _credentials._SHELL.get() == "bash" and _has_no_file([w for _, w in command[k:]]):
+                continue
+            verb, args = _git_subcommand([_deobfuscate(w) for _, w in command[k + 1 :]])
+            if verb == "clean" and _clean_deletes(args):
+                done.add("git clean")
+            elif verb == "config" and _switches_force_off(args):
+                done.add("git clean.requireForce off")
+        # git's variables that hold a setting: `GIT_CONFIG_KEY_0` with `GIT_CONFIG_VALUE_0`
+        kept = " ; ".join(
+            " ".join(w for _, w in words)
+            for words in _simple_commands(text, True)
+            if words[0][0] not in ran
+        )
+        kept = re.sub(r"\s*=\s*", "=", _deobfuscate(kept))
+        off = "=" + _GIT_OFF + r"(?=[\s;]|$)"
+        given = re.findall(r"git_config_key_(\d{1,9})=clean\.requireforce(?=[\s;]|$)", kept)
+        if any(re.search(f"git_config_value_{n}{off}", kept) for n in set(given)) or re.search(
+            r"git_config_parameters=[^;]*?clean\.requireforce" + off, kept
+        ):
+            done.add("git clean.requireForce off")
+    return done
 
 
 def _names_source(names: Sequence[str]) -> str:
@@ -3290,11 +3511,12 @@ def _assigned_words(text: str) -> Tuple[str, bool]:
 
 
 class _ToolReadings(NamedTuple):
-    """The readings a protected tool's rules are matched in, and whether a reading holds
-    more assignments than are read in."""
+    """The readings a protected tool's rules are matched in, whether a reading holds more
+    assignments than are read in, and those of :func:`_lines_apart`."""
 
     texts: Tuple[str, ...]
     past_bound: bool
+    apart: Tuple[str, ...] = ()
 
 
 def _tool_readings(raw: str, variants: Tuple[str, ...]) -> _ToolReadings:
@@ -3310,6 +3532,7 @@ def _tool_readings(raw: str, variants: Tuple[str, ...]) -> _ToolReadings:
     return _ToolReadings(
         tuple(dict.fromkeys(readings + tuple(text for text, _ in assigned))),
         any(past for _, past in assigned),
+        _lines_apart(raw),
     )
 
 
@@ -3629,7 +3852,7 @@ def _tool_switched_off(tool: ProtectedTool, readings: _ToolReadings) -> List[str
     packages, plugin, program, env = _tool_matchers(tool)
     texts = readings.texts
     done: List[str] = []
-    if packages and _mutates_package(texts, packages):
+    if packages and _mutates_package(texts, packages, readings.apart):
         done.append("removes a package")
     if plugin and any(_program_off(r, _PLUGIN_HOST, plugin, after=True) for r in texts):
         done.append("removes or disables a plugin")
@@ -3797,6 +4020,11 @@ def _local_spelling(path: str) -> str:
 
 #: Whether a wildcard reaches dot names: PowerShell's does, bash's and zsh's do not
 _DOT_NAMES_MATCH = os.name == "nt"
+#: set while a line is judged for where its programs write (:func:`_removal_lines`): a part that
+#: is only ``*`` then reaches no dot name, as in bash, unless the line makes it
+_STARS_SKIP_DOTS: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "recusal_stars_skip_dots", default=False
+)
 #: A line that makes bash's or zsh's wildcards reach dot names, read once its case,
 #: underscores, escapes and quotes are gone (zsh ignores case and `_` in an option's name;
 #: `no...` and `unsetopt` name the same option): `dotglob`, `GLOBIGNORE`, zsh's
@@ -3908,6 +4136,23 @@ def _bash_pattern(part: str, punct: str = _POSIX_CLASSES["punct"]) -> str:
     )
 
 
+def _matching(
+    part: str, entries: List[Tuple[str, bool]], files: bool, dots: bool, no_case: bool
+) -> List[str]:
+    """The names of ``entries``, a folder's, that the wildcard ``part`` matches: of folders alone
+    without ``files``, of dot names too with ``dots``, in either case with ``no_case``."""
+    globs = list(dict.fromkeys((_bash_pattern(part), _bash_pattern(part, _PUNCT_BEFORE))))
+    if no_case:
+        globs = [g.lower() for g in globs]
+    return [
+        name
+        for name, is_dir in entries
+        if (dots or not name.startswith("."))
+        and (files or is_dir)
+        and any(fnmatch.fnmatch(name.lower() if no_case else name, g) for g in globs)
+    ]
+
+
 def _bounded_glob(
     pattern: str,
     budget: List[float],
@@ -3921,8 +4166,11 @@ def _bounded_glob(
     ``.codex``, where bash's glob would skip it. Elsewhere a part not starting with ``.``
     skips them, as bash and zsh do. A trailing ``/`` is kept. Each
     folder is read once per ``listed``. Raises :class:`_TooManyNames` when the budget runs
-    out. A network path reads nothing; under another device path the gate does not resolve
-    to a drive (`\\?\GLOBALROOT\...`), raises :class:`_UnreadPath`."""
+    out. While a call is judged, a folder is read from disk once and a wildcard compared with
+    its names once (:attr:`_Call.folders`, :attr:`_Call.matched`); asked again it takes as much
+    of the budget as before, and no time. A network path reads nothing; under another device
+    path the gate does not resolve to a drive (`\\?\GLOBALROOT\...`), raises
+    :class:`_UnreadPath`."""
     pattern = _local_spelling(pattern)
     if _reaches_network(pattern):
         if _LONG_PREFIX.match(pattern) and not re.match(r"unc[\\/]", pattern[4:], re.IGNORECASE):
@@ -3935,11 +4183,23 @@ def _bounded_glob(
     root = drive.group(0) if drive else ""
     parts = [p for p in s[len(root) :].split("/") if p]
     known = listed
+    call, here = _CALL.get(), ""
+    try:
+        here = os.getcwd()  # what a relative folder is read from
+    except OSError:
+        call = None  # not known, so nothing is kept by it
 
     def names_in(folder: str) -> List[Tuple[str, bool]]:
         if len(budget) > 3 and time.monotonic() > budget[3]:
             raise _TooManyNames
         if folder not in known:
+            kept = call.folders.get((here, folder)) if call else None
+            if kept is not None:
+                budget[0] -= len(kept)
+                if budget[0] < 0:
+                    raise _TooManyNames
+                known[folder] = kept
+                return kept
             names: List[Tuple[str, bool]] = []
             try:
                 with os.scandir(folder or ".") as entries:
@@ -3955,6 +4215,8 @@ def _bounded_glob(
             except OSError:
                 pass
             known[folder] = names
+            if call:
+                call.folders[here, folder] = names
         return known[folder]
 
     def compared(count: int) -> None:
@@ -3971,8 +4233,14 @@ def _bounded_glob(
     def joined(folder: str, name: str) -> str:
         return folder + name if not folder or folder.endswith("/") else folder + "/" + name
 
+    # past this part only `*` is written, and no more of a folder's name: a `.` alone is the
+    # folder it stands in, `..` is not
+    bare = len(parts)
+    while _STARS_SKIP_DOTS.get() and bare and re.fullmatch(r"\*+|\.", parts[bare - 1]):
+        bare -= 1
     current = [root]
     for i, part in enumerate(parts):
+        by_system = _DOT_NAMES_MATCH and i < bare
         last = i == len(parts) - 1 and not s.endswith("/")  # `*/` names folders only
         found: List[str] = []
         if part == "**":
@@ -3995,7 +4263,7 @@ def _bounded_glob(
                     for name, is_dir in entries_here:
                         path = joined(folder, name)
                         if name.startswith(".") and not dot_names:
-                            if depth == 0 and _DOT_NAMES_MATCH and (last or is_dir):
+                            if depth == 0 and by_system and (last or is_dir):
                                 found.append(path)  # one folder down, as a `*`
                             continue
                         if is_dir:
@@ -4018,20 +4286,15 @@ def _bounded_glob(
                 continue
             entries_here = names_in(folder)
             compared(len(entries_here))
-            glob_parts = list(
-                dict.fromkeys((_bash_pattern(part), _bash_pattern(part, _PUNCT_BEFORE)))
-            )
-            if no_case:
-                glob_parts = [g.lower() for g in glob_parts]
             sep = "" if not folder or folder.endswith("/") else "/"
-            dots = _DOT_NAMES_MATCH or dot_names or part.startswith(".")
-            for name, is_dir in entries_here:
-                if not dots and name.startswith("."):
-                    continue
-                if (last or is_dir) and any(
-                    fnmatch.fnmatch(name.lower() if no_case else name, g) for g in glob_parts
-                ):
-                    found.append(folder + sep + name)
+            dots = by_system or dot_names or part.startswith(".")
+            asked = (here, folder, part, last, dots, no_case)
+            matched = call.matched.get(asked) if call else None
+            if matched is None:
+                matched = _matching(part, entries_here, last, dots, no_case)
+                if call:
+                    call.matched[asked] = matched
+            found += [folder + sep + name for name in matched]
         current = found
         if not current:
             break
@@ -4266,8 +4529,18 @@ class _Call:
         self.joined_names: Dict[Tuple[str, bool], bool] = {}
         #: whether a folder or a word holds a part of a protected name
         self.holds_a_part = _CallMemo(lambda text: _holds_a_part(text, protected))
+        #: the environments the gate runs from (:mod:`recusal._environment`)
+        self.environments = _CallMemo(_environment.environments)
         #: each listing's answer
         self.listings = _CallMemo(lambda *asked: tuple(listed_now(*asked)))
+        #: what a wildcard is compared with, the names in a folder and whether each is a folder,
+        #: by the folder the process was in and the folder as written (:func:`_bounded_glob`)
+        self.folders: Dict[Tuple[str, str], List[Tuple[str, bool]]] = {}
+        #: the names a wildcard matched there (:func:`_matching`), by those two, the wildcard
+        #: and the three ways of matching it
+        self.matched: Dict[Tuple[str, str, str, bool, bool, bool], List[str]] = {}
+        #: whether a name so found is one the line's readings must see
+        self.matters: Dict[str, bool] = {}
         #: a word read from a folder as an absolute path: a line's loop copies join the same
         #: folders and words again and again
         self.full_path = lru_cache(maxsize=4096)(partial(_full_path, self.here))
@@ -4412,10 +4685,11 @@ _SIMPLE_PARTS = re.compile(r"&&|\|\||[;\n|&]")
 _RAW_WORD = re.compile(r"\"[^\"]*\"|'[^']*'|\S+")
 #: A redirection's operator in front of its file (`>x`, `2>>x`, `&>x`).
 _REDIRECT_HEAD = re.compile(r"^(?:\d*|&)[<>]+&?")
-#: A variable set in the line: `D=x`, `export D=x`, `set D=x`, PowerShell's `$D = 'x'`.
+#: A variable set in the line: `D=x`, `export D=x`, `set D=x`, PowerShell's `$D = 'x'`. The
+#: value is as long as it is written: one cut short would name another path.
 _ASSIGNMENT = re.compile(
     r"(?:^|[\s;&|(])(?:export\s+|set\s+|local\s+|declare\s+|readonly\s+)?\$?(?:env:)?"
-    r"([a-z_]\w{0,63})\s*=\s*(?:\"([^\"\n]{0,1024})\"|'([^'\n]{0,1024})'|([^\s;&|'\"()]{1,1024}))",
+    r"([a-z_]\w{0,63})\s*=\s*(?:\"([^\"\n]*)\"|'([^'\n]*)'|([^\s;&|'\"()]+))",
     re.IGNORECASE,
 )
 #: A variable read in a word: `$D`, `${D}`, `$env:D`, `%D%`.
@@ -4827,7 +5101,22 @@ def analyze_command(
         # `.codex\config.toml` only where `\\` is one backslash and `\i` the letter `i`
         path_variants += tuple(_deobf_path(_unescaped(text)) for text in escaped)
     if "{" in cmd:  # bash's brace expansion: `~/.bash{rc,_x}` names `~/.bashrc`
-        path_variants += (_norm_path(_BRACES.sub(_brace_words, cmd_deobf)),)
+        try:
+            path_variants += (_norm_path(_braced(cmd_deobf)),)
+            joined = _one_group(cmd_deobf)
+            if joined != cmd_deobf:
+                path_variants += (_norm_path(_braced(joined)),)
+        except _TooManyNames:
+            findings.append(
+                Finding.fail(
+                    "command_too_long",
+                    severity="CRITICAL",
+                    message="refusing a command whose brace groups make more than "
+                    f"{_BRACE_LETTERS} characters: too many to be read",
+                    command=raw[:120],
+                )
+            )
+            return findings
     if "^" in cmd:  # cmd.exe's escape: `.co^dex` is `.codex`, `.git^.` is `.git.`
         path_variants += tuple(p.replace("^", "") for p in path_variants if "^" in p)
 
@@ -4852,8 +5141,10 @@ def analyze_command(
     held = [text for text in variants + path_variants if _CONTROL_DIR_WORDS.search(text)]
     if _search_any(_CONTROL_DIR_OP, held):
         markers.append("control-directory move/remove")
-    if _search_any(_EXTRA_DESTRUCTIVE, variants):
+    cleans = _git_clean_unforced(raw)
+    if _search_any(_EXTRA_DESTRUCTIVE, variants) or "git clean" in cleans:
         markers.append("destructive")
+    markers += sorted(cleans - {"git clean"})
     # the original case, for the case-sensitive branch flags (-D vs -d)
     cased = re.sub(r"\s+", " ", raw).strip()
     if _search_any(_GIT_HISTORY_LOSS, variants) or _search_any(
@@ -4871,7 +5162,7 @@ def analyze_command(
         # people): each marker, with "destructive" told apart into "git clean" and the rest
         operations = {m for m in markers if m != "destructive"}
         if "destructive" in markers:
-            if _search_any(_GIT_CLEAN_LOSS, variants):
+            if _search_any(_GIT_CLEAN_LOSS, variants) or "git clean" in cleans:
                 operations.add("git clean")
             if _search_any(_EXTRA_DESTRUCTIVE_NOT_CLEAN, variants):
                 operations.add("destructive")
@@ -4925,9 +5216,11 @@ def analyze_command(
                 command=raw,
             )
         )
+    removal = _PackageRule(pkgs, _GATE_REMOVAL_FAMILIES, installs=False)
+    apart = _lines_apart(raw)
     if pkgs and (
-        _mutates_package(variants, _PackageRule(pkgs))
-        or _mutates_package(variants, _PackageRule(pkgs, _GATE_REMOVAL_FAMILIES, installs=False))
+        _mutates_package(variants, _PackageRule(pkgs), apart)
+        or _mutates_package(variants, removal, apart)
     ):
         findings.append(
             Finding.fail(
@@ -5043,6 +5336,19 @@ _WORDED_PROGRAM = re.compile(
     r"(?<![\w-])(?:find|git|chmod|truncate|rd|rmdir|del|erase|ri|remove-item|nc|ncat|netcat"
     r"|socat|(?:io\.)?directory)(?![\w-])|\$'"
 )
+#: the programs that move, copy, link or remove what they are given, as :data:`_CONTROL_DIR_OP`
+#: names them: a text that holds one is split where it holds a control folder's name too
+_MOVERS = (
+    "mv|move|ren|rename|cp|copy|xcopy|robocopy|rm|rmdir|rd|del|remove-item|ln|mklink|install"
+    "|ri|erase|move-item|mi|copy-item|cpi|rename-item|rni|expand-archive"
+)
+_DOWNLOADERS = "curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod"
+_MOVING_PROGRAM = re.compile(rf"(?<![\w-])(?:{_MOVERS}|new-item|ni|git|{_DOWNLOADERS})(?![\w-])")
+#: a control folder in a word, wherever the word stands. Not among the other words of a quoted
+#: text (`-m 'fix (recusal) too'`): there it is prose, unless a path leads to it (`'my x/.git'`)
+_FOLDER_NAMED = re.compile(
+    r"(?<![\w.\x1f])(?<!\x1f\W)" + _CONTROL_DIR + r"\.*(?![\w.-]|\x1f+[^\x1f \"'])", re.IGNORECASE
+)
 #: the programs that run the one named after their own options, each with the options that take
 #: a value. The list is closed: behind any other (`doas`, `eval`, `docker exec`) nothing is read
 _GIVEN_A_PROGRAM: Dict[str, FrozenSet[str]] = {
@@ -5098,8 +5404,41 @@ _WORDS_LOSE = [
         ("git gc", "git history loss", r" --prune=(?:now|all)\b"),
         ("git prune", "git history loss", r""),
         ("git update-ref", "git history loss", r" -d\b"),
+        (
+            _MOVERS + "|git mv|git stash|git clean|git restore|git checkout",
+            "control-directory move/remove",
+            _FOLDER_NAMED.pattern,
+        ),
+        # a link to the folder, or to the one the line runs in or the one above it
+        (
+            "new-item|ni",
+            "control-directory move/remove",
+            rf"^(?=.*{_LINK_TYPE}).*(?:{_FOLDER_NAMED.pattern}"
+            r"| -(?:ta|v)\w*:? (?:(?:[^ ]*[\\/])?\.{1,2}[\\/]*|\$pwd(?:\.path)?)(?![^ ]))",
+        ),
+        # what is downloaded into it
+        (
+            _DOWNLOADERS,
+            "control-directory move/remove",
+            r"^(?=(.*? (?:-[a-z]*o[a-z]*:?(?![^ =])|--(?:output|remote-name))))\1.*"
+            + _FOLDER_NAMED.pattern,
+        ),
     )
 ]
+#: what a command is told to leave alone, by its program, and one of PowerShell's own by
+#: `-Exclude a, .git`: a control folder named there is not moved or removed. In a word split as
+#: PowerShell splits it `\ue102` stands for the comma after it, and `\ue103` for that option
+_LEFT_ALONE = {
+    "robocopy": re.compile(r" /x[df](?: [^/ ][^ ]*)*"),
+    "git clean": re.compile(r" (?:-e|--exclude)(?:[ =][^ ]*)?"),
+}
+_EXCLUDED = re.compile(r" -exc[a-z]*:?\ue103(?: [^ ]*[,\ue102])* [^ ]*")
+_MARKS = re.compile("[\ue102\ue103\ue105]")
+#: what writes, moves or removes by a call or a parameter, not by a program's name
+_WRITER_CALLED = re.compile(
+    "|".join((_NET_WRITER, _ITEM_METHOD, _MEMBER_NAMED, _OTHER_WRITERS)), re.IGNORECASE
+)
+_METHOD_CALLED = re.compile(_ITEM_METHOD, re.IGNORECASE)
 _BRANCH_FORCED = re.compile(rf" -(?=[{_GIT_BRANCH_SHORT}]*[DMC])[{_GIT_BRANCH_SHORT}]+(?![^ ])")
 #: PowerShell's: a quoted text or escaped letter; beside it a comment (`a<#` begins none), a
 #: redirection with its target, a quoted text's end with an option against it (`'x'-Recurse`),
@@ -5121,6 +5460,100 @@ _NET_FOLDER_REMOVAL = re.compile(
 #: where bash ends a word before a redirection with no blank between them (`-fdx>log`)
 _REDIRECTED = re.compile(r"(?:(?<=[^\s<>&\d])|(?<=[^\s<>&\d]\d))(?=&?[<>])")
 _SETS = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=")
+#: PowerShell's brackets, outside a quoted text, and a comma that the next line goes on from
+_PS_BRACKETS = re.compile(rf"(?P<kept>{_PS_QUOTED})|[@$]?\(|\)")
+_PS_ANY_VARIABLE = re.compile(r"(?<!>)(?<!> )\$(?:\w+(?::\w+)?|\{[^}'\"\n]*\})")
+#: the `*` of `*>$null`, PowerShell's redirection of every stream, which names no file, and the
+#: programs only PowerShell has: in bash the same `*` is a wildcard
+_PS_ALL_STREAMS = re.compile(r"(?<=[\s'\")])\*(?=>)")
+_PS_ITEM = re.compile(r"(?i)\b(?:copy|move|remove|rename)-item\b")
+#: one command of those, from its program to its end: in a line of bash its `*>` alone is that
+#: redirection, and `rm x *>log` beside it still names every file
+_PS_ITEM_COMMAND = re.compile(
+    r"""(?i)(?:^|[;|&\n({]|\s-c(?:ommand)?\s+["'])\s*(?:copy|move|remove|rename)-item(?![\w-])"""
+    r"""(?:'[^']*'|"[^"]*"|>&\d|[^'";|&\n(){}])*"""
+)
+_PS_LIST_GOES_ON = re.compile(rf"(?P<kept>{_PS_QUOTED})|,[ \t\r]*(?:#[^\n]*)?\n\s*")
+
+
+def _moves_by_a_folder(text: str) -> bool:
+    """Whether ``text`` names a control folder and a program that moves, copies or removes."""
+    low = text.lower()
+    both = low + " " + _deobfuscate(low)
+    return bool(_CONTROL_DIR_WORDS.search(both) and _MOVING_PROGRAM.search(both))
+
+
+def _is_split(text: str) -> bool:
+    """Whether ``text`` names what these rules read for."""
+    low = text.lower()
+    both = low + " " + _deobfuscate(low)
+    return (
+        bool(_WORDED_PROGRAM.search(both))
+        or _moves_by_a_folder(text)
+        or _environment.named_in(both)
+    )
+
+
+def _in_brackets(text: str, breaks: str, joined: str) -> str:
+    """``text`` with each of ``breaks`` that stands inside round brackets as ``joined``: it ends
+    no statement of the line there. A quoted text of the line is left as it is."""
+    depth = 0
+
+    def read(m: "re.Match[str]") -> str:
+        nonlocal depth
+        if m["kept"]:
+            return m[0]
+        depth = max(0, depth + {"(": 1, ")": -1}.get(m[0], 0))
+        return joined if depth and m[0] in breaks else m[0]
+
+    return re.sub(rf"(?P<kept>{_PS_QUOTED})|[()]|[{re.escape(breaks)}]", read, text)
+
+
+def _calls_on_a_folder(text: str) -> bool:
+    """Whether one statement of ``text`` gives a control folder to a call that writes, or calls
+    a method on it (`[IO.Directory]::Move('x', '.git')`, `('.git', 'x').Delete()`), however far
+    apart they stand. In a quoted text that is more than a name, only the folders count."""
+
+    def told(m: "re.Match[str]") -> str:
+        if m[0][0] == "`":
+            return m[0][1:]
+        if not re.search(r"[\s;|&()]", m[0]):
+            return m[0]
+        return "'" + " ".join(_FOLDER_NAMED.findall(re.sub(r"\s", "\x1f", m[0]))) + "'"
+
+    if not _CONTROL_DIR_WORDS.search(text.lower()):
+        return False
+    for said in re.split(r"[;|&\n]", _in_brackets(re.sub(_PS_QUOTED, told, text), ";|&\n", " ")):
+        writer, folder = _WRITER_CALLED.search(said), _FOLDER_NAMED.search(said)
+        if writer and _FOLDER_NAMED.search(said, writer.end()):
+            return True
+        if folder and _METHOD_CALLED.search(said, folder.end()):
+            return True
+    return False
+
+
+def _sets_uv_clear(text: str) -> bool:
+    """Whether ``text`` sets ``UV_VENV_CLEAR``, for which ``uv venv`` clears without `--clear`."""
+    if "uv_venv_clear" not in text.lower():
+        return False
+    values = _assigned(text).get("uv_venv_clear", ())
+    return any(not re.fullmatch(r"(?i)0|n|no|f|false|off", value) for value in values)
+
+
+def _told_environment(words: List[str], depth: int) -> None:
+    """Gives a simple command to :mod:`recusal._environment`: the one a wrapper runs
+    (`timeout 5 mv x y`), with the words its braces make (`mv x{,.old}`)."""
+    ran, before = words, [""]
+    while ran and ran is not before:
+        before, ran = ran, _credentials._unwrapped_any(ran)
+        k = next((k for k, word in enumerate(ran) if not _SETS.match(word)), len(ran))
+        ran = ran[k:] if k else ran
+    if _environment.expands_braces() and any("{" in word for word in ran):
+        ran = [
+            made for word in ran for made in ([word] if " " in word else _braced(word).split(" "))
+        ]
+    name = _sessions._name(ran[0].replace("\\", "/")) if ran else ""
+    _environment.command(name, ran, depth)
 
 
 def _words_lose(words: List[str], depth: int) -> Set[str]:
@@ -5132,6 +5565,7 @@ def _words_lose(words: List[str], depth: int) -> Set[str]:
         words = _sessions._after_options(words[1:], _GIVEN_A_PROGRAM.get(name, frozenset()), 0)
         words += ["{}"] * (name == "xargs")  # what it adds after them
         name = _sessions._name(words[0].replace("\\", "/")) if words else ""
+    _told_environment(words, depth)
     rest = [re.sub(r"\s", "\x1f", word) for word in words[1:]]
     names, found = {name, *("=" + word.lower() for word in words[:1])}, set()
     if name and _sessions._SHELL.fullmatch(name):
@@ -5153,28 +5587,64 @@ def _words_lose(words: List[str], depth: int) -> Set[str]:
         if verb.lower() == "config" and "core.hookspath" in (low[:-1] if reads else low):
             found.add("git hooksPath redirect")
     line = "".join(" " + word.lower() for word in rest)
-    return found | {told for keys, told, rx in _WORDS_LOSE if names & {*keys} and rx.search(line)}
+    options, ends, given = line.partition(" -- ")  # after it no word is an option
+    left = next((rx for key, rx in _LEFT_ALONE.items() if key in names), _EXCLUDED)
+    if "-" in name:  # `Copy-Item`, split as bash splits it: bash has no such program of its own
+        options = re.sub(r"( -exc[a-z]*:?)(?= )", lambda m: m[0] + "\ue103", options)
+    if "git clean" not in names or not re.search(r" -[A-Za-z]*X", " " + " ".join(rest)):
+        options = left.sub("", options)  # `git clean -X -e x` removes x
+    line, moved = _MARKS.sub("", line), _MARKS.sub("", options + ends + given)
+    return found | {
+        told
+        for keys, told, rx in _WORDS_LOSE
+        if names & {*keys} and rx.search(moved if told == _BY_NAME else line)
+    }
+
+
+#: stands where a bracket closes in a line whose brackets are read as line ends
+_CLOSED = "\ue104"
+
+
+def _turned_round(words: List[str]) -> bool:
+    """Whether `!` stands before the program: `! cd x && y` runs y where the `cd` failed."""
+    turned = False
+    for before, word in zip(["", *words], words):
+        if word == "!":
+            turned = not turned
+        elif word in _sessions._GRAMMAR or "function" in (before, word):
+            turned = False
+        else:
+            break
+    return turned
 
 
 def _lines_lose(text: str, depth: int = 0) -> Set[str]:
     """What the commands of ``text`` lose, split as bash splits it, with what its ``$(...)``
     run. Nested deeper than :data:`recusal._sessions._MAX_DEPTH`, a text that names one of
     these programs is not read, and is refused for that."""
-    low = text.lower()
-    if not _WORDED_PROGRAM.search(low + " " + _deobfuscate(low)):
+    if not _is_split(text):
         return set()
     if depth > _sessions._MAX_DEPTH:
         return {_UNREAD_NESTED}
     line, bodies = _sessions._lex(re.sub(r"(?i)\$\{?ifs\}?", " ", text), "words")
     found: Set[str] = set().union(*(_lines_lose(body, depth + 1) for body in bodies))
-    for part in _sessions._PARTS.split(re.sub(r"(?<!=)\(|\)", "\n", line)):
-        for stage in _sessions._STAGES.split(part):
+    _environment.begin(depth, _sets_uv_clear(text))
+    line = re.sub(r"(?<!=)\(", "\n", line).replace(")", f"\n{_CLOSED}\n")
+    for sign, part in zip(["", *_sessions._PARTS.findall(line)], _sessions._PARTS.split(line)):
+        if part == _CLOSED:
+            _environment.follows(depth, ")", True)
+            continue
+        stages = _sessions._STAGES.split(part)
+        for stage in stages:
             try:
                 split = shlex.split(_REDIRECTED.sub(" ", stage))
             except ValueError:  # a quote never closed: more words, never fewer
                 split = stage.split()
+            _environment.follows(depth, sign, len(stages) == 1 and not _turned_round(split))
             # an empty word is one (`core.hooksPath ''`), and the last is no `done` of a loop
-            split = [word.replace(_sessions._BACKSLASH, "\\") or "''" for word in split] + [""]
+            split = [
+                word.replace(_sessions._BACKSLASH, "\\") or _environment.EMPTY for word in split
+            ] + [""]
             words, _ = _sessions._redirections(_sessions._ungroup(split))
             found |= _words_lose([_sessions._unmask(word) for word in words], depth)
     return found
@@ -5183,19 +5653,214 @@ def _lines_lose(text: str, depth: int = 0) -> Set[str]:
 def _powershell_lines_lose(text: str) -> Set[str]:
     """The same, split as PowerShell splits it. A string of the line that may be run as a script
     is one of the line's readings (:func:`_powershell_words`), and is asked as a line."""
-    low = text.lower()
-    if not _WORDED_PROGRAM.search(low + " " + _deobfuscate(low)):
+    if not _is_split(text):
         return set()
     text = _PS_READ.sub(lambda m: m["kept"] or (m["word"] or " ").translate(_PS_SIGNS), text)
     reader = _powershell._Names((), None, None, [_powershell.MAX_STEPS])
-    found: Set[str] = set()
     marks, signs = {"-": "-{}", ":": "-{}:"}, {ord("\ue100"): "=", ord("\ue101"): "+"}
-    for command in reader.script(_powershell.unbroken(text), None, 0, None).commands:
-        words = [marks.get(kind, "{}").format(word) for kind, word in command.words]
-        found |= _words_lose([word.translate(signs) for word in words], 0)
+
+    def lose(line: str) -> Set[str]:
+        found: Set[str] = set()
+        _environment.begin(0, _sets_uv_clear(line))
+        for command in reader.script(_powershell.unbroken(line), None, 0, None).commands:
+            words = [marks.get(kind, "{}").format(word) for kind, word in command.words]
+            for k, (kind, word) in enumerate(command.words[1:], 1):
+                words[k] += "\ue103" * (kind in marks and word.lower().startswith("exc"))
+                words[k - 1] += "\ue102" * (kind == "," and k > 1)
+            _environment.follows(0, command.after, True)
+            found |= _words_lose([word.translate(signs) for word in words], 0)
+        return found
+
+    found = lose(text)
+    whole = _PS_LIST_GOES_ON.sub(lambda m: m["kept"] or ", ", text)
+    if whole != text and _environment.named_in(text.lower()):
+        # a list goes on after a comma: `mv evil,` and `.venv old` below it, for that rule alone
+        _environment.again()
+        lose(whole)
+    if re.search(r"[($]", text) and _moves_by_a_folder(text):
+        # what stands in brackets is given to the command before them: `ri @('x', '.git')`, and
+        # a variable's name may stand before a folder's: `mv $x/.git y`
+        flat = _PS_ANY_VARIABLE.sub("_", _in_brackets(text, "\n", " "))
+        found |= lose(_PS_BRACKETS.sub(lambda m: m["kept"] or " ", flat)) & {_BY_NAME}
     if _NET_FOLDER_REMOVAL.search(re.sub(_PS_QUOTED, "''", text)):
         found.add("destructive")
     return found
+
+
+#: the checks that find a command by its words
+_BY_WORDS = frozenset(
+    ("destructive_command", "pipe_to_shell", "reverse_shell", "secret_redirect", "protected_tool")
+    + ("package_self_protection", "plugin_self_protection", _UNREAD_NESTED, _NOT_SPLIT)
+    + ("consent_self_grant",)
+)
+#: the one operation of `destructive_command` that is found by a protected folder's name
+_BY_NAME = "control-directory move/remove"
+
+
+def _found_by_words(finding: Finding) -> bool:
+    """Whether a finding is of a command's words, never of a file's name. On the Bash tool a line
+    is read as PowerShell for its names alone: `git <# x #> clean -fdx` is no `git clean` there."""
+    return finding.check in _BY_WORDS and _BY_NAME not in finding.context.get("operations", ())
+
+
+def _uncommented(text: str) -> List[str]:
+    """``text`` with each PowerShell block comment outside quotes read as a blank, where it
+    holds one (:func:`recusal._powershell.uncommented`): judged beside the line, never in its
+    place, so a comment's own words are judged too. Inside a word the signs may be a comment or
+    none: the line is read both ways. One that never ends is no comment here, and hides nothing.
+    In a text only what a `$(...)` runs is read so."""
+    if "<#" not in text or "#>" not in text:
+        return []
+    read = (_powershell.uncommented(text, glued) for glued in (True, False))
+    return [t for t in dict.fromkeys(read) if t != text]
+
+
+def _plainer(text: str) -> List[str]:
+    """The copy of ``text`` that is judged beside it, as PowerShell: without its block comments
+    (:func:`_uncommented`), and with the names, line comments and here-strings whose signs the
+    gate's readers mistake spelled plainly (:func:`recusal._powershell.plainer`). Two where the
+    comments are read both ways; most have none. Where the host said that a POSIX shell runs the
+    line (:func:`recusal._credentials.known_to_be_bash`), a text with a here-document is not
+    spelled so (:func:`recusal._powershell.here_document`), where it is one too with
+    PowerShell's other quotes and dashes turned (:data:`_POWERSHELL_LETTERS`)."""
+    out, plain = _uncommented(text), []
+    if _credentials.known_to_be_bash() and _powershell.here_document(text):
+        turned = _POWERSHELL_TURNED.sub(lambda m: m[0].translate(_POWERSHELL_LETTERS), text)
+        if turned == text or _powershell.here_document(turned):
+            return out
+    for glued in (True, False):
+        read = _powershell.uncommented(text, glued) if out else text
+        plain.append(_powershell.plainer(read, glued))
+    return [t for t in dict.fromkeys(plain) if t != text]
+
+
+#: how many assignments may stand one inside another. One is inside another where it stands in a
+#: bracket opened in what the other is given: a block, `(...)`, `$(...)`, in a text too, or a script
+#: block (`$a = & { $b = X }` is two; `$a = $b = X` is one, and so is each of `$a = X; $b = Y`).
+#: Each is judged with all it holds, so past this the line is refused, never read in part. A
+#: name maker's brackets (:data:`_PS_NAME_MAKERS`) are judged again with no sign between, so this
+#: does not count them: what ends those is the 64 brackets one inside another that a line may
+#: have (:data:`recusal._powershell.MAX_DEPTH`), the steps its readings may take together
+#: (:data:`recusal._powershell.MAX_STEPS`) and the call's clock
+_NESTED_SIGNS = 8
+#: what a sign sets in PowerShell, a variable or a type's static property: a cast before it, and
+#: the properties and indexes after it (`[int]$a`, `$env:X`, `$a.b[$i + 1]`, `[X.Y]::Z`)
+_PS_VARIABLE = (
+    r"(?:\[[\w.]+(?:\[(?:[\w., ]|\[[\w., ]*\])*\])*\][ \t]*)*"
+    r"(?:\$(?:\{[^{}\n]+\}|[\w:]+)|\[[\w.]+\]::\w+)"
+    r"(?:\.(?:\w+|'[^'\n]*'|\"[^\"\n]*\")|\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])*"
+)
+#: where a statement begins, what it sets and the sign, once or more (`$a = $b += `), unless a
+#: quoted text follows: that is a value, never a command. Beside it what may hide a statement's
+#: end (a quoted text, a comment, a line's end after `|`), and each bracket and end
+_PS_STATEMENTS = re.compile(
+    r"(?P<sign>(?:\A|(?<=[;\n|&({}]))(?:[ \t\r]|<#(?:[^#]|#(?!>))*#>)*"
+    rf"(?:{_PS_VARIABLE}(?:[ \t]*,[ \t]*{_PS_VARIABLE})*"
+    r"[ \t]*(?:\?\?|[-+*/%])?=(?!=|\s*@?['\"])\s*)+)"
+    rf"|(?P<text>{_PS_QUOTED})|<#(?s:.*?)(?:#>|\Z)|(?<![^\s;(){{}}|&'\"])#[^\n]*"
+    r"|[|,&][ \t\r]*\n|(?P<mark>[;\n(){}])"
+)
+#: what may stand before a statement's first word: blanks, comments, a loop's `$i in`
+_PS_FRONT = re.compile(r"(?:[ \t\r]|<#(?s:.*?)#>)*(?:\$[\w:]+[ \t]+(?i:in)(?=[ \t(@$])[ \t]*)?")
+#: what holds statements of its own: a block, or a word that is given some
+_PS_BLOCKS = re.compile(r"(?i)\{|(?:if|foreach|for|while|do|switch|default|try|trap)(?=[\s({]|\Z)")
+#: a value: a variable, a text, a cast or a type, a hash table, a sign, a number, a comment
+_PS_VALUE = re.compile(
+    r"(?i)[$\"'\[,!+#-]|@[\"'{\w]"
+    r"|(?:0x[\da-f]+|(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?)[dl]?(?:[kmgtp]b)?(?!\w)"
+)
+#: a value before a block, as a `switch` has them: `'a' { ... }`
+_PS_CASE = re.compile(r"(?:\$?[\w.:]+|'[^'\n]*'|\"[^\"\n]*\")[ \t]*\{")
+#: the commands that only build or split a name. A name is judged where a command uses it:
+#: `$d = Join-Path $HOME .ssh` reads nothing. The name ends at a blank or an opening bracket
+_PS_NAME_MAKERS = re.compile(r"(?i)(?:join|split)-path(?=[\s(]|\Z)")
+
+
+def _only_makes_a_name(command: str) -> bool:
+    """Whether ``command`` is one of :data:`_PS_NAME_MAKERS` and nothing beside it. Not with a
+    pipe, a second command, a redirection or an escape in it, nor what may be `-Resolve`, which
+    looks on the disk. A command in its brackets is judged beside it (:class:`_Statement`)."""
+    other = ("|", ";", "&", "<", ">", "{", "`", "\n", "-r", "\u2013", "\u2014", "\u2015")
+    named = _PS_NAME_MAKERS.match(command) is not None
+    return named and not any(s in command.lower() for s in other)
+
+
+class _Statement:
+    """A PowerShell statement being read, from ``at``: where each command in it that a sign
+    gives begins, how many signs it has, and how many of its next brackets hold such commands.
+    ``within``: whether it stands in the brackets of a name maker, where each bracket after a
+    value (`Join-Path('x', (...))`) may hold one too; ``named``: whether its own brackets do."""
+
+    def __init__(self, text: str, at: int, given: bool, within: bool = False) -> None:
+        self.given, self.signs, self.brackets = given, 0, 0
+        self.within = self.named = within
+        self.commands: List[int] = []
+        if given:
+            self.read(text, at)
+
+    def read(self, text: str, at: int) -> None:
+        """What counts as a command: a statement that begins with a word or a call sign (`&`,
+        `.`), standing after the sign itself or in the bracket, block, `if`, loop, `switch` or
+        `try` that stands there; what begins otherwise is a value."""
+        at = _PS_FRONT.match(text, at).end()  # type: ignore[union-attr]
+        self.brackets, self.named = 0, self.within
+        if text.startswith(("(", "$(", "@("), at):
+            self.brackets = 1
+        elif _PS_BLOCKS.match(text, at) or _PS_VALUE.match(text, at) and _PS_CASE.match(text, at):
+            self.brackets = len(text)
+        elif not _PS_VALUE.match(text, at):
+            self.commands.append(at)
+            self.named = _PS_NAME_MAKERS.match(text, at) is not None
+        if self.named:
+            self.brackets = len(text)
+
+
+def _after_signs(text: str, within: int = 0) -> Tuple[List[str], int]:
+    """The commands a PowerShell line gives the variables it sets or changes (`=`, `+=`, `-=`,
+    `*=`, `/=`, `%=`, `??=`), each to its statement's end, a line of its own: `$a += X; Y` gives
+    `X`, and `$a = (X).Count / 2` too. A value gives nothing, nor does a text but for the
+    `$(...)` in it, which run. And how many signs stand one inside another at the deepest,
+    ``within`` as many already."""
+    out: List[str] = []
+    reading = [_Statement(text, 0, False)]  # one in each open bracket
+    here = deepest = within
+    for m in _PS_STATEMENTS.finditer(text):
+        if m["sign"]:
+            reading[-1].read(text, m.end())
+            reading[-1].signs += 1
+            here += 1
+            deepest = max(deepest, here)
+        elif m["text"] and m[0][0] in '"@':
+            run = re.search(r"(?s)(?<!`)\$(\(.*)", m[0])
+            inside, depth = _after_signs(run[1], here) if run else ([], 0)
+            out, deepest = out + inside, max(deepest, depth)
+        elif m["mark"] in ("(", "{"):
+            outer = reading[-1]
+            outer.brackets -= 1
+            reading.append(_Statement(text, m.end(), outer.brackets >= 0, outer.named))
+        elif m["mark"]:
+            ended = reading.pop()
+            here -= ended.signs
+            out += [text[at : m.start()] for at in ended.commands]
+            if m[0] in ";\n" or not reading:
+                reading.append(_Statement(text, m.end(), ended.given, ended.within))
+    out += [text[at:] for statement in reading for at in statement.commands]
+    return [command for command in out if command.strip()], deepest
+
+
+def _read_from_here(folder: str, word: str) -> Optional[str]:
+    """``word`` read from ``folder`` as a whole path (:func:`_full_path`), "" being the folder
+    the call runs in. None for one that a variable names, but for the home folder's."""
+    if word[:1] in ("~", "$", "%") and not _HOME_HEAD.match(word):
+        return None
+    call = _CALL.get()
+    return call.full_path(folder, word) if call else _full_path(os.getcwd(), folder, word)
+
+
+def _environments() -> FrozenSet[str]:
+    """The environments the gate runs from (:mod:`recusal._environment`), read once in a call."""
+    call = _CALL.get()
+    return call.environments() if call else _environment.environments()
 
 
 def _worded_findings(command: str) -> List[Finding]:
@@ -5203,22 +5868,32 @@ def _worded_findings(command: str) -> List[Finding]:
     each where it may be either. A line that cannot be split into them is refused for that."""
     _judging_in_time()
     lost: Set[str] = set()
+    swaps, environments = False, _environments()
     for shell, read in (("bash", _lines_lose), ("powershell", _powershell_lines_lose)):
         if _credentials._SHELL.get() in (shell, "") and len(command) <= _MAX_CMD_LEN:
+            environment = _environment.reading(shell, _read_from_here, environments)
             try:
                 lost |= read(command)
             except _credentials.TooSlowToJudge:
                 raise  # a call past its time is refused for that, never judged on
             except Exception:  # noqa: BLE001 - it names one of the programs, and is not read
                 lost.add(_NOT_SPLIT)
+            finally:
+                _environment.ended()
+            swaps = swaps or environment.swaps
+    if len(command) <= _MAX_CMD_LEN and _calls_on_a_folder(command):
+        lost.add(_BY_NAME)
     operations = sorted(lost - {_UNREAD_NESTED, _NOT_SPLIT, _REVERSE})
     said = {
         _UNREAD_NESTED: "refusing a command nested too deeply in others to be read",
         _NOT_SPLIT: "refusing a command that could not be split into its words",
         _REVERSE: "refusing a command that looks like a reverse/bind shell",
+        "self_protection": "refusing to move, replace, link or clear the whole folder of the "
+        "environment the gate runs from",
         "destructive_command": f"refusing destructive command ({', '.join(operations)})",
     }
     lost |= {"destructive_command"} if operations else set()
+    lost |= {"self_protection"} if swaps else set()
     kept = {"destructive_command": {"operations": operations}}
     return [
         Finding.fail(
@@ -5227,6 +5902,373 @@ def _worded_findings(command: str) -> List[Finding]:
         for check, message in said.items()
         if check in lost
     ]
+
+
+def _folder_findings(reading: str) -> List[Finding]:
+    """What a reading of a line (a wildcard, a loop or a brace group written out) is refused for
+    by its words, where it moves or removes a control folder. Never for how deep it nests: a
+    reading may nest deeper than the line, which is refused for its own depth."""
+    if not _CONTROL_DIR_WORDS.search(reading.lower()):
+        return []
+    found = _worded_findings(reading)
+    return [f for f in found if _BY_NAME in f.context.get("operations", ())]
+
+
+#: more programs that remove what they are given, each with the words that run it. The list is
+#: closed, and they are read only where a program stands: `trash` is a folder's name too
+_REMOVERS = {("trash",), ("gio", "trash"), ("srm",), ("rimraf",)}
+_REMOVER_NAMED = re.compile(
+    r"(?i)(?<![\w-])(?:(?:gio\s+)?trash|srm|rimraf)(?:\.exe|\.cmd)?(?![\w-])"
+)
+#: programs that write files at a place they are given, each with the short options that take a
+#: value and the long ones that do, by the short one that says the same (`""`: one that says
+#: nothing of the place). The list is closed: where the line does not say, nothing is refused
+_WRITERS: Dict[str, Tuple[str, Dict[str, str]]] = {
+    "tar": ("fCbITKNXgVHF", {"directory": "C", "cd": "C", "file": "f", "exclude": ""}),
+    "unzip": ("dP", {}),
+    "wget": (
+        "PoOaeiBtTwQUlADRIXn",
+        {"directory-prefix": "P", "output-document": "O", "output-file": "o"},
+    ),
+    "scp": ("PilFoScJDX", {}),
+    "ditto": ("", {"arch": ""}),
+    "split": (
+        "ablnCt",
+        dict.fromkeys(("bytes", "lines", "number", "line-bytes", "suffix-length"), ""),
+    ),
+    "patch": (
+        "dopirBDFgVYz",
+        {"directory": "d", "output": "o", "input": "i", "strip": "p", "reject-file": "r"},
+    ),
+    "sed": ("efl", {"expression": "e", "file": "f"}),
+}
+_WRITER_NAMED = re.compile(
+    r"(?i)(?<![\w-])(?:tar|unzip|wget|scp|ditto|split|patch|sed|zipfile)(?:\.exe)?(?![\w-])"
+)
+#: one command of a sed script, after its addresses; `w` begins the name of a file, which goes
+#: on to the end of the line
+_SED_AT = r"(?:\d+|\$|/(?:\\.|[^/\\\n])*/|\\([^\n])(?:\\.|(?!\{0})[^\\\n])*\{0})[IM~+\d]*"
+_SED_COMMAND = re.compile(
+    rf"[\s;]*(?:{_SED_AT.format(1)}(?:\s*,\s*[~+]?{_SED_AT.format(2)})?)?[\s!]*"
+    r"(?:(?:s|y)([^\n\\])(?:\\.|(?!\3)[^\\])*\3(?:\\.|(?!\3)[^\\])*\3[gpIiMme\d]*"
+    r"(?:w[ \t]*(?P<after>[^\n]+))?"
+    r"|[wW][ \t]*(?P<file>[^\n]+)|[aicrR:][^\n]*|[btTlLqQ][^;\n}]*|[=dDgGhHnNpPxzFe{}])"
+)
+#: what a command after it is judged by: the folder it is in, a name's value, a loop's items
+_SAY_WHERE = frozenset(
+    "cd chdir pushd popd sl set-location push-location for foreach select while until done"
+    " export declare local typeset readonly set".split()
+)
+
+#: what `find` leaves out: `-not -path './.git/*'`, `! -name x`, `-path ./.git -prune`
+_FIND_LEAVES = re.compile(
+    r"(?m)^(?:(?:-not|!)\n-i?(?:path|name|wholename)\n.*|-i?(?:path|name|wholename)\n.*\n-prune)$"
+)
+
+
+def _options(name: str, words: List[str]) -> Tuple[Dict[str, List[str]], List[str]]:
+    """What one of :data:`_WRITERS` is given: each option with its values, and the other words."""
+    valued, longs = _WRITERS[name]
+    given: Dict[str, List[str]] = {}
+    plain: List[str] = []
+    rest = iter(words)
+    if name == "tar" and words and re.fullmatch(r"[A-Za-z]+", words[0]):
+        for letter in next(rest):  # `xfC a.tar x`: the values follow in the letters' order
+            given.setdefault(letter, []).extend([next(rest, "")] if letter in valued else [])
+    for word in rest:
+        if word == "--":
+            plain.extend(rest)
+        elif word.startswith("--"):
+            long, sign, value = word[2:].partition("=")
+            letter = longs.get(long, long)
+            if long in longs and not sign:
+                value = next(rest, "")
+            given.setdefault(letter, []).append(value)
+        elif word.startswith("-") and len(word) > 1:
+            for k, letter in enumerate(word[1:], 2):
+                given.setdefault(letter, [])
+                if letter in valued:
+                    given[letter].append(word[k:] or next(rest, ""))
+                    break
+        else:
+            plain.append(word)
+    return given, plain
+
+
+#: what each name was given so far in a line, the latest last
+_Given = Dict[str, List[str]]
+#: a name in a word (`$D/x`, `${D}x`, `${D%/}`)
+_NAME_READ = re.compile(r"\$(?:\{(\w+)[^}]*\}|(\w+))")
+#: a value longer than this is not kept: it may be a control folder
+_LONGEST_PATH = 1024
+#: the commands that give names their values among their words
+_GIVES_NAMES = frozenset("export declare local typeset readonly".split())
+
+
+def _with_given(word: str, given: _Given) -> List[str]:
+    """``word`` with the names the line gave a value read as it: each name's first value, then
+    each one's second. A name it gave none stays as it is."""
+    given_here = [given.get(m[1] or m[2], []) for m in _NAME_READ.finditer(word)]
+
+    def read(k: int) -> str:
+        def value(m: "re.Match[str]") -> str:
+            values = given.get(m[1] or m[2])
+            return values[min(k, len(values) - 1)] if values else m[0]
+
+        return _NAME_READ.sub(value, word)
+
+    return [read(k) for k in range(max([1, *map(len, given_here)]))]
+
+
+def _gives_names(words: List[str], given: _Given) -> None:
+    """Adds what a command of the line gives to names: `D=x`, `export D=x`, `for D in x y`, a
+    value with a wildcard aside. All a name was given are kept, since an earlier one may hold
+    in a branch not taken; past :data:`_ASSIGNED_READ` of them it may be a control folder."""
+    pairs: List[Tuple[str, str]] = []
+    if words[:1] == ["for"] and words[2:3] == ["in"]:
+        pairs = [(words[1], word) for word in words[3:]]
+    elif words and (words[0] in _GIVES_NAMES or all(map(_SETS.match, words))):
+        pairs = [(w.partition("=")[0], w.partition("=")[2]) for w in words if _SETS.match(w)]
+    for name, value in pairs:
+        if not re.search(r"[*?\[]", value):
+            new = [v if len(v) <= _LONGEST_PATH else ".claude" for v in _with_given(value, given)]
+            kept = [*dict.fromkeys([*given.get(name, []), *new])]
+            given[name] = kept if len(kept) <= _ASSIGNED_READ else [".claude"]
+
+
+def _packs_elsewhere(file: str, given: Optional[_Given] = None) -> bool:
+    """Whether the archive ``file`` that `tar` writes stands outside the folder the line is in:
+    the output, another machine, or a path from elsewhere that names no control folder. One that
+    PowerShell works out (`$OUT/x`) is an empty word here. ``given``: a name the line gave a
+    value is read as that."""
+    named = file in ("", "-") or re.match(r"[^/\\]{2,}:", file)
+    if not named and (
+        not re.match(r"[/\\~$]|\.\.|[A-Za-z]:", file) or _CONTROL_DIR_WORDS.search(file.lower())
+    ):
+        return False
+    return not given or all(map(_packs_elsewhere, _with_given(file, given)))
+
+
+def _places(name: str, words: List[str], names: Optional[_Given] = None) -> List[str]:
+    """Where a program of :data:`_WRITERS` writes: files and folders, `./x` for a file of the
+    folder the line stands in. None where it writes nothing, or where the line does not say.
+    ``names``: what the line gave its names so far."""
+    here = ["./x"]
+    if re.fullmatch(r"py|(?:python|pypy)[\d.]*", name):
+        at = next((k for k, word in enumerate(words) if word == "zipfile"), 0)
+        unpacks = at and words[at - 1] == "-m" and words[at + 1 : at + 2]
+        return words[-1:] if unpacks in (["-e"], ["--extract"]) and len(words) > at + 3 else []
+    if name not in _WRITERS:
+        return []
+    given, plain = _options(name, words)
+    if name == "tar":
+        if {"c", "r", "u", "create", "append", "update"} & given.keys():
+            return [file for file in given.get("f", []) if not _packs_elsewhere(file, names)]
+        packs = not {"x", "extract", "get"} & given.keys() or {"O", "to-stdout"} & given.keys()
+        into = given.get("C", [""])[-1]
+        tops = [posixpath.join(into, top) for top in given.get("one-top-level", []) if top]
+        return [] if packs else [*(given.get("C") or here), *tops]
+    if name == "unzip":
+        return [] if set("lptvzZ") & given.keys() else given.get("d") or here
+    if name == "wget":
+        named = given.get("P", []) + given.get("O", []) + given.get("o", [])
+        return [] if named == ["-"] else [place for place in named if place != "-"] or here
+    if name == "split":
+        return plain[1:2] or (here if plain else [])
+    if name == "patch":
+        return given.get("d", []) + given.get("o", []) + plain[:1]
+    if name == "sed":
+        files: List[str] = []
+        scripts = given.get("e", []) + ([] if {"e", "f"} & given.keys() else plain[:1])
+        for script in scripts:
+            step = _SED_COMMAND.match(script)
+            while step and step.end() > step.start():
+                files += filter(None, (step["after"], step["file"]))
+                step = _SED_COMMAND.match(script, step.end())
+        return files
+    # scp and ditto: the last word, but for a place on another machine (`host:x`)
+    return [] if name == "scp" and re.match(r"[^/\\]{2,}:", "".join(plain[-1:])) else plain[-1:]
+
+
+def _as_rm(
+    words: List[str], depth: int, writers: bool, names: Optional[_Given] = None
+) -> Optional[List[str]]:
+    """One command's words with `rm` in the place of a program of :data:`_REMOVERS`, where one
+    stands as the program or is run by it, or `rm` of the places a program of :data:`_WRITERS`
+    writes to (``writers``), behind `xargs` where it is given them; None where neither runs."""
+    lead = next((k for k, word in enumerate(words) if word not in _sessions._GRAMMAR), len(words))
+    at = lead
+    while at < len(words):
+        word = words[at].lstrip("({").replace("\\", "/")
+        name = re.sub(r"\.cmd$", "", _sessions._name(word))
+        given = {"npx"} | _GIVEN_A_PROGRAM.keys()
+        if name not in given and not _SETS.match(word):
+            break
+        values = _GIVEN_A_PROGRAM.get(name, frozenset())
+        at = len(words) - len(_sessions._after_options(words[at + 1 :], values, 0))
+    else:
+        return None
+    rest = words[at + 1 :]
+    for many in (1, 2):
+        if (name, *(word.lower() for word in rest[: many - 1])) in _REMOVERS:
+            return [*words[:at], "rm", *rest[many - 1 :]]
+    fed = "xargs" in map(_sessions._name, words[:at])
+    ends = len(rest) - (rest[-1:] in ([";"], ["+"]))  # of `find -exec`
+    places = _places(name, rest[:ends] + ["{}"] * (fed and "{}" not in rest), names)
+    if places and writers:
+        into = ["xargs", "rm"] if fed and "{}" in places else ["rm", *places]
+        return [*words[:lead], *into]
+    if _sessions._SHELL.fullmatch(name):
+        k = next((k for k, word in enumerate(rest) if re.match(r"-[A-Za-z]*c", word)), len(rest))
+        scripts = [_removals(script, writers, depth + 1, names) for script in rest[k + 1 :]]
+        return [";\n".join(filter(None, scripts))] if any(scripts) else None
+    if name == "find":
+        runs = [k for k, word in enumerate(rest) if re.match(r"-(?:exec|ok)", word)]
+        for k, end in zip(runs, runs[1:] + [len(rest)]):
+            run = _as_rm(rest[k + 1 : end], depth, writers, names)
+            if run and _WRITER_NAMED.search(" ".join(rest[k + 1 : end])):
+                return run
+            if run:  # what it looks through is what goes, but for what it leaves out
+                kept = _FIND_LEAVES.sub("", "\n".join(rest[:k])).split("\n")
+                return ["rm", *filter(None, kept), *run]
+    return None
+
+
+def _removal(
+    words: List[str], depth: int, writers: bool, names: Optional[_Given] = None
+) -> Optional[List[str]]:
+    """:func:`_as_rm`, with `:` in the place of a writer that is not asked for: the word before it
+    stays (`do tar x; trash y` is `do :; rm y`), without which its loop is none."""
+    run = _as_rm(words, depth, writers, names)
+    if run is not None or writers or _as_rm(words, depth, True) is None:
+        return run
+    lead = next((k for k, word in enumerate(words) if word not in _sessions._GRAMMAR), len(words))
+    return [*words[:lead], ":"]
+
+
+def _written(words: List[str]) -> str:
+    """The words as a line: a text of several words in quotes, any other as it is. A text that
+    stands alone is a script's commands, already written."""
+    if len(words) == 1:
+        return words[0]
+    return " ".join(
+        "'" + word.replace("'", "") + "'" if re.search(r"[\s;|&()<>\"'`#]", word) else word
+        for word in words
+    )
+
+
+def _runs_one(text: str, writers: bool) -> bool:
+    """Whether ``text`` names a program of :data:`_WRITERS`, or, not ``writers``, one of
+    :data:`_REMOVERS`."""
+    named = _WRITER_NAMED if writers else _REMOVER_NAMED
+    return bool(named.search(text + " " + _deobfuscate(text)))
+
+
+def _read_up(text: str) -> str:
+    """``text`` with each `../x` written as what it names from the folder the line stands in
+    (`cd .claude/hooks; tar cf ../hooks/x y`), where that is in a control folder."""
+    moves = list(_CD.finditer(text))
+
+    def read(m: "re.Match[str]") -> str:
+        parts = [move.group(2) for move in moves if move.start() < m.start()] + [m[0]]
+        full = posixpath.normpath(posixpath.join("/", *(p.replace("\\", "/") for p in parts)))
+        return full if _CONTROL_DIR_WORDS.search(full.lower()) else m[0]
+
+    return re.sub(r"(?<![./\\])\.\.[/\\][^\s;|&()<>'\"]*", read, text) if moves else text
+
+
+def _removals(text: str, writers: bool, depth: int = 0, names: Optional[_Given] = None) -> str:
+    """The commands of ``text`` that run a program of :data:`_REMOVERS`, or with ``writers`` one
+    of :data:`_WRITERS` too, each on a line of its
+    own with `rm` in the program's place and `;` at its end, and the commands that say where it
+    runs and on what (:data:`_SAY_WHERE`). Empty where it runs none. ``text`` is split as bash
+    splits it. ``names``: what the line it stands in gave its names before it."""
+    if not _runs_one(text, writers):
+        return ""
+    if depth > _sessions._MAX_DEPTH:
+        # not split this deep: read wherever it is named
+        removed = _REMOVER_NAMED.sub("rm", text)
+        return _WRITER_NAMED.sub("rm", removed) if writers else removed
+    line, bodies = _sessions._lex(re.sub(r"(?i)\$\{?ifs\}?", " ", _read_up(text)), "words")
+    out: List[str] = []
+    run, names = False, dict(names or {})
+    for part in _sessions._PARTS.split(re.sub(r"(?<!=)\(|\)", "\n", line)):
+        stages: List[str] = []
+        here = False
+        for stage in _sessions._STAGES.split(part):
+            try:
+                split = shlex.split(_REDIRECTED.sub(" ", stage))
+            except ValueError:  # a quote never closed: more words, never fewer
+                split = stage.split()
+            split = [word.replace(_sessions._BACKSLASH, "\\") for word in split]
+            words = [_sessions._unmask(word) for word in _sessions._redirections(split)[0]]
+            removal = _removal(words, depth, writers, names)
+            if writers:
+                _gives_names(words, names)
+            here |= removal is not None
+            stages.append(_written(removal or words))
+            if removal:  # what a command before it says counts only where `xargs` hands it on
+                out.append(" | ".join(stages if "xargs" in removal else stages[-1:]))
+                stages = []
+        first = (stages or [""])[0].split(" ", 1)[0].lower()
+        run |= here
+        if stages and (first in _SAY_WHERE or all(map(_SETS.match, words))):
+            out.append(" | ".join(stages))
+    inside = [_removals(body, writers, depth + 1, names) for body in bodies]
+    return ";\n".join(filter(None, inside + out)) if run or any(inside) else ""
+
+
+def _powershell_removals(text: str, writers: bool) -> str:
+    """The same, split as PowerShell splits it."""
+    if not _runs_one(text, writers):
+        return ""
+    reader = _powershell._Names((), None, None, [_powershell.MAX_STEPS])
+    out, run = [], False
+    marks = {"-": "-{}", ":": "-{}:"}
+    for command in reader.script(_powershell.unbroken(_read_up(text)), None, 0, None).commands:
+        words = [marks.get(kind, "{}").format(word) for kind, word in command.words]
+        removal = _removal(words, 0, writers)
+        run |= removal is not None
+        if removal is not None or (words and words[0].lower() in _SAY_WHERE):
+            out.append(_written(removal or words))
+    return ";\n".join(out) if run else ""
+
+
+#: a dot put before what a wildcard or a name gives (`.$d`), or given to a name (`x=.`)
+_DOT_PUT = re.compile(r"""(?<![\w.%#*?\]}])\.(?=[$*?\[{'"`])|=["']?\.["']?(?=[\s;]|$)""")
+#: a name's value in a word, and what the word writes after it
+_AFTER_A_NAME = re.compile(r"""\$(?:\{[^}\s]*\}|\w+)(?P<rest>[^\s;]*)""")
+_PLAIN_REST = re.compile(r"[\w.-]*(?:/+(?:[\w.-]+|\*+))*/*")
+
+
+def _writes_a_part(line: str, protected: Sequence[str]) -> bool:
+    """Whether a line of :func:`_removal_lines` itself writes a dot or a part of a protected name
+    beside its wildcards, or what cannot be told from one: `for d in *; do rm $d/hooks/x`."""
+    if _DOT_PUT.search(line) or _holds_a_part(line, protected):
+        return True
+    rests = (re.sub("[\"']", "", m["rest"]) for m in _AFTER_A_NAME.finditer(line))
+    return not all(map(_PLAIN_REST.fullmatch, rests))
+
+
+def _removal_lines(command: str) -> List[Tuple[str, bool]]:
+    """``command`` read again as the commands `rm` is judged in, in the shell the call's lines
+    are for or in each where it may be either: where it runs a program of :data:`_REMOVERS`,
+    and, marked True, where it runs one of :data:`_WRITERS`, which removes nothing: that line is
+    judged with :data:`_STARS_SKIP_DOTS`, unless :func:`_writes_a_part`."""
+    if len(command) > _MAX_CMD_LEN:
+        return []
+    shell = _credentials._SHELL.get()
+    lines: List[Tuple[str, bool]] = []
+    readers = (_removals,) if shell == "bash" else (_removals, _powershell_removals)
+    for writers in (False, True):
+        for read in readers:
+            try:
+                lines.append((read(command, writers), writers))
+            except _credentials.TooSlowToJudge:
+                raise
+            except Exception:  # noqa: BLE001 - not split: read wherever it is named
+                lines.append((_REMOVER_NAMED.sub("rm", command), False))
+    return [(line, w) for line, w in dict.fromkeys(lines) if line and line != command]
 
 
 def deny_list_policy(
@@ -5678,6 +6720,11 @@ def deny_list_policy(
         copies_by = started + _READ_SECONDS
         judged_by = started + _JUDGE_SECONDS
 
+        def matters_here(found: str) -> bool:
+            if found not in call.matters:
+                call.matters[found] = matters(found)
+            return call.matters[found]
+
         def from_disk(text: str) -> Optional[str]:
             """:func:`_long_names` of ``text``, in what is left of the call's
             :data:`_READ_SECONDS` of reading from disk (:attr:`_Call.disk_seconds`), and
@@ -5688,7 +6735,7 @@ def deny_list_policy(
             line["budget"][3] = disk_by
             began = time.perf_counter()
             try:
-                return _long_names(text, matters, line)
+                return _long_names(text, matters_here, line)
             finally:
                 call.disk_seconds += time.perf_counter() - began
 
@@ -5700,19 +6747,22 @@ def deny_list_policy(
         loose = _loose_words(command)
         # bash's own loose reading: a `^` kept where it negates a set (`$'.'c[^Q]dex`)
         kept = _loose_words(command, carets=False)
-        others = (
-            joined,
-            loose,
-            kept,
-            _wide_words(joined),
-            _wide_words(loose),
-            _wide_words(_computed_spans(joined)),
-            _wide_words(_computed_spans(loose)),
-            _wide_words(_computed_spans(kept)),
-            _wide_words(_computed_spans(joined, "")),
-            _wide_words(_computed_spans(loose, "")),
-            _wide_words(_computed_spans(kept, "")),
-        )
+        try:
+            others = (
+                joined,
+                loose,
+                kept,
+                _wide_words(joined),
+                _wide_words(loose),
+                _wide_words(_computed_spans(joined)),
+                _wide_words(_computed_spans(loose)),
+                _wide_words(_computed_spans(kept)),
+                _wide_words(_computed_spans(joined, "")),
+                _wide_words(_computed_spans(loose, "")),
+                _wide_words(_computed_spans(kept, "")),
+            )
+        except _TooManyNames:
+            return None  # its brace groups make more than is read
         named: Dict[str, str] = {command: longer}  # each reading with its names, read once
         for other in dict.fromkeys(others):
             if other not in named:
@@ -5767,7 +6817,8 @@ def deny_list_policy(
             f"than {_MAX_RESOLVED}, take more than {_READ_SECONDS:g} seconds to read or "
             f"{_JUDGE_SECONDS:g} to read and judge, make more than {_LOOP_ITEMS} copies of the "
             "line from its loops, work out a loop's variable with a pattern bash reads in more "
-            f"than one way, hold more than {_LOOP_STEPS} default forms (`${{u:-w}}`), or lie "
+            f"than one way, hold more than {_LOOP_STEPS} default forms (`${{u:-w}}`), make more "
+            f"than {_BRACE_LETTERS} characters from its brace groups, or lie "
             "under a device path the gate does not read as a drive: the "
             "gate reads what they match before it judges a call",
             command=command[:120],
@@ -5783,7 +6834,8 @@ def deny_list_policy(
             "characters in them, a value longer than "
             f"{_powershell.MAX_VALUE} characters, more than {_powershell.MAX_VARIABLES} "
             f"variables, brackets nested deeper than {_powershell.MAX_DEPTH}, a script more "
-            f"than {_powershell.MAX_NESTED} strings deep, or more than "
+            f"than {_powershell.MAX_NESTED} strings deep, a `-replace` pattern of more than "
+            f"{_powershell.MAX_ATOMS} parts, or more than "
             f"{_powershell.MAX_NAMES} protected names spelled by its texts: the gate "
             "reads the paths a line builds before it judges a call",
             command=command[:120],
@@ -5912,13 +6964,17 @@ def deny_list_policy(
         return []
 
     def reading_findings(
-        command: str, tools: Tuple[ProtectedTool, ...], plugins: Tuple[str, ...]
+        command: str,
+        tools: Tuple[ProtectedTool, ...],
+        plugins: Tuple[str, ...],
+        late: Optional[List[Any]] = None,
     ) -> List[Any]:
         """The findings of the line's other readings: each judged on its own, so the length
         limit is the line's, and all of them together too, as they were before, wherever
         that text is itself within the limit (never a refusal for their summed length).
         ``tools`` and ``plugins``: the protected tools and the gate's own plugins these
-        readings are judged for."""
+        readings are judged for. ``late``: given what each is refused for by its words
+        (:func:`_folder_findings`), where nothing else refuses them."""
         started = this_call().started  # the call's clock, shared by its values
         readings = long_names(command)
         if readings is None:
@@ -5939,6 +6995,17 @@ def deny_list_policy(
         together = "\n".join(readings)
         if len(readings) > 1 and len(together) <= _MAX_CMD_LEN:
             out.extend(analyze_command(together, protected, protected_pkgs, tools, plugins))
+        if late is not None and not out:
+            shell = _credentials._SHELL.get()
+            if shell == "bash" or shell == "powershell" or _PS_ITEM.search(command):
+                plain = (
+                    _PS_ITEM_COMMAND.sub(lambda m: _PS_ALL_STREAMS.sub("1", m[0]), command)
+                    if shell == "bash"
+                    else _PS_ALL_STREAMS.sub("1", command)
+                )
+                readings = readings if plain == command else long_names(plain) or readings
+            for longer in dict.fromkeys(readings):
+                late.extend(_folder_findings(longer) if longer != command else ())
         unique: Dict[str, Any] = {}
         for f in out:
             unique.setdefault(repr(f), f)
@@ -6429,7 +7496,7 @@ def deny_list_policy(
                     return [credential_finding(found._replace(path=value, action=acted))]
         return []
 
-    def command_findings(command: str) -> List[Any]:
+    def command_findings(command: str, late: Optional[List[Any]] = None) -> List[Any]:
         """Every finding of one shell line, judged as it stands. A commit's or a pull
         request's quoted message is no command a protected tool's rules read
         (:func:`_without_messages`): the other readings take its quotes away, so they are
@@ -6438,9 +7505,9 @@ def deny_list_policy(
         out.extend(analyze_command(command, protected, protected_pkgs, tools, plugins))
         spoken = _without_messages(command) if tools or plugins else command
         if spoken == command:
-            out.extend(reading_findings(command, tools, plugins))
+            out.extend(reading_findings(command, tools, plugins, late))
         else:
-            out.extend(reading_findings(command, (), ()))
+            out.extend(reading_findings(command, (), (), late))
             out.extend(
                 f
                 for f in reading_findings(spoken, tools, plugins)
@@ -6452,13 +7519,39 @@ def deny_list_policy(
         out.extend(held_findings(command))
         if not out:  # by the words of its commands too, which only adds
             out.extend(_worded_findings(command))
+        if not out and "{" in command:
+            try:
+                written = [_braced(command), _braced(_one_group(command))]
+            except _TooManyNames:
+                out.append(too_many_names(command))
+            else:
+                for reading in dict.fromkeys(written):
+                    out.extend(_folder_findings(reading))
+        if all(_found_by_words(f) for f in out):
+            # refused for what `rm` may not remove, never for how it removes it
+            for line, writes in _removal_lines(command):
+                bare = writes and not (_dot_switch(command) or _writes_a_part(line, protected))
+                skips = _STARS_SKIP_DOTS.set(bare)
+                try:
+                    removed = command_findings(line)
+                finally:
+                    _STARS_SKIP_DOTS.reset(skips)
+                for f in removed:
+                    if not _found_by_words(f):
+                        if "command" in f.context:  # the line as given, not with `rm` in it
+                            f.context["command"] = command[: max(120, len(f.context["command"]))]
+                        out.append(f)
         return out
 
-    def line_findings(command: str) -> List[Any]:
+    def line_findings(command: str, signs: bool = True, commentless: bool = False) -> List[Any]:
         """Every finding of one command value: the line as written, then the line with each
         default form read as its word (:func:`_default_words`), judged whole in the same
         way. The second reading only adds: a check the line as written already failed is
-        not reported again."""
+        not reported again. ``signs``: and where the line may be PowerShell's,
+        :func:`given_findings` too, and a line with a PowerShell block comment, or another sign that
+        the readers mistake, is judged again in its plainer copies (:func:`_plainer`), with those of
+        the scripts it runs (``commentless``). On the Bash tool that adds only what is found by a
+        name (:func:`_found_by_words`)."""
 
         def once(found: List[Any]) -> List[Any]:
             # a line past what the gate reads is refused as that, once: the credential
@@ -6470,7 +7563,8 @@ def deny_list_policy(
                 f for f in found if f.check != "credential_read" or f.context["store"] != unread
             ]
 
-        out = command_findings(command) + credential_findings(command)
+        late: List[Any] = []
+        out = command_findings(command, late) + credential_findings(command)
         if len(command) > _MAX_CMD_LEN:
             return out  # refused as too long to judge; no reading is spent on it
         try:
@@ -6488,17 +7582,69 @@ def deny_list_policy(
             finally:
                 call.disk_seconds += time.perf_counter() - began
 
+        scripts: List[str] = []
         try:
             started = call.started
             others += _powershell_words(
-                command, started + _READ_SECONDS, protected, listed_from_disk
+                *(command, started + _READ_SECONDS, protected, listed_from_disk, None, None),
+                *(scripts, commentless),
             )
         except _TooManyNames:
             return once(out + [too_much_powershell(command)])
         for other in others:
             failed = {f.check for f in out}
             out.extend(f for f in command_findings(other) if f.check not in failed)
-        return once(out)
+        if not out and _CONTROL_DIR_WORDS.search(command.lower()):
+            # PowerShell reads a list on after a comma: `ri x,` and `.git` below it
+            whole = _PS_LIST_GOES_ON.sub(lambda m: m["kept"] or ", ", command)
+            if whole != command:
+                read = dict(call.lines)  # the line itself is what is read for stores
+                again = line_findings(whole, signs, commentless)
+                call.lines = read
+                out.extend(f for f in again if _BY_NAME in f.context.get("operations", ()))
+        if signs and _credentials._SHELL.get() != "bash":
+            failed = {f.check for f in out}
+            given = given_findings([command, *scripts], commentless)
+            out.extend(f for f in given if f.check not in failed)
+        if signs and not commentless:
+            plainer = _plainer(command)
+            if not plainer and ("<#" in command and "#>" in command or any(map(_plainer, scripts))):
+                plainer = [command]  # what is mistaken stands in a script it runs
+            for plain in plainer:
+                failed = {f.check for f in out}
+                more = [f for f in line_findings(plain, signs, True) if f.check not in failed]
+                bashs = _credentials._SHELL.get() == "bash"
+                out.extend(f for f in more if not (bashs and _found_by_words(f)))
+        # a loop's copies by their words, where nothing refuses the line
+        return once(out or late[:1])
+
+    def given_findings(lines: List[str], commentless: bool) -> List[Any]:
+        """Every finding of the commands that ``lines``, a line and the scripts it runs, give
+        the variables they set (:func:`_after_signs`), each judged as a line of its own by the
+        words' rule and the credentials' both: a finding is one the command has where it stands
+        alone. One that only makes a name (:func:`_only_makes_a_name`) adds no credential."""
+        given: List[str] = []
+        for line in lines:
+            commands, deepest = _after_signs(_powershell.unbroken(line))
+            if deepest > _NESTED_SIGNS:
+                return [
+                    Finding.fail(
+                        _UNREAD_NESTED,
+                        severity="CRITICAL",
+                        message=f"refusing a command that nests more than {_NESTED_SIGNS} "
+                        "assignments one inside another: the gate judges each with all it holds",
+                        command=lines[0][:120],
+                    )
+                ]
+            given += commands
+        out: List[Any] = []
+        for command in dict.fromkeys(given):
+            failed = {f.check for f in out}
+            if _only_makes_a_name(command):
+                failed.add("credential_read")
+            found = line_findings(command, False, commentless)
+            out.extend(f for f in found if f.check not in failed)
+        return out
 
     def lettered_findings(command: str) -> List[Any]:
         """:func:`line_findings`, and where nothing refuses a line that may be PowerShell's, of
@@ -6543,6 +7689,20 @@ def deny_list_policy(
 
         if tool_name != "Bash":
             findings.extend(tool_credential_findings(tool_name, tool_input))
+            swapped = _environment.moved_by_a_tool(
+                *(tool_name, tool_input, _DESTINATION_KEYS, _read_from_here),
+                _environments(),
+            )
+            if swapped is not None:
+                findings.append(
+                    Finding.fail(
+                        "self_protection",
+                        severity="CRITICAL",
+                        message=f"refusing a `{tool_name}` call that moves or replaces the whole "
+                        f"folder of the environment the gate runs from: {swapped}",
+                        path=swapped,
+                    )
+                )
 
         # Generic kill-switch guard: any non-Bash tool that is not a known read-only builtin
         # (Write/Edit, or an arbitrary MCP filesystem tool) is refused if ANY of its string

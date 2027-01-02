@@ -120,9 +120,11 @@ def test_a_letter_that_only_looks_like_one_is_not_turned(tool, letter):
     for line in (
         f"Get-Content {letter}~/.npmrc{letter}",
         f"Get-Content{letter}~/.npmrc",
-        f"git clean {letter}fdx",
     ):
         assert _found(line, tool) == [], ascii(line)
+    for form in ("git branch {}D x", "git push {}-force"):
+        assert _found(form.format("-"), tool) == ["destructive_command"], form
+        assert _found(form.format(letter), tool) == [], form
 
 
 # --- the lines ------------------------------------------------------------------------------------
@@ -307,7 +309,6 @@ PROSE = [
     "Select-String {{a|b}} notes.md",
     "python -c \"print('it}}s')\"",
     "Set-Content notes.md '10~b000'",
-    "git clean ~nn",
 ]
 
 
@@ -315,6 +316,18 @@ PROSE = [
 @pytest.mark.parametrize("line", PROSE)
 def test_prose_in_those_letters_passes(tool, line):
     assert _found(_written(line), tool) == []
+
+
+@pytest.mark.parametrize("tool", TURNING)
+@pytest.mark.parametrize("dash", DASHES, ids=ascii)
+@pytest.mark.parametrize("line", ["git push {}n", "git branch {}d x"])
+def test_an_option_that_does_no_harm_is_turned_and_passes(judged, tool, dash, line):
+    """A dry run, and a removal that git itself refuses for a branch not merged."""
+    assert _found(line.format(dash), tool) == []
+    assert line.format("-") in judged
+    judged.clear()
+    assert _found(line.format(dash), "Bash") == []
+    assert line.format("-") not in judged
 
 
 def test_a_dash_no_shell_turns_for_a_copy_passes():
@@ -335,7 +348,7 @@ def test_a_dash_no_shell_turns_for_a_copy_passes():
 @pytest.mark.parametrize(
     "line",
     [
-        "git clean ~nfdx",  # PowerShell gives a program the dash as it is: git refuses it
+        "git branch ~nD x",  # PowerShell gives a program the dash as it is: git reads a name
         "git push ~n~nforce",
         "Write-Host 'never run git clean ~nfdx here'",
         'git commit -m "say why git clean ~nfdx is refused"',
@@ -375,6 +388,34 @@ def test_a_line_refused_as_written_is_not_read_again_so_a_reason_may_be_missing(
 ):
     assert _found(_written(line), tool) == named
     assert _found(_written(line, PLAIN), tool) == plain
+
+
+# --- a clean whose option is none -------------------------------------------------------------------------
+
+#: 5.1, run: it gives a program each of these signs as it is. git reads a path in the word, so the
+#: clean is no dry run, and it removes that path where no `-f` is asked for
+CLEANS_OF_A_PATH = [f"git clean {letter}fdx" for letter in LOOKALIKES] + [
+    "git clean \u2013n",
+    "git clean \u2013nn",
+    "git clean \u2010n",
+    "git clean \u2013fdx",
+    'git clean \u2013"fdx"',
+]
+
+
+@pytest.mark.parametrize("tool", ["Bash", *TURNING])
+@pytest.mark.parametrize("line", CLEANS_OF_A_PATH, ids=ascii)
+def test_a_clean_whose_option_is_only_a_path_is_refused_as_written(judged, tool, line):
+    assert _found(line, tool) == ["destructive_command"]
+    assert judged.count(line) == 1
+    assert not any("git clean -" in text for text in judged)  # not for its letters turned
+
+
+@pytest.mark.parametrize("tool", ["Bash", *TURNING])
+def test_the_same_clean_with_a_true_dash_is_judged_by_its_option(tool):
+    assert _found("git clean -fdx", tool) == ["destructive_command"]
+    for dry in ("git clean -n", "git clean -nn"):
+        assert _found(dry, tool) == [], dry
 
 
 # --- which dash is turned ---------------------------------------------------------------------------------
@@ -447,7 +488,7 @@ def test_dashes_in_a_row_before_a_name_are_refused_a_stated_cost(tool, dashes):
         'Remove-Item x ~n"Recurse"',
         "Remove-Item x ~n'Recurse'",
         "Remove-Item x ~n`Recurse",
-        'git clean ~n"fdx"',
+        'git branch ~n"D" x',
         'git push ~n~n"force"',
     ],
 )
@@ -569,7 +610,7 @@ def test_a_finding_of_a_text_worked_out_shows_the_line_as_it_was_given(tool, lin
     [
         "Get-Content notes.txt",
         "Get-Content 'caf\u00e9.txt'",
-        "git clean \u2010n",
+        "git branch \u2010D x",
         "Write-Host 'ok'",
     ],
     ids=ascii,

@@ -15,6 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import installed_python
 import pytest
 
 import recusal.__main__ as cli
@@ -219,12 +220,13 @@ def test_the_allowlist_gate_names_an_absolute_root(tmp_path, python):
 @pytest.mark.parametrize("posture", ["deny-list", "allowlist"])
 def test_a_gate_that_cannot_start_refuses_by_itself(tmp_path, posture):
     """No ``onFailure`` needed: exit 2 with a reason refuses in every Codex that has hooks.
-    ``-S`` keeps site-packages off the path, so recusal cannot import even where the test's
-    own interpreter has it installed."""
+    The interpreter's environment holds no recusal, and nor does the folder the gate names."""
     gate = tmp_path / "gate.py"
-    gate.write_text(codex.gate_source(posture, str(tmp_path)), encoding="utf-8")
+    source = codex.gate_source(posture, str(tmp_path), folder=str(tmp_path))
+    gate.write_text(source, encoding="utf-8")
+    bare = installed_python.without_recusal(tmp_path / "bare")
     ran = subprocess.run(
-        [sys.executable, "-I", "-S", str(gate)], input=b"{}", capture_output=True, cwd=tmp_path
+        [bare, "-I", "-S", str(gate)], input=b"{}", capture_output=True, cwd=tmp_path
     )
     assert ran.returncode == 2 and b"could not start" in ran.stderr
 
@@ -245,10 +247,11 @@ def test_a_policy_that_cannot_be_built_refuses(tmp_path, posture, python):
 
 @pytest.mark.parametrize("version", [(3, 9), (3, 10), (3, 11), (3, 14)])
 def test_the_gate_starts_isolated_on_every_version(version):
-    """-I: no PYTHON* variable, no user site folder or its .pth files, not the gate's folder."""
-    assert codex.interpreter_flags(version) == ["-I", "-u"]
+    """-I: no PYTHON* variable, no user site folder or its .pth files, not the gate's folder.
+    -S: no .pth or start-up file of the interpreter's own site-packages."""
+    assert codex.interpreter_flags(version) == ["-I", "-S", "-u"]
     commands = codex.hook_commands("/py", "/gate.py", version)
-    assert " -I -u " in commands["command"] and " -I -u " in commands["commandWindows"]
+    assert " -I -S -u " in commands["command"] and " -I -S -u " in commands["commandWindows"]
 
 
 @pytest.mark.parametrize("name", ["plain", "with space", "it's", "é ü", "a$b`c"])

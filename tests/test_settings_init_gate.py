@@ -9,12 +9,11 @@ import io
 import json
 import os
 import subprocess
-import sys
 
 import installed_python
 import pytest
 
-from recusal.__main__ import GATE_FILENAME, init
+from recusal.__main__ import GATE_FILENAME, NO_SITE, init
 from recusal.settings import SETTINGS_NAME
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -40,7 +39,6 @@ def _ask(home, cwd, gate, command, started=None):
     event's own, as written where it is not a path, and not at all where it is _NO_CWD."""
     env = {
         **os.environ,
-        "PYTHONPATH": REPO_ROOT,
         "PATH": installed_python.PATH,
         "HOME": str(home),
         "USERPROFILE": str(home),
@@ -49,7 +47,7 @@ def _ask(home, cwd, gate, command, started=None):
     if cwd is not _NO_CWD:
         event["cwd"] = str(cwd) if isinstance(cwd, os.PathLike) else cwd
     proc = subprocess.run(
-        [sys.executable, str(gate)],
+        [installed_python.EXE, *NO_SITE.split(), str(gate)],
         input=json.dumps(event),
         capture_output=True,
         text=True,

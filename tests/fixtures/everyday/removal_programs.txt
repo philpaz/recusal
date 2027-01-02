@@ -1,0 +1,41 @@
+# 40 lines: trash, gio trash, srm and rimraf in daily use, half beside a folder the gate guards
+rimraf dist
+rimraf dist build coverage .turbo .next
+npx rimraf node_modules package-lock.json && npm install
+npm run clean && rimraf "packages/*/dist" --glob
+rimraf ./**/*.js.map --glob && tsc --build
+yarn rimraf lib && yarn tsc -p tsconfig.build.json
+pnpm exec rimraf dist .cache && pnpm build
+pnpm -r exec rimraf dist node_modules
+npm install --save-dev rimraf
+npm uninstall rimraf && npm install --save-dev del-cli
+npx --yes rimraf@6 dist
+npm pkg set scripts.clean="rimraf dist" && git add package.json
+grep -rn "rimraf" package.json packages/*/package.json
+cat package.json | jq '.scripts | to_entries[] | select(.value | contains("rimraf"))'
+npm ls rimraf
+npm view rimraf version
+node -e "require('rimraf').sync('dist')"
+git commit -m "chore: replace rm -r with rimraf in the clean script"
+sed -i 's/rm -r dist/rimraf dist/' package.json
+rimraf dist && git commit -am "Clean the build folder; .claude and .github stay as they are"
+rimraf dist coverage && ls -la .claude .git
+npx rimraf node_modules && git status --short && cat .gitignore
+rimraf "**/dist" --glob --verbose && git -C . log --oneline -3 -- .claude
+npx rimraf build && tar --exclude=.git --exclude=.claude -czf source.tar.gz .
+trash old.log; ls .claude; git status
+trash notes-old.md && git add -u && git commit -m "Remove the old notes, .claude/CLAUDE.md has the new ones"
+trash *.orig && git diff --stat && ls .git/refs/heads
+gio trash draft.odt && ls -la .git | head -5
+gio trash build && rsync -a --exclude .git --exclude .claude ./ /tmp/copy/
+srm -v export-with-names.csv && ls .claude && git status
+echo "use trash, not del, and never on .git" >> CONTRIBUTING.md
+grep -rn "rimraf" .github/workflows .claude/CLAUDE.md
+grep -rn "trash" docs .claude --include "*.md"
+git log --oneline --grep "rimraf" -- .github
+git commit -m "docs: say that trash and rimraf of .claude are refused"
+git commit -m "ci: run rimraf dist before the build in .github/workflows/build.yml"
+gh pr create --title "Use rimraf in the clean script" --body "The old script failed on Windows. Nothing in .claude or .git is touched."
+find . -path ./.git -prune -o -name '*.orig' -exec trash {} +
+find . -not -path './.git/*' -name '*.tmp' -print0 | xargs -0 trash
+ls .claude; npx rimraf .cache .turbo; ls -a

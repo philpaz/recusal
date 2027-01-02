@@ -1,0 +1,41 @@
+# 40 lines: many options before the word that matters
+docker run -d --name web --restart unless-stopped -p 8080:80 -p 8443:443 -v web-data:/var/www -v ./conf:/etc/nginx/conf.d:ro -e TZ=UTC -e LOG_LEVEL=info --memory 512m --cpus 1.5 --network front --log-opt max-size=10m nginx:1.27
+docker build --no-cache --pull --progress plain --platform linux/amd64 --build-arg VERSION=1.4.2 --build-arg COMMIT=abc1234 --label org.opencontainers.image.version=1.4.2 --target release -t example/app:1.4.2 -f docker/Dockerfile .
+helm upgrade --install web ./charts/web --namespace shop --create-namespace --values values.yaml --values values.staging.yaml --set image.tag=1.4.2 --set replicas=3 --atomic --timeout 5m --wait
+pip -q --disable-pip-version-check --no-input --no-color --retries 5 --timeout 60 --proxy http://proxy.example.com:3128 --cache-dir .pip-cache install -r requirements.txt
+uv --verbose --no-cache --no-progress --color never --python 3.12 --directory services/api --project services/api sync --frozen --all-extras
+uv -q --offline --no-config --native-tls --python-preference only-managed --cache-dir .uv-cache pip install -e .
+poetry -v --no-interaction --no-ansi --no-cache --directory services/api --project services/api install --sync --without dev
+poetry -n -vv --no-plugins --no-ansi -C packages/core -P packages/core add httpx@^0.27
+npm --silent --no-audit --no-fund --no-progress --prefer-offline --ignore-scripts --loglevel error --prefix packages/web ci
+pnpm --silent --recursive --parallel --stream --aggregate-output --no-bail --workspace-concurrency 4 --filter "./packages/**" run build
+git clone --depth 1 --single-branch --branch main --no-tags --recurse-submodules --shallow-submodules --jobs 4 --quiet https://github.com/example/project.git vendor/project
+ffmpeg -y -hide_banner -loglevel warning -ss 00:01:30 -i input.mp4 -t 45 -vf "scale=1280:-2,fps=30" -c:v libx264 -preset slow -crf 22 -profile:v high -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart clip.mp4
+ffmpeg -f concat -safe 0 -i list.txt -map 0:v -map 0:a -c copy -metadata title="Team meeting" -metadata date=2026-01-14 -avoid_negative_ts make_zero -fflags +genpts joined.mkv
+curl -sS -f -L --retry 5 --retry-delay 2 --connect-timeout 10 --max-time 120 -H "Accept: application/json" -H "X-Request-Id: 42" -A "build-script/1.0" -o release.json https://api.github.com/repos/example/project/releases/latest
+terraform -chdir=infra/staging plan -input=false -no-color -lock-timeout=60s -parallelism=20 -refresh=true -var region=eu-west-1 -var-file staging.tfvars -out plan.bin
+cargo --color never --locked --offline -v build --release --workspace --all-targets --no-default-features --features "tls metrics" --jobs 8 --target x86_64-unknown-linux-gnu
+gcc -std=c17 -O2 -g -Wall -Wextra -Wpedantic -Wshadow -Wconversion -fstack-protector-strong -D_FORTIFY_SOURCE=2 -DNDEBUG -Iinclude -Lbuild -o build/app src/main.c src/util.c -lm -lpthread
+powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -OutputFormat Text -File .\scripts\build.ps1 -Configuration Release -Version 1.4.2
+pip -v -v -v --no-cache-dir --no-color --no-input install requests
+pip --quiet --isolated --no-input --no-color --disable-pip-version-check --no-cache-dir list --outdated
+pip --verbose --require-virtualenv --no-input --retries 5 --timeout 60 --log pip.log --cache-dir .pip-cache uninstall -y numpy
+pip -q -q --no-input --no-color --no-cache-dir --disable-pip-version-check --exists-action w freeze
+pip3 --verbose --isolated --no-input --no-color --no-cache-dir --trusted-host pypi.example.com --proxy http://proxy.example.com:3128 download -d wheels flask
+python -m pip -v -v --no-input --no-color --no-cache-dir --disable-pip-version-check --retries 3 install --upgrade pip
+python3 -m pip --verbose --isolated --no-input --no-color --no-cache-dir --log build.log uninstall --yes black isort flake8
+py -3.12 -m pip --quiet --isolated --no-input --no-color --no-cache-dir --timeout 30 show requests
+uv --quiet --no-cache --no-progress --offline --no-config --native-tls --no-python-downloads pip list
+uv --verbose --no-cache --no-progress --color never --python-preference only-managed --directory services/api pip uninstall numpy
+uv -v -v --no-progress --no-config --native-tls --offline --no-cache pip compile requirements.in -o requirements.txt
+uv --no-progress --color never --no-cache --quiet --no-config --native-tls tool install ruff
+uv --quiet --no-progress --no-config --no-cache --native-tls --project services/web remove httpx
+poetry -v --no-interaction --no-ansi --no-cache --no-plugins --directory services/api --project services/api remove httpx
+poetry -vvv --no-interaction --no-ansi --no-cache --no-plugins -C services/api show --tree
+poetry --quiet --no-interaction --no-ansi --no-cache --no-plugins --directory docs update sphinx
+npm --silent --no-audit --no-fund --no-progress --prefer-offline --ignore-scripts --loglevel error uninstall left-pad
+npm --no-audit --no-fund --no-progress --offline --legacy-peer-deps --prefix packages/web --workspace web remove lodash
+pnpm --silent --recursive --stream --aggregate-output --no-bail --workspace-concurrency 4 --filter web remove lodash
+yarn --silent --offline --non-interactive --no-progress --ignore-scripts --frozen-lockfile --cwd packages/web install
+pipx --verbose --quiet --global --quiet --verbose --verbose --verbose list
+conda --verbose --verbose --no-plugins --verbose --verbose --verbose env list

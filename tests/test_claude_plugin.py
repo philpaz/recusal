@@ -28,6 +28,7 @@ import recusal
 from recusal.__main__ import (
     _PROBE_PYTHON,
     LAUNCHER_COMMAND,
+    NO_SITE,
     PLUGIN_GATE,
     PLUGIN_HOOK_COMMAND,
     PLUGIN_LAUNCHER_SCRIPT,
@@ -93,7 +94,7 @@ def test_plugin_launcher_is_the_canonical_launcher_path_swapped():
     assert b"\r" not in script  # sh reads it as written; a CRLF checkout would break it
     assert script.decode("utf-8") == PLUGIN_LAUNCHER_SCRIPT
     lines = [line for line in script.decode("utf-8").splitlines() if not line.startswith("#")]
-    assert lines == [posix_launcher(PLUGIN_GATE, _PROBE_PYTHON, root=PLUGIN_ROOT)]
+    assert lines == [posix_launcher(PLUGIN_GATE, _PROBE_PYTHON, root=PLUGIN_ROOT, option=NO_SITE)]
     assert "import recusal" not in PLUGIN_LAUNCHER_SCRIPT
     assert (
         LAUNCHER_COMMAND.replace(
@@ -201,7 +202,7 @@ def test_plugin_gate_wires_the_same_policy_as_the_scaffolder():
     assert re.search(r"run_pretooluse_hook\(\s*policy", src)  # control args allowed
     # missing dependency must exit nonzero (launcher coerces to blocking exit 2),
     # never fall through to an ungated pass
-    assert "except ImportError" in src and "sys.exit(3)" in src
+    assert "except BaseException" in src and "sys.exit(3)" in src
 
 
 # --- end to end ------------------------------------------------------------------------

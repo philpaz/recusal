@@ -55,6 +55,8 @@ MAX_DEPTH = 64
 MAX_STEPS = 100000
 #: the most texts of an unread form that are joined, and the most words written after it
 MAX_TEXTS = 16
+#: the most parts a pattern of ``-replace`` may hold, `a{3}` three of them
+MAX_ATOMS = 4096
 
 
 class Unread(Exception):
@@ -140,6 +142,10 @@ _OPERATOR = re.compile(r"-([ic]?)(replace|join|f)(?![\w-])", re.IGNORECASE)
 _PARAMETER = re.compile(r"-([A-Za-z][\w-]*)(:?)")
 _NUMBER = re.compile(r"\d{1,9}(?![\w.])")
 _COMMAND = re.compile(r"[A-Za-z][\w-]*(?:\.exe)?(?![\w.\\/:-])")
+#: an item as ``-f`` reads it, its numbers and its form as long as they are written: used where
+#: a format is worked out and nowhere else, since a text with a number in braces is seldom one
+_FORMAT_GIVEN = re.compile(r"\{0*(\d+)(?:,(-?)0*(\d+))?(?::[^{}]*)?\}")
+#: an item by the look of a text that may be a format, or may not
 _FORMAT_ITEM = re.compile(r"\{(\d{1,3})(?:,(-?\d{1,3}))?(?::[^{}]{0,16})?\}")
 _FORMAT_ITEMS = re.compile(r"\{\d{1,3}(?:,-?\d{1,3})?(?::[^{}]{0,16})?\}")
 _WORD_END = " \t\r\n;|&(){}<>,"
@@ -310,6 +316,10 @@ _CLASSES: Dict[str, _Test] = {
 }
 
 
+#: how often a part of a pattern stands: `{3}`, `{3,}`, `{3,5}`
+_COUNTED = re.compile(r"\{(\d+)(?:(,)(\d*))?\}")
+
+
 class _Atom(NamedTuple):
     test: _Test
     least: int
@@ -376,10 +386,10 @@ def _pattern(text: str, fold: bool) -> Tuple[bool, List[_Atom], bool]:
     """A regular expression of the kinds this module matches: letters, ``.``, ``\\d``
     ``\\w`` ``\\s`` and their opposites, an escaped letter, a ``[...]`` set, each with
     ``?``, ``*``, ``+`` or ``{m,n}`` (lazy with ``?`` after), ``^`` first and ``$`` last.
-    A group, an alternative, a look-around or a back reference raises :class:`Unread`.
-    Returns whether it is anchored at the start, its atoms, and whether at the end."""
-    if len(text) > 256:
-        raise Unread
+    A group, an alternative, a look-around or a back reference raises :class:`Unread`, and
+    a pattern of more than :data:`MAX_ATOMS` parts, its counts written out,
+    :class:`TooMuch`. Returns whether it is anchored at the start, its atoms, and whether
+    at the end."""
     atoms: List[_Atom] = []
     i, n = 0, len(text)
     start = text.startswith("^")
@@ -422,9 +432,11 @@ def _pattern(text: str, fold: bool) -> Tuple[bool, List[_Atom], bool]:
         elif q == "+":
             least, most, i = 1, -1, i + 1
         elif q == "{":
-            m = re.compile(r"\{(\d{1,2})(?:(,)(\d{0,2}))?\}").match(text, i)
+            m = _COUNTED.match(text, i)
             if not m:
                 raise Unread
+            if max(len(m.group(1)), len(m.group(3) or "")) > 9:
+                raise TooMuch  # before it is a number: one of so many digits is no count
             least = int(m.group(1))
             most = least if not m.group(2) else int(m.group(3)) if m.group(3) else -1
             if most != -1 and most < least:
@@ -436,6 +448,8 @@ def _pattern(text: str, fold: bool) -> Tuple[bool, List[_Atom], bool]:
         if i < n and text[i] in "+*?{":
             raise Unread
         # a counted atom is that many atoms: every state is then one atom and one place
+        if len(atoms) + max(least, most) > MAX_ATOMS:
+            raise TooMuch  # before they are made
         for _ in range(least):
             atoms.append(_Atom(test, 1, 1, False))
         if most == -1:
@@ -443,8 +457,6 @@ def _pattern(text: str, fold: bool) -> Tuple[bool, List[_Atom], bool]:
         else:
             for _ in range(most - least):
                 atoms.append(_Atom(test, 0, 1, lazy))
-        if len(atoms) > 256:
-            raise Unread
     return start, atoms, end
 
 
@@ -548,8 +560,10 @@ def replace_regex(
 
 def format_text(form: str, items: List[str]) -> str:
     """``form -f items``: ``{0}``, ``{0,8}`` and ``{{``; a format after ``:`` does nothing
-    to a string. Any other brace is not read."""
+    to a string. Any other brace is not read. A width makes that many letters, so one past
+    :data:`MAX_VALUE` raises :class:`TooMuch` before they are made."""
     out: List[str] = []
+    size = 0
     i = 0
     while i < len(form):
         c = form[i]
@@ -558,16 +572,19 @@ def format_text(form: str, items: List[str]) -> str:
             i += 2
             continue
         if c == "{":
-            m = _FORMAT_ITEM.match(form, i)
-            if not m or int(m.group(1)) >= len(items):
+            m = _FORMAT_GIVEN.match(form, i)
+            if not m or len(m.group(1)) > 9 or int(m.group(1)) >= len(items):
                 raise Unread
             item = items[int(m.group(1))]
-            if m.group(2):
-                width = int(m.group(2))
-                item = item.ljust(-width) if width < 0 else item.rjust(width)
+            if m.group(3):
+                if len(m.group(3)) > 9 or int(m.group(3)) > MAX_VALUE:
+                    raise TooMuch
+                width = int(m.group(3))
+                item = item.ljust(width) if m.group(2) else item.rjust(width)
             out.append(item)
             i = m.end()
-            if sum(len(o) for o in out) > MAX_VALUE:
+            size += len(item)
+            if size > MAX_VALUE:
                 raise TooMuch
             continue
         if c == "}":
@@ -1721,6 +1738,408 @@ def unbroken(text: str) -> str:
     return text.replace("`\r\n", "   ").replace("`\n", "  ")
 
 
+# -- where a comment begins ----------------------------------------------------------------
+#: how the statement in a bracket is read: nothing of it yet, a hash table's key, a command and
+#: its arguments, a value and its operators, or a keyword, whose block ends it
+_FIRST, _KEY, _ARGUMENTS, _VALUES, _KEYWORD = "first", "key", "arguments", "values", "keyword"
+#: the keywords a statement of its own follows, and those that a block ends
+_BEFORE = frozenset({"return", "throw", "exit", "break", "continue", "static"})
+_WITH_BLOCK = frozenset(
+    ("if elseif else while until do for foreach switch try catch finally trap").split()
+    + ("function filter begin process end").split()
+)
+_BLANK, _LETTERS = re.compile(r"[^\S\n]+"), re.compile(r"\w+")
+_ROUND, _NOT_HEX = re.compile(r"[()]"), re.compile(r"!0[xX]")
+_LINE_END = re.compile(r"[\r\n]|\Z")
+#: a bare `{` in a braced name is an error
+_NAMED = re.compile(r"(?s)\$(?:\{(?:`.|[^`{}])*\}|[$^?]|(?:\w|:(?!:))+\??)|@\w+")
+_IN_WORD = re.compile(r"[^\s`'\"$(){};|&,<#]+")
+_STATEMENT = re.compile(r"[A-Za-z]+(?=[\s({;]|\Z)")
+#: keywords a name follows, and that name
+_WITH_NAME = re.compile(
+    r"(?i)(?:class|enum|data)[^\S\n]+\w+(?:[^\S\n]*:[^\S\n]*[\w.]+)?"
+    r"|(?:break|continue)[^\S\n]+(?!-)[^\s;|&(){}\[\]<#'\"`,@]+"
+)
+_OPTION_GIVEN = re.compile(r"-[A-Za-z_?][^\s`'\"$(){};|&,>:.\[]*:")
+#: a backtick there escapes no quote: the text begins inside the word
+_OPTION_TICK = re.compile(r"-[A-Za-z_?][^\s`'\"$(){};|&,<#.\[]*`(?=['\"])")
+_OPERATOR_NAMED = re.compile(r"-[A-Za-z]+")
+_UNARY = re.compile(r"(?i)-(?:b?not|[ic]?split|join)(?![A-Za-z_:.-]|\d+[a-wyz])")
+_SETS = re.compile(r"(?:\?\?|[-+*/%])?=(?!=)")
+_A_NUMBER = re.compile(
+    r"(?i)(?:0x[0-9a-f]+|(?:\d+(?:\.\d+)*(?:\.(?!\.))?|\.\d+)(?:e[-+]?\d+)?)[dl]?(?:[kmgtp]b)?"
+    r"(?![\w'\"$:\[@?])"
+)
+_A_TYPE = re.compile(
+    r"\[[A-Za-z_][\w.+`,-]*(?:\[(?:[\w.,]|\[[\w.,]*\])*\])*\](?P<member>(?:::|\.)\w+)?"
+)
+_AN_ATTRIBUTE = re.compile(r"\[[A-Za-z_][\w.]*(?=\()")
+_HERE = re.compile(r"@(['\"])[^\S\n]*\n")
+_REDIRECT = re.compile(r"[1-6*]?>>?(?:&\d)?")
+_TO_BLOCK = re.compile(r"\s*\{")
+_AS_GIVEN = re.compile(r"--%[^\S\n](?:\"[^\"\n]*\"?|[^\n|\"])*")
+#: what ends before a `$(`, a `${` or a text, where any other word would go on into it
+_APART = re.compile(
+    r"(?s)-[A-Za-z_?][^\s`'\"$(){};|&,<#.:]*(?:(?=\$\()|\$(?=\{))|@(?:(?=\$\()|\$\{(?:`.|[^`{}])*\})"
+    r"|(?:-[A-Za-z_?][^\s`'\"$(){};|&,<#.:]*)?\.(?=['\"$])"
+    r"|:[A-Za-z_]\w*(?=\$\()"
+)
+#: the same with a `<` or a `#` among an option's letters, where the signs are letters in a word
+_APART_LETTERS = re.compile(r"-[A-Za-z_?][^\s`'\"$(){};|&,.:]*(?:(?=\$\()|\$(?=\{))")
+#: the mark after a `:name` is a letter of that word
+_LABEL_MARK = re.compile(r":[A-Za-z_]\w*['\"]")
+
+
+class _Open:
+    """A bracket or a text that stands open, or the line itself. ``mode``: how the statement in it
+    is read, ``start`` at each new one, ``inside`` the next bracket. ``value``: whether the last
+    thing in it was a value. ``word``: whether it opened inside a word, which then goes on after
+    it."""
+
+    __slots__ = ("kind", "word", "mode", "start", "inside", "value", "name")
+
+    def __init__(self, kind: str, word: bool = False, mode: str = _FIRST) -> None:
+        self.kind, self.word, self.value = kind, word, False
+        self.mode = self.start = mode
+        self.inside = _FIRST
+        self.name = False  # whether the word being read is a command's own name
+
+
+def uncommented(text: str, glued: bool, signs: Optional[List[Tuple[int, int]]] = None) -> str:
+    """``text`` with each block comment that ends read as a blank, where PowerShell reads one: not
+    in a quoted text, but for what its ``$( )`` runs, nor after the ``#`` of a line comment. Both
+    signs begin a comment where a new word may begin and are letters inside a word. Against a
+    variable, a number or a type they stand inside a word in a command's arguments, and not in an
+    expression. ``glued``: ``<#`` begins a comment inside a word too. Read once from the left, with
+    a list of what stands open, so no line is too deep for it. ``signs``: given where each line
+    comment, name in braces, here-string's first line and ``<<`` that begins a word begins and
+    ends, for :func:`plainer` and :func:`here_document`; it is written to and never read here."""
+    out: List[str] = []
+    kept = i = 0  # what is before `kept` is in `out`
+    stack, closings = [_Open("")], _closings(text)
+    word = member = False  # inside a word; after a value that may have a member (`.x`, `[0]`)
+    more = target = ends = False  # after a comma; after a redirection; no `#>` is left
+    while i < len(text):
+        top, c = stack[-1], text[i]
+        if top.kind in ('"', '@"'):
+            shut = '"' if top.kind == '"' else '\n"@'
+            named = _NAMED.match(text, i) if c == "$" else None
+            if c == "`" or top.kind == '"' and text.startswith('""', i):
+                i += 2
+            elif text.startswith(shut, i):
+                stack.pop()
+                i += len(shut)
+                word, member = top.word, not top.word
+            elif text.startswith("$(", i):
+                stack.append(_Open("("))
+                i += 2
+                word = member = False
+            else:
+                if signs is not None and named:
+                    signs.append(named.span())
+                i = named.end() if named else i + 1
+            continue
+        if c == "#" and not word:
+            if signs is not None:
+                signs.append((i, next(_LINE_END.finditer(text, i)).start()))
+            i = text.find("\n", i)
+            if i < 0:
+                break
+            continue
+        if c == "<" and not ends and (glued or not word) and text.startswith("<#", i):
+            end = text.find("#>", i + 2)
+            ends = end < 0
+            if not ends:
+                out += [text[kept:i], " "]
+                kept = i = end + 2
+                word, member = False, member and not word
+                continue
+        blank = _BLANK.match(text, i)
+        if blank or c == "\n" and (more or top.mode == _KEYWORD and _TO_BLOCK.match(text, i)):
+            i = blank.end() if blank else i + 1
+            word = member = False
+            continue
+        if c in "\n;|&":
+            if c == "&" and top.mode == _FIRST:
+                top.mode = _ARGUMENTS  # a call
+            else:
+                top.mode, top.value = top.start, False
+            word = member = more = target = False
+            i += 1
+            continue
+        more = False
+        if member and (c in ".[" or text.startswith("::", i)) and not text.startswith("..", i):
+            of_a_name = word and c == ":" and text[i - 1] == "}"
+            word = member = False
+            i += 2 if c == ":" else 1
+            if c == "[":
+                stack.append(_Open("[", mode=_VALUES))
+                continue
+            name = _LETTERS.match(text, i)
+            if name:
+                i, member = name.end(), not of_a_name
+            word = of_a_name
+            continue
+        if word and c not in "`'\"$(){},":
+            letters = _IN_WORD.match(text, i)
+            i, member = letters.end() if letters else i + 1, False
+        elif c == ",":
+            word = member = top.value = False
+            more = True
+            if top.start == _KEY and top.kind == "(":
+                top.mode = _KEY  # an attribute's next argument
+            i += 1
+        elif c in ">123456*" and _REDIRECT.match(text, i):
+            i = _REDIRECT.match(text, i).end()  # type: ignore[union-attr]
+            word, member, target = False, False, text[i - 2] != "&"
+            if top.mode == _FIRST:
+                top.mode = _ARGUMENTS
+        elif c in ")}]":
+            opener = {")": "(", "}": "{", "]": "["}[c]
+            if c == ")":
+                while len(stack) > 1 and stack[-1].kind[-1:] != "(":
+                    stack.pop()
+            word = target = member = False
+            if len(stack) > 1 and stack[-1].kind[-1:] == opener:
+                word = stack.pop().word
+                member = not word
+            top = stack[-1]
+            top.value = True
+            if c == "}" and top.mode == _KEYWORD:
+                top.mode, top.value, member = top.start, False, False
+            i += 1
+        elif c in "({" or (c == "@" and not word and text[i + 1 : i + 2] in ("(", "{")):
+            i += 1 if c != "@" else 2
+            kind, mode = text[i - 1], _KEY if c == "@" and text[i - 1] == "{" else _FIRST
+            if c == "(" and top.inside == _KEY or c == "{" and top.mode == _KEYWORD:
+                mode, top.inside = top.inside, _FIRST
+            if top.mode in (_FIRST, _KEY):
+                top.mode = _VALUES
+            stack.append(_Open(kind, mode=mode))
+            word = member = target = False
+        elif c == "$" and word and top.name and i + 1 in closings:
+            i = closings[i + 1]
+        elif c == "$" and text.startswith("$(", i):
+            if top.mode in (_FIRST, _KEY):
+                top.mode = _VALUES
+            stack.append(_Open("(", word))
+            i += 2
+            word = member = target = False
+        elif c in "'\"" or (c == "@" and not word and _HERE.match(text, i)):
+            if top.mode in (_FIRST, _KEY):
+                top.mode = _VALUES
+            top.value, target = True, False
+            here = _HERE.match(text, i) if c == "@" else None
+            if signs is not None and here:
+                signs.append(here.span())
+            if text[i + bool(here)] == '"':
+                stack.append(_Open('@"' if here else '"', word))
+                i = here.end() - 1 if here else i + 1
+                continue
+            end = text.find("\n'@", i + 2) if here else text.find("'", i + 1)
+            while not here and end >= 0 and text.startswith("''", end):
+                end = text.find("'", end + 2)
+            if end < 0:
+                break  # never closed: the rest is its text
+            i = end + (3 if here else 1)
+            member = not word
+        elif c == "`":
+            broken = 2 if text.startswith("`\n", i) else 3 if text.startswith("`\r\n", i) else 0
+            if not word:
+                top.name = not broken and top.mode == _FIRST
+            if top.name:
+                top.mode = _ARGUMENTS
+            word = not broken or word and broken == 2
+            member = False
+            i += broken or 2
+        elif word:  # a `$` in it
+            named = _NAMED.match(text, i)
+            if signs is not None and named:
+                signs.append(named.span())
+            i, member = named.end() if named else i + 1, False
+        else:
+            begun = i
+            i, word, member = _begun(text, i, top, target, glued)
+            if signs is not None and (c == "$" or text.startswith("<<", begun)):
+                signs.append((begun, i))
+            target = False
+    return "".join(out) + text[kept:]
+
+
+#: what stands before a `#` where this module's own readers of quotes begin a line comment, as it
+#: does at the start of the line
+COMMENT_AFTER = " \t\n;{("
+_ESCAPED = re.compile(r"(?s)`(.)")
+#: a sign in a braced name that those readers take for a quote or for a comment's beginning. One
+#: with a backtick before it they pass over
+_MISTAKEN = re.compile(rf"(?s)`.|(?P<sign>['\"]|(?<=[{COMMENT_AFTER}])#)")
+_NAME_SIGN = re.compile(r"`?['\"#]")
+#: what `plainer` may find anything in: a quick look before the line is read
+_MAY_BE_PLAINER = re.compile(
+    rf"(?s)[^{COMMENT_AFTER}]#|\$\{{(?:`.|[^`{{}}])*?['\"#]|@['\"][^\S\r\n]"
+)
+
+
+#: a line up to a `<<` and the sign after it, as :func:`here_document` takes them
+_ALONE = re.compile(r"(?s)(?:[^#]*[ \t])?<<[^#]?")
+
+
+def here_document(text: str) -> bool:
+    """Whether a ``<<`` begins a word of ``text`` outside texts and comments, however a ``<#`` inside
+    a word is read (``glued`` of :func:`uncommented`): bash's here-document, and to PowerShell an
+    error, for which it runs nothing of the text. Only one with a blank or a line's beginning
+    before it, no ``#`` before it on its line nor right after it, in a text with no ``--%`` and
+    no ``$(`` or backquote before the last: a ``<<`` near those may be one PowerShell accepts."""
+    before = text[: max(0, text.rfind("<<"))]
+    if "<<" not in text or "--%" in text or "$(" in before or "`" in before:
+        return False
+    for glued in (True, False):
+        signs: List[Tuple[int, int]] = []
+        uncommented(text, glued, signs)
+        begins = [start for start, _ in signs if text[start] == "<"]
+        if not any(_ALONE.fullmatch(text, text.rfind("\n", 0, i) + 1, i + 3) for i in begins):
+            return False
+    return True
+
+
+def plainer(text: str, glued: bool) -> str:
+    """``text`` with the three things that this module's readers of quotes take otherwise than
+    PowerShell does spelled as they read rightly, and nothing else changed. The line means the same:
+
+    - a line comment they do not begin, against a text or a bracket (``echo "a"# 5" wide``): blanks;
+    - a name in braces with a quote in it, or with a ``#`` they take for a comment (``${a'b}``,
+      ``${#}``): a letter for each such sign, the same wherever the line has that name, and never
+      one that makes a name the line may already have;
+    - blanks after a here-string's first quote: taken out.
+
+    Where they stand is found by :func:`uncommented`, whose ``glued`` this is."""
+    if not _MAY_BE_PLAINER.search(text):
+        return text
+    signs: List[Tuple[int, int]] = []
+    uncommented(text, glued, signs)
+    put: List[Tuple[int, int, str]] = []
+    names: List[Tuple[int, int, str]] = []
+    letters: Dict[str, str] = {}
+    for start, end in signs:
+        if text[start] == "#":
+            if start and text[start - 1] not in COMMENT_AFTER:
+                put.append((start, end, " " * (end - start)))
+        elif text[start] == "@":
+            if text[start + 2 : end].strip("\r\n"):
+                put.append((start + 2, end, "\r\n" if text[end - 2] == "\r" else "\n"))
+        elif text.startswith("${", start) and text[end - 1] == "}":
+            name = _ESCAPED.sub(r"\1", text[start + 2 : end - 1]).lower()
+            names.append((start + 2, end - 1, name))
+            if any(m["sign"] for m in _MISTAKEN.finditer(text, start + 1, end - 1)):
+                letters[name] = ""
+    taken = (text + "\n" + _ESCAPED.sub(r"\1", text)).lower()
+    for name in letters:
+        count, made, letter = 0, "", ""
+        while not made or made in taken:
+            letter = "qxzjkwvyhgfbpmudcnsrlotiae"[count % 26] * (count // 26 + 1)
+            made, count = _NAME_SIGN.sub(letter, name), count + 1
+        letters[name], taken = letter, f"{taken}\n{made}"
+    for start, end, name in names:
+        if name in letters:
+            put.append((start, end, _NAME_SIGN.sub(letters[name], text[start:end])))
+    out: List[str] = []
+    kept = 0
+    for start, end, plain in sorted(put):
+        out += [text[kept:start], plain]
+        kept = end
+    return "".join(out) + text[kept:]
+
+
+def _closings(text: str) -> Dict[int, int]:
+    """Where each round bracket of ``text`` that closes has closed, the brackets counted alone: in
+    a command's own name PowerShell reads no quote and no comment in them."""
+    closed: Dict[int, int] = {}
+    opened: List[int] = []
+    for m in _ROUND.finditer(text):
+        if m[0] == "(":
+            opened.append(m.start())
+        elif opened:
+            closed[opened.pop()] = m.end()
+    return closed
+
+
+def _begun(text: str, i: int, top: _Open, target: bool, glued: bool) -> Tuple[int, bool, bool]:
+    """The word, value or operator that begins at ``i`` for :func:`uncommented`: how far it is
+    read, whether that is inside a word, and whether a member may follow."""
+    c, first = text[i], top.mode in (_FIRST, _KEY)
+    arguments = top.mode in (_ARGUMENTS, _KEYWORD)
+    top.name = False
+    m = _NAMED.match(text, i)
+    if m:
+        top.mode, top.value = _VALUES if first else top.mode, True
+        return m.end(), arguments or target, True
+    m = _OPTION_GIVEN.match(text, i) or (None if target else _APART.match(text, i))
+    if not (m or glued or target):
+        m = _APART_LETTERS.match(text, i)
+    operator = not target and top.mode == _VALUES and top.value
+    if m and not operator and (arguments or not _UNARY.match(text, i)):
+        top.mode = _ARGUMENTS if first else top.mode
+        return m.end(), False, False
+    m = None if target else _OPTION_TICK.match(text, i) or _LABEL_MARK.match(text, i)
+    if m and (arguments or first):
+        top.mode = _ARGUMENTS if first else top.mode
+        return m.end(), True, False
+    of_a_type = _A_TYPE.match(text, i)
+    if of_a_type and top.mode == _KEYWORD:
+        return of_a_type.end(), False, False  # `catch [X]`
+    if target or arguments:
+        m = None if target else _AS_GIVEN.match(text, i)
+        return (m.end(), False, False) if m else (i + 1, True, False)
+    m = of_a_type or _A_NUMBER.match(text, i) or _AN_ATTRIBUTE.match(text, i)
+    if m:
+        if c == "[" and not of_a_type:
+            top.inside = _KEY
+        top.mode, top.value = _VALUES, True
+        return m.end(), False, bool(of_a_type and of_a_type["member"])
+    if top.mode == _KEY and (c.isalnum() or c == "_"):
+        m = _LETTERS.match(text, i)
+        top.mode, top.value = _VALUES, True
+        return m.end() if m else i + 1, False, False
+    if top.value:
+        if text.startswith(("--", "++"), i):
+            return i + 2, False, False  # `$x--`, still a value
+        m = _SETS.match(text, i)
+        if m:
+            top.mode, top.value = _FIRST, False
+            return m.end(), False, False
+        m = _OPERATOR_NAMED.match(text, i)
+        if m or c in "-+*/%!.?:" and not (c in ".:" and text[i + 1 : i + 2].isalnum()):
+            top.value = False
+            return m.end() if m else i + 1 + text.startswith(("..", "::"), i), False, False
+        if text[i : i + 2].lower() == "in" and text[i + 2 : i + 3].isspace():
+            top.mode, top.value = _FIRST, False  # `foreach ($x in ...)`
+            return i + 2, False, False
+    m = _STATEMENT.match(text, i) if first else None
+    named = m.group().lower() if m else ""
+    m = _WITH_NAME.match(text, i) if named else None
+    if m:
+        top.mode, top.inside = _KEYWORD, _KEY if named == "enum" else _FIRST
+        return m.end(), False, False
+    if named in _BEFORE:
+        blank = _BLANK.match(text, i + len(named))
+        m = _STATEMENT.match(text, blank.end()) if blank else None
+        if m and m.group().lower() in _BEFORE | _WITH_BLOCK:
+            top.mode, top.name = _ARGUMENTS, True  # `return if`: the second is a command's name
+            return m.end(), True, False
+        return i + len(named), False, False
+    if named in _WITH_BLOCK:
+        top.mode, top.inside = _KEYWORD, _ARGUMENTS if named == "switch" else _FIRST
+        return i + len(named), True, False
+    m = _UNARY.match(text, i)
+    if _NOT_HEX.match(text, i):
+        pass  # one word
+    elif m or c in "-+!" and not text[i + 1 : i + 2].isalpha() and text[i + 1 : i + 2] != "=":
+        top.mode, top.value = _VALUES, False
+        return m.end() if m else i + 1, False, False
+    top.mode, top.name = _ARGUMENTS, first
+    return i + 1, c != "." or (text[i + 1 : i + 2] or " ") not in " \t\r'\"$({", False
+
+
 # -- one spelling for what PowerShell lets a line spell many ways --------------------------
 #: a type in its brackets, with the blanks and the assembly PowerShell lets it carry:
 #: `[ IO.File ]`, `[System.IO.File, mscorlib]`
@@ -1757,8 +2176,9 @@ BARE_TYPES = {
 _SET_CD = re.compile(r"(?<=::)set_currentdirectory\s*\(", re.I)
 _ADD_CD = re.compile(r"(?<=::)currentdirectory\s*\+=\s*(['\"]?)([\\/]*)", re.I)
 #: a hashtable written on the line and set to a variable, and one of its entries
-_TABLE = re.compile(r"\$(\w+)\s*=\s*@\{([^{}]{0,2048})\}")
-_ENTRY = re.compile(r"\s*(['\"]?)([A-Za-z_]\w*)\1\s*=\s*(.*?)\s*$", re.S)
+_TABLE = re.compile(r"\$(\w+)\s*=\s*@\{([^{}]*)\}")
+_LONG_TABLE = re.compile(r"(\$\w+\s*=\s*@)\{[^{}]{2049,}\}")
+_ENTRY = re.compile(r"\s*(['\"]?)([A-Za-z_]\w*)\1\s*=\s*(.*)$", re.S)
 _SWITCH_VALUE = re.compile(r"\$true|\$false|\d+", re.I)
 
 
@@ -1796,16 +2216,24 @@ def canonical(text: str) -> str:
     out = _ADD_CD.sub(
         lambda m: "CurrentDirectory = " + m.group(1) + (".\\" if m.group(2) else ""), out
     )
-    for m in list(_TABLE.finditer(out))[:MAX_VARIABLES]:
+    # every table, and every entry of one: as many as the line holds. One given to many
+    # commands is written for each, so the length is looked at after each table
+    for m in list(_TABLE.finditer(out)):
         given = []
-        for entry in re.split(r"[;\n]", m.group(2))[:MAX_ITEMS]:
+        for entry in re.split(r"[;\n]", m.group(2)):
             pair = _ENTRY.match(entry)
             if pair:
-                value = pair.group(3)
+                value = pair.group(3).rstrip()
                 sep = ":" if _SWITCH_VALUE.fullmatch(value) else " "
                 given.append("-" + pair.group(2) + sep + value)
         splat = re.compile(r"(?<![\w$@'\"])@" + re.escape(m.group(1)) + r"(?![\w.:{(])", re.I)
         out = splat.sub(lambda _, words=" ".join(given): words, out)  # type: ignore[misc]
+        if len(out) > 4 * MAX_VALUE:
+            raise TooMuch
+    if len(out) > MAX_VALUE:
+        # a long table stands in the line twice by now, and makes it longer than a line may
+        # be: it is read where it is given, and left out where it is set
+        out = _LONG_TABLE.sub(r"\1{}", out)
     if len(out) > 4 * MAX_VALUE:
         raise TooMuch
     return out
@@ -1912,7 +2340,7 @@ class _Command(_Bag):
 
     __slots__ = (
         "name", "words", "at", "parts", "plain", "open", "first", "more", "given", "value",
-        "inner", "called", "here", "lists", "piped",
+        "inner", "called", "here", "lists", "piped", "after",
     )  # fmt: skip
 
     def __init__(self) -> None:
@@ -1937,18 +2365,20 @@ class _Command(_Bag):
         self.here = False
         self.lists = False  #: it calls one of .NET's listings of a folder (`_NET_LISTER`)
         self.piped: Optional["_Command"] = None  #: the stage piped into it
+        self.after = ""  #: the sign it, or the pipeline it is a stage of, stands after
 
 
 class _Script:
     """One text read as a line: its commands, and the strings in it read as lines."""
 
-    __slots__ = ("s", "close", "commands", "strings", "depth")
+    __slots__ = ("s", "close", "commands", "strings", "depth", "sign")
 
     def __init__(self, s: str, depth: int) -> None:
         self.s = s
         self.depth = depth  #: 0 for the line itself, one more for each string it is in
         self.close = _pairs(s)
         self.commands: List[_Command] = []
+        self.sign = ""  #: the last sign read that ends a pipeline
         self.strings: List[Tuple[int, int, List["_Script"]]] = []
 
 
@@ -2091,6 +2521,7 @@ class _Names:
         if prev is not None:
             cmd.bags.append(prev)
             cmd.piped = prev
+        cmd.after = sc.sign
         sc.commands.append(cmd)
         self.all.bags.append(cmd)
         return cmd
@@ -2371,7 +2802,8 @@ class _Names:
             elif c in ";\n" or two in ("||", "&&"):
                 self.finish(sc, cmd, i, targets, feeds, up, context, depth)
                 cmd, prev, targets, lead = None, None, [], []
-                i += 2 if two in ("||", "&&") else 1
+                sc.sign = two if two in ("||", "&&") else c
+                i += len(sc.sign)
             elif c == "|":
                 self.finish(sc, cmd, i, targets, feeds, up, context, depth)
                 cmd, prev, lead = None, cmd or prev, None

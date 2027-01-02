@@ -1,0 +1,19 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "@COMMAND@",
+            "commandWindows": "@COMMAND_WINDOWS@",
+            "timeout": 60,
+            "onFailure": "block",
+            "statusMessage": "Recusal is checking this call"
+          }
+        ]
+      }
+    ]
+  }
+}

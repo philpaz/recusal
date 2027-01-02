@@ -14,7 +14,8 @@ def _recipe_policy():
     section = COOKBOOK.read_text(encoding="utf-8").split("## 5. Egress allowlist", 1)[1]
     code = re.search(r"```python\n(.*?)```", section, re.S)
     assert code, "recipe 5 has no python block"
-    namespace: dict = {}
+    # the policy the recipe adds its rule to: none of its own here
+    namespace: dict = {"policy": lambda tool_name, tool_input: []}
     exec(code.group(1), namespace)
     return namespace["policy"]
 

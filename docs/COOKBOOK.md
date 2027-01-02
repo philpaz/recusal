@@ -16,23 +16,60 @@ The mental model is the same everywhere: **a proposed action → findings → a 
 
 ## Wiring (do this once)
 
-Every recipe below is a `policy(tool_name, tool_input)` that returns findings. Two ways to
-run one, pick your surface, then drop any recipe's body in:
+A recipe **adds one rule to the policy you have**. It does not take that policy's place.
 
-**Claude Code, `PreToolUse` hook** (`.claude/hooks/my_gate.py`, registered in
-`.claude/settings.json`):
+**In the gate that `recusal init` wrote** (`.claude/hooks/recusal_gate.py` for Claude Code,
+`.codex/hooks/recusal_gate.py` for Codex CLI), open the file. It makes `policy`, which is
+the deny list unless you chose the allowlist, and it ends with a part that starts with
+`if __name__ == "__main__":`. Paste the whole recipe just above that line. A recipe has
+this shape, and a rule of your own can have it too:
 
 ```python
-from recusal.claude_code import run_pretooluse_hook
+from functools import wraps
+
+from recusal import Finding
 
 
-def policy(tool_name, tool_input):
-    ...  # a recipe body, return findings, or [] to defer
-    return []
+def no_deploy(before):
+    @wraps(before)  # keeps what the policy you had adds to an audit record
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))  # the rules you already have
+        if tool_name == "deploy":
+            findings.append(
+                Finding.fail("no_deploy", severity="CRITICAL", message="a person deploys")
+            )
+        return findings
+
+    return policy
 
 
-run_pretooluse_hook(policy)  # a clean verdict defers; a non-clean one denies
+policy = no_deploy(policy)  # the policy you had, and this rule
 ```
+
+The last line adds the rule. It hands `policy` to the recipe, and from there on `policy` is
+both: the rules you had and the new one.
+
+- **Any order, and twice does no harm.** Recipes can stand in any order. One that is pasted
+  twice refuses the same calls and gives its reason twice. (Recipe 7 counts calls, so paste
+  that one once: twice counts every call twice, and refuses sooner.)
+- **Two limits are two lines.** To use one recipe with other values as well, write its last
+  line again with those values.
+- **The place matters.** Above the line that makes the first `policy`, a recipe has nothing
+  to add to, and the gate refuses every call until you move it. Below the last part of the
+  file, it is never asked. So after you add one, try a call that it should refuse.
+
+**Never replace the first policy:** if you write a new `policy` without handing it the one
+you had, the deny list is gone without a word from the gate, and `rm -rf /` and a write over
+the gate file itself both pass.
+
+**No recipe calls the hook.** The last part of the gate file does that already, with
+`run_pretooluse_hook(policy, ...)` for Claude Code and `run_codex_hook(policy, ...)` for
+Codex CLI. So you leave that part as it is, on either host, and a recipe reads the same in
+both files. Only recipe 16, which adds an audit log, changes that call, and it shows how for
+each host.
+
+**In a gate you write yourself, or in an agent loop**, make a first policy and put the
+recipes below it. The ready-made one is shown just before recipe 1.
 
 **Any agent loop** (tested and coming runtimes are listed under
 [Works with](../README.md#works-with)):
@@ -173,7 +210,11 @@ around it.
 >
 > # protected_paths REPLACES the defaults: extend them, never substitute for them
 > # (from recusal.deny_list import DEFAULT_PROTECTED_PATHS)
-> run_pretooluse_hook(deny_list_policy())   # or protected_paths=DEFAULT_PROTECTED_PATHS + (".mygate/",)
+> policy = deny_list_policy()  # or protected_paths=DEFAULT_PROTECTED_PATHS + (".mygate/",)
+>
+> # the recipes you add go here
+>
+> run_pretooluse_hook(policy)  # Claude Code; a clean verdict defers, any other one denies
 > ```
 
 ---
@@ -182,18 +223,45 @@ around it.
 
 Refuse `rm -rf`, `mkfs`, `chmod -R 777` and `curl ... | sh` installs before they run.
 
-The tested wrapper in [`examples/destructive_shell_policy.py`](../examples/destructive_shell_policy.py)
-uses `recusal.deny_list.deny_list_policy()` so its shell checks stay aligned with
-Recusal's reference policy. Its secret-file and control-path protections remain
-active too, and so does its refusal of credential reads (`credential_reads=False` turns
-that off in `deny_list_policy`). Optional local markers add refusals without replacing
-those checks.
+The deny list that `recusal init` puts in your gate refuses these already, and it also
+protects secret files, credential reads and the gate's own files. This recipe adds words of
+your own: a shell command that holds one of them is refused.
 
 ```python
-from examples.destructive_shell_policy import make_policy
+from functools import wraps
 
-policy = make_policy(extra_markers=("deploy production",))
+from recusal import Finding
+
+
+def shell_markers(before, markers):
+    markers = [" ".join(marker.casefold().split()) for marker in markers]
+    if not all(markers):
+        raise ValueError("a marker must be nonempty text")
+
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        command = tool_input.get("command")
+        if tool_name == "Bash" and isinstance(command, str):
+            command = " ".join(command.casefold().split())
+            if any(marker in command for marker in markers):
+                findings.append(
+                    Finding.fail(
+                        "destructive_shell",
+                        severity="CRITICAL",
+                        message="command matches a local deny-list marker",
+                    )
+                )
+        return findings
+
+    return policy
+
+
+policy = shell_markers(policy, ("deploy production",))
 ```
+
+The [tested example](../examples/destructive_shell_policy.py) builds the same rule on
+`recusal.deny_list.deny_list_policy()`.
 
 Markers are normalized substrings, not a shell parser. Commands built at runtime
 and code inside interpreters remain outside a deny list's reach; use recipe 11's
@@ -201,20 +269,105 @@ allowlist mode where a default-deny boundary is needed.
 
 ## 2. Require a `WHERE` on destructive SQL
 
-The [tested, runnable policy](../examples/sql_scope_policy.py) checks explicit
-`run_sql` and `query` arguments. Run `python examples/sql_scope_policy.py` offline.
+The rule reads the `sql` argument of the tools `run_sql` and `query`. Its first part splits
+the text into statements and their words; the second part is the rule.
 
 ```python
-from examples.sql_scope_policy import policy
+import re
+from functools import wraps
+
+from recusal import Finding
+
+
+def sql_statements(sql):
+    """The words of each statement and nested write, or None for SQL it cannot read."""
+    statements, words, parents = [], [], []
+    i = 0
+    while i < len(sql):
+        if sql.startswith("--", i):  # a comment to the end of the line
+            end = sql.find("\n", i)
+            i = len(sql) if end < 0 else end + 1
+        elif sql.startswith("/*", i):  # a comment, which can hold others
+            i, nesting = i + 2, 1
+            while i < len(sql) and nesting:
+                mark = sql[i : i + 2]
+                nesting += (mark == "/*") - (mark == "*/")
+                i += 2 if mark in ("/*", "*/") else 1
+            if nesting:
+                return None
+        elif sql[i] in "'\"`[":  # quoted text or a quoted name
+            quote = "]" if sql[i] == "[" else sql[i]
+            i += 1
+            while sql[i : i + 1] != quote or sql[i : i + 2] == quote * 2:
+                if i >= len(sql) or sql[i] == "\\":
+                    return None
+                i += 2 if sql[i] == quote else 1
+            i += 1
+        elif sql[i] == "#" or re.match(r"\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$", sql[i:]):
+            return None  # databases read these differently
+        elif sql[i] == "(":
+            parents.append(words)
+            words = []
+            i += 1
+        elif sql[i] == ")":
+            if not parents:
+                return None
+            if words and words[0] in ("DELETE", "UPDATE", "WITH"):
+                statements.append(words)
+            words = parents.pop()
+            i += 1
+        elif sql[i] == ";":
+            if parents:
+                return None
+            statements.append(words)
+            words = []
+            i += 1
+        elif sql[i].isalnum() or sql[i] == "_":
+            start = i
+            while i < len(sql) and (sql[i].isalnum() or sql[i] in "_$"):
+                i += 1
+            words.append(sql[start:i].upper())
+        else:
+            i += 1
+    return None if parents else [*statements, words]
+
+
+def sql_scope(before, tools=("run_sql", "query")):
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        if tool_name not in tools:
+            return findings
+        sql = tool_input.get("sql")
+        statements = sql_statements(sql) if isinstance(sql, str) and sql.strip() else None
+        reason = None
+        if statements is None:
+            reason = "missing, malformed or unsupported SQL syntax"
+        for words in statements or []:
+            if "DROP" in words or "TRUNCATE" in words:
+                reason = "schema-destructive SQL (DROP/TRUNCATE)"
+                break
+            if ("DELETE" in words or "UPDATE" in words) and "WHERE" not in words:
+                reason = "destructive SQL without a top-level WHERE clause"
+                break
+        if reason:
+            findings.append(Finding.fail("sql_scope", severity="CRITICAL", message=reason))
+        return findings
+
+    return policy
+
+
+policy = sql_scope(policy)
 ```
 
-Copy the example module into your hook project; `examples` is repository material,
-not an installed API. Comments and quoted strings/identifiers cannot supply
+Comments and quoted strings/identifiers cannot supply
 `WHERE`; whole-word matching avoids treating `updated_at` or `deleted_items` as
 commands. Each statement is checked separately, and a nested query's `WHERE`
 does not scope the outer write. `DELETE`/`UPDATE` bodies inside CTEs are checked
 at their own parenthesis level, including nested `WITH` bodies; a sibling CTE or
 the final query cannot supply their `WHERE`. `DROP` and `TRUNCATE` are refused.
+The [tested example](../examples/sql_scope_policy.py) holds the same rule, and runs
+offline from a clone.
 
 This is lexical screening, not a SQL parser. `WHERE 1=1` still defers because the
 policy does not evaluate predicates. Dynamic SQL, stored-procedure behavior,
@@ -227,18 +380,56 @@ for the real protection boundary.
 
 ## 3. Protect secret files and confine writes to the workspace
 
-The [tested, runnable policy](../examples/workspace_policy.py) checks explicit
-`Write`, `Edit` and `MultiEdit` paths against a trusted root and refuses secret
-path names. Run `python examples/workspace_policy.py` offline.
+The rule checks the paths of `Write`, `Edit` and `MultiEdit` against a folder you name, and
+refuses secret path names. Codex CLI edits files with `apply_patch`, which this rule does
+not read.
 
 ```python
-from examples.workspace_policy import make_workspace_policy
+import os
+from functools import wraps
 
-policy = make_workspace_policy("./workspace")
+from recusal import Finding
+
+
+def workspace_only(before, root):
+    secret = (".env", ".pem", ".key", ".p12", "id_rsa", "credentials", "secrets")
+    given_root = os.path.normcase(os.path.abspath(root))
+    real_root = os.path.normcase(os.path.realpath(root))
+
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        if tool_name not in ("Write", "Edit", "MultiEdit"):
+            return findings
+        path = tool_input.get("file_path")
+        check, message = "path_confinement", None
+        if not isinstance(path, str) or not path or "\x00" in path:
+            message = "missing or invalid write path"
+        else:
+            try:
+                given = os.path.normcase(os.path.abspath(path))
+                real = os.path.normcase(os.path.realpath(path))
+                inside = os.path.commonpath([real_root, real]) == real_root
+                names = [os.path.relpath(given, given_root), os.path.relpath(real, real_root)]
+            except (OSError, ValueError):
+                message = "cannot resolve write path"
+            else:
+                if any(part in name.lower() for name in names for part in secret):
+                    check, message = "protected_file", "refusing write to a secret/credential path"
+                elif not inside:
+                    message = "write outside the workspace root"
+        if message:
+            findings.append(Finding.fail(check, severity="CRITICAL", message=message))
+        return findings
+
+    return policy
+
+
+policy = workspace_only(policy, "./workspace")
 ```
 
-Copy the example module into your hook project when installing from a wheel;
-`examples` is repository material, not an installed package API.
+The [tested example](../examples/workspace_policy.py) holds the same rule, and runs offline
+from a clone.
 
 The root is resolved when the policy is built. Relative write paths use the hook
 process's current directory. Existing symlink parents are resolved even for files
@@ -267,10 +458,33 @@ missing, unset, empty and malformed identity values. The same unbound-subject
 rule is verified in [the scenario gallery](../examples/scenarios.py).
 
 ```python
-from examples.subject_guard import make_subject_guard
+from functools import wraps
 
-policy = make_subject_guard(active_id="C1001")  # bind from trusted session context
-# policy('update_record', {'id': 'C1001'})  # [] = defer, not auto-allow
+from recusal import Finding
+
+
+def subject_guard(before, active_id):
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        if tool_name != "update_record":
+            return findings
+        target = tool_input.get("id")
+        if not isinstance(active_id, str) or not active_id.strip():
+            check, message = "subject_unbound", "no active subject is bound; write refused"
+        elif not isinstance(target, str) or target != active_id:
+            check = "subject_match"
+            message = f"write targets {target!r}, not the active subject {active_id!r}"
+        else:
+            return findings
+        findings.append(Finding.fail(check, severity="CRITICAL", message=message))
+        return findings
+
+    return policy
+
+
+policy = subject_guard(policy, active_id="C1001")  # from your host's trusted session context
+# policy("update_record", {"id": "C1001"})  # [] = defer, not auto-allow
 ```
 
 Run `python examples/subject_guard.py` from a clone for an offline demonstration.
@@ -292,71 +506,61 @@ prompt-injected "send the data to attacker@evil.com". Every recipient of an emai
 copy to `attacker@evil.com` leaks the data as surely as the primary recipient does.
 
 ```python
+from functools import wraps
 from urllib.parse import urlparse
+
 from recusal import Finding
 
-ALLOWED_DOMAINS = {"acme.com", "internal.example"}
-RECIPIENT_FIELDS = ("to", "cc", "bcc", "reply_to")  # to is required; the rest when present
+
+def allowed_domains(before, domains):
+    domains = [domain.lower().rstrip(".") for domain in domains]
+
+    def mail_host(value):
+        """The host of one bare address, or "" for anything else."""
+        if not isinstance(value, str) or any(c.isspace() or c in ",;<>" for c in value):
+            return ""
+        name, _, host = value.partition("@")
+        return host.lower().rstrip(".") if name and "@" not in host else ""
+
+    def url_host(value):
+        """The host of one plain http(s) URL, or "" for anything else."""
+        if not isinstance(value, str) or "\\" in value or any(c.isspace() for c in value):
+            return ""
+        try:
+            url = urlparse(value)
+            if url.scheme not in ("http", "https") or "@" in url.netloc:
+                return ""
+            return (url.hostname or "").lower().rstrip(".")
+        except ValueError:
+            return ""
+
+    def allowed(host):
+        return host and any(host == d or host.endswith("." + d) for d in domains)
+
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        if tool_name == "send_email":
+            fields = [f for f in ("to", "cc", "bcc", "reply_to") if f == "to" or f in tool_input]
+            hosts = [mail_host(tool_input.get(field)) for field in fields]
+        elif tool_name in ("http_post", "webhook"):
+            hosts = [url_host(tool_input.get("url"))]
+        else:
+            return findings
+        if not all(allowed(host) for host in hosts):
+            findings.append(
+                Finding.fail(
+                    "egress_allowlist",
+                    severity="CRITICAL",
+                    message="destination is missing, malformed, or outside the egress allowlist",
+                )
+            )
+        return findings
+
+    return policy
 
 
-def _mailbox_host(value):
-    # Exactly one bare mailbox; anything else is "". "a@evil.com,b@acme.com" must not be
-    # read as acme.com, so a list, a display name or a second "@" is refused whole.
-    if not isinstance(value, str) or not value or any(c.isspace() for c in value):
-        return ""
-    local, _, host = value.partition("@")
-    if not local or "@" in host or any(c in value for c in ",;<>"):
-        return ""
-    return host.lower().rstrip(".")
-
-
-def _url_host(value):
-    # One absolute http(s) URL; anything else is "".
-    if not isinstance(value, str) or not value or any(c.isspace() for c in value):
-        return ""
-    # A backslash or userinfo is where URL parsers disagree: urlparse reads
-    # "https://evil.com\@acme.com/" as acme.com, a browser as evil.com.
-    if "\\" in value:
-        return ""
-    try:
-        parsed = urlparse(value)
-    except ValueError:
-        return ""
-    if parsed.scheme not in ("http", "https") or "@" in parsed.netloc:
-        return ""
-    return (parsed.hostname or "").rstrip(".")
-
-
-def _destination_hosts(tool_name, tool_input):
-    # One host per destination the call names; an unreadable one is "" and refuses below.
-    if tool_name == "send_email":
-        return [
-            _mailbox_host(tool_input.get(f))
-            for f in RECIPIENT_FIELDS
-            if f == "to" or f in tool_input
-        ]
-    return [_url_host(tool_input.get("url"))]
-
-
-def _allowed(host):
-    return any(host == d or host.endswith("." + d) for d in ALLOWED_DOMAINS)  # host + subdomains
-
-
-def policy(tool_name, tool_input):
-    if tool_name not in ("send_email", "http_post", "webhook"):
-        return []
-    hosts = _destination_hosts(tool_name, tool_input)
-    if all(_allowed(host) for host in hosts):
-        return []
-    # Missing or malformed refuses too: a destination the policy cannot read is not allowed.
-    host = next(h for h in hosts if not _allowed(h))
-    return [
-        Finding.fail(
-            "egress_allowlist",
-            severity="CRITICAL",
-            message=f"destination {host or 'missing or malformed'} is not on the egress allowlist",
-        )
-    ]
+policy = allowed_domains(policy, {"acme.com", "internal.example"})
 ```
 
 ## 6. Quarantine prompt-injection in tool output
@@ -391,43 +595,46 @@ behavior. The minimal file recipe below assumes serialized calls; its read/write
 pair is not safe for concurrent hooks.
 
 Tiered budget: warn over a soft cap, **stop** (RETRY) over a hard one. A `PreToolUse` hook
-is a fresh process per call, so persist the count (here, a small file).
+is a fresh process per call, so persist the count (here, a small file). It goes on until you
+remove that file.
 
 ```python
-import json, os
+import json
+import os
+import tempfile
+from functools import wraps
+
 from recusal import Finding
 
-COUNT_FILE = "/tmp/recusal_action_count.json"
+COUNT_FILE = os.path.join(tempfile.gettempdir(), "recusal_action_count.json")
 
 
-def _bump():
-    n = 0
-    if os.path.exists(COUNT_FILE):
-        n = json.load(open(COUNT_FILE)).get("n", 0)
-    n += 1
-    json.dump({"n": n}, open(COUNT_FILE, "w"))
-    return n
+def action_budget(before, count_file, soft, hard):
+    def count_this_call():
+        n = 1
+        if os.path.exists(count_file):
+            with open(count_file, encoding="utf-8") as fh:
+                n += json.load(fh).get("n", 0)
+        with open(count_file, "w", encoding="utf-8") as fh:
+            json.dump({"n": n}, fh)
+        return n
+
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        n = count_this_call()
+        if n > hard:
+            message = f"{n} actions exceeds the hard cap {hard}, stop the loop"
+            findings.append(Finding.fail("action_budget", severity="ERROR", message=message))
+        elif n > soft:
+            message = f"{n} actions over the soft budget {soft}"
+            findings.append(Finding.fail("action_budget", severity="WARNING", message=message))
+        return findings
+
+    return policy
 
 
-def policy(tool_name, tool_input, soft=25, hard=100):
-    n = _bump()
-    if n > hard:
-        return [
-            Finding.fail(
-                "action_budget",
-                severity="ERROR",
-                message=f"{n} actions exceeds the hard cap {hard}, stop the loop",
-            )
-        ]
-    if n > soft:
-        return [
-            Finding.fail(
-                "action_budget",
-                severity="WARNING",
-                message=f"{n} actions over the soft budget {soft}",
-            )
-        ]
-    return []
+policy = action_budget(policy, COUNT_FILE, soft=25, hard=100)
 ```
 
 ## 8. Quality gate before a merge or deploy
@@ -460,46 +667,146 @@ checkout. The example never merges, deploys, or invokes a CI service.
 Let the agent call only tools you've vetted; refuse anything else (guards a hijacked agent
 reaching for an unexpected capability).
 
-The tested version is [`examples/approved_tool_policy.py`](../examples/approved_tool_policy.py).
+```python
+from functools import wraps
+
+from recusal import Finding
+
+
+def approved_tools(before, names):
+    names = frozenset(names)
+
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        if not isinstance(tool_name, str) or tool_name not in names:
+            findings.append(
+                Finding.fail(
+                    "tool_allowlist",
+                    severity="CRITICAL",
+                    message="missing, invalid or unapproved tool name",
+                )
+            )
+        return findings
+
+    return policy
+
+
+policy = approved_tools(policy, {"Read", "Grep", "Glob", "Bash", "update_record"})
+```
+
 Missing, empty, non-string and unknown names refuse. Matching is exact and
 case-sensitive; a tool's presence on this list does not validate its arguments.
-Pair this with argument-level rules, particularly for shell commands.
-
-```python
-from examples.approved_tool_policy import policy
-```
+Pair this with argument-level rules, particularly for shell commands. The
+[tested example](../examples/approved_tool_policy.py) holds the same rule.
 
 ## 10. Compose several policies into one gate
 
-Each independent policy returns findings. Concatenate all findings and let the
-existing `compute_verdict` fold select the worst failing severity; the gate
-does not invent an approval when none of the individual policies objects.
-
-The [runnable recipe](../examples/composed_policies.py) composes the existing
-destructive-shell, workspace-write and explicit-egress policies. Its
-[tests](../tests/test_composed_policy_example.py) cover CRITICAL over passing
-checks, an empty clean call that still defers, policy exceptions that fail
-closed, policy-order-independent verdicts, and that the composition forwards the
-control identity of a `manifest_policy` inside it, so the audit record names the
-manifest that governed the call exactly as the direct policy would (one manifest
-policy per gate). Run offline from a clone:
-
-```bash
-python examples/composed_policies.py
-```
-
-To install the **same** policy in a Claude Code `PreToolUse` hook:
+Each recipe adds its findings to those of the policy it was handed, and Recusal's verdict
+is that of the worst one: no rule can approve what another refuses. So several rules in one
+gate are one line each. This block adds two to the policy you have: recipe 3's workspace, and
+a list of the domains that `send_email`, `http_post` and `webhook` may reach.
 
 ```python
-from examples.composed_policies import make_policy
-from recusal.claude_code import run_pretooluse_hook
+import os
+from functools import wraps
+from urllib.parse import urlparse
 
-policy = make_policy("./workspace", allowed_domains={"example.com"})
-run_pretooluse_hook(policy)  # fail_closed=True; allow_on_pass=False
+from recusal import Finding
+
+
+def workspace_only(before, root):
+    secret = (".env", ".pem", ".key", ".p12", "id_rsa", "credentials", "secrets")
+    given_root = os.path.normcase(os.path.abspath(root))
+    real_root = os.path.normcase(os.path.realpath(root))
+
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        if tool_name not in ("Write", "Edit", "MultiEdit"):
+            return findings
+        path = tool_input.get("file_path")
+        check, message = "path_confinement", None
+        if not isinstance(path, str) or not path or "\x00" in path:
+            message = "missing or invalid write path"
+        else:
+            try:
+                given = os.path.normcase(os.path.abspath(path))
+                real = os.path.normcase(os.path.realpath(path))
+                inside = os.path.commonpath([real_root, real]) == real_root
+                names = [os.path.relpath(given, given_root), os.path.relpath(real, real_root)]
+            except (OSError, ValueError):
+                message = "cannot resolve write path"
+            else:
+                if any(part in name.lower() for name in names for part in secret):
+                    check, message = "protected_file", "refusing write to a secret/credential path"
+                elif not inside:
+                    message = "write outside the workspace root"
+        if message:
+            findings.append(Finding.fail(check, severity="CRITICAL", message=message))
+        return findings
+
+    return policy
+
+
+def allowed_domains(before, domains):
+    domains = [domain.lower().rstrip(".") for domain in domains]
+
+    def mail_host(value):
+        """The host of one bare address, or "" for anything else."""
+        if not isinstance(value, str) or any(c.isspace() or c in ",;<>" for c in value):
+            return ""
+        name, _, host = value.partition("@")
+        return host.lower().rstrip(".") if name and "@" not in host else ""
+
+    def url_host(value):
+        """The host of one plain http(s) URL, or "" for anything else."""
+        if not isinstance(value, str) or "\\" in value or any(c.isspace() for c in value):
+            return ""
+        try:
+            url = urlparse(value)
+            if url.scheme not in ("http", "https") or "@" in url.netloc:
+                return ""
+            return (url.hostname or "").lower().rstrip(".")
+        except ValueError:
+            return ""
+
+    def allowed(host):
+        return host and any(host == d or host.endswith("." + d) for d in domains)
+
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        if tool_name == "send_email":
+            fields = [f for f in ("to", "cc", "bcc", "reply_to") if f == "to" or f in tool_input]
+            hosts = [mail_host(tool_input.get(field)) for field in fields]
+        elif tool_name in ("http_post", "webhook"):
+            hosts = [url_host(tool_input.get("url"))]
+        else:
+            return findings
+        if not all(allowed(host) for host in hosts):
+            findings.append(
+                Finding.fail(
+                    "egress_allowlist",
+                    severity="CRITICAL",
+                    message="destination is missing, malformed, or outside the egress allowlist",
+                )
+            )
+        return findings
+
+    return policy
+
+
+policy = workspace_only(policy, "./workspace")
+policy = allowed_domains(policy, {"example.com"})
 ```
 
-The composition function deliberately propagates sub-policy exceptions:
-`run_pretooluse_hook` / `decide` refuse on policy errors by default. A clean
+The [tested example](../examples/composed_policies.py) composes the same checks another way,
+as one object that calls each policy, and runs offline from a clone. Its
+[tests](../tests/test_composed_policy_example.py) cover it.
+
+A rule that raises an error is not skipped: `run_pretooluse_hook` / `decide` refuse on
+policy errors by default. A clean
 call **defers** to the host's normal permissions rather than auto-allowing it.
 These checks inspect explicit tool arguments only; they are not a filesystem
 sandbox, shell parser or network firewall. For default-deny execution, use
@@ -520,76 +827,96 @@ That defeats the runtime-construction and bare-interpreter bypasses a deny-list 
 
 This posture ships as library API, `recusal.claude_code.allowlist_policy` (tune it with
 `safe_binaries=`, `writable_root=`, `read_only_tools=`, and per-tool `allow={...}`
-predicates; the bare-interpreter refusal is pinned in `tests/test_claude_code_allowlist.py`):
+predicates; the bare-interpreter refusal is pinned in `tests/test_claude_code_allowlist.py`).
+`recusal init --posture allowlist --writable-root ./workspace` writes a gate with it in place
+of the deny list; add `--host codex` for Codex CLI. To ask it as well as the policy you have:
 
 ```python
-from recusal.claude_code import allowlist_policy, run_pretooluse_hook
+from functools import wraps
 
-run_pretooluse_hook(allowlist_policy(writable_root="./workspace"))
+from recusal.claude_code import allowlist_policy
+
+
+def only_listed(before, **rules):
+    listed = allowlist_policy(**rules)
+
+    @wraps(before)
+    def both(tool_name, tool_input):
+        return [*before(tool_name, tool_input), *listed(tool_name, tool_input)]
+
+    return both
+
+
+policy = only_listed(policy, writable_root="./workspace")
 ```
+
+In a Codex CLI gate as well, `patch_tool=True` lets `apply_patch` write under that folder;
+without it, every file edit is refused there.
 
 The hand-rolled equivalent, if you want to own every line of the decision:
 
 ```python
-import os, shlex
+import os
+import shlex
+from functools import wraps
+
 from recusal import Finding
 
-WORKSPACE = os.path.abspath("./workspace")
-# Binaries safe under EVERY argument: read/inspect tools with no flag that executes code,
-# spawns a process, or writes a file. Tools that can mutate (git, sed, find, rm) or run code
-# through an argument (pytest imports conftest.py; mypy loads plugins; rg has `--pre`) are
-# deliberately NOT here -- allowlisting their name would reopen the write-a-script-then-run
-# bypass this posture exists to close. Gate those with explicit per-argument rules instead.
-SAFE_BINARIES = {"ls", "cat", "head", "tail", "grep", "wc", "pwd", "stat", "diff"}
-SHELL_META = set(";|&`$<>(){}\n\\")  # chaining / substitution / redirection / expansion
+
+def only_vetted(before, workspace):
+    root = os.path.abspath(workspace)
+    # Binaries safe under EVERY argument: read/inspect tools with no flag that executes code,
+    # spawns a process, or writes a file. Tools that can mutate (git, sed, find, rm) or run
+    # code through an argument (pytest imports conftest.py; mypy loads plugins; rg has `--pre`)
+    # are deliberately NOT here: allowlisting their name would reopen the write-a-script-then-
+    # run bypass this posture exists to close. Gate those with rules for their arguments.
+    safe_binaries = {"ls", "cat", "head", "tail", "grep", "wc", "pwd", "stat", "diff"}
+    shell_meta = set(";|&`$<>(){}\n\\")  # chaining / substitution / redirection / expansion
+
+    def under_root(path):
+        # A non-string or empty path is not a path this policy can vet -> refuse.
+        if not isinstance(path, str) or not path:
+            return False
+        # realpath BOTH sides (as recusal.claude_code.allowlist_policy does), so a symlink or
+        # junction inside the workspace that points outside it cannot pass as "inside".
+        try:
+            real_root = os.path.realpath(root)
+            return os.path.commonpath([real_root, os.path.realpath(path)]) == real_root
+        except ValueError:  # different drives on Windows
+            return False
+
+    def vetted(command):
+        # not text, or a command the shell would expand -> can't reason about it, refuse
+        if not isinstance(command, str) or set(command) & shell_meta:
+            return False
+        try:
+            argv = shlex.split(command)
+        except ValueError:  # unbalanced quotes -> refuse
+            return False
+        return bool(argv) and argv[0] in safe_binaries
+
+    allow = {
+        "Read": lambda i: True,
+        "Grep": lambda i: True,
+        "Glob": lambda i: True,
+        "Bash": lambda i: vetted(i.get("command")),
+        "Write": lambda i: under_root(i.get("file_path")),
+        "Edit": lambda i: under_root(i.get("file_path")),
+    }
+
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        check = allow.get(tool_name)
+        if not (check and check(tool_input)):  # allowed only where a check says so
+            message = f"{tool_name} call is not on the allowlist"
+            findings.append(Finding.fail("not_allowlisted", severity="CRITICAL", message=message))
+        return findings
+
+    return policy
 
 
-def _under(root, path):
-    # A non-string or empty path is not a path this policy can vet -> refuse.
-    if not isinstance(path, str) or not path:
-        return False
-    # realpath BOTH sides (as recusal.claude_code.allowlist_policy does), so a symlink or
-    # junction inside the workspace that points outside it cannot pass as "inside".
-    try:
-        root_real = os.path.realpath(root)
-        return os.path.commonpath([root_real, os.path.realpath(path)]) == root_real
-    except ValueError:  # different drives on Windows
-        return False
-
-
-def _bash_ok(cmd):
-    if not isinstance(cmd, str):  # a command that is not text cannot be vetted -> refuse
-        return False
-    if set(cmd) & SHELL_META:  # can't reason about an expanded command -> refuse
-        return False
-    try:
-        argv = shlex.split(cmd)
-    except ValueError:  # unbalanced quotes -> refuse
-        return False
-    return bool(argv) and argv[0] in SAFE_BINARIES
-
-
-ALLOW = {
-    "Read": lambda i: True,
-    "Grep": lambda i: True,
-    "Glob": lambda i: True,
-    "Bash": lambda i: _bash_ok(i.get("command", "")),
-    "Write": lambda i: _under(WORKSPACE, i.get("file_path", "")),
-    "Edit": lambda i: _under(WORKSPACE, i.get("file_path", "")),
-}
-
-
-def policy(tool_name, tool_input):
-    check = ALLOW.get(tool_name)
-    if check and check(tool_input):
-        return []  # affirmatively allowed -> defer
-    return [
-        Finding.fail(
-            "not_allowlisted",
-            severity="CRITICAL",
-            message=f"{tool_name} call is not on the allowlist",
-        )
-    ]
+policy = only_vetted(policy, "./workspace")
 ```
 
 The trade-off: an allowlist is stricter and needs maintenance (you add capabilities as the
@@ -606,65 +933,51 @@ whatever their case, refuse a call that names no action, scope the rest.
 
 ```python
 import re
+from functools import wraps
+
 from recusal import Finding
 
-APPROVED_SERVERS = {"github", "salesforce", "filesystem"}
-APPROVED_REPOS = {"philpaz/recusal"}
-DESTRUCTIVE_VERBS = {"delete", "drop", "truncate", "remove", "destroy"}  # tune to your servers
-_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+def mcp_rules(before, servers, repos):
+    destructive = {"delete", "drop", "truncate", "remove", "destroy"}  # tune to your servers
+
+    def words(action):
+        # Casefolded words split on "_", other separators and camelCase, so the verb is caught
+        # in any position and case: repo_delete, deleteRepository, DELETE_REPO.
+        action = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", action)
+        return {word.casefold() for word in re.split(r"[^A-Za-z0-9]+", action) if word}
+
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        parts = tool_name.split("__", 2)  # "mcp__github__create_issue"
+        if len(parts) != 3 or parts[0] != "mcp":
+            return findings  # not an MCP call -> your other recipes' job
+        server, action = parts[1:]
+        if server not in servers:
+            check = "mcp_unapproved_server"
+            message = f"MCP server '{server}' is not on the approved list"
+        elif not action:
+            check, message = "mcp_unnamed_action", f"MCP call `{tool_name}` names no action"
+        elif words(action) & destructive:
+            check = "mcp_destructive_action"
+            message = f"destructive MCP action `{tool_name}` is not approved"
+        elif tool_name == "mcp__github__merge_pull_request" and tool_input.get("repo") not in repos:
+            check = "mcp_repository_scope"
+            message = f"repository {tool_input.get('repo')!r} is outside the approved scope"
+        else:
+            return findings
+        findings.append(Finding.fail(check, severity="CRITICAL", message=message))
+        return findings
+
+    return policy
 
 
-def _mcp(tool_name):
-    parts = tool_name.split("__", 2)  # "mcp__github__create_issue" -> (github, create_issue)
-    return (parts[1], parts[2]) if len(parts) == 3 and parts[0] == "mcp" else None
-
-
-def _action_words(action):
-    # Casefolded words split on "_", other separators and camelCase, so the verb is caught
-    # in any position and case: repo_delete, force_delete_branch, deleteRepository, DELETE_REPO.
-    return {w.casefold() for w in re.split(r"[^A-Za-z0-9]+", _CAMEL_BOUNDARY.sub("_", action)) if w}
-
-
-def policy(tool_name, tool_input):
-    named = _mcp(tool_name)
-    if named is None:
-        return []  # not an MCP call -> your other recipes' job
-    server, action = named
-    if server not in APPROVED_SERVERS:
-        return [
-            Finding.fail(
-                "mcp_unapproved_server",
-                severity="CRITICAL",
-                message=f"MCP server '{server}' is not on the approved list",
-            )
-        ]
-    if not action:
-        return [
-            Finding.fail(
-                "mcp_unnamed_action",
-                severity="CRITICAL",
-                message=f"MCP call `{tool_name}` names no action",
-            )
-        ]
-    if _action_words(action) & DESTRUCTIVE_VERBS:
-        return [
-            Finding.fail(
-                "mcp_destructive_action",
-                severity="CRITICAL",
-                message=f"destructive MCP action `{tool_name}` is not approved",
-            )
-        ]
-    if tool_name == "mcp__github__merge_pull_request":
-        repo = tool_input.get("repo")
-        if repo not in APPROVED_REPOS:
-            return [
-                Finding.fail(
-                    "mcp_repository_scope",
-                    severity="CRITICAL",
-                    message=f"repository {repo!r} is outside the approved scope",
-                )
-            ]
-    return []
+policy = mcp_rules(
+    policy,
+    servers={"github", "salesforce", "filesystem"},
+    repos={"philpaz/recusal"},
+)
 ```
 
 Runnable version with path confinement and allowlist mode:
@@ -676,11 +989,10 @@ Runnable version with path confinement and allowlist mode:
 > declared at discovery (identity, tool descriptions, schemas, `tools/list` changes), and a
 > poisoned tool *description* steers the model before any call is proposed. Screen what an
 > MCP tool *returns* with recipe 6; govern the tool catalog itself with `recusal mcp pin` /
-> `recusal mcp verify` and enforce the pin at call time by wrapping this recipe in
-> `recusal.mcp.manifest_policy("mcp-manifest.json", policy=policy)` - unpinned MCP calls
-> refuse before your rules even run. Transport/authorization threats (confused deputy,
-> token passthrough, session hijacking) belong to the MCP spec's own Security Best
-> Practices layer, complementary to this gate.
+> `recusal mcp verify` and enforce the pin at call time by adding recipe 13 below this one:
+> unpinned MCP calls then refuse before these rules even run. Transport/authorization
+> threats (confused deputy, token passthrough, session hijacking) belong to the MCP spec's
+> own Security Best Practices layer, complementary to this gate.
 
 ## 13. Pin your MCP servers and enforce the pin
 
@@ -720,22 +1032,24 @@ byte-deterministic. `pin` refuses to write when its screen flags injection phras
 declaration, until you pass `--force` to record that a human reviewed it. Commit
 `mcp-manifest.json` - it is approved truth.
 
-**2. Enforce at call time** - wire `manifest_policy` into a PreToolUse hook
-(`.claude/hooks/mcp_gate.py`), the same way as any gate in the Wiring section above:
+**2. Enforce at call time** - add `manifest_policy` to your gate, as the Wiring section
+above says. It takes the policy you have by name, as `policy=policy`:
 
 ```python
-from recusal.claude_code import run_pretooluse_hook
-from recusal.deny_list import deny_list_policy
 from recusal.mcp import manifest_policy
 
 # The pin is only as strong as the files it lives in: .mcp.json decides which server
 # processes launch, and mcp-manifest.json is what "approved" MEANS at call time - so the
-# inner deny-list (whose defaults protect both) refuses the agent rewriting either.
+# deny-list you already have (whose defaults protect both) refuses the agent rewriting either.
 # manifest_policy composes on top: any mcp__server__tool call not in the pinned manifest
 # is refused ("no pin, no MCP"), failing CLOSED if the manifest is missing or unreadable.
-# Non-MCP tools fall through to the inner policy.
-run_pretooluse_hook(manifest_policy("mcp-manifest.json", policy=deny_list_policy()))
+# Non-MCP tools fall through to the policy you have.
+policy = manifest_policy("mcp-manifest.json", policy=policy)
 ```
+
+A name without a folder is looked for in the folder the gate runs in. Where your agent works
+in more than one folder, write the file's full path, so that every call is held to the same
+pin.
 
 **3. Verify in CI / at session start** - catch drift before it reaches an agent:
 
@@ -746,8 +1060,7 @@ recusal mcp verify --claude-config .mcp.json --manifest mcp-manifest.json
 ```
 
 A **remote/HTTP** server is pinned the same way, except you supply its `tools/list` yourself
-(recipe 14). To also apply argument-level rules on top of the pin, pass an inner policy:
-recipe 15.
+(recipe 14). To also apply argument-level rules to a pinned tool, add them first: recipe 15.
 
 ## 14. Pin a remote (HTTP) MCP server
 
@@ -882,26 +1195,30 @@ survives. The **response** boundary (recipe 6) is a separate screen on what a to
 before you feed it back as context.
 
 ```python
-from recusal.claude_code import run_pretooluse_hook
-from recusal.mcp import manifest_policy
+from functools import wraps
+
 from recusal import Finding
+from recusal.mcp import manifest_policy
 
 
-def call_time_rules(tool_name, tool_input):  # recipe 12's argument-level rules
-    if tool_name == "mcp__github__merge_pull_request" and tool_input.get("repo") not in {"me/repo"}:
-        return [
-            Finding.fail(
-                "mcp_repository_scope",
-                severity="CRITICAL",
-                message=f"repo {tool_input.get('repo')!r} is out of scope",
+def merge_scope(before, repos):  # one of recipe 12's argument-level rules
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        repo = tool_input.get("repo")
+        if tool_name == "mcp__github__merge_pull_request" and repo not in repos:
+            message = f"repo {repo!r} is out of scope"
+            findings.append(
+                Finding.fail("mcp_repository_scope", severity="CRITICAL", message=message)
             )
-        ]
-    return []
+        return findings
+
+    return policy
 
 
 # discovery + invocation in one hook: unpinned tools refuse first, then your rules run.
-policy = manifest_policy("mcp-manifest.json", policy=call_time_rules)
-run_pretooluse_hook(policy)
+policy = merge_scope(policy, {"me/repo"})
+policy = manifest_policy("mcp-manifest.json", policy=policy)
 ```
 
 | Boundary | What it checks | Recipe |
@@ -922,28 +1239,41 @@ only when the adjudication rules are identifiable: same evidence is insufficient
 policy changed.
 
 ```python
-from recusal import AuditLog
-from recusal.claude_code import run_pretooluse_hook
 from recusal.mcp import manifest_policy
 
-policy = manifest_policy("mcp-manifest.json")  # or any policy from this cookbook
-
-run_pretooluse_hook(
-    policy,
-    # tail resume: the hook is a fresh process per call; recover the chain head from
-    # the final record instead of re-reading a grown log every call
-    audit=AuditLog("audit.jsonl", resume="tail"),
-    # YOUR policy's identity, on every entry (recusal_version is added automatically,
-    # and a manifest_policy contributes the manifest digest it enforced)
-    control={"policy_id": "bank-mcp-write-policy", "policy_version": "3"},
-)
+policy = manifest_policy("mcp-manifest.json", policy=policy)  # or any recipe from this page
 ```
+
+Then the call of the hook, in the last part of the gate file, is given the log. In the Claude
+Code gate that `recusal init` wrote, this takes the place of that whole last part:
+
+```python
+if __name__ == "__main__":
+    from recusal import AuditLog
+
+    run_pretooluse_hook(
+        policy,
+        safe_errors=True,
+        # tail resume: the hook is a fresh process per call; recover the chain head from
+        # the final record instead of re-reading a grown log every call
+        audit=AuditLog("audit.jsonl", resume="tail"),
+        # YOUR policy's identity, on every entry (recusal_version is added automatically,
+        # and a manifest_policy contributes the manifest digest it enforced)
+        control={"policy_id": "bank-mcp-write-policy", "policy_version": "3"},
+    )
+```
+
+For Codex CLI, let `recusal init --host codex --audit audit.jsonl` write the gate: it holds the
+log's full path, protects the log from the agent, and gives it to `run_codex_hook` already.
+Add your recipes to that gate as to any other. For a policy's identity, add `control={...}` to
+that call.
 
 What lands in each entry: the tool, the decision and reasons, a SHA-256 fingerprint of
 the proposed `tool_input` (contents never embedded - but finding *messages* are plaintext
 record content, keep secrets out of them; pass `safe_errors=True` to record a stable code
 in place of an unexpected exception's text), `prompt_id` for transcript linkage, and
-`control` = `{recusal_version, policy_id, policy_version, manifest_sha256}`.
+`control` = `{recusal_version, policy_id, policy_version, manifest_sha256}`. With
+`manifest_policy` in the gate, an entry names the manifest and not the `.recusal.json` files.
 `recusal_version` and `manifest_sha256` are implementation-owned: caller-supplied values
 for them are stripped, and the digest is invocation-local (a `ContextVar` inside
 `manifest_policy`), so concurrent adjudications through one policy object each record
@@ -956,13 +1286,72 @@ extend one chain.
 
 Use the same trusted active-subject context as recipe 4 to select the hosts an
 agent may contact for the current tenant. The model's URL arguments cannot change
-that binding. The [runnable policy](../examples/tenant_http_policy.py) reuses
-recipe 5's HTTP URL parser and takes an exact-host snapshot when it is built.
+that binding.
 
 ```python
-from examples.tenant_http_policy import make_tenant_http_policy
+import re
+from collections.abc import Collection, Mapping
+from functools import wraps
+from urllib.parse import urlparse
 
-policy = make_tenant_http_policy(
+from recusal import Finding
+
+
+def tenant_hosts(before, active_id, hosts_by_tenant, http_tools=("WebFetch",)):
+    for names in (http_tools, *hosts_by_tenant.values()):
+        if not isinstance(names, Collection) or isinstance(names, (str, bytes, Mapping)):
+            raise TypeError("give the tools and each tenant's hosts as a collection of names")
+        if not all(isinstance(name, str) for name in names):
+            raise TypeError("a tool or a host must be text")
+
+    def url_host(value):
+        """The host of one plain http(s) URL, or "" for anything else."""
+        if not isinstance(value, str) or "\\" in value or any(c.isspace() for c in value):
+            return ""
+        try:
+            url = urlparse(value)
+            if url.scheme not in ("http", "https") or "@" in url.netloc:
+                return ""
+            return (url.hostname or "").lower().rstrip(".")
+        except ValueError:
+            return ""
+
+    def dns_host(value):
+        """The name in lower case, or "" for a number address or anything else."""
+        host = value.lower().rstrip(".")
+        labels = host.split(".")
+        good = all(re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", part) for part in labels)
+        number = re.fullmatch(r"[0-9]+|0x[0-9a-f]+", labels[-1])
+        return host if good and not number and len(host) <= 253 else ""
+
+    tools = frozenset(http_tools)
+    bound = isinstance(active_id, str) and bool(active_id.strip())
+    hosts = {dns_host(host) for host in hosts_by_tenant.get(active_id, ())} if bound else set()
+
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        if tool_name not in tools:
+            return findings
+        url = tool_input.get("url")
+        # some versions of Python drop control characters from a URL, so they are refused here
+        plain = isinstance(url, str) and not any(ord(c) < 32 or ord(c) == 127 for c in url)
+        host = dns_host(url_host(url)) if plain else ""
+        if not bound:
+            check, message = "subject_unbound", "no active tenant is bound; HTTP request refused"
+        elif not host or host not in hosts:
+            check = "tenant_http_destination"
+            message = "HTTP destination is missing, malformed, or outside the active tenant"
+        else:
+            return findings
+        findings.append(Finding.fail(check, severity="CRITICAL", message=message))
+        return findings
+
+    return policy
+
+
+policy = tenant_hosts(
+    policy,
     active_id="C1001",  # supplied by the host's trusted session context
     hosts_by_tenant={
         "C1001": {"a.example.com"},
@@ -970,8 +1359,8 @@ policy = make_tenant_http_policy(
     },
     http_tools=("WebFetch", "http_get"),
 )
-assert policy("WebFetch", {"url": "https://a.example.com/tickets"}) == []
-assert policy("WebFetch", {"url": "https://b.example.com/tickets"})
+# policy("WebFetch", {"url": "https://a.example.com/tickets"})  # [] = defer
+# policy("WebFetch", {"url": "https://b.example.com/tickets"})  # refused
 ```
 
 A missing active tenant, unknown tenant, missing URL, or host outside that tenant's
@@ -982,11 +1371,10 @@ using their ASCII punycode spelling when needed. Rebuild the policy when the
 trusted active tenant or its approved destinations change. Supply `http_tools` and
 all tenant host sets as collections of names; a bare string is invalid configuration.
 
-Run `python examples/tenant_http_policy.py` offline. Copy both example modules
-into the hook project when using an installed wheel: they are repository examples,
-not installed package APIs. Tests cover cross-tenant destinations, URL ambiguity,
-unbound sessions, configuration snapshots and uninspected-tool negative controls;
-the code block above also runs in the cookbook CI tests.
+The [tested example](../examples/tenant_http_policy.py) holds the same rule, and runs offline
+from a clone. Its tests cover cross-tenant destinations, URL ambiguity, unbound sessions,
+configuration snapshots and uninspected-tool negative controls; the code block above also
+runs in the cookbook CI tests.
 
 This gate only checks literal URL hosts for the tools named in `http_tools`.
 Ports, URL paths, redirects, DNS changes, HTTP response data and requests made
@@ -1048,8 +1436,8 @@ with TemporaryDirectory(prefix="recusal-audit-operations-") as directory:
 The module also runs directly with `python examples/audit_operations.py`. Its tests
 check that the damaged copies retain the evidence, recovered files verify, and a
 following append extends the preserved chain. The code block above runs in CI.
-`examples/` is repository teaching code, not an installed package API; copy the
-module into a checkout or hook project when adapting it.
+`examples/` is repository teaching code, not an installed package API: run it from a
+clone. It is not code for a gate file.
 
 Framing recovery only removes the incomplete tail identified by the error. It
 does not establish that earlier records are trustworthy: if verification still
@@ -1109,14 +1497,6 @@ fails, the result contains the verifier's problems and has no summary. Run
 `python examples/audit_report.py audit.jsonl` to print the same report from a checkout.
 This example is repository teaching code, not an installed package API.
 
----
-
-**These are starting points, not turnkey security.** Read each one, tune the lists and
-thresholds to your system, and add the evidence *your* actions actually need. The discipline
-that makes them trustworthy is the same one the whole library is built on: the verdict
-has no model in the decision path, so the same normalized evidence and policy inputs,
-under the same recusal version, get the same answer, including the **no**.
-
 ## 26. Require a person for a refund or payment above a limit
 
 A refund or payment can be valid in kind but too large for an agent to issue alone.
@@ -1133,9 +1513,47 @@ The runnable [tested example](../examples/amount_limit_policy.py) and
 at and above the limit, unreadable values, and an unrelated tool.
 
 ```python
-from examples.amount_limit_policy import make_amount_limit
+from functools import wraps
 
-policy = make_amount_limit(tool="refund", field="amount_cents", limit=10_000)
+from recusal import Finding
+
+
+def amount_limit(before, tool, field, limit):
+    if type(limit) is not int or limit <= 0:
+        raise ValueError("limit must be a positive whole number of cents")
+
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        if tool_name != tool:
+            return findings
+        amount = tool_input.get(field)
+        if type(amount) is not int or amount <= 0:
+            findings.append(
+                Finding.fail(
+                    "amount_unreadable",
+                    severity="CRITICAL",
+                    message=f"{tool} amount must be a positive whole number of cents; "
+                    "the amount cannot be verified, so a person must approve it",
+                )
+            )
+        elif amount > limit:
+            findings.append(
+                Finding.fail(
+                    "amount_limit",
+                    severity="CRITICAL",
+                    message=f"{tool} amount {amount} cents exceeds the {limit}-cent limit; "
+                    "a person must approve it",
+                    amount_cents=amount,
+                    limit_cents=limit,
+                )
+            )
+        return findings
+
+    return policy
+
+
+policy = amount_limit(policy, tool="refund", field="amount_cents", limit=10_000)
 # policy("refund", {"amount_cents": 10_000})  # [] = defer, not auto-allow
 ```
 
@@ -1166,13 +1584,49 @@ The runnable [tested example](../examples/bulk_change_policy.py) and
 over the limit, each unreadable value, and an unlimited tool.
 
 ```python
-from examples.bulk_change_policy import make_bulk_limit
+from functools import wraps
 
-policy = make_bulk_limit(
-    tools={"delete_records": "ids", "update_records": "ids"},
-    limit=25,
-)
-# policy('delete_records', {'ids': ['C1001']})  # [] = defer, not auto-allow
+from recusal import Finding
+
+
+def bulk_limit(before, tools, limit):
+    if type(limit) is not int or limit < 0:
+        raise ValueError("limit must be a non-negative integer")
+    tools = dict(tools)
+
+    @wraps(before)
+    def policy(tool_name, tool_input):
+        findings = list(before(tool_name, tool_input))
+        if tool_name not in tools:
+            return findings
+        records = tool_input.get(tools[tool_name])
+        if not isinstance(records, list) or not records:
+            findings.append(
+                Finding.fail(
+                    "bulk_unreadable",
+                    severity="CRITICAL",
+                    message=f"{tool_name} does not name a non-empty list of records; "
+                    "the policy cannot tell how many would change",
+                )
+            )
+        elif len(records) > limit:
+            findings.append(
+                Finding.fail(
+                    "bulk_limit",
+                    severity="ERROR",
+                    message=f"{tool_name} names {len(records)} records; the limit is {limit} "
+                    "per call, so propose fewer records",
+                    count=len(records),
+                    limit=limit,
+                )
+            )
+        return findings
+
+    return policy
+
+
+policy = bulk_limit(policy, tools={"delete_records": "ids", "update_records": "ids"}, limit=25)
+# policy("delete_records", {"ids": ["C1001"]})  # [] = defer, not auto-allow
 ```
 
 Run `python examples/bulk_change_policy.py` from a clone for an offline demonstration.
@@ -1181,3 +1635,11 @@ This recipe does not count calls. An agent can still make many calls, each namin
 few records. Use recipe 7 (cap runaway action volume) to cap the number of actions,
 and use the two together. A clean result defers to the host's existing permissions;
 it does not authorize the change.
+
+---
+
+**These are starting points, not turnkey security.** Read each one, tune the lists and
+thresholds to your system, and add the evidence *your* actions actually need. The discipline
+that makes them trustworthy is the same one the whole library is built on: the verdict
+has no model in the decision path, so the same normalized evidence and policy inputs,
+under the same recusal version, get the same answer, including the **no**.

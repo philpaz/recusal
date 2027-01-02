@@ -1,0 +1,31 @@
+# 30 lines of everyday work that go into a folder first
+cd src && python -m pytest -q
+cd src; ls -la
+cd frontend && npm ci && npm run build
+cd ../other && git status --short
+cd "$HOME/projects/app" && git pull --ff-only
+cd build && cmake .. && make -j4
+cd docs && make html; cd ..
+cd /tmp && curl -sSLO https://example.com/data.csv
+cd src && mv old_name.py new_name.py
+cd src; mv notes.txt ../notes/
+cd dist && cp app.whl ../../releases/
+cd notes; cp -r drafts drafts-2
+cd src || exit 1
+cd src || { echo "no src here"; exit 1; }
+cd packages/core && uv venv && uv sync
+cd services/api && python -m venv .venv && .venv/bin/pip install -e .
+cd services/api; source .venv/bin/activate; pytest -q
+cd ../other && .venv/bin/python -m pytest -q
+cd ../other && mv .venv .venv-old && python -m venv .venv
+cd ../other && uv venv --clear && uv sync
+(cd src && tar czf ../src.tgz .)
+(cd frontend; npm test); echo "done"
+(cd ../other && git log --oneline -5)
+pushd src && ls && popd
+pushd ../other; git fetch; popd
+cd src && ln -s ../shared data
+cd "$(git rev-parse --show-toplevel)" && ls
+for d in api web; do (cd "$d" && npm test); done
+cd infra && terraform init && terraform plan -out plan.bin
+cd logs; mv server.log server.old.log; cd -

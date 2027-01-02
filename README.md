@@ -89,20 +89,23 @@ full](https://github.com/philpaz/recusal/blob/main/SECURITY.md#things-worth-know
 [How it works](#how-it-works) · [CI](#gate-your-ci) ·
 [Built to be checked](#built-to-be-checked) · [Documentation](#documentation)
 
-> **New with 0.23.2**
+> **New with 0.23.3**
 >
-> The deny-list reads more of a line. A dangerous option is found after a long list of names,
-> and after a `;`, `|` or `&` that ends no command (`git clean 2>&1 -fdx`). A copy of a whole
-> home folder is refused with its options written apart too (`cp -r -f ~ /o`). A quote the
-> shell takes for a letter hides less of what follows it (`echo it\'s; cat ~/.npmrc` is
-> refused). PowerShell's curly quotes and long dashes are read as PowerShell reads them. The
-> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0232---2026-12-29)
-> says what this costs in ordinary lines newly refused, and
-> [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md) what a line can still hide.
-> **Existing projects:** nothing to repair.
-> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.23.2
-> differs from 0.23.1 in `deny_list`, `_credentials`, `_powershell`, `codex` and
-> `_sessions`, in the words of `settings` and `__main__`, and in `__init__` for the version.
+> The gate refuses more commands that would switch it off: ones that remove its files or write
+> over them (`trash .claude`, or an archive unpacked into `.claude/hooks`), and ones that move or
+> clear the Python environment it runs from (`mv .venv old`). `git clean` deletes files git keeps
+> no copy of, and is refused with or without `-f`; `git clean -n`, which lists them, passes. A
+> very long or deeply nested command is read further than before, or refused as not read whole.
+> And a new gate starts in a way that lets no start-up file of your project run before it. The
+> [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md#0233---2027-01-09)
+> says what this costs in ordinary commands newly refused, and
+> [`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md) what a command can still hide.
+> **Existing projects:** your gate keeps working. `recusal init --repair-launcher` gives it the new
+> start and keeps your policy, and `recusal doctor` says whether it has it.
+> Each adapter is on PyPI under its own name and version. Under `recusal/`, 0.23.3
+> differs from 0.23.2 in `deny_list`, `_credentials`, `_powershell`, `_control_cwd`, `claude_code`,
+> `codex`, `settings` and `__main__`, in the new `_environment`, `_gate_start` and
+> `_gate_recusal`, and in `__init__` for the version.
 > Earlier releases are in the [changelog](https://github.com/philpaz/recusal/blob/main/CHANGELOG.md) too.
 
 <p align="center">
@@ -373,7 +376,12 @@ scaffolds `.claude/hooks/recusal_gate.py` (the deny-list starter, edit it, it's 
 registers the fail-closed launcher in `.claude/settings.json`, merging with (never
 clobbering) an existing file; an existing gate file is never overwritten, and re-running
 changes nothing (where it keeps a gate written before 0.22 beside a settings file, it says
-that gate ignores the file). The gate reads the settings file
+that gate ignores the file, and where it keeps a gate with an earlier start, it names the
+repair, `recusal init --repair-launcher`). The gate starts without Python's site module and
+finds recusal itself, so install recusal as a package for the Python that runs the gate, not
+editable (without `-e`), and keep the gate's own code in the gate file: it can import recusal
+and Python's standard library, and every call is refused where it imports anything else. The
+gate reads the settings file
 ([`.recusal.json`](#change-the-default-without-code-recusaljson-beta)), and `init` asks
 once, at a terminal, whether to allow routine cleanup. `--posture allowlist` scaffolds the
 default-deny variant instead. Claude Code
@@ -438,10 +446,13 @@ release-boundary Sigstore signatures, and PyPI's own attestation yourself, negat
 controls included.
 
 <details>
-<summary><b>The manual path, exit-code semantics, and Windows</b> (what <code>recusal init</code> writes, stated exactly)</summary>
+<summary><b>The manual path, exit-code semantics, and Windows</b> (a gate file of your own, and its launcher, stated exactly)</summary>
 
-Prefer to see exactly what it writes? The manual path is the same two pieces. Register a
-hook in `.claude/settings.json`:
+Prefer to write it yourself? The manual path is the same two pieces, a hook and a gate file. A
+gate file of your own imports recusal the ordinary way, so this launcher starts Python with its
+site module; the one `recusal init` registers starts it with `-I -S` and asks the gate file for
+recusal ([`SECURITY.md`](https://github.com/philpaz/recusal/blob/main/SECURITY.md) says what
+each keeps out). Register a hook in `.claude/settings.json`:
 
 ```json
 { "hooks": { "PreToolUse": [
@@ -495,8 +506,9 @@ scaffolds `.codex/hooks/recusal_gate.py` (the same deny-list starter; `--posture
 for default-deny) and registers it in `.codex/hooks.json` for every tool, with
 `"onFailure": "block"`, merging with an existing file. `--scope user` registers it in your
 Codex folder (`CODEX_HOME`, else `~/.codex`) for every project instead. The hook names the
-interpreter and the gate by absolute path and starts Python isolated (`-I`), so no
-`PYTHONPATH` and no user site folder reaches it; `init` refuses an interpreter that cannot
+interpreter and the gate by absolute path and starts Python isolated and without its site
+module (`-I -S`), so no `PYTHONPATH`, no user site folder, no path file and no start-up file
+reaches it; `init` refuses an interpreter that cannot
 initialize the selected starter policy that way, refuses to add to a `hooks.json` that Codex would not load, and warns
 when the interpreter is inside the project, where the agent can write. Which `hooks.json` files
 Codex loads is tested against 1,269 cases recorded from Codex's own reader
@@ -542,7 +554,7 @@ write, truncation, move or delete of the log or its `.lock` file is refused when
 or a file tool names it by its absolute path, from the project folder or from the home
 folder (`~`), and reading it stays allowed. The deny-list also reads a command's words
 under each folder it moves into with `cd`, `pushd` or `Set-Location`, with variables read as
-set, to 1,024 characters, and from the folder the call runs in (`cd audit && rm
+set, and from the folder the call runs in (`cd audit && rm
 recusal.jsonl`, `D=audit; rm $D/recusal.jsonl`), and it refuses moving or removing the
 log's folder or a folder between it and the project. It does not see the log named by a
 wildcard (`rm audit/recusal.jsonl` is refused), nor a path a program computes
@@ -850,8 +862,9 @@ does: when its loops make more than 16 copies of it; it has more than 64 reading
 hashtables written out it passes 16,384 characters; a list or a loop
 holds more than 256 items; it sets more than 64 variables; a value passes 4,096 characters;
 a form that is not worked out holds more than 16 texts; its brackets nest deeper than 64; a
-script lies more than eight strings deep; its texts spell more than 64 protected names; or
-reading it takes more than 100,000 steps.
+script lies more than eight strings deep; its texts spell more than 64 protected names; a
+`-replace` pattern has more than 4,096 parts; `-f` asks for a width of more than 4,096; more
+than eight assignments stand one inside another; or reading it takes more than 100,000 steps.
 
 `tools/pwsh_check.py` ran 13,000 generated lines in Windows PowerShell 5.1 (seed 1 with
 `--count 1000`, seeds 2 to 7 with `--count 2000`): PowerShell wrote a protected path on
@@ -917,7 +930,8 @@ writes*. These are outside it, so each passes with the path written out on the l
   (`gcm | ? Name -like 'Set-Cont*' | % { & $_ x }`), one asked of
   `$ExecutionContext.InvokeCommand`;
 - a program of its own that writes the file or folder it is given and is none of those
-  above: an unpacker (`tar -C`, `7z -o`, `unzip -d`), a compiler's or a converter's `-o`,
+  above: an unpacker other than `tar`, `unzip` and `python -m zipfile`, a compiler's or a
+  converter's `-o`,
   `reg export`, `sdelete`, Windows' `replace`;
 - numbers that are worked out before they are letters: a sum inside the list of numbers
   (`45+1` for 46), a text split into numbers;
@@ -941,8 +955,8 @@ interactive-session check reads the command text, as bash reads it and as PowerS
 reads it (its blocks, groups, assignments and `Invoke-Expression` included), and refuses a line longer than 32,768 characters or nested more than six levels
 deep rather than pass it unread; a program it does not know, an option value that looks like
 a script, or a shell construct it does not model can still leave a session open. The deny-list reads
-text too: a name built at run time, or a tool that unpacks files (`git apply`, `tar`,
-`unzip`), can still reach a protected path, and so can a variable the line never sets read as
+text too: a name built at run time, or one that stands inside an archive or a patch file and
+not on the line, can still reach a protected path, and so can a variable the line never sets read as
 empty inside a path (`> .codex/${u}hooks.json`), a replacing form on a variable set empty
 (`u=; > ${u/#/.codex}/hooks.json`), and a loop inside a loop whose items come from the outer
 loop's. A project hook does not cover a Codex the agent
@@ -1152,7 +1166,9 @@ home folder, for every project, and `.recusal.json` at a project's root.
   `node_modules`: a recursive `rm` of that folder, directly under the project root, is no
   longer refused for being destructive (every other check still runs). A separate entry,
   `{"rule": "destructive_command", "git": ["clean -fdx"]}`, does the same for `git clean`
-  with any of `-f`, `-d`, `-x` and no path. Recusal then stops refusing; Claude Code's or
+  with one or more of `-f`, `-d`, `-x` and no path. Without that entry every `git clean` is
+  refused, with `-f` or not, but for a dry run (`-n`) without `-f` and a call for its help; with
+  it, `git clean` with no option and with `-i` still are. Recusal then stops refusing; Claude Code's or
   Codex's own permission checks still decide whether the call runs. `recusal init` asks
   once, at a terminal, whether to write the cleanup entry, and only where the gate it
   leaves reads settings files and has a project root (`--allow-cleanup yes|no` answers
@@ -1564,7 +1580,7 @@ including the negative case: a tampered audit log must make the gate refuse):
 - uses: actions/setup-python@v6
   with:
     python-version: "3.12"
-- uses: philpaz/recusal@v0.23.2   # or pin an immutable commit SHA for stronger provenance
+- uses: philpaz/recusal@v0.23.3   # or pin an immutable commit SHA for stronger provenance
   with:
     findings: reports/findings.json   # RETRY exits 1, FAIL exits 2 → the merge is blocked
     audit-log: reports/audit.jsonl

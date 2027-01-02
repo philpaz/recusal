@@ -16,6 +16,7 @@ The deny-list engine is imported from the installable package (``recusal.deny_li
 dogfood hook is a thin shim over it, exercised end-to-end in tests/test_dogfood.py.
 """
 
+import gc
 import os
 
 import pytest
@@ -293,9 +294,18 @@ def test_oversized_command_fails_closed():
 def test_pathological_input_is_bounded(payload):
     import time
 
-    start = time.perf_counter()
-    _ = d(payload)  # decision itself doesn't matter; it must return fast
-    assert time.perf_counter() - start < 1.0, "possible ReDoS / non-linear matcher"
+    # The clock is for the gate. A run of every test holds some millions of objects by now, and a
+    # collection that falls in here and goes over them takes many times what the gate does; so
+    # they are left out of it, and what the gate itself makes is still collected in its time.
+    gc.collect()
+    gc.freeze()
+    try:
+        start = time.perf_counter()
+        _ = d(payload)  # decision itself doesn't matter; it must return fast
+        took = time.perf_counter() - start
+    finally:
+        gc.unfreeze()
+    assert took < 1.0, "possible ReDoS / non-linear matcher"
 
 
 # --- symlink / TOCTOU: best-effort realpath resolution (the innocent-name attack) --------

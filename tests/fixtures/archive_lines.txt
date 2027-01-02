@@ -1,0 +1,41 @@
+# 40 lines of everyday work with the programs that unpack, fetch, split and patch
+tar -xf dist/app.tar.gz -C build
+tar xzf vendor.tgz --directory third_party
+tar --directory=build/out -xf app.tar
+mkdir -p build && tar -xzf app.tgz -C build --strip-components=1
+tar -xf app.tar
+tar xvf release.tar.gz && ls
+tar -tf backup.tar
+tar -tzf backup.tgz | grep .claude
+tar -czf claude-backup.tgz .claude
+tar -cf hooks.tar -C .claude hooks
+tar czf codex.tgz .codex .claude
+tar czf - .claude/hooks | wc -c
+unzip app.zip -d build
+unzip -o assets.zip -d public/assets
+unzip app.zip
+unzip -l backup.zip
+unzip -p backup.zip .claude/settings.json | head
+zip -r claude-backup.zip .claude
+wget -P downloads https://example.com/data.csv
+wget --directory-prefix=downloads https://example.com/a.tgz
+wget https://example.com/data.csv
+wget -qO- https://example.com/version.txt
+scp build/app.tgz host:/srv/app/
+scp host:/var/log/app.log logs/
+scp -r .claude/skills host:backup/
+split -b 10m big.log parts/big-
+split -l 1000 data.csv
+patch -p1 < fix.patch
+patch src/app.py < fix.patch
+git diff > fix.patch && patch -R -p1 < fix.patch
+sed -n 'w out.txt' in.txt
+sed -n 's/old/new/w changed.txt' src/app.py
+sed -n '1,40p' .claude/hooks/recusal_gate.py
+python -m zipfile -e wheel.whl build/wheel
+python -m zipfile -l wheel.whl
+python -m zipfile -c hooks.zip .claude/hooks
+cat .claude/hooks/recusal_gate.py | head -n 20
+ls -la .claude/hooks && tar -tf hooks.tar
+ditto build/App.app /Applications/App.app
+echo "unpack it with tar -xf x.tar -C .claude" >> notes.md

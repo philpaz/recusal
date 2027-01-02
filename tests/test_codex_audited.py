@@ -23,6 +23,7 @@ import pytest
 import recusal.__main__ as cli
 from recusal import audit as audit_mod
 from recusal import codex
+from recusal._gate_start import CODEX, start_is_ours, without_start
 from recusal.audit import AuditLog, load, verify_file
 from recusal.deny_list import (
     CODEX_READ_ONLY_TOOLS,
@@ -113,6 +114,7 @@ def _with(gate, tmp_path, name, lines):
 #: root written as ROOT): a gate installed without --audit is that gate, byte for byte. The
 #: deny-list gate's changed once since, on purpose, in 0.22: it applies the settings files
 #: (settings_policy, the project root where the gate is installed); the allowlist's has not.
+#: From 0.23.3 a gate also has the start that finds recusal: the hash is of the rest.
 _UNAUDITED = {
     "deny-list": "d97a93ecabef17213fd09b10f98b149682d9d514e3d7ad054c68a6a7d8599cc4",
     "allowlist": "a1eaf12a50240742ec1e601436efa0b632a80ffea737b3c8a348c1d62f52de47",
@@ -123,6 +125,8 @@ _UNAUDITED = {
 def test_a_gate_without_audit_is_byte_identical_to_before(tmp_path, posture):
     root = str(tmp_path / "root")
     source = codex.gate_source(posture, root if posture == "allowlist" else None)
+    assert start_is_ours(source, CODEX)
+    source = without_start(source)
     if posture == "allowlist":
         assert source.count(repr(root)) == 1
         source = source.replace(repr(root), "ROOT")

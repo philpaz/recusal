@@ -111,6 +111,7 @@ from typing import (
     Tuple,
 )
 
+from ._gate_start import read_code, start_is_ours, without_start
 from .evidence import Finding, compute_verdict
 
 #: The name of the settings file, in the home folder and at a project's root.
@@ -871,7 +872,9 @@ _CODEX_0_21 = (
 
 
 def _as_written_by_0_21(source: str, now: Tuple[str, ...], then: Tuple[str, ...]) -> str:
-    """A 0.22 deny-list gate's text as 0.21.0 wrote it: each changed passage put back."""
+    """A deny-list gate's text as 0.21.0 wrote it: no start part, each changed passage put
+    back."""
+    source = without_start(source)
     for new, old in zip(now, then):
         if source.count(new) != 1:
             raise ValueError("the 0.22 gate template changed; update its 0.21.0 passages")
@@ -961,14 +964,28 @@ def gate_shape(gate_source: str) -> Tuple[str, bool]:
     other gate, an edited one included, is ``"custom"``: what it does is not established
     here, and doctor says so rather than guess. With it, whether the template records to an
     audit log (configured to record; an entry written shows only in the log itself)."""
+    if start_is_ours(gate_source):
+        gate_source = without_start(gate_source)  # a gate from before 0.23.3 has none
     try:
         tree = ast.parse(gate_source)
     except (SyntaxError, ValueError):
         return "custom", False
     for kind, audited, template in gate_templates():
-        if _same_tree(tree, ast.parse(template)):
+        if _same_tree(tree, ast.parse(without_start(template))):
             return kind, audited
     return "custom", False
+
+
+def gate_has_root(gate_source: str) -> Optional[bool]:
+    """Whether a gate init writes that reads settings files has a project root, the folder above
+    the one it is installed in: False for the Codex gate for every project, wherever its file
+    stands. None for any other gate."""
+    if gate_shape(gate_source)[0] != "settings":
+        return None
+    for node in ast.walk(ast.parse(without_start(gate_source))):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "settings_policy":
+            return not (isinstance(node.args[0], ast.Constant) and node.args[0].value is None)
+    return None
 
 
 def cleanup_unused_by(gate_path: str, project_root: Optional[str]) -> Optional[str]:
@@ -978,8 +995,7 @@ def cleanup_unused_by(gate_path: str, project_root: Optional[str]) -> Optional[s
     directly under one. ``project_root`` is the root the gate uses (None for a gate with
     none, such as a Codex gate installed for every project)."""
     try:
-        with open(gate_path, encoding="utf-8") as f:
-            source = f.read()
+        source = read_code(gate_path)
     except (OSError, ValueError):
         return "the gate here could not be read"
     shape, _audited = gate_shape(source)
@@ -1008,8 +1024,7 @@ def kept_gate_warnings(
     beside a settings file is named at the moment the person reruns init, not only when
     they think to run doctor. A gate that cannot be read gives none (doctor reports it)."""
     try:
-        with open(gate_path, encoding="utf-8") as f:
-            source = f.read()
+        source = read_code(gate_path)
     except (OSError, ValueError):
         return []
     return [
@@ -1019,8 +1034,17 @@ def kept_gate_warnings(
     ]
 
 
+#: What doctor says of settings files where it could not establish which recusal the gate runs
+#: with: the line on the recusal and the line on the files both say it with this.
+NOT_CHECKED = "whether the gate applies them was not checked"
+
+
 def doctor_settings_findings(
-    gate_source: str, project_root: Optional[str], home: Optional[str] = None
+    gate_source: str,
+    project_root: Optional[str],
+    home: Optional[str] = None,
+    *,
+    in_force: bool = True,
 ) -> List[Finding]:
     """What ``doctor`` says about the settings files for an installed gate, read from the
     gate's code (:func:`gate_shape`): whether it reads them (a gate written before 0.22 does
@@ -1029,17 +1053,36 @@ def doctor_settings_findings(
     root the gate uses or that it has none, and whether it is configured to record its
     decisions to an audit log (an exception is on a record only where one is kept).
 
-    ``project_root`` is the root the gate uses (None for a gate with none); ``home`` the
-    folder holding the user's settings file (the home folder by default)."""
+    ``project_root`` is the root the gate uses (None for a gate with none), or the project a
+    gate for every project was put into: that gate reads no project's file, and one that is
+    there is named. ``home`` is the folder holding the user's settings file (the home folder by
+    default). ``in_force``: whether the recusal the gate runs with is known to apply the files;
+    where it is not, they are only said to be found."""
     home_folder = home if home is not None else os.path.expanduser("~")
     shape, audited = gate_shape(gate_source)
+    unread: List[Finding] = []
+    if project_root and gate_has_root(gate_source) is False:
+        file, home_file = (os.path.join(f, SETTINGS_NAME) for f in (project_root, home_folder))
+        if os.path.isfile(file) and not (
+            os.path.isfile(home_file) and os.path.samefile(file, home_file)
+        ):
+            unread.append(
+                Finding.fail(
+                    "settings_unread",
+                    severity="WARNING",
+                    message=f"the gate here does not read {file}: it is the gate for every "
+                    "project, which has no project root, so what that file says is not applied. "
+                    "Move the gate aside and run init again to write one for this project",
+                )
+            )
+        project_root = None
     present = [
         os.path.join(folder, SETTINGS_NAME)
         for folder in (home_folder, project_root)
         if folder and os.path.isfile(os.path.join(folder, SETTINGS_NAME))
     ]
     exists = f"{', '.join(present)} exists, but " if present else ""
-    findings: List[Finding] = []
+    findings: List[Finding] = unread
     if shape == "allowlist":
         findings.append(
             Finding.ok(
@@ -1096,10 +1139,15 @@ def doctor_settings_findings(
         else "this gate has no project root; project settings are not applied"
     )
     files = ", ".join(settings.sources) if settings.sources else "no settings file"
+    said = f"settings in force: {files}; "
+    if not in_force:
+        said = f"settings found: {files}; "
+        if settings.sources:
+            said += f"{NOT_CHECKED}. If it does: "
     findings.append(
         Finding.ok(
             "settings_file",
-            message=f"settings in force: {files}; {where}{_what_settings_do(settings, project_root)}",
+            message=f"{said}{where}{_what_settings_do(settings, project_root)}",
             sources=list(settings.sources),
             sha256=settings.sha256,
         )

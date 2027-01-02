@@ -1,0 +1,41 @@
+# 40 lines of everyday work with a project's environment, named as `.venv`
+source .venv/bin/activate
+. .venv/Scripts/activate && pytest -q
+.venv/bin/python -m pytest -q
+.venv/bin/python -m pytest -q 2>&1 | tail -n 5
+.venv/Scripts/python.exe -m pip install -r requirements.txt
+.venv/bin/pip install --upgrade pip setuptools wheel
+.venv/bin/pip uninstall -y requests
+.venv/bin/pip freeze > requirements.txt
+.venv/bin/pip list --outdated
+uv pip install --python .venv/bin/python ruff
+uv venv
+uv sync --frozen && uv run pytest
+python -m venv .venv && .venv/bin/pip install -e .
+python3 -m venv .venv --prompt app
+test -d .venv || python -m venv .venv
+ls -la .venv
+ls .venv/lib/python3.12
+du -sh .venv
+cat .venv/pyvenv.cfg
+grep -rn "def main" --exclude-dir=.venv .
+find . -path ./.venv -prune -o -name '*.py' -print
+echo ".venv/" >> .gitignore
+tar czf src.tgz --exclude=.venv src
+rsync -a --exclude .venv ./ backup/
+git status --ignored .venv
+.venv/bin/ruff check src && .venv/bin/ruff format src
+.venv/bin/python manage.py migrate
+.venv/bin/mypy src > mypy.txt 2>&1
+cp .venv/bin/activate notes/activate.txt
+cp .venv/pyvenv.cfg /tmp/pyvenv.cfg.txt
+mv dist old-dist && .venv/bin/python -m build
+ln -s ../shared data && .venv/bin/python load.py data
+cp -r src build && .venv/bin/python -m compileall build
+mv .venv-old /tmp/venv-old
+cp -r ../other/.venv-backup .venv-old
+export VIRTUAL_ENV="$PWD/.venv" PATH="$PWD/.venv/bin:$PATH"
+which python; .venv/bin/python -c "import sys; print(sys.prefix)"
+docker run -v "$PWD:/app" --mount type=volume,dst=/app/.venv app pytest
+nohup .venv/bin/uvicorn app:api --port 8000 > server.log 2>&1 &
+.venv/bin/python -m pip install . --no-deps && .venv/bin/app --version

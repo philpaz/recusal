@@ -426,25 +426,21 @@ def test_no_exception_text_site_in_the_decision_boundary_bypasses_the_formatter(
 
 @pytest.mark.parametrize("posture", ["deny-list", "allowlist"])
 def test_a_gate_written_by_recusal_init_selects_safe_errors(tmp_path, posture):
-    import os
     import subprocess
-    import sys
-    from pathlib import Path
 
-    from recusal.__main__ import gate_source
+    import installed_python
+
+    from recusal.__main__ import NO_SITE, gate_source
 
     source = gate_source(posture)
     assert "run_pretooluse_hook(policy, safe_errors=True)" in source
     gate = tmp_path / "gate.py"
     gate.write_text(source, encoding="utf-8")
-    root = str(Path(__file__).resolve().parents[1])
-    env = {**os.environ, "PYTHONPATH": root}
     result = subprocess.run(
-        [sys.executable, str(gate)],
+        [installed_python.EXE, *NO_SITE.split(), str(gate)],
         input="not json",
         capture_output=True,
         text=True,
-        env=env,
         check=False,
     )
     output = json.loads(result.stdout)["hookSpecificOutput"]

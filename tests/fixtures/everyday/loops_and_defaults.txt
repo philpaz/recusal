@@ -1,0 +1,41 @@
+# 40 lines: loops and defaults, with long names, long options and long patterns
+for configuration_file_of_the_service in config/*.yml; do yamllint "$configuration_file_of_the_service"; done
+for f in reports/2025-*.csv; do gzip -k "$f" && mv "$f.gz" "archive/$(basename "${f%.csv}").csv.gz"; done
+for directory in packages/*/; do name=${directory#packages/}; echo "building ${name%/}"; (cd "$directory" && npm run build); done
+for image in *.png; do convert "$image" -resize 50% -quality 85 "small/${image/%.png/-small.webp}"; done
+for branch in $(git branch --merged main --format='%(refname:short)' | grep -vE '^(main|develop)$'); do echo "${branch//\//-}"; done
+for environment_name_from_the_deployment_table in development test staging production; do echo "checking $environment_name_from_the_deployment_table"; helm status "web-$environment_name_from_the_deployment_table" -n "$environment_name_from_the_deployment_table"; done
+while IFS=, read -r customer_number customer_name customer_street customer_postcode customer_city customer_country customer_email customer_phone; do echo "$customer_name <$customer_email>"; done < customers.csv
+PORT=${PORT:-8080} HOST=${HOST:-127.0.0.1} LOG_LEVEL=${LOG_LEVEL:-info} WORKERS=${WORKERS:-4} python -m app
+echo "Deploying ${APP_NAME:-web} version ${APP_VERSION:-$(git describe --tags --always)} to ${DEPLOYMENT_ENVIRONMENT:-staging} in ${AWS_REGION:-eu-west-1}"
+mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/example" && ls "${XDG_CACHE_HOME:-$HOME/.cache}/example"
+: "${DATABASE_URL:?DATABASE_URL is not set, see docs/configuration.md for an example}" && python manage.py migrate
+curl -s "${API_BASE_URL_OF_THE_STAGING_ENVIRONMENT:-https://staging.example.com/api/v2}/orders?limit=${PAGE_SIZE:-50}" | jq length
+url=https://example.com/downloads/tool-1.4.2-linux-x64.tar.gz; file=${url##*/}; echo "${file%.tar.gz}"
+until curl -sf "http://localhost:${PORT:-8080}/health" > /dev/null; do sleep 1; done; echo ready
+for f in $(git diff --name-only --diff-filter=ACMR "${BASE_BRANCH:-origin/main}"...HEAD -- '*.py'); do python -m py_compile "$f"; done
+for /f "usebackq skip=1 tokens=1,3,5,7 delims=;" %a in ("C:\Data\Exports\orders 2026.csv") do @echo %a %b %c %d
+foreach ($configurationFileOfTheService in Get-ChildItem .\config -Filter *.json) { Get-Content $configurationFileOfTheService.FullName | ConvertFrom-Json | Out-Null; Write-Host "$($configurationFileOfTheService.Name) is valid" }
+foreach ($server in 'web01','web02','web03','db01','db02') { Test-NetConnection -ComputerName "$server.example.com" -Port 443 | Select-Object ComputerName, TcpTestSucceeded }
+for f in *.png; do mv "$f" "${f%-from-the-windows-test-machine-with-the-old-theme-and-the-large-font-setting.png}.png"; done
+for f in *-from-the-windows-test-machine-with-the-old-theme-and-the-large-font-setting.png; do echo ${f%-from-the-windows-test-machine-with-the-old-theme-and-the-large-font-setting.png}; done
+for f in *.mp4; do mv "$f" "${f#Recording of the weekly planning meeting in the large room - }"; done
+for f in *.pdf; do mv "$f" "${f/ - scanned on the second floor printer, please check the pages/}"; done
+for f in *.csv; do echo "${f%-export-of-all-customers-with-orders-and-returns-2025.csv}"; done
+for d in */; do echo "${d#feature-new-checkout-flow-with-address-validation-and-payment-}"; done
+for f in *.md; do echo ${f%-draft-with-comments-from-the-editor-and-the-two-reviewers.md}; done
+for url in $(cat urls.txt); do echo ${url#https://www.example.com/international/en/products/catalogue/2026/spring/}; done
+for f in $(git ls-files); do echo ${f#packages/portal/src/components/orders/list/filters/advanced/}; done
+for p in /srv/app/releases/*; do echo ${p#/srv/app/releases/2026-01-14-customer-portal-staging-build-}; done
+declare -A figures; echo "${figures[number of orders that were paid in full before the end of the month]:-0}"
+declare -A figures; echo "${figures[average time between the first visit and the first order in days]:-0}"
+declare -A figures; echo "${figures[customers who asked for a refund within two weeks of the delivery]:-0}"
+declare -A figures; echo "${figures[share of orders that were sent to an address in another country]:-0}"
+declare -A figures; echo "${figures[orders that were changed by hand after the invoice had been sent]:-0}"
+for /f "usebackq skip=1 tokens=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 delims=,;|" %a in ("C:\Data\stock.csv") do @echo %a %b %c
+for /f "eol=# skip=2 tokens=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,* delims=,;:|/ " %a in (inventory.txt) do @echo %a,%b,%c,%d
+for %f in (C:\Data\*.csv) do @echo %~dpnxsatzf
+for %f in (*.dll) do @echo %~fsdpnxatz$PATH:f
+for %i in (notepad.exe) do @echo %~dpnxatzsf$PATH:i
+for customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_name in alpha beta; do echo $customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_customer_portal_name; done
+echo "${EXAMPLE_PORTAL_EXAMPLE_PORTAL_EXAMPLE_PORTAL_EXAMPLE_PORTAL_EXAMPLE_PORTAL_EXAMPLE_PORTAL_EXAMPLE_PORTAL_EXAMPLE_PORTAL_EXAMPLE_PORTAL_EXAMPLE_PORTAL_EXAMPLE_PORTAL_EXAMPLE_PORTAL_EXAMPLE_PORTAL_EXAMPLE_PORTAL_URL:-https://staging.example.com}"

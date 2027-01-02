@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Recusal PreToolUse gate, scaffolded by ``python -m recusal init``.
+
+Every Claude Code tool call in this project is adjudicated here BEFORE it runs; a deny
+holds even under bypassPermissions. If ``recusal`` is not importable (not installed in
+the interpreter the launcher found), this script exits nonzero and the registered
+launcher fails CLOSED, refusing the tool call rather than skipping the gate.
+
+The policy below is a starting point, not a guarantee; edit it, it is yours.
+Recipes: https://github.com/philpaz/recusal/blob/main/docs/COOKBOOK.md
+Threat model and the deny-list ceiling: SECURITY.md in the same repo.
+"""
+
+from recusal.claude_code import allowlist_policy, run_pretooluse_hook
+
+# Default-deny allowlist: NOTHING runs unless affirmatively named. Unlisted tools,
+# shell metacharacters, and bare interpreters are refused, which closes the
+# write-a-script-then-run-it bypass by construction. The trade is friction: you
+# enumerate the capability set, and the gate fails toward refusal until you do.
+policy = allowlist_policy(writable_root='./workspace')
+
+if __name__ == "__main__":
+    run_pretooluse_hook(policy)

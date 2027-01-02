@@ -2,27 +2,32 @@ cff-version: 1.2.0
 message: "If you use Recusal in your work, please cite it."
 title: "Recusal: deterministic separation-of-powers governance for AI agents"
 abstract: >-
-  Recusal is a lightweight, zero-dependency, Claude-native library that places an
-  independent, deterministic verifier in an autonomous agent's action path, one that can
-  refuse to certify a tool call before it runs. The thing that generates the work must
-  never be the thing that certifies it: no model sits in the decision path, so a verdict
-  is replayable and auditable, including the refusal.
+  Recusal is a zero-dependency Python library that checks an AI agent's tool calls against
+  a policy before they run: if the policy refuses a call routed through the gate, the tool
+  does not run. The decision is deterministic, with no model in the decision path, and each
+  decision can be written to an append-only, hash-chained audit log, so a verdict, including
+  a refusal, can be replayed and audited. It works as a hook for Claude Code, pins the
+  approved tools of MCP servers and detects drift, and gates Python agent frameworks through
+  small adapter packages. Beta, tested on Linux, macOS and Windows.
 type: software
 authors:
   - family-names: Paz
     given-names: Philip
-    affiliation: "Recusal (https://recusal.io)"
+    affiliation: "Independent Researcher"
+    orcid: "https://orcid.org/0009-0004-1523-0092"
     website: "https://www.linkedin.com/in/philippaz/"
 license: Apache-2.0
 repository-code: "https://github.com/philpaz/recusal"
 url: "https://recusal.io"
-version: "0.23.2"
-date-released: "2026-12-29"
+version: "0.23.3"
+date-released: "2027-01-09"
 keywords:
   - ai-agents
   - agent-governance
   - determinism
   - separation-of-powers
-  - claude
+  - claude-code
   - agent-safety
   - runtime-governance
+  - tool-use
+  - guardrails

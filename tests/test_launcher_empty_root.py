@@ -32,6 +32,8 @@ from recusal.__main__ import (
     LAUNCHER_COMMAND_POSIX,
     LAUNCHER_COMMAND_POWERSHELL,
     LEGACY_LAUNCHERS,
+    NO_SITE_LAUNCHER_POSIX,
+    NO_SITE_LAUNCHER_POWERSHELL,
     UNGUARDED_LAUNCHERS,
     _launcher_platform_findings,
     init,
@@ -97,12 +99,11 @@ def _logging_shims(tmp_path):
     shims = tmp_path / "shims"
     shims.mkdir(parents=True)
     log = tmp_path / "invocations.log"
-    exe = sys.executable.replace("\\", "/")
+    exe = installed_python.EXE.replace("\\", "/")
     for name in ("python3", "python", "py"):
         shim = shims / name
         shim.write_text(
-            f'#!/bin/sh\necho "{name} $*" >> "{_bash_path(str(log))}"\n'
-            f'PYTHONPATH="{REPO_ROOT}" exec "{exe}" "$@"\n',
+            f'#!/bin/sh\necho "{name} $*" >> "{_bash_path(str(log))}"\nexec "{exe}" "$@"\n',
             encoding="utf-8",
         )
         shim.chmod(0o755)
@@ -147,11 +148,25 @@ def _assert_denied(proc):
 # --- the POSIX launcher ------------------------------------------------------------------
 
 
+#: The launcher `init` registers, and the one for a gate file with no start of its own.
+POSIX_LAUNCHERS = pytest.mark.parametrize(
+    "command", [NO_SITE_LAUNCHER_POSIX, LAUNCHER_COMMAND_POSIX], ids=["no site", "with site"]
+)
+POWERSHELL_LAUNCHERS = pytest.mark.parametrize(
+    "command",
+    [NO_SITE_LAUNCHER_POWERSHELL, LAUNCHER_COMMAND_POWERSHELL],
+    ids=["no site", "with site"],
+)
+
+
 @needs_bash
+@POSIX_LAUNCHERS
 @pytest.mark.parametrize("value", ["UNSET", ""], ids=["unset", "empty"])
-def test_posix_launcher_refuses_an_empty_project_dir_before_any_interpreter(tmp_path, value):
+def test_posix_launcher_refuses_an_empty_project_dir_before_any_interpreter(
+    tmp_path, value, command
+):
     shims, log = _logging_shims(tmp_path)
-    proc = _run_bash(LAUNCHER_COMMAND_POSIX, _env(project_dir=value), shims)
+    proc = _run_bash(command, _env(project_dir=value), shims)
     assert proc.returncode == 2, (proc.returncode, proc.stdout, proc.stderr)
     assert PROJECT_MESSAGE in proc.stderr
     assert proc.stdout == ""
@@ -159,19 +174,21 @@ def test_posix_launcher_refuses_an_empty_project_dir_before_any_interpreter(tmp_
 
 
 @needs_bash
-def test_posix_launcher_control_runs_the_gate_through_the_same_shims(tmp_path):
+@POSIX_LAUNCHERS
+def test_posix_launcher_control_runs_the_gate_through_the_same_shims(tmp_path, command):
     # the control for the test above: same shims, a real project dir, the gate runs
     project = _scaffold(tmp_path)
     shims, log = _logging_shims(tmp_path)
-    proc = _run_bash(LAUNCHER_COMMAND_POSIX, _env(project_dir=str(project)), shims)
+    proc = _run_bash(command, _env(project_dir=str(project)), shims)
     _assert_denied(proc)
     assert GATE_FILENAME in log.read_text(encoding="utf-8")
 
 
 @needs_bash
-def test_posix_launcher_accepts_a_project_dir_with_spaces(tmp_path):
+@POSIX_LAUNCHERS
+def test_posix_launcher_accepts_a_project_dir_with_spaces(tmp_path, command):
     project = _scaffold(tmp_path, "my project dir")
-    _assert_denied(_run_bash(LAUNCHER_COMMAND_POSIX, _env(project_dir=str(project))))
+    _assert_denied(_run_bash(command, _env(project_dir=str(project))))
 
 
 @needs_bash
@@ -275,18 +292,20 @@ def test_plugin_launcher_refuses_a_call_whose_gate_dies_of_an_access_violation(t
 
 
 @windows_only
+@POWERSHELL_LAUNCHERS
 @pytest.mark.parametrize("value", ["UNSET", ""], ids=["unset", "empty"])
-def test_powershell_launcher_refuses_an_empty_project_dir(value):
-    proc = _run_powershell(LAUNCHER_COMMAND_POWERSHELL, _env(project_dir=value))
+def test_powershell_launcher_refuses_an_empty_project_dir(value, command):
+    proc = _run_powershell(command, _env(project_dir=value))
     assert proc.returncode == 2, (proc.returncode, proc.stdout, proc.stderr)
     assert PROJECT_MESSAGE in proc.stderr
     assert proc.stdout == ""
 
 
 @windows_only
-def test_powershell_launcher_control_runs_the_gate(tmp_path):
+@POWERSHELL_LAUNCHERS
+def test_powershell_launcher_control_runs_the_gate(tmp_path, command):
     project = _scaffold(tmp_path, "my project dir")
-    _assert_denied(_run_powershell(LAUNCHER_COMMAND_POWERSHELL, _env(project_dir=str(project))))
+    _assert_denied(_run_powershell(command, _env(project_dir=str(project))))
 
 
 def _free_drive_letter():
@@ -332,10 +351,11 @@ def test_the_0_12_0_powershell_launcher_ran_a_gate_planted_at_the_drive_root(pla
 
 
 @windows_only
-def test_powershell_launcher_never_runs_a_gate_planted_at_the_drive_root(planted_drive_root):
-    proc = _run_powershell(
-        LAUNCHER_COMMAND_POWERSHELL, _env(project_dir=""), cwd=planted_drive_root
-    )
+@POWERSHELL_LAUNCHERS
+def test_powershell_launcher_never_runs_a_gate_planted_at_the_drive_root(
+    planted_drive_root, command
+):
+    proc = _run_powershell(command, _env(project_dir=""), cwd=planted_drive_root)
     assert proc.returncode == 2, (proc.returncode, proc.stdout, proc.stderr)
     assert "PLANTED" not in proc.stdout
     assert PROJECT_MESSAGE in proc.stderr
@@ -386,7 +406,8 @@ def test_every_launcher_copy_refuses_an_empty_root_first():
             f"{name} is empty, so the gate script cannot be found; failing closed' >&2"
         ), rel
         if "for p in " in tail:  # with no option first, Windows' py follows the gate's #! line
-            assert f'"$p" -u "{root}/' in tail, rel
+            options = "-I -S -u" if rel.endswith("gate.sh") else "-u"  # the plugin's own gate
+            assert f'"$p" {options} "{root}/' in tail, rel
         # the path the launcher runs starts with the SAME token the guard read
         assert (
             tail.startswith("unset PYTHONPATH; for p in ") or tail == f'sh "{root}/scripts/gate.sh"'

@@ -1272,6 +1272,11 @@ _ANSWERS: "contextvars.ContextVar[Optional[Dict[Tuple[Any, ...], Answer]]]" = (
 )
 #: the most answers kept while one line is read: past it a nested line is read again
 MAX_ANSWERS = 1024
+#: the readings made of a line's words past the first of each (:func:`_read_on`), over every
+#: reading of the line: counted with its work
+_READ_ON: "contextvars.ContextVar[Optional[List[int]]]" = contextvars.ContextVar(
+    "recusal_line_readings", default=None
+)
 #: when the call being judged must be done, on ``time.monotonic()``: the deny-list sets it
 #: for each line it reads (:func:`judged_until`). None is set outside one
 _JUDGED_BY: "contextvars.ContextVar[float]" = contextvars.ContextVar(
@@ -1287,6 +1292,11 @@ class TooLongToRead(Exception):
     """A word of more than :data:`MAX_WORD` letters stood where a path is read
     (:func:`parts_of`), or was made of a variable's values (:func:`_spellings`): a reading of
     the line made it longer than the line itself may be."""
+
+
+class TooManyValues(Exception):
+    """A word's variables have more values, or values further away, than are read
+    (:func:`_read_on`)."""
 
 
 class TooSlowToJudge(Exception):
@@ -1313,9 +1323,11 @@ def counted_work() -> Iterator[List[int]]:
     work = [0]
     token = _WORK.set(work)
     answers = _ANSWERS.set({})
+    readings = _READ_ON.set([0])
     try:
         yield work
     finally:
+        _READ_ON.reset(readings)
         _ANSWERS.reset(answers)
         _WORK.reset(token)
 
@@ -1866,6 +1878,29 @@ TOO_MANY_FOLDERS = Named(
     "unread",
     f"a relative path read from more than {MAX_FOLDERS} folders",
     "the folders the line may stand in",
+)
+#: how deep a quoted word that may be a line of its own is read (``bash -c "cat ..."``)
+MAX_TEXT_DEPTH = 8
+#: a line in a text in a text, deeper than :data:`MAX_TEXT_DEPTH`: it was not read, and may
+#: name a store, so it fails closed
+TOO_DEEP = Named(
+    "unread",
+    "a line inside more texts than the gate reads",
+    f"a text inside more than {MAX_TEXT_DEPTH} others",
+)
+#: how many names a word's value is followed through, each given the one before it (``b=$a;
+#: c=$b``), and how many readings a word's variables make together (:func:`_read_on`)
+MAX_CHAIN = 8
+MAX_READINGS = 1024
+#: how many such readings are made of all the words of a line, each word once
+MAX_LINE_READINGS = 4096
+#: a word whose variables hold more than that: a reading that was not made may name a store,
+#: so it fails closed
+TOO_MANY_VALUES = Named(
+    "unread",
+    "more values of a line's variables than the gate reads",
+    f"a word of more than {MAX_READINGS} readings, words of more than {MAX_LINE_READINGS} "
+    f"together, or a value more than {MAX_CHAIN} names away",
 )
 
 
@@ -2818,8 +2853,8 @@ def _with_items(command: List[str], assigned: Dict[str, List[str]]) -> List[str]
     out: List[str] = []
     for word in command:
         whole = _ALL_ITEMS.fullmatch(word)
-        items = assigned.get(whole.group(1).lower()) if whole else None
-        out += list(items) if items else [word]
+        items = _values_of(whole.group(1).lower(), assigned) if whole else None
+        out += items if items else [word]
     return out
 
 
@@ -2902,8 +2937,10 @@ _PLAIN_NAME = re.compile(r"(?!\.{1,2}$)[\w.-]+")
 
 _ASSIGNED_NAME = re.compile(r"^\$?(?:(?:env|global|script|local|private):)?([A-Za-z_]\w*)$")
 _OPTION = re.compile(r"^-[\w-]*$")
-#: a word that may be a line of its own, and how deep such words are read
+#: a word that may be a line of its own, read :data:`MAX_TEXT_DEPTH` deep
 _NESTED = re.compile(r"[\s'\"(;|]")
+#: how deep a value that names variables is read (:func:`_spellings`), and how often paths
+#: joined by code are (:func:`code_paths`)
 MAX_NESTED = 3
 #: programs whose quoted word is a prompt an agent reads, never a line it runs: the
 #: commands the agent then runs come to the gate themselves
@@ -2992,6 +3029,26 @@ Command = List[str]
 Shape = List[Tuple[str, str, int]]
 
 
+class _Assigned(Dict[str, List[str]]):
+    """The variables a line sets, each with its first :data:`MAX_SPELLINGS` values. ``more``
+    holds the values after those, each judged as a word of the line too; ``read`` the words
+    read on, once the line is whole (:func:`_every_spelling`)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.more: Dict[str, List[str]] = {}
+        self.read: Dict[str, List[str]] = {}
+
+    def add_more(self, name: str, value: str) -> None:
+        self.more.setdefault(name, []).append(value)
+
+
+def _values_of(name: str, assigned: Dict[str, List[str]]) -> List[str]:
+    """Every value the line gives ``name``."""
+    more = assigned.more.get(name, []) if isinstance(assigned, _Assigned) else []
+    return assigned.get(name, []) + more
+
+
 def _lex(
     line: str, shape: Optional[Shape] = None
 ) -> Tuple[List[List[Command]], Dict[str, List[str]]]:
@@ -3001,7 +3058,7 @@ def _lex(
     for :func:`_spellings` to read both ways. ``shape``, where given, is filled with how
     the line joins its commands (:data:`Shape`)."""
     pipelines: List[List[Command]] = [[[]]]
-    assigned: Dict[str, List[str]] = {}
+    assigned = _Assigned()
     joins: Shape = [] if shape is None else shape
     # "array": the variable whose items `name=( ... )` is giving, till its `)`
     # `bash_name`: the pending assignment is bash's `name=`, the only one an array follows
@@ -3026,7 +3083,8 @@ def _lex(
                 return
             if word in items:
                 return
-            # one item too many to follow: judged as a word of the line instead
+            # past the first: judged as a word of the line, and kept for :func:`_read_on`
+            assigned.add_more(state["array"], word)
         if state["pending"]:
             name_given = state["pending"]
             values = assigned.setdefault(name_given, [])
@@ -3041,7 +3099,8 @@ def _lex(
                 values.append(word)
                 joins.append(("set", name_given, 0))
                 return  # a value is no word of a command: it is judged where it is read
-            # one value too many to follow: judged as a word of the line instead
+            # past the first: judged as a word of the line, and kept for :func:`_read_on`
+            assigned.add_more(name_given, word)
         if glued_equals:
             name = _ASSIGNED_NAME.match(word)
             if name:
@@ -3201,13 +3260,116 @@ def _spellings(word: str, assigned: Dict[str, List[str]]) -> List[str]:
     :data:`MAX_NESTED` deep, the word is also read with those variables as pieces
     computed when the line runs: what is written beside them still names a store. Raises
     :class:`TooLongToRead` for a word its values make longer than :data:`MAX_WORD`."""
+    return _first_spellings(word, assigned)[0]
+
+
+def _every_spelling(word: str, assigned: Dict[str, List[str]]) -> List[str]:
+    """:func:`_spellings`, and where it did not follow every value, those that it left
+    (:func:`_read_on`)."""
+    kept = assigned.read if isinstance(assigned, _Assigned) else {}
+    if word in kept:
+        return kept[word]
+    first, cut = _first_spellings(word, assigned)
+    if not cut:
+        return first
+    kept[word] = list(dict.fromkeys(itertools.chain(first, _read_on(word, assigned))))
+    return kept[word]
+
+
+def _name_read(m: "re.Match[str]") -> str:
+    """The name of the variable :data:`_VARIABLE` found."""
+    return (m.group(1) or m.group(2) or m.group(3)).lower()
+
+
+def _names_away(word: str, assigned: Dict[str, List[str]]) -> int:
+    """How many names, each given the one before it, ``word`` is read through at most; -1
+    where one of them is given a value that names itself, by itself or through others, so
+    that no number of steps ends it."""
+    leads: Dict[str, Set[str]] = {}
+    todo = [_name_read(m) for m in _VARIABLE.finditer(word) if _name_read(m) in assigned]
+    while todo:
+        name = todo.pop()
+        if name in leads:
+            continue
+        leads[name] = {
+            _name_read(m) for value in _values_of(name, assigned) for m in _VARIABLE.finditer(value)
+        } & assigned.keys()
+        todo += leads[name]
+    # names whose values are read, a layer at a time, till none is left or none can be
+    away = 0
+    while leads:
+        done = {name for name, to in leads.items() if not to}
+        if not done:
+            return -1
+        away += 1
+        leads = {name: to - done for name, to in leads.items() if name not in done}
+    return away
+
+
+def _read_on(word: str, assigned: Dict[str, List[str]]) -> List[str]:
+    """``word`` with each variable the line set read as each of its values, every value and
+    every pairing of them, where :func:`_first_spellings` stopped before the last. A word
+    read through a name that is given itself (``p=$p/x``) has no last one and is left as it
+    is. Raises :class:`TooManyValues` past :data:`MAX_CHAIN` names, one given the next, or
+    :data:`MAX_READINGS` readings, and :class:`TooLongToRead` as :func:`_spellings` does."""
+    away = _names_away(word, assigned)
+    if away < 0:
+        return []
+    if away > MAX_CHAIN + 1:
+        raise TooManyValues
+    values: Dict[str, List[str]] = {}
+
+    def values_of(name: str) -> List[str]:
+        if name not in values:
+            given = _values_of(name, assigned)
+            # bash's escape in a value, as in a word
+            unescaped = [re.sub(r"\\(.)", r"\1", value) for value in given if "\\" in value]
+            values[name] = list(dict.fromkeys(given + unescaped))
+        return values[name]
+
+    out: Dict[str, None] = {}
+    todo = [word] if "\\" not in word else [_unescaped(word), word]
+    steps = readings = 0
+    line_readings = _READ_ON.get() or [0]
+    while todo:
+        text = todo.pop()
+        steps += 1
+        _worked(1 + len(text) // 64)
+        first = next((m for m in _VARIABLE.finditer(text) if _name_read(m) in assigned), None)
+        if first is None:
+            readings += 1
+            line_readings[0] += 1
+            if line_readings[0] > MAX_LINE_READINGS:
+                raise TooManyValues
+            if len(text) > MAX_WORD:
+                raise TooLongToRead
+            out.setdefault(text)
+        if readings > MAX_READINGS or steps > 4 * MAX_READINGS:
+            raise TooManyValues
+        if first is None:
+            continue
+        name = _name_read(first)
+        places = sum(_name_read(m) == name for m in _VARIABLE.finditer(text))
+        for value in reversed(values_of(name)):
+            if places * len(value) > 4 * MAX_WORD:
+                raise TooLongToRead  # before it is made: the next value would multiply it
+            todo.append(
+                _VARIABLE.sub(
+                    lambda m, value=value: value if _name_read(m) == name else m.group(0),  # type: ignore[misc]
+                    text,
+                )
+            )
+    return list(out)
+
+
+def _first_spellings(word: str, assigned: Dict[str, List[str]]) -> Tuple[List[str], bool]:
+    """:func:`_spellings`, and whether a value or a pairing of them was left unread."""
     forms = [word]
     if "\\" in word:
         forms.append(_unescaped(word))
     out: Dict[str, None] = {}
-
-    def name_of(m: "re.Match[str]") -> str:
-        return (m.group(1) or m.group(2) or m.group(3)).lower()
+    cut = [False]
+    name_of = _name_read
 
     def computed(text: str) -> str:
         return _VARIABLE.sub(lambda m: _GLUE if name_of(m) in assigned else m.group(0), text)
@@ -3217,6 +3379,7 @@ def _spellings(word: str, assigned: Dict[str, List[str]]) -> List[str]:
             return
         first = next((m for m in _VARIABLE.finditer(text) if name_of(m) in assigned), None)
         if first is None or depth > MAX_NESTED:
+            cut[0] = cut[0] or first is not None
             final = text if first is None else computed(text)
             if len(final) > MAX_WORD:
                 raise TooLongToRead  # never left out: the word may name a store
@@ -3259,9 +3422,10 @@ def _spellings(word: str, assigned: Dict[str, List[str]]) -> List[str]:
         else:
             out.setdefault(form)
     if len(out) >= MAX_SPELLINGS:
+        cut[0] = True
         for form in forms:
             out.setdefault(computed(form))
-    return list(out)
+    return list(out), cut[0]
 
 
 def named(
@@ -3278,7 +3442,8 @@ def named(
     and from ``cwd``. A store's folder named whole is named too, but to a program that
     only lists, makes or enters it with nothing piped on. A quoted word that holds
     blanks, quotes or brackets is read as a line of its own (``bash -c "cat ..."``,
-    ``python -c "open('...')"``), :data:`MAX_NESTED` deep. ``bound``: variables a loop
+    ``python -c "open('...')"``), :data:`MAX_TEXT_DEPTH` deep, and one deeper is named
+    itself (:data:`TOO_DEEP`). ``bound``: variables a loop
     gives a value in a copy of the line read elsewhere; ``formats``: PowerShell's
     ``{0}`` is given its value in a reading made elsewhere. A word that still holds one
     of those is left to that other reading. The folder ``Join-Path`` is given is read
@@ -3304,12 +3469,17 @@ def named_as_written(
     (`cd $d; cd ..`). A store named from there is refused. A home folder, or a folder that
     holds stores, named whole is not: a line whose finding is one is read again with each
     such folder a guess (:data:`_IF_FAILED`), and that reading is its answer."""
-    found, worked_out = _named(line, known, cwd, env_files, bound, formats, depth)
+    try:
+        found, worked_out = _named(line, known, cwd, env_files, bound, formats, depth)
+    except TooManyValues:
+        return TOO_MANY_VALUES, False
     if found is None or found.key not in WHOLE_KEYS:
         return found, worked_out
     again = _IF_FAILED.set(frozenset())
     try:
         return _named(line, known, cwd, env_files, bound, formats, depth)
+    except TooManyValues:
+        return TOO_MANY_VALUES, False
     finally:
         _IF_FAILED.reset(again)
 
@@ -3534,7 +3704,7 @@ def _named(
     def spell(word: str) -> List[str]:
         return [
             s
-            for s in _spellings(word, assigned)
+            for s in _every_spelling(word, assigned)
             if not (bound and held.search(s)) and not (formats and _FORMAT_ITEM.search(s))
         ]
 
@@ -3924,7 +4094,12 @@ def _named(
                         later.append(later_action([command[position + 1 :], *after]))
                     return later[0]
 
-                if _NESTED.search(word) and depth < MAX_NESTED:
+                # a word that is the whole of its line (`${f#a b}`) is that line again at every
+                # depth: past the last one it holds no text that was not read
+                deeper = depth >= MAX_TEXT_DEPTH
+                if _NESTED.search(word) and not (deeper and word.strip() == line.strip()):
+                    if deeper:
+                        return TOO_DEEP, False  # never passed over: it may name a store
                     # a line of its own (`bash -c '...'`, `iex '...'`) begins where its
                     # command may stand: from where the line began, then from each folder
                     # a move took it to, a folder the line works out when it runs
@@ -3973,7 +4148,7 @@ def _named(
                         worked_out = worked_out or inner
                     elif not prose:
                         home = home or inner
-                if _CODE.search(word) and depth < MAX_NESTED:
+                if _CODE.search(word) and depth < MAX_TEXT_DEPTH:
                     continue
                 # a `+` joins this text to another (PowerShell's `'a'+'b'`): what stands
                 # on its other side is part of the name, and is read as computed
@@ -4942,10 +5117,10 @@ _TARGET = re.compile(
 #: PowerShell has a `cp` and a `mv` of its own on Windows alone. Off Windows its line runs the
 #: program, which reads the cluster: `cp -rt D:/o ~` passes there too, a limit
 _SHELL: "contextvars.ContextVar[str]" = contextvars.ContextVar("recusal_shell", default="bash")
-#: the shell a call of the tool `Bash` runs its line in, where the host says it is another than
-#: the tool's name does (:func:`bash_lines_for`)
-_BASH_LINES: "contextvars.ContextVar[str]" = contextvars.ContextVar(
-    "recusal_bash_lines", default="bash"
+#: the shell a call of the tool `Bash` runs its line in, as the host says it
+#: (:func:`bash_lines_for`), or None where nobody said: read as bash's by its name
+_BASH_LINES: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "recusal_bash_lines", default=None
 )
 #: a program that runs a line of the other shell, in a line of each
 _RUNS_OTHER = {
@@ -4983,7 +5158,14 @@ def shell_of(tool_name: str) -> str:
     (:func:`bash_lines_for`), any other tool's by its name. A tool that is neither `Bash` nor
     `PowerShell` may run a line of either."""
     name = tool_name.lower()
-    return _BASH_LINES.get() if name == "bash" else name
+    said = _BASH_LINES.get() if name == "bash" else None
+    return name if said is None else said
+
+
+def known_to_be_bash() -> bool:
+    """Whether the lines read now are bash's because the host said so, not by the tool's name
+    alone. For :func:`recusal.deny_list._plainer`, which leaves something out where it holds."""
+    return _SHELL.get() == "bash" and _BASH_LINES.get() == "bash"
 
 
 def cluster_readings() -> Tuple[bool, ...]:

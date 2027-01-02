@@ -54,14 +54,44 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
-from typing import Any, BinaryIO, Dict, List, NamedTuple, Optional, Sequence, TextIO, Tuple
+from typing import (
+    Any,
+    BinaryIO,
+    Dict,
+    FrozenSet,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    TextIO,
+    Tuple,
+)
 
 from . import __version__
 from ._atomic import atomic_write as _atomic_write
 from ._atomic import create_new as _create_new
 from ._demo import SCENARIO_NAMES, list_scenarios, run_demo
+from ._gate_start import (
+    ASK,
+    CLAUDE,
+    NOT_UTF8,
+    OWN_COMMAND,
+    REPAIR,
+    has_start,
+    read_code,
+    read_gate,
+    start_findings,
+    start_note,
+    start_text,
+    unchanged_note,
+    with_start,
+    without_start,
+    written_note,
+)
 from .audit import (
     _interprocess_lock,
     _parse_fragment,
@@ -142,7 +172,17 @@ _PROBE_OPEN = "import sys; sys.version_info >= (3, 9) or sys.exit(1); import rec
 _PROBE_PYTHON = "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"
 _NO_INTERPRETER_RECUSAL = "no python>=3.9 interpreter that can import recusal"
 _NO_INTERPRETER_PYTHON = "no working python>=3.9 interpreter"
+#: How the launchers of a gate file with its own start start every interpreter: isolated
+#: (``-I``), without the site module (``-S``), and with ``-u`` for the reason above.
+NO_SITE = " -I -S -u"
+#: What such a launcher adds to each of its two refusals.
+_ADVICE = f". {REPAIR[CLAUDE]} writes the start of the gate file again, recusal doctor checks it"
 _PROJECT_GATE = '"$CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py"'
+#: What it says instead where the gate file it asks is not there.
+_NO_GATE_FILE = (
+    "recusal gate: .claude/hooks/recusal_gate.py is missing in this project; failing closed. "
+    "recusal init writes a new one"
+)
 
 
 def _empty_root_message(name: str) -> str:
@@ -152,12 +192,19 @@ def _empty_root_message(name: str) -> str:
 def _posix_loop(gate: str, probe: str, option: str = "") -> str:
     """The interpreter loop alone: the whole launcher from 0.10.1 through 0.12.0."""
     missing = _NO_INTERPRETER_PYTHON if probe == _PROBE_PYTHON else _NO_INTERPRETER_RECUSAL
+    asked = option if option == NO_SITE else ""
+    ask = f"-c '{probe}' 2>/dev/null"
+    if probe == ASK:
+        ask = f"{gate} {ASK} </dev/null >/dev/null 2>&1"
+    advice = _ADVICE if probe == ASK else ""
+    last = f"echo 'recusal gate: {missing}; failing closed{advice}'"
+    if probe == ASK:
+        last = f"if [ -f {gate} ]; then {last}; else echo '{_NO_GATE_FILE}'; fi"
     return (
-        f'for p in python3 python py; do "$p" -c \'{probe}\' 2>/dev/null && {{ "$p"{option}'
+        f'for p in python3 python py; do "$p"{asked} {ask} && {{ "$p"{option}'
         f' {gate}; rc=$?; [ "$rc" = 0 ] ||'
-        " { echo 'recusal gate: hook did not run cleanly; failing closed' >&2; exit 2; };"
-        f" exit 0; }}; done; echo 'recusal gate: {missing}; failing"
-        " closed' >&2; exit 2"
+        f" {{ echo 'recusal gate: hook did not run cleanly; failing closed{advice}' >&2; exit 2; }};"
+        f" exit 0; }}; done; {last} >&2; exit 2"
     )
 
 
@@ -171,7 +218,9 @@ def posix_launcher(
 
     ``root`` is the variable ``gate`` starts with, written exactly as it appears there
     (``$CLAUDE_PROJECT_DIR``, ``${CLAUDE_PLUGIN_ROOT}``), so the guard reads the same
-    value the path does however the host expands it.
+    value the path does however the host expands it. ``option`` is how the gate is started;
+    :data:`NO_SITE` starts the interpreter that is asked the same way. ``probe`` is the program
+    that asks it, or :data:`recusal._gate_start.ASK` to have the gate file asked.
     """
     if not gate.startswith(f'"{root}/'):
         raise ValueError(f"gate {gate!r} does not start with {root!r}")
@@ -183,7 +232,17 @@ def posix_launcher(
     )
 
 
+#: For a gate file that imports recusal the ordinary way: one a person wrote, or one from
+#: before the gate file had a start of its own.
 LAUNCHER_COMMAND_POSIX = posix_launcher(_PROJECT_GATE)
+#: For a gate file with the start :mod:`recusal._gate_start` writes: ``init`` registers it.
+#: No interpreter it starts reads the site module, and the gate file is asked for recusal
+#: itself, so what is asked and what then runs look in the same places. It goes on to the next
+#: interpreter only where nothing is found: an editable or damaged recusal is refused there.
+#: The gate file may be a person's own, which does not know the question: so the look is given no
+#: event, which the run that judges could not read again, and nothing it says is passed on. Its
+#: exit only says whether that run comes; 0 is never the launcher's end without it.
+NO_SITE_LAUNCHER_POSIX = posix_launcher(_PROJECT_GATE, ASK, option=NO_SITE)
 
 #: The plugin (``claude-plugin/``) registers the SAME launcher, with a Python-only probe
 #: because it vendors its runtime, but split in two. The plugin directory's submission
@@ -201,7 +260,7 @@ PLUGIN_LAUNCHER_SCRIPT = f"""#!/bin/sh
 # (posix_launcher), pointed at this plugin's vendored gate. Registered by
 # hooks/hooks.json as `sh "${{CLAUDE_PLUGIN_ROOT}}/scripts/gate.sh"`. Regenerate with
 # `py tools/vendor_plugin.py`; tests/test_claude_plugin.py keeps it byte-for-byte.
-{posix_launcher(PLUGIN_GATE, _PROBE_PYTHON, root=PLUGIN_ROOT)}
+{posix_launcher(PLUGIN_GATE, _PROBE_PYTHON, root=PLUGIN_ROOT, option=NO_SITE)}
 """
 _PLUGIN_EMPTY_ROOT = _empty_root_message("CLAUDE_PLUGIN_ROOT")
 PLUGIN_HOOK_COMMAND = (
@@ -234,7 +293,32 @@ _POWERSHELL_GUARD = (
     "if (-not $env:CLAUDE_PROJECT_DIR) { [Console]::Error.WriteLine("
     f"'{_empty_root_message('CLAUDE_PROJECT_DIR')}'); exit 2 }}; "
 )
+#: Where the console's code page is UTF-8, Windows PowerShell writes a byte order mark to every
+#: program it pipes to, before anything else: the look, which is to be given nothing, would be
+#: given that. The same encoding without its mark ends it, and leaves the code page as it is.
+_POWERSHELL_NO_MARK = (
+    "try { if ([Console]::InputEncoding.CodePage -eq 65001)"
+    " { [Console]::InputEncoding = New-Object Text.UTF8Encoding $false } } catch {}; "
+)
+#: The PowerShell twins of ``LAUNCHER_COMMAND_POSIX`` and ``NO_SITE_LAUNCHER_POSIX``.
 LAUNCHER_COMMAND_POWERSHELL = _POWERSHELL_GUARD + "$env:PYTHONPATH = $null; " + _POWERSHELL_LOOP
+NO_SITE_LAUNCHER_POWERSHELL = (
+    # a program that does not start leaves the last exit code as it was, the look's 0
+    LAUNCHER_COMMAND_POWERSHELL.replace(" & $p -u ", " $global:LASTEXITCODE = 1; & $p -u ")
+    .replace("$env:PYTHONPATH = $null; ", "$env:PYTHONPATH = $null; " + _POWERSHELL_NO_MARK)
+    .replace(
+        f"& $p -c '{_PROBE_RECUSAL}'",
+        f'$null | & $p -u "$env:CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py" {ASK}',
+    )
+    .replace("& $p -u ", f"& $p{NO_SITE} ")
+    .replace("cleanly; failing closed", f"cleanly; failing closed{_ADVICE}")
+    .replace(
+        f"[Console]::Error.WriteLine('recusal gate: {_NO_INTERPRETER_RECUSAL}; failing closed')",
+        'if (Test-Path -LiteralPath "$env:CLAUDE_PROJECT_DIR/.claude/hooks/recusal_gate.py")'
+        f" {{ [Console]::Error.WriteLine('recusal gate: {_NO_INTERPRETER_RECUSAL}; failing "
+        f"closed{_ADVICE}') }} else {{ [Console]::Error.WriteLine('{_NO_GATE_FILE}') }}",
+    )
+)
 
 _POWERSHELL_LOOP_0_19_2 = _POWERSHELL_LOOP.replace("& $p -u ", "& $p ")
 
@@ -296,8 +380,10 @@ HOOK_ON_FAILURE = "block"
 HOOK_ON_FAILURE_MIN_CLAUDE_CODE = "2.1.295"
 
 
-def _hook_entries(launcher: str = "auto") -> List[dict]:
-    """The PreToolUse entries to register for ``launcher``.
+def _hook_entries(launcher: str = "auto", no_site: bool = True) -> List[dict]:
+    """The PreToolUse entries to register for ``launcher``. ``no_site``: the start for a
+    gate file that finds recusal itself; False for any other gate file, which that start
+    would leave refusing every call.
 
     ``auto`` picks by host: PowerShell on Windows (present with or without Git Bash),
     POSIX elsewhere. ``both`` registers the two of them for a settings.json shared
@@ -315,7 +401,7 @@ def _hook_entries(launcher: str = "auto") -> List[dict]:
                 "hooks": [
                     {
                         "type": "command",
-                        "command": LAUNCHER_COMMAND_POSIX,
+                        "command": NO_SITE_LAUNCHER_POSIX if no_site else LAUNCHER_COMMAND_POSIX,
                         "onFailure": HOOK_ON_FAILURE,
                     }
                 ],
@@ -328,7 +414,9 @@ def _hook_entries(launcher: str = "auto") -> List[dict]:
                 "hooks": [
                     {
                         "type": "command",
-                        "command": LAUNCHER_COMMAND_POWERSHELL,
+                        "command": (
+                            NO_SITE_LAUNCHER_POWERSHELL if no_site else LAUNCHER_COMMAND_POWERSHELL
+                        ),
                         # load-bearing: without it, Git Bash (when installed) would try
                         # to parse PowerShell and fail with a NON-blocking exit code.
                         "shell": "powershell",
@@ -361,9 +449,7 @@ Threat model and the deny-list ceiling: SECURITY.md in the same repo.
 """
 '''
 
-_GATE_DENY_LIST = (
-    _GATE_HEADER
-    + """
+_GATE_DENY_LIST = """
 import os
 
 from recusal.claude_code import run_pretooluse_hook
@@ -386,11 +472,8 @@ if __name__ == "__main__":
     # stable code and its class, never its text (which can carry a secret)
     run_pretooluse_hook(policy, safe_errors=True)
 """
-)
 
-_GATE_ALLOWLIST = (
-    _GATE_HEADER
-    + """
+_GATE_ALLOWLIST = """
 from recusal.claude_code import allowlist_policy, run_pretooluse_hook
 
 # Default-deny allowlist: NOTHING runs unless affirmatively named. Unlisted tools,
@@ -404,15 +487,16 @@ if __name__ == "__main__":
     # stable code and its class, never its text (which can carry a secret)
     run_pretooluse_hook(policy, safe_errors=True)
 """
-)
 
 
 def gate_source(posture: str, writable_root: str = "./workspace") -> str:
-    """Return the gate-script source for ``posture`` (``deny-list`` | ``allowlist``)."""
+    """Return the gate-script source for ``posture`` (``deny-list`` | ``allowlist``): what it
+    is, the start that finds recusal, and the policy, which is the person's to edit."""
+    head = _GATE_HEADER + start_text(CLAUDE)
     if posture == "deny-list":
-        return _GATE_DENY_LIST
+        return head + _GATE_DENY_LIST
     if posture == "allowlist":
-        return _GATE_ALLOWLIST.format(writable_root=writable_root)
+        return head + _GATE_ALLOWLIST.format(writable_root=writable_root)
     raise ValueError(f"unknown posture: {posture!r}")
 
 
@@ -441,6 +525,10 @@ def _recusal_hook_groups(settings: dict) -> List[Tuple[dict, dict]]:
 def _recusal_hooks(settings: dict) -> List[dict]:
     """Every PreToolUse hook dict in ``settings`` that references the recusal gate."""
     return [hook for _, hook in _recusal_hook_groups(settings)]
+
+
+def _starts_without_site(hook: dict) -> bool:
+    return NO_SITE.replace("-u", "") in str(hook.get("command", ""))
 
 
 #: Matchers under which a PreToolUse hook meets EVERY tool call. Claude Code treats a
@@ -609,7 +697,7 @@ def _nests_deeper_than(value: Any, limit: int) -> bool:
 
 
 def merge_settings(
-    existing_text: Optional[str], *, launcher: str = "auto"
+    existing_text: Optional[str], *, launcher: str = "auto", no_site: bool = True
 ) -> Tuple[Optional[str], str]:
     """Merge the recusal PreToolUse entry into a settings.json body.
 
@@ -620,7 +708,7 @@ def merge_settings(
     Settings nested past ``SETTINGS_MAX_DEPTH`` are ``unparseable``: a file this will
     not write back whole is one it must not edit.
     """
-    entries = _hook_entries(launcher)
+    entries = _hook_entries(launcher, no_site)
     if existing_text is None:
         body = {"hooks": {"PreToolUse": entries}}
         return json.dumps(body, indent=2) + "\n", "created"
@@ -653,25 +741,83 @@ def merge_settings(
         return None, "unparseable"
 
 
-def _manual_snippet(launcher: str = "auto") -> str:
-    entry = {"hooks": {"PreToolUse": _hook_entries(launcher)}}
+def _manual_snippet(launcher: str = "auto", no_site: bool = True) -> str:
+    entry = {"hooks": {"PreToolUse": _hook_entries(launcher, no_site)}}
     return json.dumps(entry, indent=2)
 
 
-def repair_launcher(project_dir: str, launcher: str = "auto", stdout=None) -> int:
-    """Replace the CANONICAL recusal launcher(s) in settings.json with the right ones
-    for this host, changing nothing else. Returns a process exit code.
+def _python_finding() -> Finding:
+    """Whether the Python that is running can start a gate: the start ``init`` writes, with the
+    options it registers, run once from an empty folder. No Python a project names is started,
+    and no file of a project."""
+    python, why = sys.executable or "", ""
+    try:
+        with tempfile.TemporaryDirectory() as empty:
+            gate = os.path.join(empty, GATE_FILENAME)
+            with open(gate, "w", encoding="utf-8") as fh:
+                fh.write(start_text(CLAUDE))
+            ran = subprocess.run(
+                [python, *NO_SITE.split(), gate],
+                cwd=empty,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+        if ran.returncode != 0:
+            said = ran.stderr.decode("utf-8", "replace")
+            why = said.partition("could not start: ")[2].partition("; refusing")[0]
+            why = why or f"it ended {ran.returncode}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        why = f"it could not be started ({type(exc).__name__})"
+    if not why:
+        return Finding.ok(
+            "gate_python", severity="WARNING", message=f"the gate finds recusal with {python}"
+        )
+    return Finding.fail(
+        "gate_python",
+        severity="WARNING",
+        message=f"the gate does not start with the Python that runs this, {python}: {why}. "
+        "Where the gate runs with it, every call is refused: install recusal there as a package, "
+        "not editable (without -e)",
+    )
 
-    The migration path for pre-0.4.2 Windows installs: ``init`` treats any existing
-    recusal hook as already-installed and changes nothing, so a host whose registered
-    POSIX launcher would fail OPEN under the PowerShell fallback had no automated way
-    forward. This recognizes the exact canonical launchers (never a custom command),
-    removes them, registers the host-appropriate entries, preserves every other hook
-    and setting byte-for-byte in spirit, never touches the gate policy file, prints the
-    exact change, and is a no-op the second time.
+
+def _python_note() -> str:
+    """What ``init`` and its repair say where ``doctor`` would find that."""
+    finding = _python_finding()
+    return "" if finding.passed else f"NOTE: {finding.message}\n"
+
+
+def _canonical() -> FrozenSet[str]:
+    """Every launcher ``init`` registers or has registered."""
+    return OLD_LAUNCHERS | {
+        LAUNCHER_COMMAND_POSIX,
+        LAUNCHER_COMMAND_POWERSHELL,
+        NO_SITE_LAUNCHER_POSIX,
+        NO_SITE_LAUNCHER_POWERSHELL,
+    }
+
+
+def repair_launcher(project_dir: str, launcher: str = "auto", stdout=None) -> int:
+    """Bring a project's gate to the start ``init`` writes now: the start part of its gate
+    file, and the CANONICAL recusal launcher(s) in settings.json, the right ones for this
+    host. Returns a process exit code.
+
+    ``init`` changes neither where they exist, so this is the one way forward for a project an
+    earlier release made. It recognizes the exact launchers ``init`` has registered (never a
+    custom command) and the gate files it has written, the person's edits included: their
+    policy, every other line and the line ends stay. A second run changes nothing.
+
+    A gate file it cannot write the start into is left as it is, and named with what the
+    person does about it; where there is no launcher to replace either, that is exit 1. The
+    launcher beside it keeps its kind: one that reads the site module, since the new start may
+    leave such a gate refusing every call, or the new one, which is never taken away. A project
+    that has a launcher for each shell keeps both.
     """
     out = stdout if stdout is not None else sys.stdout
     settings_path = os.path.join(project_dir, ".claude", "settings.json")
+    gate_path = os.path.join(project_dir, ".claude", "hooks", GATE_FILENAME)
     if not os.path.exists(settings_path):
         out.write(f"{settings_path} does not exist; run `recusal init` for a fresh install\n")
         return 1
@@ -685,14 +831,25 @@ def repair_launcher(project_dir: str, launcher: str = "auto", stdout=None) -> in
     if not isinstance(settings, dict):
         out.write(f"REFUSING to edit {settings_path} (unexpected shape)\n")
         return 1
-    canonical = {LAUNCHER_COMMAND_POSIX, LAUNCHER_COMMAND_POWERSHELL} | OLD_LAUNCHERS
+    gate_text: Optional[str] = None
+    new_gate: Optional[str] = None
+    unknown: Optional[str] = None
+    if os.path.exists(gate_path):
+        try:
+            gate_text = read_gate(gate_path)
+        except ValueError:
+            unknown = NOT_UTF8
+        else:
+            new_gate, unknown = with_start(gate_text, CLAUDE, path=gate_path)
+    canonical = _canonical()
     hooks = settings.get("hooks")
     groups = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
     if not isinstance(groups, list):
         out.write("no PreToolUse hooks registered; run `recusal init` for a fresh install\n")
         return 1
-    removed = 0
+    removed: List[Tuple[Any, dict]] = []
     custom = 0
+    reads_site = False  # a customized one that does
     kept_groups = []
     for group in groups:
         if not isinstance(group, dict):
@@ -702,43 +859,77 @@ def repair_launcher(project_dir: str, launcher: str = "auto", stdout=None) -> in
         for hook in group.get("hooks", []) or []:
             command = str(hook.get("command", "")) if isinstance(hook, dict) else ""
             if command in canonical:
-                removed += 1
+                removed.append((group.get("matcher"), hook))
                 continue  # the known launcher, ours to replace
             if GATE_FILENAME in command:
                 custom += 1  # a customized recusal hook is the USER'S; never touched
+                reads_site = reads_site or not _starts_without_site(hook)
             kept_hooks.append(hook)
         if kept_hooks or not group.get("hooks"):
             kept_groups.append({**group, "hooks": kept_hooks} if "hooks" in group else group)
-    entries = _hook_entries(launcher)
-    settings.setdefault("hooks", {})["PreToolUse"] = kept_groups + entries
-    new_text: Optional[str] = None
-    if not _nests_deeper_than(settings, SETTINGS_MAX_DEPTH):
-        try:
-            new_text = json.dumps(settings, indent=2) + "\n"
-        except RecursionError:
-            pass  # under the bound and still too deep for this interpreter's encoder
+    if removed:
+        no_site = new_gate is not None or any(_starts_without_site(hook) for _, hook in removed)
+    else:
+        no_site = gate_text is not None and has_start(new_gate or gate_text)
+    if launcher == "auto" and len({hook.get("shell") == "powershell" for _, hook in removed}) == 2:
+        launcher = "both"
+    entries = _hook_entries(launcher, no_site)
+    wanted = [(entry["matcher"], entry["hooks"][0]) for entry in entries]
+    new_text: Optional[str] = existing_text
+    if len(removed) != len(wanted) or any(pair not in removed for pair in wanted):
+        settings["hooks"]["PreToolUse"] = kept_groups + entries
+        new_text = None
+        if not _nests_deeper_than(settings, SETTINGS_MAX_DEPTH):
+            try:
+                new_text = json.dumps(settings, indent=2) + "\n"
+            except RecursionError:
+                pass  # under the bound and still too deep for this interpreter's encoder
     if new_text is None:
         # past the bound, or too deep for the encoder: refused as merge_settings refuses
         # it, before anything is written
         out.write(f"REFUSING to edit {settings_path} (unparseable); fix it by hand\n")
         return 1
-    if new_text == existing_text:
-        out.write("launcher already matches this host; no change\n")
-        return 0
-    _atomic_write(settings_path, new_text, expected=existing_text)
-    launchers = ", ".join(
-        "powershell" if h["hooks"][0].get("shell") == "powershell" else "posix" for h in entries
-    )
-    out.write(
-        f"replaced {removed} canonical launcher(s) with {launchers} launcher(s) in "
-        f"{settings_path}\n"
-    )
+    # the gate file first: with its start in it, it runs under either launcher
+    if gate_text is not None and new_gate is not None and new_gate != gate_text:
+        _atomic_write(gate_path, new_gate.encode("utf-8"), expected=gate_text.encode("utf-8"))
+        out.write(written_note(gate_path, gate_text))
+    if unknown is not None:
+        out.write(unchanged_note(gate_path, unknown, reads_site or not no_site))
+    elif gate_text is None:
+        out.write(f"there is no gate file at {gate_path}: run `recusal init` to write one\n")
     if custom:
         out.write(
             f"left {custom} customized recusal hook(s) untouched; review them against the "
             "canonical launchers yourself\n"
         )
-    return 0
+    by_hand = new_gate is not None and reads_site
+    if by_hand:
+        out.write(
+            f"the start that reads Python's site module is still registered, and {OWN_COMMAND}\n"
+        )
+    if new_text == existing_text:
+        out.write("launcher already matches this host; no change\n")
+        # a gate file that holds no code has no start that could be another one
+        return 1 if by_hand or (unknown is not None and _holds_code(gate_text)) else 0
+    _atomic_write(settings_path, new_text, expected=existing_text)
+    launchers = ", ".join(
+        "powershell" if h["hooks"][0].get("shell") == "powershell" else "posix" for h in entries
+    )
+    out.write(
+        f"replaced {len(removed)} canonical launcher(s) with {launchers} launcher(s) in "
+        f"{settings_path}\n"
+    )
+    if new_gate is not None:
+        out.write(_python_note())
+    return 1 if by_hand else 0
+
+
+def _holds_code(gate_text: Optional[str]) -> bool:
+    """Whether a gate file holds anything but comments; one that cannot be read may."""
+    try:
+        return gate_text is None or bool(ast.parse(gate_text).body)
+    except (SyntaxError, ValueError, RecursionError):
+        return True
 
 
 def init(
@@ -762,7 +953,12 @@ def init(
 
         for warning in kept_gate_warnings(gate_path, os.path.abspath(project_dir)):
             out.write(f"WARNING: {warning}\n")
+        try:
+            no_site = has_start(read_gate(gate_path))
+        except (OSError, ValueError):
+            no_site = False
     else:
+        no_site = True
         os.makedirs(hooks_dir, exist_ok=True)
         _atomic_write(gate_path, gate_source(posture, writable_root), expected="")
         out.write(f"wrote {gate_path}  (posture: {posture})\n")
@@ -772,12 +968,12 @@ def init(
     if os.path.exists(settings_path):
         with open(settings_path, encoding="utf-8") as f:
             existing = f.read()
-    new_text, status = merge_settings(existing, launcher=launcher)
+    new_text, status = merge_settings(existing, launcher=launcher, no_site=no_site)
 
     if status in ("unparseable", "unexpected-shape"):
         out.write(
             f"REFUSING to edit {settings_path} ({status}); it was left untouched.\n"
-            "Add this PreToolUse entry by hand:\n" + _manual_snippet(launcher) + "\n"
+            "Add this PreToolUse entry by hand:\n" + _manual_snippet(launcher, no_site) + "\n"
         )
         return 1
     if status == "already-installed":
@@ -799,6 +995,14 @@ def init(
         assert new_text is not None  # created/merged always carry a body
         _atomic_write(settings_path, new_text, expected=existing or "")
         out.write(f"{status} {settings_path}\n")
+    try:
+        registered = json.loads(new_text or existing or "{}")
+    except (ValueError, RecursionError):
+        registered = {}
+    hooks = _recusal_hooks(registered) if isinstance(registered, dict) else []
+    out.write(start_note(gate_path, CLAUDE, [_starts_without_site(hook) for hook in hooks]))
+    if no_site:
+        out.write(_python_note())
 
     out.write(
         "\nDone. Start a Claude Code session in this project; Claude Code will ask you\n"
@@ -1595,6 +1799,20 @@ def _launcher_platform_findings(gate_hooks: List[dict]) -> List[Finding]:
     return findings
 
 
+def _launcher_names(gate_hooks: List[dict]) -> List[Optional[Tuple[str, ...]]]:
+    """The names each registered launcher asks for a Python, in its order; None for one that is
+    not registered for a gate with the start. Elsewhere than on Windows a PowerShell launcher
+    beside the POSIX one is passed over."""
+    known = {
+        NO_SITE_LAUNCHER_POSIX: ("python3", "python", "py"),
+        NO_SITE_LAUNCHER_POWERSHELL: ("py", "python", "python3"),
+    }
+    commands = [str(hook.get("command", "")) for hook in gate_hooks]
+    if not _WINDOWS and NO_SITE_LAUNCHER_POSIX in commands:
+        commands = [command for command in commands if command != NO_SITE_LAUNCHER_POWERSHELL]
+    return [known.get(command) for command in commands]
+
+
 def _local_settings_disable_hooks(claude_dir: str) -> bool:
     """Whether ``settings.local.json``, which outranks ``settings.json``, may turn hooks off."""
     try:
@@ -1619,6 +1837,9 @@ def doctor_findings(project_dir: str) -> List[Finding]:
     settings_path = os.path.join(claude_dir, "settings.json")
 
     gate_source_text = ""
+    without_site: List[bool] = []  # how each registered command starts Python, once read
+    own = False  # whether one that reads the site module is the person's
+    launchers: List[Optional[Tuple[str, ...]]] = []  # the names each asks for a Python
     if not os.path.exists(gate_path):
         findings.append(
             Finding.fail(
@@ -1630,10 +1851,10 @@ def doctor_findings(project_dir: str) -> List[Finding]:
         )
     else:
         try:
-            with open(gate_path, encoding="utf-8") as fh:
-                gate_source_text = fh.read()
+            gate_source_text = read_code(gate_path)
             compile(gate_source_text, gate_path, "exec")
-            calls = any(isinstance(n, ast.Call) for n in ast.walk(ast.parse(gate_source_text)))
+            policy_text = without_start(gate_source_text)  # its start decides nothing
+            calls = any(isinstance(n, ast.Call) for n in ast.walk(ast.parse(policy_text)))
         except (OSError, SyntaxError, ValueError) as exc:
             findings.append(
                 Finding.fail(
@@ -1664,7 +1885,7 @@ def doctor_findings(project_dir: str) -> List[Finding]:
                     path=gate_path,
                 )
             )
-        if gate_source_text and "recusal" not in gate_source_text:
+        if gate_source_text and "recusal" not in without_start(gate_source_text):
             findings.append(
                 Finding.fail(
                     "gate_imports_recusal",
@@ -1734,6 +1955,12 @@ def doctor_findings(project_dir: str) -> List[Finding]:
                     )
                 findings.extend(_launcher_platform_findings(gate_hooks))
                 findings.extend(_registration_findings(settings_dict, gate_pairs))
+                without_site = [_starts_without_site(hook) for hook in gate_hooks]
+                launchers = _launcher_names(gate_hooks)
+                own = any(
+                    not _starts_without_site(hook) and hook.get("command") not in _canonical()
+                    for hook in gate_hooks
+                )
     if _local_settings_disable_hooks(claude_dir):
         findings.append(
             Finding.fail(
@@ -1745,10 +1972,20 @@ def doctor_findings(project_dir: str) -> List[Finding]:
         )
 
     if gate_source_text:
+        findings.extend(
+            start_findings(gate_source_text, CLAUDE, without_site, own=own, path=gate_path)
+        )
+        if has_start(gate_source_text):
+            findings.append(_python_finding())
+        from ._gate_recusal import for_launchers, with_recusal
         from .settings import doctor_settings_findings
 
         # the gate's project root is the project it is installed in
-        findings.extend(doctor_settings_findings(gate_source_text, os.path.abspath(project_dir)))
+        reading = for_launchers(gate_source_text, launchers)
+        read = doctor_settings_findings(
+            gate_source_text, os.path.abspath(project_dir), in_force=reading.state == "sure"
+        )
+        findings.extend(with_recusal(reading, read, from_path=True))
 
     findings.append(
         Finding.ok(
@@ -2753,10 +2990,10 @@ def _run(argv: Optional[List[str]] = None) -> int:
     p_init.add_argument(
         "--repair-launcher",
         action="store_true",
-        help="replace the CANONICAL recusal launcher(s) already in settings.json with "
-        "the right one(s) for this host (the migration path for a pre-0.4.2 Windows "
-        "install whose POSIX launcher fails OPEN under the PowerShell fallback); custom "
-        "hooks and the gate policy file are never touched",
+        help="bring a gate an earlier release made to today's start: the start part of its "
+        "gate file, and the CANONICAL recusal launcher(s) already registered, the right one(s) "
+        "for this host; your policy, a gate file init did not write and custom hooks are never "
+        "touched. With --host codex: the Codex gate, run with the Python its hook starts",
     )
     p_init.add_argument(
         "--host",
@@ -3087,9 +3324,27 @@ def _run(argv: Optional[List[str]] = None) -> int:
     if args.command == "init":
         try:
             if args.host == "codex":
-                if args.repair_launcher or args.launcher != "auto":
-                    parser.error("--repair-launcher and --launcher are for Claude Code only")
+                if args.launcher != "auto":
+                    parser.error("--launcher is for Claude Code only")
                 from .codex import init as codex_init
+
+                if args.repair_launcher:
+                    from .codex import repair_launcher as codex_repair
+
+                    if (args.python, args.audit, args.allow_cleanup) != (None, None, None):
+                        parser.error(
+                            "--repair-launcher keeps the interpreter, the audit log and the "
+                            "settings a gate has: --python, --audit and --allow-cleanup go with "
+                            "init alone"
+                        )
+                    gate = _installed_gate(args)[0]
+                    if not os.path.isfile(gate):
+                        parser.error(
+                            f"--repair-launcher: there is no Codex gate at {gate}: run "
+                            "`recusal init --host codex` to write one (a gate for every project "
+                            "has --scope user, in both commands)"
+                        )
+                    return codex_repair(args.dir, scope=args.scope)
 
                 code = codex_init(
                     args.dir,
